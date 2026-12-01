@@ -47,7 +47,14 @@ inline const std::vector<Range> kLibraries = {
 };
 // Single functions of natively replaced libraries that are lifted all the
 // same (pure computation whose exact results matter).
-inline const std::vector<uint32_t> kLiftedLibraryFunctions = {};
+inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
+    // bringup: static initializers of the replaced libraries, in the C
+    // runtime's initializer table (0x1EECF0-0x1F0710), which _cinit calls
+    // (0x9BE2B). Plain copies into their library's data; lifted so start-up
+    // runs them as the console does.
+    0x15C980,  // D3D: 16 bytes from 0x1747EC into 0x1F5F94
+    0x1B142B,  // XPP: IoInvalidDeviceRequest into the memory-unit driver's dispatch table (0x1B01C4 on)
+};
 // Entry points the runtime calls itself.
 inline const std::vector<uint32_t> kStartupRoots = {};
 // Functions inside lifted regions that belong to a replaced library and that
