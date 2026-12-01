@@ -120,6 +120,11 @@ inline Conventions conventions() {
     // the maths' shared error path in its caller's frame, returning to that
     // caller's caller.
     c.returns_past_caller = {0x12F8E2};
+
+    // Native code after these (host/game_hooks.cpp; bringup's request): the
+    // game's settings reset (0x14C40, language 0 among them) and its settings
+    // loaded from a save (0x15170): the settings menu's language goes in.
+    c.after_return = {0x14C40, 0x15170};
     return c;
 }
 
