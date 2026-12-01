@@ -385,6 +385,17 @@ constexpr uint32_t kLiftedSetRenderTarget = 0x15B7B0;  // D3DDevice_SetRenderTar
 // which allocates them as the original does; their tiling, SetTile, is the
 // hardware's), the fixed-function shader for D3DFVF_XYZ, the render target
 // and the default state. Then the clear the original makes.
+// The multisample types drawn without the console's multisampling: none,
+// and its two-sample ones (D3DMULTISAMPLE_2_SAMPLES_MULTISAMPLE_LINEAR and
+// _QUINCUNX; the game asks for quincunx). The console draws those into a
+// frame twice as wide and filters it into a separate front buffer at Swap;
+// here the frame is drawn at its size (the renderer's own anti-aliasing and
+// resolution scale are the settings') and D3D's own code is told there is
+// no multisampling, so its frame buffers, sample scale and swaps are the
+// plain ones.
+constexpr uint32_t kMultisampleNone = 0x11;
+bool drawn_without_multisampling(uint32_t type) { return type == 0 || type == kMultisampleNone || type == 0x1021 || type == 0x1121; }
+
 void create_device(rt::Context& c) {
     static constexpr const char* fn = "Direct3D_CreateDevice";
     const uint32_t behaviour = arg(c, 3), pp = arg(c, 4), out = arg(c, 5);
@@ -408,7 +419,7 @@ void create_device(rt::Context& c) {
     // multisample type, the library keeps one back buffer and copies it to a
     // separate front buffer (its device flag 0x4000); this layer only flips.
     if (ld(c, pp + 20) == 3) unmodelled(fn, "D3DSWAPEFFECT_COPY");
-    if (multisample != 0x11 && multisample != 0) unmodelled(fn, strf("multisample type %#x", multisample));
+    if (!drawn_without_multisampling(multisample)) unmodelled(fn, strf("multisample type %#x", multisample));
     if (interval & 0x80000000u) unmodelled(fn, "D3DPRESENT_INTERVAL_IMMEDIATE");
 
     auto d = std::make_unique<Device>();
@@ -461,7 +472,9 @@ void create_device(rt::Context& c) {
     st(c, kDirtyFlags, ld(c, kDirtyFlags) | 0x7F7Fu);
     host::call_guest(c, kLiftedInitialMethods, {});
     c.ecx = dev;
+    st(c, pp + 16, kMultisampleNone);  // (the game's parameters as they were, after)
     host::call_guest(c, kLiftedInitFrameBuffers, {pp});
+    st(c, pp + 16, multisample);
     if (int32_t(c.eax) < 0) unmodelled(fn, strf("the frame buffers' allocation failing (%08X)", c.eax));
     // The frame buffers by role (back, front, next), each over one of the
     // renderer's images, and the depth buffer, if any.
@@ -505,7 +518,7 @@ void reset(rt::Context& c) {
     const uint32_t pp = arg(c, 0);
     const uint32_t count = std::max<uint32_t>(ld(c, pp + 12), 1);
     if (ld(c, pp) != d.width || ld(c, pp + 4) != d.height || count + 1 != d.frame_buffers.size() || (ld(c, pp + 32) != 0) != (d.depth != 0) ||
-        (ld(c, pp + 16) != 0 && ld(c, pp + 16) != 0x11) || ld(c, pp + 20) == 3)
+        !drawn_without_multisampling(ld(c, pp + 16)) || ld(c, pp + 20) == 3)
         unmodelled(fn, strf("a reset to %ux%u, %u back buffers, multisample %#x, swap effect %u (the device is %ux%u, %zu)", ld(c, pp), ld(c, pp + 4),
                             count, ld(c, pp + 16), ld(c, pp + 20), d.width, d.height, d.frame_buffers.size() - 1));
     host::call_guest(c, kLiftedSetRenderTarget, {ld(c, kDeviceStorage + kDevFrameBuffers), d.depth});
@@ -557,6 +570,16 @@ void block_until_idle(rt::Context& c) { ret(c, c.eax, 0); }
 // controller's tiling of a frame or depth buffer, the hardware's alone.
 // Only the device's set-up calls it here.
 void set_tile(rt::Context& c) { ret(c, 0, 8); }
+
+// VOID D3DDevice_SetRenderState_EdgeAntiAlias(DWORD): as the original
+// (0x15A210), the state into D3D_g_RenderState (132), its method into the
+// push-buffer sink left out. Native only because the recompiler doesn't
+// find it as a function: D3D reaches it only through its table of complex
+// setters (0x17459C), in its code section.
+void set_edge_antialias(rt::Context& c) {
+    st(c, kRenderStateTable + 4 * 132, arg(c, 0));
+    ret(c, c.eax, 4);
+}
 
 // HRESULT D3DVertexBuffer_Lock(D3DVertexBuffer*, UINT OffsetToLock, UINT
 //     SizeToLock, BYTE** ppbData, DWORD Flags): the data's address in the
@@ -3101,6 +3124,7 @@ constexpr D3dFn kD3d[] = {
     {"D3D_BlockOnResource", 4, block_on_resource},
     {"D3DVertexBuffer_Lock", 20, vertex_buffer_lock},
     {"D3DPalette_Lock", 12, palette_lock},
+    {"D3DDevice_SetRenderState_EdgeAntiAlias", 4, set_edge_antialias},
 };
 // And by address, the ones XbSymbolDatabase doesn't name in this build.
 struct D3dAt {
