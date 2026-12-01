@@ -345,48 +345,49 @@ void test_identify() {
         put32(d, 0x4A0, region);  // the certificate's game regions
         return d;
     };
-    const auto right = with(b.title_id, b.timestamp, 3);  // USA and Japan, as the disc's
+    const auto right = with(b.title_id, b.timestamp, 1);  // USA, as the disc's
     Identity i = identify_xbe(right, "");
-    CHECK(i.code == 0 && i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.id == "VU-042" && i.version == "0");
-    CHECK(i.message == "This is The Simpsons: Road Rage (USA), VU-042 (built 26 September 2003): the right disc.");
+    CHECK(i.code == 0 && i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.id == "EA-019" && i.version == "0");
+    CHECK(i.message == "This is The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001): the right disc.");
 
     // Another game, named from its certificate.
     i = identify_xbe(with(0x4D530053u, b.timestamp, 1), "");
     CHECK(i.code == 3 && !i.ok && i.id == "MS-083" && i.title == "T\xF0\x9F\x98\x80 (USA)");
     CHECK(i.message.starts_with("This is T\xF0\x9F\x98\x80 (USA, MS-083), not The Simpsons: Road Rage.") &&
-          i.message.ends_with("This download is for The Simpsons: Road Rage (USA), VU-042 (built 26 September 2003)."));
+          i.message.ends_with("This download is for The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001)."));
     // Another release of this one: another region, another build date.
     i = identify_xbe(with(b.title_id, b.timestamp + 40 * 86400, 4), "");
-    CHECK(i.code == 3 && !i.ok && i.id == "VU-042" && i.title == "T\xF0\x9F\x98\x80 (Europe)");
+    CHECK(i.code == 3 && !i.ok && i.id == "EA-019" && i.title == "T\xF0\x9F\x98\x80 (Europe)");
     CHECK(i.message.starts_with(
-        "This is The Simpsons: Road Rage (Europe), but another release of it: its default.xbe was built 5 November 2003"));
+        "This is The Simpsons: Road Rage (Europe), but another release of it: its default.xbe was built 6 December 2001"));
     i = identify_xbe(with(0x12345678u, b.timestamp, 0), "");
     CHECK(i.code == 3 && i.id == "12345678" && i.message.contains("(12345678), not "));
 
-    i = identify_xbe(right, "Video");
-    CHECK(i.code == 2 && !i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.message.contains("no Video folder"));
+    i = identify_xbe(right, "movies");
+    CHECK(i.code == 2 && !i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.message.contains("no movies folder"));
     CHECK(identify_xbe(std::vector<uint8_t>{9, 0}, "").code == 2);
-    CHECK(xbe_date(0) == "1 January 1970" && xbe_date(951782400) == "29 February 2000" && xbe_date(b.timestamp) == "26 September 2003");
+    CHECK(xbe_date(0) == "1 January 1970" && xbe_date(951782400) == "29 February 2000" && xbe_date(b.timestamp) == "27 October 2001");
 
     // On folders, as the launcher runs it (a Unicode name, any case).
     const fs::path top = fs::temp_directory_path() / fs::path(u8"roadrage-identify-\u4fdd\u5b58");
     std::error_code ec;
     fs::remove_all(top, ec);
     const fs::path dir = top / "disc";
-    fs::create_directories(dir / "packages");
+    fs::create_directories(dir / "art");
+    fs::create_directories(dir / "SOUND");
     auto put = [](const fs::path& path, std::span<const uint8_t> bytes) {
         std::ofstream output(path, std::ios::binary);
         output.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     };
     put(dir / "Default.XBE", right);
     i = identify(dir);
-    CHECK(i.code == 2 && i.message.contains("no Video folder"));
-    fs::create_directories(dir / "VIDEO");
+    CHECK(i.code == 2 && i.message.contains("no movies folder"));
+    fs::create_directories(dir / "Movies");
     CHECK(identify(dir).code == 0);
     CHECK(identify(dir, "The Simpsons: Road Rage (USA)").code == 0);
     CHECK(identify(dir, "The Simpsons: Road Rage (Europe)").code == 2);
     CHECK(identify(dir / "missing").code == 2);
-    i = identify(dir / "packages");
+    i = identify(dir / "art");
     CHECK(i.code == 2 && i.message.starts_with("There's no default.xbe in this folder.") && i.message.contains("extract-xiso"));
     // The folder above the extracted disc: told which folder to choose.
     i = identify(top);

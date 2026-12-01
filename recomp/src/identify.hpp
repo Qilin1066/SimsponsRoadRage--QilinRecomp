@@ -13,9 +13,9 @@
 //
 // Here the data is an extracted Xbox disc: a folder holding default.xbe and
 // the game's own folders. The XBE's certificate names the game (its title
-// ID) and its header's timestamp the build; the folders Packages and Video
-// must be there too, since the runtime reads them from the folder while the
-// game runs. A folder holding a disc image instead (or the image itself) is
+// ID) and its header's timestamp the build; the folders art, movies and
+// sound must be there too, since the runtime reads them from the folder
+// while the game runs. A folder holding a disc image instead (or the image itself) is
 // told to be extracted first. Nothing is written, and only default.xbe (or
 // a disc image's first sectors) is read.
 #pragma once
@@ -38,15 +38,15 @@ struct Identity {
 struct SupportedBuild {
     std::string_view title;    // "The Simpsons: Road Rage (USA)", game.txt's `build`
     std::string_view game;     // the game's name, for another release's message
-    std::string_view product;  // "VU-042", as the certificate's title ID reads
+    std::string_view product;  // "EA-019", as the certificate's title ID reads
     uint32_t title_id = 0;     // the certificate's
     uint32_t timestamp = 0;    // the XBE header's (seconds since 1970, UTC)
 };
 
 // The one this port runs: the USA release (docs/xbe-analysis.md: title ID
-// 5655002A, built 2003-09-26 16:43:03 UTC).
-inline constexpr SupportedBuild kRoadRage{"The Simpsons: Road Rage (USA)",
-                                                 "The Simpsons: Road Rage", "VU-042", 0x5655002Au, 1064594583u};
+// 45410013, EA-019, built 2001-10-27 04:20:22 UTC).
+inline constexpr SupportedBuild kRoadRage{"The Simpsons: Road Rage (USA)", "The Simpsons: Road Rage", "EA-019", 0x45410013u,
+                                          1004156422u};
 
 // `input` is the extracted disc's folder (or its default.xbe); `want` a
 // build's title (empty: the supported one).
@@ -59,7 +59,7 @@ Identity identify_xbe(std::span<const uint8_t> xbe, std::string_view missing_fol
 
 std::string to_json(const Identity& identity);
 
-// "26 September 2003", the UTC date of an XBE timestamp.
+// "27 October 2001", the UTC date of an XBE timestamp.
 std::string xbe_date(uint32_t timestamp);
 
 }  // namespace qilin

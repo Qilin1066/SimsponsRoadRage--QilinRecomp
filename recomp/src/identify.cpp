@@ -23,8 +23,9 @@ namespace fs = std::filesystem;
 namespace {
 
 // The folders an extracted disc of the game holds beside default.xbe (the
-// runtime reads the game's packages and its movies from them).
-constexpr std::array<std::string_view, 2> kDiscFolders = {"Packages", "Video"};
+// runtime reads the game's art, its Bink movies and its sound from them; the
+// .rcf archives sit beside default.xbe).
+constexpr std::array<std::string_view, 3> kDiscFolders = {"art", "movies", "sound"};
 
 constexpr std::string_view kExtract =
     "Extract the whole disc image (with extract-xiso or xdvdfs, for example) and choose the folder that holds default.xbe.";
@@ -37,7 +38,7 @@ Identity answer(int code, std::string message) {
     return i;
 }
 
-// "VU-042": the title ID as the box and the certificate show it.
+// "EA-019": the title ID as the box and the certificate show it.
 std::string product_id(uint32_t title_id) {
     const char a = char(title_id >> 24), b = char((title_id >> 16) & 0xFF);
     if (std::isupper(static_cast<unsigned char>(a)) && std::isupper(static_cast<unsigned char>(b)))
