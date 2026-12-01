@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- **The analysis of this game's executable** (`docs/xbe-analysis.md`, `docs/code-analysis.md`): `.text` mapped into eight regions with evidence (the game, XAPI, Radical's libraries, the C runtime, Pure3D's Direct3D layer, the exception-handling funclets, the static initializers); Bink and XGraphics lifted by reach. The C runtime's hand-written assembly is recorded as conventions; OutputDebugStringA, Bink's MMX probe and Pure3D's debug break are native. Every function lifts (12,181), with no unknown byte in a lifted region and every jump table in lifted code proven.
+- The lifter handles `bt`/`bts`/`btr`/`btc` (the C runtime's `strpbrk`); function discovery finds one- and two-instruction functions in vtables and treats `int3; ret` debug breaks as function entries.
+- `qilin identify` recognises EA-019, built 27 October 2001, and asks for the `art`, `movies` and `sound` folders.
+- Kernel: the performance counter, system memory, ANSI-to-Unicode strings and the return to the dashboard, as this game's XAPI 4034 reaches them. Start-up runs through XAPI to the game's first Direct3D call (`docs/runtime.md`).
+- The controller library checked against XDK 4034 (the game's `XInitDevices` jump at `0x1B0F7C`).
+- The settings' language sets the game's own language index (on the US disc only the loading screen's caption differs).
+- **Sound**: DirectSound replaced natively for this game's DSOUND 3936 (mix-bin masks, its cursors, `Lock` and defaults); its 3D calculation, HRTF lookup and `XAudioCalculatePitch` are lifted from the game. The crosstalk bins go to this build's speakers (6 left front, 7 left back, 8 right front, 9 right back). `docs/audio.md` describes the game's sound.
+- The WAV capture reports failures, writes past 2 GB and stops at 4 GB (from Ghoulies).
+
+### Changed
+- `QILIN_MSVC_MP` caps how many lifted files MSVC compiles at once (default 6).
+
 ## [0.1.0] - 2026-12-01
 
 ### Added
