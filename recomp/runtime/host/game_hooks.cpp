@@ -46,7 +46,11 @@ void after_return(Context& c, uint32_t fn) {
     }
 }
 
-void before_entry(Context&, uint32_t fn) {
+void before_entry(Context& c, uint32_t fn) {
+    switch (fn) {
+        case 0xD39D0: return host::projection_built(c);  // the cameras' SetFOV
+        default: break;
+    }
     trap(fn, "a function marked before_entry that has no hook (host/game_hooks.cpp)");
 }
 

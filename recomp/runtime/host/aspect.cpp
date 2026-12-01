@@ -1,55 +1,65 @@
 // The game's picture shape. The game draws for a 4:3 screen into its 640×480
 // frame; a wider picture is the same frame shown wider, with the 3D
-// camera's view widened to match (Hor+: the same vertical view, more at the
+// cameras' view widened to match (Hor+: the same vertical view, more at the
 // sides).
 //
-// The engine keeps one camera (docs/graphics.md, "The engine's
-// projection"): its fields of view at 0x28F88C (across) and 0x28F890 (up),
-// from which 0xF2E60 builds the perspective matrix and multiplies it by the
-// viewport's matrix (0x28F830) into 0x28F5B0. Everything 3D reads that
-// matrix from there: 0xF34A0 gives it to Direct3D as the projection, the
-// visibility test (0xF2FA0) and the projection of points to the screen
-// (0xF30F0) read its scales. So after each build (an after-return hook,
-// game.hpp's conventions) its x is squeezed by k = (4/3)/A about the
-// viewport's centre: with the viewport mapping x to sx·x + tx, the x column
-// becomes k·x + (1 − k)·tx·w. The vertical view is untouched, culling
-// widens with it, and 4:3 leaves the matrix exactly as the game built it.
+// The game's cameras take a horizontal field of view and an aspect ratio
+// (docs/graphics.md, "The cameras"): SetFOV (0xD39D0, thiscall, the camera's
+// slot 1; fov in radians, aspect) keeps them at +0x50 and +0x54 and builds
+// the camera's culling planes from them (half the fov across, the vertical
+// angle from it and the aspect). Each frame the camera gives them to the
+// renderer (0x13DDC0), whose projection (0x139F50) has the half-width
+// tan(fov/2)·near and the half-height that over the aspect. So widening
+// both at SetFOV's entry, the fov to 2·atan(tan(fov/2)·k) and the aspect by
+// k (k = A / (4/3)), keeps the vertical view and widens the projection, the
+// culling and everything that reads them back alike. projection_built does
+// that, before_entry at 0xD39D0 (game.hpp's conventions).
 //
-// The 2D projection (0x28F5F0) is left alone: the HUD and menus are laid out
-// in 640×480 and placed for the wider picture by the HUD setting (d3d.cpp,
+// Only the shapes the game itself passes are widened: 4/3 (one player),
+// 8/3 (two players, side by side) and 0.97 (two players, one above the
+// other). A camera set again from its own (already widened) values is left
+// as it is. The cameras widened are remembered, so a change of shape in the
+// settings menu sets them again (rewiden_cameras, from Swap).
+//
+// The 2D (the HUD and menus) is drawn in 640×480 through an orthographic
+// projection and placed for the wider picture by the HUD setting (d3d.cpp,
 // flat draws). The console's own widescreen setting stays off: the game is
 // given the 4:3 it was built for.
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cmath>
-#include <cstring>
+#include <map>
+#include <utility>
 
 #include "host.hpp"
 
 namespace qilin::host {
 namespace {
 
-constexpr uint32_t kProjection = 0x28F5B0;  // float[4][4], row-major (row vectors: clip = v · M)
-constexpr uint32_t kViewport = 0x28F830;    // the viewport's matrix, by which the perspective was multiplied
+constexpr uint32_t kSetFov = 0xD39D0;
+constexpr uint32_t kCameraFov = 0x50, kCameraAspect = 0x54;
+// The camera classes' vtables (each has SetFOV as slot 1).
+constexpr uint32_t kCameraVtables[] = {0x1C456C, 0x1C2534, 0x1C51E8};
+// The shapes the game passes (0x45DE8 and the camera's constructor, 0xD3E44).
+constexpr uint32_t kGameAspects[] = {0x3FAAAAABu /* 4/3 */, 0x402AAAABu /* 8/3 */, 0x3F7851ECu /* 0.97 */};
 constexpr float k43 = 4.0f / 3.0f;
 
-float g_aspect = k43;                // the shape being drawn for
-bool g_have = false;                 // a projection has been built since start
-std::array<uint32_t, 16> g_built{};  // the builder's own matrix, as it left it
+float g_aspect = k43;     // the shape being drawn for
+bool g_setting = false;   // rewiden_cameras is calling SetFOV
+// The cameras widened: the game's own fov and aspect, and what they were
+// given (to tell a camera still in use from memory reused).
+struct Camera {
+    uint32_t fov, aspect;          // the game's
+    uint32_t set_fov, set_aspect;  // as widened
+};
+std::map<uint32_t, Camera> g_cameras;
 
-float ldf(const rt::Mem& m, uint32_t a) { return std::bit_cast<float>(rt::ld32(m, a, 0)); }
-
-// The builder's matrix, widened for the current shape, into guest memory.
-void write_widened(const rt::Mem& m) {
-    for (uint32_t i = 0; i < 16; ++i) rt::st32(m, kProjection + 4 * i, g_built[i], 0);
-    if (std::fabs(g_aspect - k43) <= 1e-4f) return;
-    const float k = k43 / g_aspect;
-    const float tx = ldf(m, kViewport + 4 * 12);  // row 3, column 0: the viewport's x offset
-    for (uint32_t r = 0; r < 4; ++r) {
-        const float x = std::bit_cast<float>(g_built[4 * r]), w = std::bit_cast<float>(g_built[4 * r + 3]);
-        rt::st32(m, kProjection + 16 * r, std::bit_cast<uint32_t>(k * x + (1.0f - k) * tx * w), 0);
-    }
+// The game's (fov, aspect) at the current shape.
+std::pair<uint32_t, uint32_t> widened(uint32_t fov, uint32_t aspect) {
+    if (std::fabs(g_aspect - k43) <= 1e-4f) return {fov, aspect};
+    const double k = double(g_aspect) / double(k43);
+    const double f = 2.0 * std::atan(std::tan(0.5 * double(std::bit_cast<float>(fov))) * k);
+    return {std::bit_cast<uint32_t>(float(f)), std::bit_cast<uint32_t>(float(double(std::bit_cast<float>(aspect)) * k))};
 }
 
 }  // namespace
@@ -59,22 +69,47 @@ float game_aspect_ratio(float requested) {
     return std::clamp(requested, k43, kMaxGameAspect);
 }
 
-void set_game_aspect(const rt::Mem& m, float aspect, bool running) {
-    aspect = game_aspect_ratio(aspect);
+void set_game_aspect(const rt::Mem&, float aspect, bool) {
     set_console_widescreen(false);
-    if (aspect == g_aspect) return;
-    g_aspect = aspect;
-    // Between frames: the projection the game built last, at the new shape.
-    // The engine hands it to Direct3D again with its next camera (0xF34A0).
-    if (running && g_have) write_widened(m);
+    g_aspect = game_aspect_ratio(aspect);
 }
 
+// Before SetFOV (0xD39D0): ecx the camera, [esp+4] the fov, [esp+8] the aspect.
 void projection_built(rt::Context& c) {
-    // Not hooked yet: this game's projection builder is still to be found
-    // (docs/graphics.md). Until then the picture is the game's 4:3, stretched.
-    (void)c;
-    (void)&write_widened;
-    g_have = false;
+    if (g_setting) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t camera = c.ecx, fov = rt::ld32(m, c.esp + 4, 0), aspect = rt::ld32(m, c.esp + 8, 0);
+    if (!std::ranges::contains(kGameAspects, aspect)) return;
+    const auto [f, a] = widened(fov, aspect);
+    rt::st32(m, c.esp + 4, f, 0);
+    rt::st32(m, c.esp + 8, a, 0);
+    g_cameras[camera] = {fov, aspect, f, a};
+}
+
+// After a change of shape: each camera widened before, still holding what it
+// was given (and still a camera), set again from the game's values.
+void rewiden_cameras(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    for (auto it = g_cameras.begin(); it != g_cameras.end();) {
+        const uint32_t camera = it->first;
+        Camera& cam = it->second;
+        if (!std::ranges::contains(kCameraVtables, rt::ld32(m, camera, 0)) || rt::ld32(m, camera + kCameraFov, 0) != cam.set_fov ||
+            rt::ld32(m, camera + kCameraAspect, 0) != cam.set_aspect) {
+            it = g_cameras.erase(it);
+            continue;
+        }
+        const auto [f, a] = widened(cam.fov, cam.aspect);
+        if (f != cam.set_fov || a != cam.set_aspect) {
+            const uint32_t ecx = c.ecx;
+            g_setting = true;
+            c.ecx = camera;
+            call_guest(c, kSetFov, {f, a});
+            c.ecx = ecx;
+            g_setting = false;
+            cam.set_fov = f, cam.set_aspect = a;
+        }
+        ++it;
+    }
 }
 
 }  // namespace qilin::host
