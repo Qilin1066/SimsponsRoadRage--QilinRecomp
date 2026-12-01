@@ -175,7 +175,8 @@ struct Cfg::Explored {
     std::set<uint32_t> imms;
 };
 
-Cfg::Cfg(const Xbe& xbe, Decoder& dec, CfgConfig cfg) : xbe_(xbe), dec_(dec), cfg_(std::move(cfg)), owned_(xbe) {}
+Cfg::Cfg(const Xbe& xbe, Decoder& dec, CfgConfig cfg)
+    : xbe_(xbe), dec_(dec), cfg_(std::move(cfg)), owned_(xbe), declared_(cfg_.entries.begin(), cfg_.entries.end()) {}
 
 uint32_t Cfg::bound_of(uint32_t f) const {
     const XbeSection* s = xbe_.code_section_at(f);
@@ -748,6 +749,7 @@ bool Cfg::falls_into(const Function& g, uint32_t f) const {
 bool Cfg::drop_labels() {
     std::set<uint32_t> called(eh_unwind_.begin(), eh_unwind_.end());
     called.insert(xbe_.entry);
+    called.insert(declared_.begin(), declared_.end());
     for (auto& [_, fn] : funcs_) called.insert(fn.calls.begin(), fn.calls.end());
     std::vector<uint32_t> drop;
     for (auto it = funcs_.begin(); it != funcs_.end(); ++it) {
@@ -784,6 +786,7 @@ bool Cfg::absorb_fragments() {
         // data values and immediates (a constant can coincide with an address).
         std::set<uint32_t> strong(eh_unwind_.begin(), eh_unwind_.end());
         strong.insert(xbe_.entry);
+        strong.insert(declared_.begin(), declared_.end());
         for (auto& [_, fn] : funcs_) {
             strong.insert(fn.calls.begin(), fn.calls.end());
             // A tail jump to an address right after int3 padding: MSVC pads with
@@ -1211,8 +1214,22 @@ void Cfg::run() {
         run_queue(std::move(q), Origin::Orphan);
     }
     imm_round();
+    {
+        // Declared entries nothing above found (no call, no pointer in a
+        // data section, no padding before them: a function right after
+        // another's ret, reached only through a table in a code section).
+        // Seeded last, so that one which is really a label of a function
+        // already found can't cut that function short: it is owned, and
+        // left for the caller to report.
+        std::vector<uint32_t> q;
+        for (uint32_t e : declared_ | std::views::reverse)
+            if (!funcs_.contains(e) && !owned_.contains(e) && xbe_.code_section_at(e)) q.push_back(e);
+        known_.insert(q.begin(), q.end());
+        run_queue(std::move(q), Origin::Reachable);
+    }
 
     for (uint32_t s : strong_) evidence_.insert(s);
+    evidence_.insert(declared_.begin(), declared_.end());
     evidence_.insert(dptr.begin(), dptr.end());
     absorb_fragments();
 
@@ -1336,6 +1353,7 @@ void Cfg::validate() {
     for (;;) {
         prune_misaligned();
         std::set<uint32_t> targets{xbe_.entry};
+        targets.insert(declared_.begin(), declared_.end());
         for (auto& [_, fn] : funcs_) {
             targets.insert(fn.calls.begin(), fn.calls.end());
             targets.insert(fn.tails.begin(), fn.tails.end());

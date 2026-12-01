@@ -616,6 +616,36 @@ int main(int argc, char** argv) {
             CHECK(cov[0].code > 0 && cov[0].table > 0 && cov[0].padding > 0);
         }
     }
+    {
+        // Declared entries (game.hpp's start-up roots and lifted library
+        // functions): a function right after another's ret, with no padding
+        // and no pointer to it outside its code section (Direct3D's complex
+        // render-state setters, reached only through a table in D3D's own
+        // code), is found only when declared; a declared address that is a
+        // label of another function doesn't split that function.
+        auto bytes = make_xbe();
+        const uint8_t after_ret[] = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};  // 11132 mov eax, 7; ret
+        std::memcpy(&bytes[0x1132], after_ret, sizeof after_ret);
+        put32(bytes, 0x1138, 0x11132);  // the table holding it, in .text
+        auto x3 = Xbe::parse(bytes);
+        CHECK(x3.has_value());
+        if (x3) {
+            Decoder d3(*x3);
+            Cfg plain(*x3, d3, cc);
+            plain.run();
+            CHECK(!plain.functions().contains(0x11132));
+            CfgConfig declared = cc;
+            declared.entries = {0x11132, 0x112B0};
+            Cfg withd(*x3, d3, declared);
+            withd.run();
+            const auto& g = withd.functions();
+            CHECK(g.contains(0x11132) && g.at(0x11132).insns == (std::vector<uint32_t>{0x11132, 0x11137}));
+            CHECK(!g.contains(0x112B0));
+            if (g.contains(0x112A0)) CHECK(std::ranges::binary_search(g.at(0x112A0).insns, 0x112B0u));
+            else CHECK(false);
+            CHECK(g.size() == plain.functions().size() + 1);
+        }
+    }
     if (f.contains(0x11010)) {
         auto& fn = f.at(0x11010);
         CHECK(fn.jtabs.size() == 1);
