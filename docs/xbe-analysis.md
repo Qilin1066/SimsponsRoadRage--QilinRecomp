@@ -1,91 +1,81 @@
 # default.xbe: first analysis
 
-Source: the owner's `The Simpsons - Road Rage (USA)` dump, as an extracted disc; `default.xbe` is 2,453,504 bytes. Produced with `qilin info`, `imports`, `cfg`, `align`, `coverage`, `suspects` and `lift` (v0.4.0). The disc image itself has not been read yet (it is too large to bring to a cloud session), so `qilin disc` and `qilin extract` are still untried on a real image.
+Source: the owner's extracted disc of *The Simpsons: Road Rage* (USA). `default.xbe` is 2,158,592 bytes. Everything here was read from it with `qilin info`, `imports`, `cfg`, `align`, `coverage`, `suspects` and `lift`, and with XbSymbolDatabase (`tools/gen/xdk_symbols.py`). The regions of `.text`, what is lifted and what is native are in `code-analysis.md`.
 
 ## Identity
-- **Type:** retail XBE (the entry point and kernel thunk table decode with the retail keys).
-- **Title:** "Barbie(tm) Horse", title ID `5655002A` (VU-042), region flags `3`, version 5, disc 0, allowed media `2`.
-- **SHA-256:** `51e6aa2a064be35414866d1f048b184f174db749a3c65156211d5307d2bda7e4` (recorded in `recomp/src/build.hpp`: the tools and `qilin_run` refuse any other executable).
-- **Build timestamp:** 2003-09-26 16:43:03 UTC.
-- **Debug path left in the header:** `c:\BarbieHorse\XboxReleaseCD\BarbieHorse_Xbox_R_CD.exe`.
+- **Type:** retail XBE (the entry point and the kernel thunk table decode with the retail keys).
+- **Title:** "The Simpsons Road Rage", title ID `45410013` (**EA-019**), game region `1` (North America), certificate version 1, disc 0, allowed media `2`.
+- **SHA-256:** `ffd49eb830977e2dad636792626e31da44718b68385ee3cf22d0c73e9b459410` (recorded in `recomp/src/build.hpp`: the tools and `qilin_run` refuse any other executable unless given `--any-build`).
+- **Build timestamp:** 1004156422, 2001-10-27 04:20:22 UTC. `qilin identify` (`recomp/src/identify.cpp`) recognises the build by its title ID and this timestamp.
+- **Debug path left in the header:** `D:\Nightlybuilds\011026.0\code\build\xbox\Release\simpsons.exe` (Radical Entertainment's nightly build of 26 October 2001).
 
 ## Memory layout
-- Base `0x00010000`, image size 2,982,208 bytes.
-- Entry point `0x000EA60F` (in `.text`, in the unaligned stretch that is XAPI: see below).
-- Kernel thunk table `0x0020B340` (the start of `.rdata`), TLS directory `0x002235B4`.
-- Stack commit 64 KB; heap reserve 1 MB, commit 4 KB; init flags `0x00000005`.
+- Base `0x00010000`, image size 3,124,480 bytes.
+- Entry point `0x0009836F` (XAPI's `mainCRTStartup`, in the unaligned stretch of `.text` that is XAPI).
+- Kernel thunk table `0x001B76A0` (the start of `.rdata`), TLS directory `0x001C194C`.
+- Stack commit 64 KB; heap reserve 1 MB, commit 4 KB; init flags `0x00000001`.
 
 ## Sections
 | Section | Address | Virtual size | In the file | What it is | Plan |
 |---|---|---|---|---|---|
-| `.text` | `0x011000` | 1,400,984 | all | The game, its engine, XAPI and the C runtime | Lift |
-| `D3D` | `0x1670A0` | 78,984 | 64,464 | Direct3D 8 | **Replace** over the Vulkan renderer; its pure resource code lifted, as in the sister project |
-| `XGRPH` | `0x17A540` | 171,976 | 168,780 | XGraphics | Lift what lifted code reaches |
-| `DSOUND` | `0x1A4520` | 120,228 | 119,612 | DirectSound | **Replace** over the mixer |
-| `WMADEC` | `0x1C1AE0` | 103,028 | all | The WMA decoder | Lift |
-| `XMV` | `0x1DAD60` | 163,292 | 163,276 | The XMV video player | To decide: lift its decoder over the replaced Direct3D and DirectSound, or replace it |
-| `XPP` | `0x202B40` | 34,804 | all | Peripherals (controllers, memory units) | **Replace** over SDL input |
-| `.rdata` | `0x20B340` | 156,948 | 156,932 | Constants, the kernel thunks | Data |
-| `.data` | `0x231860` | 706,364 | 157,408 | Globals; the rest is BSS | Data |
-| `DOLBY` | `0x2DDFA0` | 29,056 | 29,036 | Dolby encoder microcode for the audio processor | Not run |
-| `.data1` | `0x2E5120` | 224 | 176 | Data | Data |
-| `$$XTIMAGE` | `0x2E5200` | 10,240 | all | The title image (not preloaded) | Data, loaded on demand |
-| `sig` | `0x2E7A00` | 336 | all | Data (not preloaded) | Data |
-| `.XTLID` | `0x2E7B60` | 1,496 | all | Library identification | Data |
+| `.text` | `0x011000` | 1,343,216 | all | The game, Radical's libraries, XAPI, the C runtime | Lift (by region: `code-analysis.md`) |
+| `D3D` | `0x158F00` | 140,000 | 117,576 | Direct3D 8 (XDK 4034) | **Replace** over the Vulkan renderer; pure computation lifted function by function |
+| `DSOUND` | `0x17B1E0` | 111,688 | 111,380 | DirectSound (XDK **3936**) | **Replace** over the mixer; pure computation lifted function by function |
+| `BINK` | `0x196640` | 71,056 | all | RAD's Bink video decoder | Lift what lifted code reaches |
+| `BINK32` … `BINK32M` | `0x1A7BE0`–`0x1AEF2C` | 11 sections, 29,410 | all | Bink's blitters (one per pixel format) | Lift what lifted code reaches |
+| `XGRPH` | `0x1AEF40` | 4,640 | 4,632 | XGraphics | Lift what lifted code reaches |
+| `XPP` | `0x1B0160` | 30,016 | all | Peripherals (controllers, memory units) | **Replace** over SDL input |
+| `.rdata` | `0x1B76A0` | 226,864 | 226,848 | Constants, the kernel thunks, vtables | Data |
+| `.data` | `0x1EECE0` | 1,103,896 | 96,840 | Globals; the rest is BSS | Data |
+| `DOLBY` | `0x2FC500` | 28,056 | 28,036 | Dolby encoder microcode for the audio processor | Not run |
+| `BINKDATA` | `0x3032A0` | 16,976 | all | Bink's data, with its tables of blitter functions | Data; its pointers seed function discovery in the Bink sections |
+| `$$XTIMAGE` | `0x307500` | 10,240 | all | The title image (not preloaded) | Data |
+| `$$XSIMAGE` | `0x309D00` | 4,096 | all | The save image (not preloaded) | Data |
 
-A section's flags don't tell code from data here (`.rdata` is marked executable), so the loader goes by name; `.data1` and `sig` were added to its list of data sections in v0.4.0.
+Every section but the two images is marked executable and preloaded, data included: the loader tells code from data by name.
 
 ## XDK libraries
-All from **XDK 5558**, QFE 1, approved level 2, none debug: `XAPILIB`, `D3D8`, `XGRAPHC`, `XBOXKRNL`, `LIBCMT`, `DSOUND`, `XMV`, `XVOICE`.
+`XAPILIB`, `D3D8`, `XBOXKRNL`, `LIBC`, `LIBCPMT`, `LIBCI`, `XGRAPHC`: **XDK 4034**, QFE 1. `DSOUND`: **XDK 3936**, QFE 1. None is a debug build.
 
-Compared with the sister game (XDK 5659): no XACT (the game drives DirectSound itself), no Bink (its movies are XMV), no D3DX section, and XVOICE is listed. XbSymbolDatabase's coverage of 5558 is to check when the library functions are named.
+This is a much older XDK than the sister games' (Barbie 5558, Ghoulies 5659): Direct3D 8's device layout, render-state tables and push-buffer code and DirectSound's internals differ from theirs, and nothing at a library address in their code applies here. The C runtime is the older split one (`LIBC`, `LIBCPMT` for the C++ library, `LIBCI` for the old iostreams), not `LIBCMT`; its hand-written assembly is the same code as the sisters' at other addresses (`code-analysis.md`).
+
+XbSymbolDatabase names **315 symbols** (`recomp/runtime/host/xdk_symbols.inc`): Direct3D 155, DirectSound 106, XAPI 52 (with `OutputDebugStringA` in the C runtime's stretch), XGraphics 2. None in Bink.
 
 ## Kernel imports
-120. The runtime provides 80 kernel exports, of which this game imports most; **36 imported functions have no native code yet:**
+120 imports (`qilin imports`), the kernel thunk table at `0x1B76A0`. Which the runtime provides, and which only the replaced hardware libraries call, is `docs/runtime.md`'s (bring-up).
 
-`AvGetSavedDataAddress`, `AvSendTVEncoderOption`, `AvSetDisplayMode`, `AvSetSavedDataAddress`, `DbgBreakPoint`, `DbgPrint`, `HalGetInterruptVector`, `HalInitiateShutdown`, `HalIsResetOrShutdownPending`, `HalReadWritePCISpace`, `HalReturnToFirmware`, `IoCreateDevice`, `IoDismountVolumeByName`, `IoInvalidDeviceRequest`, `IoMarkIrpMustComplete`, `IoStartNextPacket`, `IoStartPacket`, `IofCompleteRequest`, `KeConnectInterrupt`, `KeDisconnectInterrupt`, `KeInitializeInterrupt`, `KeSynchronizeExecution`, `MmClaimGpuInstanceMemory`, `MmGetPhysicalAddress`, `MmLockUnlockBufferPages`, `MmLockUnlockPhysicalPage`, `MmQueryAddressProtect`, `MmQueryAllocationSize`, `MmSetAddressProtect`, `NtClearEvent`, `NtQueueApcThread`, `NtUserIoApcDispatcher`, `RtlTimeFieldsToTime`, `RtlTimeToTimeFields`, `RtlUnwind`, `XcVerifyPKCS1Signature`.
-
-Most of these (the `Av`, interrupt, PCI, `Io` device and page-locking ones) are what the hardware libraries call, and go away with them when Direct3D, DirectSound and the controller library are replaced. Which the lifted code itself reaches is found at the first run, where each stop names one.
-
-Imported variables (13): `ExEventObjectType`, `HalBootSMCVideoMode`, `HalDiskCachePartitionCount`, `IdexChannelObject`, `KeTickCount`, `LaunchDataPage`, `XboxAlternateSignatureKeys`, `XboxHDKey`, `XboxHardwareInfo`, `XboxKrnlVersion`, `XboxSignatureKey`, `XeImageFileName`, `XePublicKeyData`. The runtime fills in two of them today (`XeImageFileName`, `HalDiskCachePartitionCount`); the others are zeroed objects until something reads them.
-
-## Functions and control flow (first pass, nothing tuned)
-- **7,659 functions**, 499,361 instructions, found in under 4 seconds: 6,795 reachable from the entry point and call targets, 481 from C++ exception tables, 229 orphans, 118 from immediates, 24 in gaps, 12 from pointers in data.
-- 262 jump tables (1,837 targets); **73 indirect jumps unresolved**; 5,111 indirect call sites. (v0.11.0: the 73 are all run-time targets by nature, and 4 heuristic tables are left: `code-analysis.md`.)
-- C++ exception handling is used heavily: 375 `FuncInfo` tables, 324 handler stubs, 953 unwind funclets, 2 catch entry points. SEH: 48 scope tables, 19 filter/handler pairs.
-- No function with a bad decode or overlapping instructions; 66 candidates rejected as data decoded as code.
-- **Byte accounting of `.text`: 97.958%.** 1,327,123 bytes of code, 8,086 of tables, 37,168 of padding, **28,607 unknown** (the target is 0).
-- **Suspects (8):** interrupt-flag changes at `0xEBE8B`, `0xEF4F5` and (XPP) `0x209615`; a privileged instruction at `0x115580`; an interrupt instruction at `0x150043`; privileged code and port I/O in D3D (`0x16D0C4`, `0x16EC7D`, `0x16FB90`). The ones in `.text` are candidates for `game::kNative`.
+## Functions and control flow
+With the regions (`code-analysis.md`) in `game.hpp`, `qilin cfg` takes about 6 seconds:
+- **13,068 functions**, 494,961 instructions: 11,760 reachable from the entry point and call targets, 757 from the C++ exception tables, 343 orphans, 121 from pointers in data, 85 from immediates, 2 in gaps.
+- 261 jump tables (1,765 targets): 143 bounded by `cmp`, 84 by `cmp` with a byte index table, 23 by the value-range analysis (one with a negative first case), 5 by `and`, and **5 by heuristic, all in Direct3D** (replaced). Every table in lifted code is proven.
+- 304 indirect jumps unresolved, of which 285 in the lifted regions: all run-time targets (276 through a pointer in an object, C++ virtual calls made as tail calls; 5 to a register, callbacks the engine and libpng tail-call; 4 through a global pointer).
+- C++ exception handling throughout: 551 `FuncInfo` tables, 460 handler stubs, 1,050 unwind funclets, 38 catch entry points. SEH: 47 scope tables, 22 filter/handler pairs.
+- No function with a bad decode or overlapping instructions; 38 candidates rejected as data decoded as code.
+- **Suspects (5):** an interrupt instruction at `0x137BFB` (`OutputDebugStringA`'s `int 0x2D`: native), a segment-register read at `0x1A5213` (Bink's MMX probe: native), and privileged code and port I/O in Direct3D (`0x159C9E`, `0x15F962`, `0x161034`: replaced).
 
 ## Function alignment
-Directly-called functions in `.text` by address, 16-byte aligned or not (`qilin align` and the CFG):
+Directly-called functions in `.text` (`qilin align`): 4,662, 89.3% on 16-byte boundaries. By address:
 
-| Range (to the nearest page) | Called functions | 16-aligned | Reading |
+| Range | Called functions | 16-aligned | Reading |
 |---|---|---|---|
-| `0x011000`–`0x0E9000` | 1,882 | all | The game and its engine |
-| `0x0E9000`–`0x0F0000` | 158 | 28 | Unaligned: XAPI (the entry point is here) |
-| `0x0F0000`–`0x146000` | 685 | all | Aligned again: more of the game, or its libraries |
-| `0x146000`–end | 342 | 34 | Unaligned: the C runtime; the exception-handling funclets close the section (from about `0x166829`) |
+| `0x011000`–`0x095AD0` | 1,946 | all | The game |
+| `0x095AD0`–`0x09C200` | 142 | 10 | XAPI (`CreateEventA` at `0x95AD0` first, the entry point, six-byte import stubs at its end) |
+| `0x09C200`–`0x128740` | 2,016 | all | Radical's libraries |
+| `0x128740`–`0x137E30` | 405 | 41 | The C runtime |
+| `0x137E30`–`0x1471A0` | 153 | all | Pure3D's Direct3D layer (PDDI) |
+| `0x1471A0`–`0x147280` | 2 | 1 | Three more C runtime string functions |
+| `0x147280`–`0x158EF0` | 0 | — | Exception-handling funclets, then the static initializers and their destructors (entered through tables only) |
 
-So the build is laid out like the sister game's (aligned game code, unaligned Microsoft libraries, funclets last), and the 16-byte rule the function discovery inherited holds where it is applied. The exact boundaries, each with its evidence, are the next step (`code-analysis.md`, `game::kTextRegions`); until then `.text` is treated as one region.
+## Lifting
+`qilin lift` (about 7 seconds): **12,155 of 12,155 functions lift**, 885 of them library functions lifted code can reach. 123 call targets have no lifted body: Direct3D 75, DirectSound 37, XPP 9, and two natives in lifted code's reach (`OutputDebugStringA`, Bink's MMX probe). The generated C++ is 67 files, 55 MB; the largest, `lifted_059.cpp`, is 2.6 MB.
 
-## Lifting (first pass)
-`qilin lift` over the whole of `.text`: **5,844 of 5,899 functions lift**, in about 4 seconds. The 55 that don't, by reason:
-
-| Count | Reason | Likely home |
-|---|---|---|
-| 31 | a `pop` that takes the function's own return address | C runtime and exception-handling helpers (`__SEH_prolog`-style glue): `game::conventions()` |
-| 9 | MMX and SSE integer instructions (`sfence`, `movntq`, `pminsw`, `pmaxsw`, `pinsrw`, `pcmpeqw`) | fast memory copies, or the video decoder's helpers |
-| 4 | flags passed between routines | the C runtime's x87 helpers |
-| 3 | `cli`, `wbinvd` | XAPI start-up: native |
-| 2 each | `xlat`; one-operand 8-bit `imul`; an 80-bit x87 store | lifter work |
-| 1 each | `fprem`; `int 0x2D` (the debugger's print); `mov` from `cs`; an unbalanced `ret` | lifter work, or native |
-
-(Written at v0.4.0. Since then everything lifts and compiles, the game runs into its mini-games, and the differential test passes over every lifted function: v0.12.0.)
+Before the regions and conventions (the whole of `.text` one region, nothing aligned) 11,929 of 11,961 functions lifted; the 32 failures were false functions cut out of aligned game code, the C runtime's hand-written assembly, `bts [esp], eax` (strpbrk) and `int 0x2D`. `code-analysis.md` says what each became.
 
 ## The disc
-An extracted disc holds `default.xbe`, a `Packages` folder and a `Video` folder.
-- **Assets:** `.xbp` packages, by area (`Front`, `Graphics`, `Multi`, `Stables`, `Trail01`…`Trail09`, `Trans`, `Voice`, and `Music.xbp` at 49 MB). The format is the engine's own: unknown, and the game's code reads it, so the runtime need not.
-- **Movies:** three `.xmv` files (`attr_n`, `bintro_n`, `sintro_n`).
-- **Languages:** string tables `Stbl_d`, `_e`, `_f`, `_it`, `_nl`, `_uk`, `_us` (German, Spanish, French, Italian, Dutch, UK and US English); voices in a `US` folder. The US build always loads US English; the language setting picks the others (v0.13.0, `host/game_hooks.cpp`). Dutch and UK English are not console language settings. No Japanese: the settings menu lists English, German, French, Spanish and Italian.
-- The executable carries its source files' names in its strings (assertions: `.\Main\Game.cpp`, `.\Graphics\Camera.cpp`, `.\AddOns\Effects\CWater.cpp` …), which will help name regions and functions.
+An extracted disc holds `default.xbe`, Radical's `.rcf` archives beside it, and five folders:
+- **Archives:** `always.rcf`, `fe1.rcf`–`fe3.rcf` (the front end), `ingame.rcf`, `loading.rcf`, `nis.rcf` (18 MB, the story scenes), `stechng.rcf` (123 MB). The format is Radical's own (radcore's file system); the game's code reads them.
+- **`movies\ntsc\`:** four Bink movies (`radlogo.bik`, `roadrage.bik`, `frontend.bik`, `backend.bik`; 21 MB).
+- **`sound\`** (149 MB), **`art\`** (1.5 MB), **`img\`** (`dsstdfx.bin`, DirectSound's effects image), **`typ\`**.
+- `saveimg.xbx`, the saved game's image.
+
+`qilin identify` asks for `art`, `movies` and `sound` beside `default.xbe`. Models are Pure3D files (`.p3d`), named in the executable's strings (`homer.p3d`, `hud.p3d`, `gui\frontend.p3d`, the levels' `*rr.p3d` and `*h2h.p3d`).
