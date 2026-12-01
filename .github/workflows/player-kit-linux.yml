@@ -103,8 +103,8 @@ jobs:
             if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
               gh release upload "$GITHUB_REF_NAME" "$TARBALL" --clobber
             else
-              gh release create "$GITHUB_REF_NAME" "$TARBALL" --title "Barbie Horse Adventures: $TITLE QilinRecomp $VERSION" \
-                --notes "To play on Windows: download $PACKAGE-$VERSION-windows-x64.zip below, unzip it, open the folder and double-click Play $TITLE.exe. On Linux: $PACKAGE-$VERSION-linux-x86_64.tar.gz, or -linux-arm64.tar.gz for ARM computers such as a Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS only); unpack it and double-click Play $TITLE. Choose the folder you extracted your disc into (or drag it onto the window); the first start builds the game from it. You need your own disc, the USA release (VU-042), extracted to a folder (with extract-xiso or xdvdfs) holding default.xbe and the Packages and Video folders. Changes: CHANGELOG.md."
+              gh release create "$GITHUB_REF_NAME" "$TARBALL" --title "The Simpsons: $TITLE QilinRecomp $VERSION" \
+                --notes "To play on Windows: download $PACKAGE-$VERSION-windows-x64.zip below, unzip it, open the folder and double-click Play $TITLE.exe. On Linux: $PACKAGE-$VERSION-linux-x86_64.tar.gz, or -linux-arm64.tar.gz for ARM computers such as a Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS only); unpack it and double-click Play $TITLE. Choose the folder you extracted your disc into (or drag it onto the window); the first start builds the game from it. You need your own disc, the USA release (EA-019), extracted to a folder (with extract-xiso or xdvdfs) holding default.xbe, the .rcf files and the art, movies and sound folders. Changes: CHANGELOG.md."
             fi
           }
           attach || { sleep 20; attach; }
