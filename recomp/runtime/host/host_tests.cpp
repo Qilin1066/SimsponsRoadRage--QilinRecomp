@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <thread>
 #include <vector>
 #include <cstring>
@@ -103,6 +104,13 @@ struct Guest {
 };
 
 uint32_t g_seen = 0;
+// XAudioCalculatePitch (DSOUND 0x18183E, stdcall, one argument): lifted in
+// the game, so absent here; the DirectSound test below creates buffers, which
+// ask it for their pitch. 4096 x log2(rate / 48000), as the library computes it.
+void fake_calculate_pitch(rt::Context& c) {
+    const double rate = double(host::arg(c, 0));
+    host::ret(c, uint32_t(int32_t(std::lround(4096.0 * std::log2(rate / 48000.0)))), 4);
+}
 void fake_create_file(rt::Context& c) {  // stdcall, two arguments: returns their sum
     g_seen = host::arg(c, 0) + host::arg(c, 1);
     host::ret(c, g_seen, 8);
@@ -399,6 +407,7 @@ int main() {
         guest.c.mem = guest.ram.get(); guest.c.mem_size = 16 * 1024 * 1024;
         host::vm().init(guest.ram.get(), 0x10000, 0x80000);
         host::register_dsound(qilin::utf8_path(wav_path), nullptr);
+        host::register_hle(0x18183E, "XAudioCalculatePitch (test stand-in)", fake_calculate_pitch);
         const auto* create = host::xdk_symbol("DirectSoundCreate");
         CHECK(create != nullptr);
         if (create) {
