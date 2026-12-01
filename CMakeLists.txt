@@ -1,0 +1,465 @@
+cmake_minimum_required(VERSION 3.25)
+# macOS: what players run (the runtime, qilin_run) is built for macOS 10.15,
+# the oldest macOS a Vulkan 1.3 MoltenVK runs on; so it avoids std::format,
+# which Apple's libc++ only has from 13.3 (recomp/runtime/strf.hpp). The
+# developer tools (qilin, the tests) need 13.3 and are built for it.
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "oldest macOS the runtime runs on")
+endif()
+# The single source of the version number (see CHANGELOG.md for the scheme).
+project(SimsponsRoadRage--QilinRecomp VERSION 0.1.0 LANGUAGES C CXX)
+
+# ---- Language: C++23 everywhere (recompiler, runtime, generated code) ----
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+# No C++ modules anywhere: without this, Ninja builds scan every C++ source
+# for them with clang-scan-deps, which zig's Clang (the Linux download's
+# compiler, and a Windows PC's without LLVM) doesn't have, and the build
+# stops at the first one.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+# Minimum compilers for the C++23 language and library features we use:
+# GCC 14, Clang 19, Xcode 16 (AppleClang 16), Visual Studio 2022 17.10
+# (std::expected, std::print, std::ranges::to, std::string::contains).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+    message(FATAL_ERROR "GCC ${CMAKE_CXX_COMPILER_VERSION} is too old: C++23 <print> needs GCC 14 or newer")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19)
+    # Clang 18 lacks the C++20 concepts level libstdc++ requires for std::expected.
+    message(FATAL_ERROR "Clang ${CMAKE_CXX_COMPILER_VERSION} is too old: needs Clang 19 or newer")
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+    message(FATAL_ERROR "AppleClang ${CMAKE_CXX_COMPILER_VERSION} is too old: needs Xcode 16 or newer")
+elseif(MSVC AND MSVC_VERSION LESS 1940)
+    message(FATAL_ERROR "MSVC ${MSVC_VERSION} is too old: needs Visual Studio 2022 17.10 or newer")
+endif()
+
+option(QILIN_WERROR "Treat warnings in our own code as errors" OFF)
+option(QILIN_REQUIRE_LAUNCHER_TESTS "Require the launcher's build test (CI): a native build, not a cross-compile" OFF)
+
+# ---- Zydis (vendored, MIT) ----
+set(ZYDIS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(ZYDIS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(ZYDIS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZYDIS_BUILD_DOXYGEN OFF CACHE BOOL "" FORCE)
+set(ZYDIS_BUILD_MAN OFF CACHE BOOL "" FORCE)
+set(ZYDIS_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
+set(ZYDIS_FEATURE_ENCODER OFF CACHE BOOL "" FORCE)
+set(ZYDIS_FEATURE_AVX512 OFF CACHE BOOL "" FORCE)
+set(ZYDIS_FEATURE_KNC OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/zydis EXCLUDE_FROM_ALL)
+
+# ---- Warnings for our own targets ----
+add_library(qilin_warnings INTERFACE)
+if(MSVC)
+    target_compile_options(qilin_warnings INTERFACE /W4 /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor)
+    # fopen/strerror etc. are standard C++; MSVC's "use the _s variants" advice is not.
+    target_compile_definitions(qilin_warnings INTERFACE _CRT_SECURE_NO_WARNINGS)
+    if(QILIN_WERROR)
+        target_compile_options(qilin_warnings INTERFACE /WX)
+    endif()
+else()
+    target_compile_options(qilin_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow)
+    if(QILIN_WERROR)
+        target_compile_options(qilin_warnings INTERFACE -Werror)
+    endif()
+endif()
+
+# ---- Sanitizers for the hand-written runtime (developer option) ----
+# -DQILIN_SANITIZE=address,undefined (or thread) builds the runtime's own
+# libraries and tests with those sanitizers and links every program with
+# them. The generated code in qilin_run is left as it is: it's far too
+# large to instrument, and its memory is the guest's, which it checks itself.
+set(QILIN_SANITIZE "" CACHE STRING "Sanitizers for the runtime's own code (GCC/Clang), e.g. address,undefined")
+add_library(qilin_sanitize INTERFACE)
+if(QILIN_SANITIZE AND NOT MSVC)
+    # (GCC's instrumented builds raise false array-bounds and overflow warnings.)
+    target_compile_options(qilin_sanitize INTERFACE -fsanitize=${QILIN_SANITIZE} -fno-omit-frame-pointer -g -Wno-error)
+    add_link_options(-fsanitize=${QILIN_SANITIZE})
+endif()
+target_link_libraries(qilin_warnings INTERFACE qilin_sanitize)
+
+# ---- Guest runtime (header-only) and the floating-point rules lifted code needs ----
+# Lifted SSE code must be bit-exact IEEE single precision: no multiply-add
+# contraction and no fast-math. guest.hpp also sets the pragmas Clang and MSVC
+# honour; GCC only has the command-line switch, so link anything that compiles
+# lifted code against this target.
+add_library(qilin_runtime INTERFACE)
+target_include_directories(qilin_runtime INTERFACE recomp/runtime)
+if(MSVC)
+    target_compile_options(qilin_runtime INTERFACE /fp:precise)
+else()
+    target_compile_options(qilin_runtime INTERFACE -ffp-contract=off -fno-fast-math)
+endif()
+
+# Developer tools on macOS: macOS 13.3 or later (std::format).
+function(qilin_tool target)
+    if(APPLE)
+        target_compile_options(${target} PRIVATE -mmacosx-version-min=13.3)
+        target_link_options(${target} PRIVATE -mmacosx-version-min=13.3)
+    endif()
+endfunction()
+
+# ---- The XBE loader, the disc image reader and SHA-256: runtime code too (no std::format) ----
+add_library(qilin_xbe STATIC recomp/src/xbe.cpp recomp/src/xiso.cpp recomp/src/sha256.cpp recomp/src/game_file.cpp)
+target_include_directories(qilin_xbe PUBLIC recomp/src recomp/runtime)
+target_link_libraries(qilin_xbe PRIVATE qilin_warnings)
+
+# ---- Recompiler core ----
+add_library(qilin_core STATIC
+    recomp/src/xbe_json.cpp
+    recomp/src/decoder.cpp
+    recomp/src/cfg.cpp
+    recomp/src/vrange.cpp
+    recomp/src/lifter.cpp
+    recomp/src/identify.cpp
+)
+target_include_directories(qilin_core PUBLIC recomp/src)
+target_link_libraries(qilin_core PUBLIC qilin_xbe Zydis qilin_runtime PRIVATE qilin_warnings)
+qilin_tool(qilin_core)
+
+add_executable(qilin recomp/src/main.cpp)
+target_link_libraries(qilin PRIVATE qilin_core qilin_warnings)
+qilin_tool(qilin)
+target_compile_definitions(qilin PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
+
+# ---- Tests (no game files needed) ----
+enable_testing()
+add_executable(qilin_file_io_tests recomp/runtime/host/file_io_tests.cpp)
+target_link_libraries(qilin_file_io_tests PRIVATE qilin_warnings)
+add_test(NAME qilin_file_io_tests COMMAND qilin_file_io_tests)
+add_executable(qilin_tests recomp/tests/tests.cpp)
+target_link_libraries(qilin_tests PRIVATE qilin_core qilin_warnings)
+qilin_tool(qilin_tests)
+add_test(NAME qilin_tests COMMAND qilin_tests)
+
+# The downloads' launcher, `Play Road Rage` (tools/player-kit/launcher:
+# the same files in every Qilin project, copied from Toy Commander's, which
+# is the master; ADOPTING.md there says what a project provides): its core
+# and tests here, its program further down (qilin_launcher_program, where
+# SDL3 and Dear ImGui are known). Its build test runs the real build with
+# stand-in children, and qilin's identify.
+if(QILIN_REQUIRE_LAUNCHER_TESTS AND CMAKE_CROSSCOMPILING)
+    message(FATAL_ERROR "the launcher's build test needs a native build")
+endif()
+set(QILIN_LAUNCHER_QILIN qilin)
+include(tools/player-kit/launcher/launcher.cmake)
+
+# The qilin tool itself, on the tests' synthetic XBE written out as a file.
+set(QILIN_TEST_XBE ${CMAKE_BINARY_DIR}/synthetic.xbe)
+add_test(NAME qilin_tool_write_xbe COMMAND qilin_tests --write-xbe ${QILIN_TEST_XBE})
+set_tests_properties(qilin_tool_write_xbe PROPERTIES FIXTURES_SETUP qilin_xbe_file)
+function(qilin_tool_test name expect)
+    add_test(NAME qilin_tool_${name} COMMAND qilin ${ARGN})
+    set_tests_properties(qilin_tool_${name} PROPERTIES FIXTURES_REQUIRED qilin_xbe_file PASS_REGULAR_EXPRESSION "${expect}")
+endfunction()
+qilin_tool_test(info "sha256: [0-9a-f]+" info ${QILIN_TEST_XBE} --any-build)
+qilin_tool_test(imports "AvGetSavedDataAddress" imports ${QILIN_TEST_XBE} --any-build)
+qilin_tool_test(cfg "functions" cfg ${QILIN_TEST_XBE} --any-build)
+qilin_tool_test(align "\\.text" align ${QILIN_TEST_XBE} --any-build)
+qilin_tool_test(lift "lifted [0-9]+ of [0-9]+ functions" lift ${QILIN_TEST_XBE} --out ${CMAKE_BINARY_DIR}/synthetic-gen --any-build)
+# Unknown bytes in a lifted region are an error: the synthetic XBE has seven.
+qilin_tool_test(coverage "unknown bytes in lifted regions: [1-9]" coverage ${QILIN_TEST_XBE} --list --any-build)
+# An executable that is not the supported build is refused unless --any-build is given.
+qilin_tool_test(other_build "this is not the supported build" info ${QILIN_TEST_XBE})
+# Not an XBE and not a disc image: refused, with the reason.
+qilin_tool_test(not_a_game "not an Xbox disc image" info ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE)
+
+# x87 transcendentals: fast paths against slow paths on each CI platform's compiler and CPU.
+add_executable(qilin_x87_consistency tools/check/x87/consistency.cpp)
+target_link_libraries(qilin_x87_consistency PRIVATE qilin_runtime qilin_warnings)
+add_test(NAME qilin_x87_consistency COMMAND qilin_x87_consistency 200000)
+
+# ---- Renderer: Vulkan 1.3, loaded at run time through volk (no SDK or link-time Vulkan needed) ----
+add_library(qilin_volk STATIC third_party/volk/volk.c)
+target_include_directories(qilin_volk PUBLIC third_party/volk third_party/vulkan-headers/include)
+target_link_libraries(qilin_volk PUBLIC ${CMAKE_DL_LIBS})
+add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/vsh.cpp
+    recomp/runtime/gfx/spirv.cpp recomp/runtime/gfx/nv2a_vs.cpp recomp/runtime/gfx/nv2a_ps.cpp recomp/runtime/gfx/texture.cpp)
+target_include_directories(qilin_gfx PUBLIC recomp/runtime/gfx PRIVATE recomp/runtime)
+target_link_libraries(qilin_gfx PUBLIC qilin_volk PRIVATE qilin_warnings)
+add_executable(qilin_gfx_tests recomp/runtime/gfx/gfx_tests.cpp)
+target_link_libraries(qilin_gfx_tests PRIVATE qilin_gfx qilin_warnings)
+add_test(NAME qilin_gfx_tests COMMAND qilin_gfx_tests)
+set_tests_properties(qilin_gfx_tests PROPERTIES SKIP_RETURN_CODE 77)
+
+# ---- Audio engine: voices and the software mixer ----
+add_library(qilin_audio STATIC recomp/runtime/audio/voice.cpp recomp/runtime/audio/reverb.cpp)
+target_include_directories(qilin_audio PUBLIC recomp/runtime/audio PRIVATE recomp/runtime)
+target_link_libraries(qilin_audio PRIVATE qilin_warnings)
+add_executable(qilin_audio_tests recomp/runtime/audio/audio_tests.cpp)
+target_link_libraries(qilin_audio_tests PRIVATE qilin_audio qilin_warnings)
+add_test(NAME qilin_audio_tests COMMAND qilin_audio_tests)
+
+# ---- Platform: the window, input and audio output, through SDL3 ----
+# A system SDL3 (3.2 or later) is used if CMake finds one; otherwise a pinned
+# release is fetched and built static, with only what the runtime uses.
+option(QILIN_SYSTEM_SDL "Use an installed SDL3 if there is one" ON)
+if(QILIN_SYSTEM_SDL)
+    find_package(SDL3 3.2 CONFIG QUIET COMPONENTS SDL3)
+endif()
+if(NOT TARGET SDL3::SDL3)
+    include(FetchContent)
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    # The runtime draws with its own Vulkan renderer; SDL's renderer (its
+    # Vulkan, Direct3D, Metal or software driver) and file dialogs are the
+    # downloads' launcher's.
+    set(SDL_GPU OFF CACHE BOOL "" FORCE)
+    set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+    set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)  # synthetic input: not needed
+    FetchContent_Declare(SDL3
+        URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20.tar.gz
+        URL_HASH SHA256=f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f
+        DOWNLOAD_EXTRACT_TIMESTAMP ON
+        EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(SDL3)
+    # SDL's Wayland protocol headers, made from its own XML, before the
+    # system's: SDL adds them as a system folder, and zig's compiler (the
+    # Linux download's) searches the system's /usr/include first, whose
+    # older wayland-client-protocol.h lacks what SDL uses
+    # (WL_KEYBOARD_KEY_STATE_REPEATED). SDL includes them in quotes, and
+    # -iquote folders come before every -I and -isystem one (as Toy
+    # Commander's CMakeLists.txt does).
+    if(TARGET SDL3-static AND EXISTS "${sdl3_BINARY_DIR}/wayland-generated-protocols" AND NOT MSVC)
+        target_compile_options(SDL3-static BEFORE PRIVATE "-iquote${sdl3_BINARY_DIR}/wayland-generated-protocols")
+    endif()
+endif()
+find_package(Threads REQUIRED)
+add_library(qilin_platform STATIC recomp/runtime/platform/window.cpp recomp/runtime/platform/input.cpp recomp/runtime/platform/settings.cpp
+    recomp/runtime/platform/audio_out.cpp)
+target_include_directories(qilin_platform PUBLIC recomp/runtime/platform PRIVATE recomp/runtime)
+target_link_libraries(qilin_platform PUBLIC SDL3::SDL3 PRIVATE qilin_warnings)
+
+# ---- The settings menu: Dear ImGui (MIT, vendored as ApbArcade--QilinRecomp has it) over the window ----
+add_library(qilin_imgui STATIC
+    third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp
+    third_party/imgui/imgui_widgets.cpp third_party/imgui/backends/imgui_impl_sdl3.cpp
+    third_party/imgui/backends/imgui_impl_vulkan.cpp)
+target_include_directories(qilin_imgui PUBLIC third_party/imgui third_party/imgui/backends)
+target_compile_definitions(qilin_imgui PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+target_link_libraries(qilin_imgui PUBLIC qilin_volk SDL3::SDL3)
+if(MSVC)
+    target_compile_options(qilin_imgui PRIVATE /W0)
+else()
+    target_compile_options(qilin_imgui PRIVATE -w)
+endif()
+add_library(qilin_ui STATIC recomp/runtime/ui/menu.cpp)
+target_include_directories(qilin_ui PUBLIC recomp/runtime/ui PRIVATE recomp/runtime)
+target_link_libraries(qilin_ui PUBLIC qilin_gfx qilin_platform qilin_imgui PRIVATE qilin_warnings)
+target_compile_definitions(qilin_ui PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
+# The menu on a test card, without the game: for trying the menu and the picture settings.
+add_executable(qilin_menu_preview recomp/runtime/ui/menu_preview.cpp)
+target_include_directories(qilin_menu_preview PRIVATE recomp/runtime)
+target_link_libraries(qilin_menu_preview PRIVATE qilin_ui qilin_warnings)
+# Run for a few frames with the menu open, where there is a display and Vulkan (else skipped).
+add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-data --frames 30 --open-menu)
+set_tests_properties(qilin_menu_preview PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+add_executable(qilin_settings_tests recomp/runtime/platform/settings_tests.cpp)
+target_include_directories(qilin_settings_tests PRIVATE recomp/runtime)
+target_link_libraries(qilin_settings_tests PRIVATE qilin_platform qilin_warnings)
+add_test(NAME qilin_settings_tests COMMAND qilin_settings_tests)
+
+# The downloads' launcher, `Play Road Rage` (Windows: .exe; macOS: the
+# app's program): Dear ImGui over SDL_Renderer, with the vendored Dear ImGui's
+# SDL_Renderer backend (tools/player-kit/launcher/launcher.cmake).
+qilin_launcher_program(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui LIBRARIES qilin_imgui qilin_volk SDL3::SDL3 Threads::Threads)
+if(WIN32)
+    # The launcher's icon for the game too, which the player's PC links
+    # (the player kit's icon.o; QILIN_WINDOWS_RESOURCES is launcher.cmake's).
+    if(QILIN_WINDOWS_RESOURCES)
+        add_library(qilin_game_icon OBJECT tools/player-kit/game_icon.rc)
+    elseif(QILIN_PLAYER_KIT)
+        message(FATAL_ERROR "the player kit needs QILIN_WINDOWS_RESOURCES=ON (the game's icon)")
+    endif()
+endif()
+
+# ---- Runtime host side: the kernel, natively (roadmap step 3) ----
+# The replacement registry, guest RAM, the scheduler, the kernel and its I/O
+# manager: the console's, the same for every game. Direct3D, DirectSound, the
+# controller library, the game's own replacements and qilin_run follow the
+# analysis (they are registered at addresses in the game's XBE).
+add_library(qilin_host STATIC recomp/runtime/host/host.cpp recomp/runtime/host/kernel.cpp recomp/runtime/host/kernel_crypto.cpp
+                              recomp/runtime/host/sched.cpp recomp/runtime/host/kernel_io.cpp recomp/runtime/host/call_guest.cpp
+                              recomp/runtime/host/guest_ram.cpp recomp/runtime/host/tsc.cpp recomp/runtime/host/clock.cpp recomp/runtime/host/game_native.cpp recomp/runtime/host/xinput.cpp recomp/runtime/host/input_script.cpp recomp/runtime/host/dsound.cpp
+                              recomp/runtime/host/d3d.cpp recomp/runtime/host/aspect.cpp
+                              recomp/runtime/host/game_hooks.cpp)
+target_include_directories(qilin_host PUBLIC recomp/runtime/host PRIVATE recomp/src)
+target_link_libraries(qilin_host PUBLIC qilin_runtime qilin_gfx qilin_audio qilin_platform qilin_ui PRIVATE qilin_warnings)
+add_executable(qilin_host_tests recomp/runtime/host/host_tests.cpp recomp/runtime/dispatch.cpp tools/player-kit/link_check.cpp)
+target_link_libraries(qilin_host_tests PRIVATE qilin_host qilin_warnings)
+add_test(NAME qilin_host_tests COMMAND qilin_host_tests)
+
+# qilin_run: the game, from `qilin lift` output (needs your own default.xbe):
+#   qilin lift <game> --out gen && cmake -B build -DQILIN_GEN_DIR=$PWD/gen
+# Bounds-check every guest memory access in lifted code (bring-up): off, an
+# access outside guest memory faults instead, and guest_ram.cpp's fault
+# handler stops the runtime naming the guest address, at no cost per access.
+option(QILIN_CHECKED_MEMORY "Bounds-check every guest memory access in lifted code" OFF)
+function(qilin_runner target)   # ARGN: the generated sources
+    add_executable(${target} recomp/runtime/host/run.cpp recomp/runtime/dispatch.cpp ${ARGN})
+    target_include_directories(${target} PRIVATE recomp/src)
+    if(QILIN_CHECKED_MEMORY)
+        target_compile_definitions(${target} PRIVATE QILIN_CHECKED_MEMORY)
+    endif()
+    target_link_libraries(${target} PRIVATE qilin_host qilin_platform qilin_audio qilin_xbe)
+    if(MSVC)
+        # The generated files are large: room for their sections (/bigobj),
+        # the conformance switches the rest of the project builds with, and
+        # under Visual Studio's own generator the files compiled in parallel.
+        target_compile_options(${target} PRIVATE /bigobj /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor)
+        target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+        if(CMAKE_GENERATOR MATCHES "Visual Studio")
+            target_compile_options(${target} PRIVATE /MP)
+        endif()
+    endif()
+endfunction()
+set(QILIN_GEN_DIR "" CACHE PATH "qilin lift output directory to build qilin_run from")
+if(QILIN_GEN_DIR)
+    file(GLOB QILIN_GEN_SOURCES CONFIGURE_DEPENDS "${QILIN_GEN_DIR}/*.cpp")
+    qilin_runner(qilin_run ${QILIN_GEN_SOURCES})
+    target_include_directories(qilin_run PRIVATE "${QILIN_GEN_DIR}")
+endif()
+
+# ---- The player kit: everything qilin_run needs but the code lifted from default.xbe ----
+# For the downloads (tools/player-kit; the launcher builds the game from it,
+# tools/player-kit/launcher), as GBTGhoulies--QilinRecomp's: the runtime's
+# start-up and dispatch and every library they link (the host layer,
+# renderer, audio, platform, settings menu, XBE loader, SDL3, volk), merged
+# into one archive, libroadrage_kit.a, with the headers the lifted code
+# includes, qilin, and build-flags.txt: how the player's computer compiles
+# the code it lifts from its own default.xbe and links it with the rest.
+# Windows: cross-compiled on Linux with llvm-mingw
+# (tools/player-kit/package.sh). Linux: built with the zig the download
+# bundles, so the archive's libc++ is the one the player's link uses
+# (package-linux.sh). macOS: universal, merged by Apple's libtool
+# (tools/player-kit/macos.cmake, package-macos.sh). SDL3 must be the fetched
+# one, built statically (-DQILIN_SYSTEM_SDL=OFF).
+option(QILIN_PLAYER_KIT "Build the player kit (tools/player-kit)" OFF)
+# What the lifted code is compiled with, here and on the player's computer:
+# the same floating-point rules as qilin_runtime (bit-exact SSE), and guest
+# memory accessed as qilin_run accesses it (QILIN_CHECKED_MEMORY).
+set(QILIN_KIT_CXXFLAGS "-O2 -DNDEBUG -std=c++23 -ffp-contract=off -fno-fast-math -w")
+if(QILIN_CHECKED_MEMORY)
+    string(APPEND QILIN_KIT_CXXFLAGS " -DQILIN_CHECKED_MEMORY")
+endif()
+if(APPLE)
+    include(tools/player-kit/macos.cmake)
+endif()
+if(QILIN_PLAYER_KIT)
+    if(NOT TARGET SDL3-static)
+        message(FATAL_ERROR "the player kit needs SDL3 built statically (-DQILIN_SYSTEM_SDL=OFF)")
+    endif()
+    # The start-up (run.cpp, with main) and the dispatch, as a library of
+    # their own: the player's link takes them from the archive.
+    add_library(roadrage_kit_main STATIC recomp/runtime/host/run.cpp recomp/runtime/dispatch.cpp)
+    target_include_directories(roadrage_kit_main PRIVATE recomp/src)
+    if(QILIN_CHECKED_MEMORY)
+        target_compile_definitions(roadrage_kit_main PRIVATE QILIN_CHECKED_MEMORY)
+    endif()
+    target_link_libraries(roadrage_kit_main PRIVATE qilin_host qilin_xbe qilin_warnings)
+    set(kit_libraries roadrage_kit_main qilin_host qilin_ui qilin_imgui qilin_gfx qilin_audio qilin_platform qilin_xbe qilin_volk SDL3-static)
+    set(kit_dir "${CMAKE_BINARY_DIR}/kit")
+    set(kit_archive "${kit_dir}/libroadrage_kit.a")
+    if(APPLE)
+        qilin_player_kit_macos()  # tools/player-kit/macos.cmake
+    else()
+        set(mri "CREATE ${kit_archive}\n")
+        foreach(library IN LISTS kit_libraries)
+            string(APPEND mri "ADDLIB $<TARGET_FILE:${library}>\n")
+        endforeach()
+        string(APPEND mri "SAVE\nEND\n")
+        file(GENERATE OUTPUT "${kit_dir}/roadrage_kit.mri" CONTENT "${mri}")
+        add_custom_command(OUTPUT "${kit_archive}"
+            COMMAND "${CMAKE_COMMAND}" "-DAR=${CMAKE_AR}" "-DMRI=${kit_dir}/roadrage_kit.mri" "-DOUT=${kit_archive}"
+                    -P "${CMAKE_SOURCE_DIR}/tools/player-kit/merge.cmake"
+            DEPENDS ${kit_libraries} "${kit_dir}/roadrage_kit.mri"
+            COMMENT "Merging the player kit's libraries" VERBATIM)
+        add_custom_target(roadrage_kit ALL DEPENDS "${kit_archive}")
+        if(WIN32)
+            # The system libraries SDL3 and the runtime need (MinGW names).
+            # Lifted calls nest as deeply as the guest's: a 16 MB main stack.
+            set(kit_system_libraries -lm -lkernel32 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lversion -luuid -ladvapi32
+                -lsetupapi -lshell32 -ldinput8 -lwinspool -lcomdlg32 -lbcrypt)
+            set(kit_ldflags "-static -O2 -Wl,--stack,16777216")
+            set(kit_link_options -static -Wl,--stack,16777216)
+            set(kit_icon " $kit/lib/icon.o")
+            set(kit_native "")  # the launcher's default, -march=native
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # SDL3 loads X11, Wayland, the sound servers and Vulkan at run
+            # time: the game links only glibc's own libraries (and zig's libc++).
+            set(kit_system_libraries -lm -ldl -lpthread -lrt)
+            set(kit_ldflags "-O2")
+            set(kit_link_options)
+            set(kit_icon "")
+            # For the player's processor: x86-64's -march, ARM's -mcpu.
+            if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+                set(kit_native "native = -mcpu=native\n")
+            else()
+                set(kit_native "native = -march=native\n")
+            endif()
+        else()
+            message(FATAL_ERROR "no player kit for ${CMAKE_SYSTEM_NAME}")
+        endif()
+        string(JOIN " " kit_system_text ${kit_system_libraries})
+        # Read by the launcher (tools/player-kit/launcher/build.cpp): `name =
+        # value` lines, $kit the kit's folder. The launcher adds -Igen and
+        # the native line.
+        file(WRITE "${kit_dir}/build-flags.txt"
+            "# Written by CMake for the player kit (QILIN_PLAYER_KIT).\n"
+            "cxxflags = ${QILIN_KIT_CXXFLAGS} -I$kit/include\n"
+            "${kit_native}"
+            "ldflags = ${kit_ldflags}\n"
+            "libs = $kit/lib/libroadrage_kit.a${kit_icon} ${kit_system_text}\n")
+        # Linked with stand-ins for the lifted code: the kit is complete.
+        add_executable(roadrage_kit_link_check tools/player-kit/link_check.cpp)
+        target_include_directories(roadrage_kit_link_check PRIVATE recomp/runtime)
+        target_link_libraries(roadrage_kit_link_check PRIVATE "${kit_archive}" ${kit_system_libraries})
+        target_link_options(roadrage_kit_link_check PRIVATE ${kit_link_options})
+        add_dependencies(roadrage_kit_link_check roadrage_kit)
+        if(WIN32)
+            # The game's icon (the launcher's), linked into it on the player's PC.
+            add_dependencies(roadrage_kit qilin_game_icon)
+            install(FILES $<TARGET_OBJECTS:qilin_game_icon> DESTINATION kit/lib RENAME icon.o COMPONENT player)
+        endif()
+    endif()
+    install(TARGETS qilin RUNTIME DESTINATION kit COMPONENT player)
+    install(FILES "${kit_archive}" DESTINATION kit/lib COMPONENT player)
+    install(FILES "${kit_dir}/build-flags.txt" DESTINATION kit COMPONENT player)
+    install(FILES recomp/runtime/guest.hpp recomp/runtime/x87_math.hpp DESTINATION kit/include COMPONENT player)
+endif()
+
+# ---- End to end, without the game: small hand-assembled Xbox programs ----
+# Each is written as an XBE (recomp/tests/make_test_xbe.cpp), lifted by
+# `qilin lift`, built with the runtime exactly as the game is, and run: the
+# whole path from an executable to a native program, on every CI compiler.
+add_executable(qilin_make_test_xbe recomp/tests/make_test_xbe.cpp)
+target_link_libraries(qilin_make_test_xbe PRIVATE qilin_warnings)
+function(qilin_add_program name expect)
+    set(dir ${CMAKE_BINARY_DIR}/programs/${name})
+    set(gen ${dir}/gen)
+    set(sources ${gen}/lifted_000.cpp ${gen}/stubs.cpp ${gen}/table.cpp)
+    add_custom_command(OUTPUT ${dir}/disc/default.xbe ${sources} ${gen}/functions.hpp
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}/disc
+        COMMAND qilin_make_test_xbe ${name} ${dir}/disc/default.xbe
+        COMMAND qilin lift ${dir}/disc/default.xbe --out ${gen} --any-build
+        DEPENDS qilin_make_test_xbe qilin
+        COMMENT "Lifting the test program ${name}" VERBATIM)
+    qilin_runner(qilin_program_${name} ${sources})
+    target_include_directories(qilin_program_${name} PRIVATE ${gen})
+    file(WRITE ${dir}/disc/HELLO.TXT "Hello from the disc.")
+    add_test(NAME qilin_program_${name} COMMAND qilin_program_${name} --any-build --data-dir ${dir}/data ${dir}/disc)
+    set_tests_properties(qilin_program_${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expect}" TIMEOUT 60 ENVIRONMENT "QILIN_EXIT_AFTER_ENTRY=1")
+endfunction()
+qilin_add_program(hello "the entry point returned 42")
+# "Hello from the disc.": 20 bytes, which add up to 1818.
+qilin_add_program(files "the entry point returned 1818")
+# A kernel function the runtime doesn't provide stops it, named, with its caller.
+qilin_add_program(missing "no replacement for kernel DbgPrint \\(ordinal 8\\), called from 0001100B")
+
