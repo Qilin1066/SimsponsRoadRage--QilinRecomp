@@ -5,7 +5,8 @@
 //   qilin_make_test_xbe hello|missing|files <out.xbe>
 //
 // hello:   calls the kernel (RtlInitAnsiString) through its thunk table,
-//          loops, writes its data section, and returns 42 from its entry point.
+//          loops, writes its data section, sets and tests a bit in a bit string
+//          on the stack (bts, bt), and returns 42 from its entry point.
 // missing: calls a kernel function the runtime doesn't provide (DbgPrint):
 //          the runtime must stop and name it.
 // files:   opens a file on the disc (\Device\CdRom0\HELLO.TXT) with
@@ -98,6 +99,16 @@ int main(int argc, char** argv) {
         b({0xA3}), d32(kData + 0x800);             // mov [bss], eax
         b({0x03, 0x05}), d32(kData + 0x800);       // add eax, [bss]                  = 66
         b({0x83, 0xE8, 0x18});                     // sub eax, 24                     = 42
+        // A bit string on the stack, as the C runtime's strpbrk builds one:
+        // bit 37 is bit 5 of the second dword.
+        b({0x6A, 0x00, 0x6A, 0x00});               // push 0; push 0
+        b({0xB9}), d32(37);                        // mov ecx, 37
+        b({0x0F, 0xAB, 0x0C, 0x24});               // bts [esp], ecx
+        b({0x0F, 0xA3, 0x0C, 0x24});               // bt [esp], ecx                   CF = 1
+        b({0x83, 0xD0, 0x00});                     // adc eax, 0                      = 43
+        b({0x5A, 0x5A});                           // pop edx; pop edx                edx = 0x20
+        b({0xC1, 0xEA, 0x05});                     // shr edx, 5                      = 1
+        b({0x29, 0xD0});                           // sub eax, edx                    = 42
         b({0xC3});                                 // ret
     } else if (what == "missing") {
         headers({8});  // DbgPrint
