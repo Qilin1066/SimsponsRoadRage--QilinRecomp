@@ -41,7 +41,7 @@ The other code sections: `D3D`, `DSOUND` and `XPP` are replaced natively (only p
 **Indirect jumps:** 285 in the lifted regions, all run-time targets, sent through the dispatcher: 276 through a pointer in an object (C++ virtual calls made as tail calls), 5 to a register (callbacks tail-called: libpng's error and I/O hooks at `0x0FA7DF`, `0x0FAA52`, `0x0FAA92`, `0x0E4BCF`), 4 through a global pointer (`0x0D3300`, `0x0D331C`, `0x11DFB0`, `0x13C7C9`).
 
 ## What is lifted
-`qilin lift`: **12,155 functions, all of them lift** (game 3,192, radical 4,276, pddi 556, eh-funclets 1,510, static-init 1,726; by reach XAPI 145, the C runtime 485, Bink 247, XGraphics 18). 123 call targets have no lifted body and get stubs that stop the runtime, named: Direct3D (75), DirectSound (37) and XPP (9), which their native replacements provide, and the natives below.
+`qilin lift`: **12,181 functions, all of them lift** (game 3,192, radical 4,276, pddi 556, eh-funclets 1,510, static-init 1,726; by reach XAPI 145, the C runtime 485, Bink 247, XGraphics 18; and 26 functions of DirectSound, Direct3D and XPP lifted one by one, `kLiftedLibraryFunctions`). 123 call targets have no lifted body and get stubs that stop the runtime, named: Direct3D (75), DirectSound (37) and XPP (9), which their native replacements provide, and the natives below.
 
 The lifter gained, for this game: `bt`, `bts`, `btr`, `btc` (register and immediate bit offsets; a register offset into memory addresses a bit string, its signed high bits choosing the dword). The C runtime's `strpbrk` and `strcspn` build a 256-bit table on the stack with `bts [esp], eax` and test it with `bt`.
 

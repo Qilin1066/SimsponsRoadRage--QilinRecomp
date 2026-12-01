@@ -67,7 +67,7 @@ Directly-called functions in `.text` (`qilin align`): 4,662, 89.3% on 16-byte bo
 | `0x147280`–`0x158EF0` | 0 | — | Exception-handling funclets, then the static initializers and their destructors (entered through tables only) |
 
 ## Lifting
-`qilin lift` (about 7 seconds): **12,155 of 12,155 functions lift**, 885 of them library functions lifted code can reach. 123 call targets have no lifted body: Direct3D 75, DirectSound 37, XPP 9, and two natives in lifted code's reach (`OutputDebugStringA`, Bink's MMX probe). The generated C++ is 67 files, 55 MB; the largest, `lifted_059.cpp`, is 2.6 MB.
+`qilin lift` (about 7 seconds): **12,181 of 12,181 functions lift**, 911 of them library functions lifted code can reach (26 of those are the replaced libraries' functions lifted one by one: `kLiftedLibraryFunctions`). 123 call targets have no lifted body: Direct3D 75, DirectSound 37, XPP 9, and two natives in lifted code's reach (`OutputDebugStringA`, Bink's MMX probe). The generated C++ is 67 files (61 of lifted functions), 55 MB; the largest, `lifted_059.cpp`, is 2.5 MB. `qilin_run` builds with it warning-free (MSVC 2022, `QILIN_WERROR`, two jobs: under two minutes on the owner's PC).
 
 Before the regions and conventions (the whole of `.text` one region, nothing aligned) 11,929 of 11,961 functions lifted; the 32 failures were false functions cut out of aligned game code, the C runtime's hand-written assembly, `bts [esp], eax` (strpbrk) and `int 0x2D`. `code-analysis.md` says what each became.
 
