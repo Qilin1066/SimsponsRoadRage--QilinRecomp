@@ -115,7 +115,7 @@ uint32_t mmio_read32(uint32_t addr, uint32_t at);
 void mmio_write32(uint32_t addr, uint32_t value, uint32_t at);
 
 // rdtsc: the time-stamp counter, which the runtime keeps at the Xbox's
-// 733 MHz on the host's clock (the same count QueryPerformanceCounter gives).
+// 733 MHz on the host's clock (QueryPerformanceCounter's 3.375 MHz is derived from it).
 uint64_t rdtsc(uint32_t at);
 
 // ---- MMX: 64-bit registers as 8, 4 or 2 lanes, each operation as the CPU's.
@@ -123,7 +123,7 @@ namespace mmx {
 template <typename L, typename F>
 inline uint64_t lanes(uint64_t a, uint64_t b, F f) {
     constexpr int bits = int(sizeof(L) * 8);
-    constexpr uint64_t mask = bits == 64 ? ~0ull : (1ull << bits) - 1;
+    constexpr uint64_t mask = bits == 64 ? ~0ull : (1ull << (bits & 63)) - 1;  // (& 63: MSVC warns about the branch not taken)
     uint64_t r = 0;
     for (int k = 0; k < 64; k += bits) r |= (uint64_t(f(L((a >> k) & mask), L((b >> k) & mask))) & mask) << k;
     return r;
@@ -246,7 +246,7 @@ inline uint64_t pmulhuw(uint64_t a, uint64_t b) {
 template <typename L>
 inline uint64_t unpack(uint64_t a, uint64_t b, bool high) {
     constexpr int bits = int(sizeof(L) * 8);
-    constexpr uint64_t mask = bits == 64 ? ~0ull : (1ull << bits) - 1;
+    constexpr uint64_t mask = bits == 64 ? ~0ull : (1ull << (bits & 63)) - 1;  // (& 63: MSVC warns about the branch not taken)
     if (high) a >>= 32, b >>= 32;
     uint64_t r = 0;
     for (int k = 0; k < 32 / bits; ++k) {
