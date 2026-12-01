@@ -176,8 +176,10 @@ void set_console_widescreen(bool widescreen);
 constexpr float kMaxGameAspect = 4.0f;
 float game_aspect_ratio(float requested);  // what set_game_aspect makes of it: 0 → 16:9, clamped to 4:3–4
 void set_game_aspect(const rt::Mem& m, float aspect, bool running);
-// After the engine builds its projection (game_hooks.cpp): widens it.
+// Before the cameras' SetFOV (game_hooks.cpp): widens its field of view.
 void projection_built(rt::Context& c);
+// The game's cameras set again for a new shape (aspect.cpp).
+void rewiden_cameras(rt::Context& c);
 // The volume of what's played (0 to 1), and pausing the sound with the game
 // (the settings menu): nothing is mixed and the audio clock stands still.
 void set_output_volume(float volume);
