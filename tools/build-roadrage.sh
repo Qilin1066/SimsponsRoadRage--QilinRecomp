@@ -1,16 +1,16 @@
 #!/bin/sh
-# Builds the game in one go on Linux or macOS, as ApbArcade-QilinRecomp's
+# Builds the game in one go on Linux or macOS, as ApbArcade--QilinRecomp's
 # build script does: the recompiler, the lift of your disc's default.xbe,
 # then the game. Run it again after a `git pull`: only what changed is
 # rebuilt (the lift leaves unchanged files alone).
 #
 #   tools/build-roadrage.sh [disc-folder] [--run]
 #
-# disc-folder is your extracted disc: the folder holding default.xbe,
-# Packages and Video. With none it uses the one it used last
-# (build-game/disc-folder.txt). The lifted code goes to build-game/gen,
-# which git ignores: it's made from your disc and never leaves your
-# computer. Needs CMake 3.25 and GCC 14 or Clang 19 (Xcode 16 on macOS);
+# disc-folder is your extracted disc: the folder holding default.xbe, the
+# .rcf files and the art, movies and sound folders. With none it uses the
+# one it used last (build-game/disc-folder.txt). The lifted code goes to
+# build-game/gen, which git ignores: it's made from your disc and never
+# leaves your computer. Needs CMake 3.25 and GCC 14 or Clang 19 (Xcode 16 on macOS);
 # the README lists the Linux packages SDL needs for a window and sound.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -34,7 +34,7 @@ if [ -z "$disc" ]; then
     echo "usage: tools/build-roadrage.sh <disc-folder> [--run]   (your extracted disc: the folder holding default.xbe)" >&2
     exit 2
 fi
-for needed in default.xbe Packages Video; do
+for needed in default.xbe art movies sound; do
     if [ ! -e "$disc/$needed" ]; then
         echo "$disc has no $needed: extract the whole disc image (for example with extract-xiso or xdvdfs) and give the folder that holds default.xbe" >&2
         exit 1

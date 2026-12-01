@@ -7,13 +7,13 @@ game's own program translated into C++ and compiled for your PC, drawn with Vulk
 
 No game data is included. You need your own copy of the game: @RELEASE@,
 its disc image extracted to a folder (for example with extract-xiso or
-xdvdfs). That gives a folder holding default.xbe and the folders Packages
-and Video. If you have the disc image (an .iso file), extract it first:
+xdvdfs). That gives a folder holding default.xbe, the .rcf files and the
+folders art, movies and sound. If you have the disc image (an .iso file), extract it first:
 the game reads its files from that folder while it runs.
 
-This is a work in progress: the menus, the stables and the yard, the nine
-trails and the four mini-games run; the story hasn't been played through
-yet, and some things may still be missing or wrong. Changes: CHANGELOG.md on the project's page.
+This is an early work in progress: the game doesn't start yet, and a lot
+will be missing or wrong until it does. Changes: CHANGELOG.md on the
+project's page.
 
 
 Playing
@@ -64,8 +64,7 @@ F1 or Esc, or Back and Start together on a controller: the settings menu
 wide screens, the render resolution, SMAA, AMD FSR 1, a CRT look, vsync,
 the frame rate, a frame rate counter on F3, texture filtering), the
 controls (rumble, the keyboard's keys, set by pressing them) and the game
-(volume, stereo or 5.1, and the language: English, German, French, Spanish
-or Italian text, from the disc's own tables; the voices are English).
+(volume, stereo or 5.1, and the console's language).
 F11 or Alt+Enter: full screen. The window can be resized: the picture keeps
 its shape.
 
@@ -102,9 +101,7 @@ anything fails on the way, the old version is left as it was. You can also
 unzip a new download anywhere, even over this folder: it finds your disc
 folder and the cache by itself, and at its first start it removes files the
 new kit no longer has (anything in kit\ or LICENSES\ that kit\files.txt
-doesn't name), and what the downloads before the launcher left (Play
-Road Rage.bat, kit\play.ps1, Ninja, the old @EXE@ beside it and
-its logs), keeping the disc folder they remembered. Your saves and settings are never in this folder, so
+doesn't name). Your saves and settings are never in this folder, so
 nothing of yours is touched.
 
 The game is compiled for this PC's processor; moved to another PC, it is
