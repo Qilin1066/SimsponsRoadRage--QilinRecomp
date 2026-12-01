@@ -1,5 +1,5 @@
 # Builds the game in one go from the source, as the build scripts of
-# ApbArcade-QilinRecomp and PunchOutWii-QilinRecomp do: the recompiler, the lift of your disc's
+# ApbArcade--QilinRecomp and PunchOutWii--QilinRecomp do: the recompiler, the lift of your disc's
 # default.xbe, then the game. Run it again after a `git pull`: only what
 # changed is rebuilt (the lift leaves unchanged files alone).
 #
@@ -98,7 +98,7 @@ if ($Pull) {
 # The extracted disc: the one used last, else ask.
 if (-not $Disc -and -not $ChooseDisc -and (Test-Path $discFile)) { $Disc = (Get-Content $discFile -Raw).Trim() }
 while (-not $Disc -or -not (Test-Path (Join-Path $Disc "default.xbe"))) {
-    if ($Disc) { Write-Host "$Disc has no default.xbe: choose the extracted disc's folder (it holds default.xbe, Packages and Video)." -ForegroundColor Yellow }
+    if ($Disc) { Write-Host "$Disc has no default.xbe: choose the extracted disc's folder (it holds default.xbe, the .rcf files and the art, movies and sound folders)." -ForegroundColor Yellow }
     if (-not $onWindows) { throw "give the extracted disc with -Disc <folder>" }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
