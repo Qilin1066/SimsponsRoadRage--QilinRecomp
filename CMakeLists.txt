@@ -315,8 +315,12 @@ function(qilin_runner target)   # ARGN: the generated sources
         # under Visual Studio's own generator the files compiled in parallel.
         target_compile_options(${target} PRIVATE /bigobj /permissive- /utf-8 /Zc:__cplusplus /Zc:preprocessor)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+        # QILIN_MSVC_MP caps the files compiled at once: each lifted file
+        # takes about a gigabyte to compile, and an unbounded /MP on a
+        # 16-thread machine ran a 32 GB one out of memory.
+        set(QILIN_MSVC_MP 6 CACHE STRING "Lifted files MSVC compiles at once (/MP<n>)")
         if(CMAKE_GENERATOR MATCHES "Visual Studio")
-            target_compile_options(${target} PRIVATE /MP)
+            target_compile_options(${target} PRIVATE /MP${QILIN_MSVC_MP})
         endif()
     endif()
 endfunction()
