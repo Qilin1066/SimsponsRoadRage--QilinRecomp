@@ -54,9 +54,40 @@ inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
     // runs them as the console does.
     0x15C980,  // D3D: 16 bytes from 0x1747EC into 0x1F5F94
     0x1B142B,  // XPP: IoInvalidDeviceRequest into the memory-unit driver's dispatch table (0x1B01C4 on)
+    // d3d: Direct3D 8 (XDK 4034) lifted around the native device
+    // (recomp/runtime/host/d3d.cpp, docs/graphics.md): every state setter,
+    // resource creation, description and lock the game reaches, the complex
+    // render-state setters SetRenderStateNotInline calls through its table
+    // (0x17459C), the device's set-up that create_device calls
+    // (CDevice_InitializeFrameBuffers and the default state), and what
+    // they call that isn't native. Memory only: they keep D3D's state where
+    // D3D keeps it and write GPU methods into the push-buffer sink.
+    0x158F00, 0x158FC0, 0x159020, 0x159110, 0x1591F0, 0x1593D0, 0x159FB0, 0x159FE0,
+    0x15A010, 0x15A040, 0x15A070, 0x15A0D0, 0x15A210, 0x15A250, 0x15A290, 0x15A2E0,
+    0x15A350, 0x15A390, 0x15A3D0, 0x15A430, 0x15A4A0, 0x15A520, 0x15A5A0, 0x15A600,
+    0x15A650, 0x15A6B0, 0x15A720, 0x15A770, 0x15A890, 0x15A900, 0x15A940, 0x15A980,
+    0x15AA70, 0x15AAC0, 0x15ACA0, 0x15AD00, 0x15ADD0, 0x15AE70, 0x15AF00, 0x15AF70,
+    0x15AFA0, 0x15B010, 0x15B080, 0x15B0A0, 0x15B0C0, 0x15B0E0, 0x15B140, 0x15B1A0,
+    0x15B1C0, 0x15B260, 0x15B290, 0x15B2C0, 0x15B2F0, 0x15B320, 0x15B330, 0x15B440,
+    0x15B470, 0x15B490, 0x15B4C0, 0x15B7B0, 0x15BC40, 0x15BF30, 0x15C090, 0x15C270,
+    0x15C360, 0x15C4E0, 0x15C570, 0x15C790, 0x15C930, 0x15CDA0, 0x15CEE0, 0x15CF90,
+    0x15D000, 0x15D1A0, 0x15D2A0, 0x15D3E0, 0x15D470, 0x15D4D0, 0x15D550, 0x15D690,
+    0x15D780, 0x15D8E0, 0x15D980, 0x15D9D0, 0x15DA60, 0x15DA70, 0x15DB50, 0x15DB90,
+    0x15DBD0, 0x15DC20, 0x15DCE0, 0x15E3F0, 0x15E410, 0x15E430, 0x15E490, 0x15E4C0,
+    0x15E560, 0x15E570, 0x15E680, 0x15E6C0, 0x15E7E0, 0x15E850, 0x15E9A0, 0x15E9ED,
+    0x15EA14, 0x15EA60, 0x15EAD0, 0x15ED00, 0x15EDA0, 0x15EE40, 0x160760, 0x160860,
+    0x160940, 0x1609B0, 0x1609F0, 0x160FA0, 0x160FB0, 0x160FC0, 0x161020, 0x161100,
+    0x161110, 0x161160, 0x161190, 0x1611F0, 0x161200, 0x161210, 0x161220, 0x164850,
+    0x164860, 0x164890, 0x1653B0, 0x165420, 0x1654E0, 0x167420, 0x167470,
 };
 // Entry points the runtime calls itself.
-inline const std::vector<uint32_t> kStartupRoots = {};
+inline const std::vector<uint32_t> kStartupRoots = {
+    // d3d: what the native Direct3D_CreateDevice and D3DDevice_Reset call
+    // (recomp/runtime/host/d3d.cpp): the GPU's initial state,
+    // CDevice_InitializeFrameBuffers, the default state, SetVertexShader,
+    // SetRenderTarget.
+    0x159110, 0x1593D0, 0x1591F0, 0x15D780, 0x15B7B0,
+};
 // Functions inside lifted regions that belong to a replaced library and that
 // only it calls: not lifted, and `qilin lift` fails if lifted code can reach one.
 inline const std::vector<Replaced> kReplaced = {};
