@@ -1,0 +1,498 @@
+// Tests for the runtime's host side; no game files needed.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <thread>
+#include <vector>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <memory>
+#include <cstdio>
+#include <string>
+
+#if !defined(_WIN32)
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#include "clock.hpp"
+#include "crypto.hpp"
+#include "path.hpp"
+#include "strf.hpp"
+#include "host.hpp"
+
+using namespace qilin;
+
+namespace {
+int failures = 0;
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                  \
+        }                                                                                \
+    } while (0)
+
+// A guest with 1 MB of RAM for the I/O manager's tests: a bump allocator for
+// strings and structures, and stdcall calls into the kernel replacements.
+struct Guest {
+    std::unique_ptr<uint8_t[]> ram = std::make_unique<uint8_t[]>(0x100000);
+    rt::Context c{};
+    uint32_t next = 0x1000;
+    Guest() {
+        std::memset(ram.get(), 0, 0x100000);
+        c.mem = ram.get();
+        c.mem_size = 0x100000;
+    }
+    uint32_t alloc(uint32_t n) {
+        const uint32_t at = next;
+        next = (next + n + 15) & ~15u;
+        return at;
+    }
+    uint32_t u32(uint32_t a) const {
+        uint32_t v;
+        std::memcpy(&v, ram.get() + a, 4);
+        return v;
+    }
+    void put32(uint32_t a, uint32_t v) { std::memcpy(ram.get() + a, &v, 4); }
+    uint32_t bytes(const void* p, uint32_t n) {
+        const uint32_t at = alloc(n);
+        std::memcpy(ram.get() + at, p, n);
+        return at;
+    }
+    uint32_t object_string(const std::string& s) {  // Length, MaximumLength, Buffer
+        const uint32_t buf = bytes(s.c_str(), uint32_t(s.size() + 1)), str = alloc(8);
+        const uint16_t len = uint16_t(s.size()), max = uint16_t(s.size() + 1);
+        std::memcpy(ram.get() + str, &len, 2);
+        std::memcpy(ram.get() + str + 2, &max, 2);
+        put32(str + 4, buf);
+        return str;
+    }
+    uint32_t attributes(const std::string& name, uint32_t root = 0) {  // OBJECT_ATTRIBUTES
+        const uint32_t oa = alloc(12);
+        put32(oa, root);
+        put32(oa + 4, object_string(name));
+        put32(oa + 8, 0x40);  // OBJ_CASE_INSENSITIVE
+        return oa;
+    }
+    uint32_t call_xdk(const char* fn, std::initializer_list<uint32_t> args) {
+        const auto* symbol = host::xdk_symbol(fn);
+        CHECK(symbol != nullptr);
+        if (!symbol) return UINT32_MAX;
+        c.esp = 0xF0000 - 4 * uint32_t(args.size() + 1);
+        put32(c.esp, 0x5555);
+        uint32_t k = 4;
+        for (uint32_t a : args) put32(c.esp + (k += 4) - 4, a);
+        rt::call_unlifted(c, symbol->address);
+        CHECK(c.ret_to == 0x5555 && c.esp == 0xF0000);
+        return c.eax;
+    }
+    uint32_t call(const char* fn, std::initializer_list<uint32_t> args) {
+        const host::KernelExport* e = host::kernel_export(std::string_view(fn));
+        c.esp = 0xF0000 - 4 * uint32_t(args.size() + 1);
+        put32(c.esp, 0x5555);
+        uint32_t k = 4;
+        for (uint32_t a : args) put32(c.esp + (k += 4) - 4, a);
+        rt::call_unlifted(c, host::kernel_addr(e->ordinal));
+        CHECK(c.ret_to == 0x5555 && c.esp == 0xF0000);  // stdcall: every argument popped
+        return c.eax;
+    }
+};
+
+uint32_t g_seen = 0;
+void fake_create_file(rt::Context& c) {  // stdcall, two arguments: returns their sum
+    g_seen = host::arg(c, 0) + host::arg(c, 1);
+    host::ret(c, g_seen, 8);
+}
+}  // namespace
+
+int main() {
+    // The kernel export table: names, argument sizes, data exports, fastcall.
+    const host::KernelExport* e = host::kernel_export(190);
+    CHECK(e && std::string(e->name) == "NtCreateFile" && e->arg_bytes == 36 && !e->data);
+    e = host::kernel_export(156);
+    CHECK(e && std::string(e->name) == "KeTickCount" && e->data);
+    e = host::kernel_export(160);
+    CHECK(e && std::string(e->name) == "KfRaiseIrql" && e->fastcall);
+    CHECK(host::kernel_export(0) == nullptr && host::kernel_export(4000) == nullptr);
+    CHECK(host::describe(host::kernel_addr(190)) == "kernel NtCreateFile (ordinal 190)");
+    // qilin_run --press: scripted controller presses.
+    {
+        std::string why;
+        CHECK(host::set_input_script("2300:start/10,2700:a+up,10:rt/1,20:lu+rl/30", &why));
+        CHECK(!host::set_input_script("2300:jump", &why) && why.find("jump") != std::string::npos);
+        CHECK(!host::set_input_script("start", &why));
+        CHECK(!host::set_input_script("5:a/0", &why));
+        CHECK(!host::set_input_script("5:", &why));
+        CHECK(host::set_input_script("", &why));  // none: no scripted controller
+    }
+    host::set_regions({{0x11000, 0x14A840, "game"}});
+    CHECK(host::describe(0x12345) == "game code at 00012345");
+
+    // A registered replacement runs through rt::call_unlifted with stdcall
+    // conventions: arguments from the stack, ret pops them and the return address.
+    auto ram = std::make_unique<uint8_t[]>(0x10000);
+    rt::Context c{};
+    c.mem = ram.get();
+    c.mem_size = 0x10000;
+    c.esp = 0x8000 - 12;
+    const uint32_t frame[3] = {0x1234u, 40u, 2u};  // return address, then the arguments
+    std::memcpy(ram.get() + c.esp, frame, sizeof frame);
+    host::register_hle(host::kernel_addr(190), "NtCreateFile", fake_create_file);
+    CHECK(host::hle_count() == 1);
+    rt::call_unlifted(c, host::kernel_addr(190));
+    CHECK(g_seen == 42 && c.eax == 42 && c.ret_to == 0x1234u && c.esp == 0x8000);
+
+    // Virtual memory: 64 KB reservations, committed pages zeroed, queries.
+    host::VirtualMemory v;
+    auto vram = std::make_unique<uint8_t[]>(0x100000);
+    std::memset(vram.get(), 0xAB, 0x100000);
+    v.init(vram.get(), 0x10000, 0x100000);
+    const uint32_t r1 = v.reserve(0, 0x3000, 4, false), r2 = v.reserve(0, 0x1000, 4, false), r3 = v.reserve(0, 0x1000, 4, true);
+    CHECK(r1 == 0x10000 && r2 == 0x20000 && r3 == 0xFF000 - 0xF000);  // granularity 64 KB; top down from the end
+    CHECK(v.reserve(0x20000, 0x1000, 4, false) == 0);                 // taken
+    CHECK(v.commit(r1 + 0x1800, 0x10, 4) && vram[r1 + 0x1000] == 0 && vram[r1] == 0xAB);  // only the touched page, zeroed
+    auto q = v.query(r1 + 0x1004);
+    CHECK(q && q->base == r1 + 0x1000 && q->size == 0x1000 && q->state == host::VirtualMemory::kMemCommit && q->allocation_base == r1);
+    q = v.query(r1);
+    CHECK(q && q->state == host::VirtualMemory::kMemReserve && q->size == 0x1000);
+    q = v.query(0x30000);
+    CHECK(q && q->state == host::VirtualMemory::kMemFree && q->size == r3 - 0x30000);
+    CHECK(!v.commit(r1 + 0x2000, 0x2000, 4));  // runs past the reservation
+    CHECK(v.committed_bytes() == 0x1000 && v.reserved_bytes() == 0x5000);
+    vram[r1 + 0x1000] = 7;
+    CHECK(v.decommit(r1 + 0x1000, 0x1000) && v.commit(r1 + 0x1000, 1, 4) && vram[r1 + 0x1000] == 0);  // recommitted: zero again
+    CHECK(v.release(r1) && !v.release(r1) && v.reserve(0, 0x1000, 4, false) == 0x10000);
+
+#if !defined(_WIN32)
+    // Run before the parent's first mapping: retain a pre-existing handler
+    // across two maps. A self-chained handler recurses instead of reaching it.
+    for (const int sig : {SIGSEGV, SIGBUS}) {
+        const pid_t child = fork();
+        CHECK(child >= 0);
+        if (child == 0) {
+            alarm(5);  // a broken signal chain must not hang the suite
+            struct sigaction previous{};
+            previous.sa_flags = SA_SIGINFO;
+            previous.sa_sigaction = [](int, siginfo_t*, void*) { std::_Exit(42); };
+            sigemptyset(&previous.sa_mask);
+            if (sigaction(sig, &previous, nullptr) != 0) std::_Exit(10);
+            std::string error;
+            if (!host::map_guest_ram(0x100000, &error) || !host::map_guest_ram(0x100000, &error)) std::_Exit(11);
+            raise(sig);  // outside the guest reservation: forwarded exactly once
+            std::_Exit(12);
+        }
+        if (child > 0) {
+            int status = 0;
+            CHECK(waitpid(child, &status, 0) == child);
+            CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 42);
+        }
+    }
+#endif
+
+    // Guest RAM: the same pages at 0, 0x80000000 and 0xF0000000, zero to start.
+    {
+        std::string error;
+        uint8_t* g = host::map_guest_ram(0x100000, &error);
+        CHECK(g != nullptr);
+        if (g) {
+            CHECK(g[0x1234] == 0 && g[rt::kRamCachedAlias + 0xFFFFF] == 0);
+            g[0x1234] = 0x5A;
+            CHECK(g[rt::kRamCachedAlias + 0x1234] == 0x5A && g[rt::kRamWriteCombinedAlias + 0x1234] == 0x5A);
+            g[rt::kRamWriteCombinedAlias + 0xFFFF0] = 0xA5;
+            CHECK(g[0xFFFF0] == 0xA5);
+        } else {
+            std::fprintf(stderr, "map_guest_ram: %s\n", error.c_str());
+        }
+        rt::g_ram_aliases = false;
+    }
+
+    // The I/O manager, over a disc and a hard disk in a scratch directory.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / "qilin_host_tests_io";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "disc" / "Bundles");
+        std::ofstream(root / "disc" / "Bundles" / "Common.dat", std::ios::binary) << "hello disc";
+        std::ofstream(root / "disc" / "Bundles" / "notes.txt", std::ios::binary) << "x";
+        host::register_kernel_io({root / "disc", root / "hdd"});
+        Guest g;
+        constexpr uint32_t kDos = 0xFFFFFFFD;  // ObDosDevicesDirectory()
+        const uint32_t handle = g.alloc(4), iosb = g.alloc(8), buf = g.alloc(0x1000), off = g.alloc(8);
+
+        CHECK(g.call("IoCreateSymbolicLink", {g.object_string("\\??\\D:"), g.object_string("\\Device\\CdRom0")}) == 0);
+        CHECK(g.call("IoCreateSymbolicLink", {g.object_string("\\??\\D:"), g.object_string("\\Device\\CdRom0")}) == 0xC0000035);
+
+        // A disc file through the drive letter, matched case-insensitively;
+        // reads at an offset and then from the file position, to the end.
+        CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("D:\\BUNDLES\\common.DAT", kDos), iosb, 1, 0x60}) == 0);
+        const uint32_t h = g.u32(handle);
+        CHECK(h != 0 && g.u32(iosb) == 0 && g.u32(iosb + 4) == 1);  // FILE_OPENED
+        g.put32(off, 0);
+        g.put32(off + 4, 0);
+        CHECK(g.call("NtReadFile", {h, 0, 0, 0, iosb, buf, 5, off}) == 0 && g.u32(iosb + 4) == 5);
+        CHECK(std::memcmp(g.ram.get() + buf, "hello", 5) == 0);
+        CHECK(g.call("NtReadFile", {h, 0, 0, 0, iosb, buf, 100, 0}) == 0 && g.u32(iosb + 4) == 5);
+        CHECK(std::memcmp(g.ram.get() + buf, " disc", 5) == 0);
+        CHECK(g.call("NtReadFile", {h, 0, 0, 0, iosb, buf, 100, 0}) == 0xC0000011);  // STATUS_END_OF_FILE
+        CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 24, 5}) == 0);           // FileStandardInformation
+        CHECK(g.u32(buf + 8) == 10 && g.ram[buf + 21] == 0);                              // EndOfFile; not a directory
+        CHECK(g.call("NtClose", {h}) == 0 && g.call("NtClose", {h}) == 0xC0000008);
+
+        // The disc is read-only; names can't climb out of a device.
+        CHECK(g.call("NtOpenFile", {handle, 0x40100000, g.attributes("D:\\bundles\\common.dat", kDos), iosb, 0, 0x60}) == 0xC00000A2);
+        CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("D:\\..\\x", kDos), iosb, 1, 0x60}) == 0xC000003A);
+        CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("D:\\missing", kDos), iosb, 1, 0x60}) == 0xC0000034);
+
+        // A directory, enumerated through a mask, one entry per call.
+        CHECK(g.call("NtOpenFile", {handle, 0x80100001, g.attributes("\\Device\\CdRom0\\bundles"), iosb, 3, 0x21}) == 0);
+        const uint32_t dir = g.u32(handle), mask = g.object_string("*.DAT");
+        CHECK(g.call("NtQueryDirectoryFile", {dir, 0, 0, 0, iosb, buf, 0x200, 1, mask, 0}) == 0);
+        CHECK(g.u32(buf + 40) == 10 && g.u32(buf + 60) == 10 && std::memcmp(g.ram.get() + buf + 64, "Common.dat", 10) == 0);
+        CHECK(g.call("NtQueryDirectoryFile", {dir, 0, 0, 0, iosb, buf, 0x200, 1, 0, 0}) == 0x80000006);  // STATUS_NO_MORE_FILES
+        CHECK(g.call("NtClose", {dir}) == 0);
+
+        // The hard disk: create, write, close, and the file is on the host.
+        CHECK(g.call("NtCreateFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition1\\save.dat"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+        CHECK(g.u32(iosb + 4) == 2);  // FILE_CREATED
+        const uint32_t w = g.u32(handle), text = g.bytes("abc", 3);
+        CHECK(g.call("NtWriteFile", {w, 0, 0, 0, iosb, text, 3, 0}) == 0 && g.u32(iosb + 4) == 3);
+        // FILE_WRITE_TO_END_OF_FILE, then the maintained file position.
+        g.put32(off, 0xFFFFFFFFu);
+        g.put32(off + 4, 0xFFFFFFFFu);
+        CHECK(g.call("NtWriteFile", {w, 0, 0, 0, iosb, text, 3, off}) == 0 && g.u32(iosb + 4) == 3);
+        CHECK(g.call("NtWriteFile", {w, 0, 0, 0, iosb, text, 3, 0}) == 0 && g.u32(iosb + 4) == 3);
+        CHECK(g.call("NtFlushBuffersFile", {w, iosb}) == 0 && g.u32(iosb) == 0);
+        CHECK(g.call("NtFlushBuffersFile", {0xFFFFFFFFu, iosb}) == 0xC0000008u && g.u32(iosb) == 0xC0000008u);
+        CHECK(g.call("NtClose", {w}) == 0);
+        std::string saved;
+        std::getline(std::ifstream(root / "hdd" / "partition1" / "save.dat", std::ios::binary), saved);
+        CHECK(saved == "abcabcabc");
+        CHECK(g.call("NtQueryFullAttributesFile", {g.attributes("\\Device\\Harddisk0\\Partition1\\SAVE.DAT"), buf}) == 0);
+        CHECK(g.u32(buf + 40) == 9 && g.u32(buf + 48) == 0x80);  // EndOfFile; FILE_ATTRIBUTE_NORMAL
+        g.put32(off, 0);
+        g.put32(off + 4, 0);  // later raw-device tests use ordinary offsets
+
+        // Formatting a cache partition: the FATX header empties it and sets
+        // its cluster size, which the volume then reports.
+        fs::create_directories(root / "hdd" / "partition3" / "old");
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3"), iosb, 0, 0x18}) == 0);
+        const uint32_t raw = g.u32(handle), geo = g.alloc(32);
+        CHECK(g.call("NtDeviceIoControlFile", {raw, 0, 0, 0, iosb, 0x74004, 0, 0, geo, 32}) == 0);
+        CHECK(g.u32(geo) == 0x80000 && g.u32(geo + 8) == 0x2EE00000 && g.u32(geo + 20) == 3);
+        std::memset(g.ram.get() + buf, 0, 0x1000);
+        std::memcpy(g.ram.get() + buf, "FATX", 4);
+        g.put32(buf + 8, 128);  // SectorsPerCluster: 64 KB clusters
+        CHECK(g.call("NtWriteFile", {raw, 0, 0, 0, iosb, buf, 0x1000, off}) == 0);
+        CHECK(g.call("NtFsControlFile", {raw, 0, 0, 0, iosb, 0x90020, 0, 0, 0, 0}) == 0 && g.call("NtClose", {raw}) == 0);
+        CHECK(!fs::exists(root / "hdd" / "partition3" / "old"));
+        CHECK(g.call("NtOpenFile", {handle, 0x80100001, g.attributes("\\Device\\Harddisk0\\Partition3\\"), iosb, 3, 0x21}) == 0);
+        CHECK(g.call("NtQueryVolumeInformationFile", {g.u32(handle), iosb, buf, 24, 3}) == 0);
+        CHECK(g.u32(buf) == 0x2EE00000 / 0x10000 && g.u32(buf + 16) == 128 && g.u32(buf + 20) == 512);
+
+        // The configuration area: sectors read back what was written, and zero before.
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\partition0"), iosb, 3, 0x10}) == 0);
+        const uint32_t cfg = g.u32(handle);
+        g.put32(off, 0x800);
+        CHECK(g.call("NtReadFile", {cfg, 0, 0, 0, iosb, buf, 0x200, off}) == 0 && g.u32(buf) == 0);
+        g.put32(buf, 0x97315286);
+        CHECK(g.call("NtWriteFile", {cfg, 0, 0, 0, iosb, buf, 0x200, off}) == 0);
+        g.put32(buf, 0);
+        CHECK(g.call("NtReadFile", {cfg, 0, 0, 0, iosb, buf, 0x200, off}) == 0 && g.u32(buf) == 0x97315286);
+        CHECK(g.call("NtClose", {cfg}) == 0);
+        fs::remove_all(root, ec);
+    }
+
+    // SHA-1 and HMAC-SHA1 (the kernel's XcSHA*, XcHMAC): FIPS 180 and RFC 2202 vectors.
+    {
+        auto hex = [](const std::array<uint8_t, 20>& d) {
+            std::string s;
+            for (uint8_t b : d) s += strf("%02x", b);
+            return s;
+        };
+        host::Sha1 s;
+        s.update(reinterpret_cast<const uint8_t*>("abc"), 3);
+        CHECK(hex(s.final()) == "a9993e364706816aba3e25717850c26c9cd0d89d");
+        host::Sha1 m;  // a million 'a's, in uneven pieces across block boundaries
+        const std::string chunk(997, 'a');
+        size_t left = 1000000;
+        while (left) {
+            const size_t n = std::min(left, chunk.size());
+            m.update(reinterpret_cast<const uint8_t*>(chunk.data()), n);
+            left -= n;
+        }
+        CHECK(hex(m.final()) == "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+        const uint8_t key[20] = {0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b,
+                                 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b, 0x0b};
+        CHECK(hex(host::hmac_sha1(key, 20, reinterpret_cast<const uint8_t*>("Hi "), 3, reinterpret_cast<const uint8_t*>("There"), 5)) ==
+              "b617318655057264e28bc0b6fb378c8ef146be00");
+        const std::string big(80, '\xaa');  // a key longer than a block is hashed first
+        CHECK(hex(host::hmac_sha1(reinterpret_cast<const uint8_t*>(big.data()), 80,
+                                  reinterpret_cast<const uint8_t*>("Test Using Larger Than Block-Size Key - Hash Key First"), 54)) ==
+              "aa4ae5e15272d00e95705637ce8a3b55ed402112");
+    }
+
+    // The MMX helpers WMADEC's lifted code uses: arithmetic shifts (past the
+    // width, the sign everywhere), saturating packs, pmaddwd.
+    {
+        namespace mmx = rt::mmx;
+        CHECK(mmx::sar<int16_t>(0x8000'7FFF'FFFE'0004ull, 1) == 0xC000'3FFF'FFFF'0002ull);
+        CHECK(mmx::sar<int16_t>(0x8000'7FFF'0001'F000ull, 15) == 0xFFFF'0000'0000'FFFFull);
+        CHECK(mmx::sar<int16_t>(0x8000'7FFF'0001'F000ull, 40) == 0xFFFF'0000'0000'FFFFull);
+        CHECK(mmx::sar<int32_t>(0x8000'0000'0000'0010ull, 4) == 0xF800'0000'0000'0001ull);
+        CHECK(mmx::packssdw(0xFFFF'8000'0001'0000ull, 0x0000'0005'FFFF'FFFFull) == 0x0005'FFFF'8000'7FFFull);
+        CHECK(mmx::packuswb(0x0100'FFFF'007F'0080ull, 0) == 0x00000000'FF00'7F80ull);
+        CHECK(mmx::pmaddwd(0x0002'0003'FFFF'0004ull, 0x0005'0006'0007'0008ull) == (uint64_t(2 * 5 + 3 * 6) << 32 | uint32_t(-7 + 32)));
+        CHECK(mmx::add<uint32_t>(0xFFFF'FFFF'0000'0001ull, 0x0000'0001'0000'0001ull) == 0x0000'0000'0000'0002ull);
+    }
+
+    // Times and their fields (RtlTimeToTimeFields, RtlTimeFieldsToTime).
+    {
+        host::register_kernel();
+        Guest g;
+        const uint32_t time = g.alloc(8), fields = g.alloc(16), back = g.alloc(8);
+        auto put64 = [&](uint32_t a, uint64_t value) { std::memcpy(g.ram.get() + a, &value, 8); };
+        auto get64 = [&](uint32_t a) { uint64_t value; std::memcpy(&value, g.ram.get() + a, 8); return value; };
+        auto field = [&](uint32_t k) { uint16_t value; std::memcpy(&value, g.ram.get() + fields + 2 * k, 2); return unsigned(value); };
+        auto is = [&](unsigned y, unsigned mo, unsigned d, unsigned h, unsigned mi, unsigned s, unsigned ms, unsigned wd) {
+            return field(0) == y && field(1) == mo && field(2) == d && field(3) == h && field(4) == mi && field(5) == s && field(6) == ms && field(7) == wd;
+        };
+        put64(time, 0);
+        g.call("RtlTimeToTimeFields", {time, fields});
+        CHECK(is(1601, 1, 1, 0, 0, 0, 0, 1));  // a Monday
+        put64(time, 116444736000000000ull);    // the Unix epoch
+        g.call("RtlTimeToTimeFields", {time, fields});
+        CHECK(is(1970, 1, 1, 0, 0, 0, 0, 4));  // a Thursday
+        put64(time, 116444736000000000ull + 951782399ull * 10000000ull + 9990000ull);  // 2000-02-28 23:59:59.999
+        g.call("RtlTimeToTimeFields", {time, fields});
+        CHECK(is(2000, 2, 28, 23, 59, 59, 999, 1));
+        CHECK((g.call("RtlTimeFieldsToTime", {fields, back}) & 0xFF) == 1 && get64(back) == get64(time));
+        put64(time, get64(time) + 10000);  // a millisecond later: the leap day of a year divisible by 400
+        g.call("RtlTimeToTimeFields", {time, fields});
+        CHECK(is(2000, 2, 29, 0, 0, 0, 0, 2));
+        CHECK((g.call("RtlTimeFieldsToTime", {fields, back}) & 0xFF) == 1 && get64(back) == get64(time));
+        put64(time, 116444736000000000ull + 1064594583ull * 10000000ull);  // 2003-09-26 16:43:03, a Friday
+        g.call("RtlTimeToTimeFields", {time, fields});
+        CHECK(is(2003, 9, 26, 16, 43, 3, 0, 5));
+        // Not a date: 1900 had no 29 February; month 13.
+        const uint16_t bad1[8] = {1900, 2, 29, 0, 0, 0, 0, 0}, bad2[8] = {2003, 13, 1, 0, 0, 0, 0, 0};
+        put64(back, 0x1234);
+        std::memcpy(g.ram.get() + fields, bad1, 16);
+        CHECK((g.call("RtlTimeFieldsToTime", {fields, back}) & 0xFF) == 0 && get64(back) == 0x1234);
+        std::memcpy(g.ram.get() + fields, bad2, 16);
+        CHECK((g.call("RtlTimeFieldsToTime", {fields, back}) & 0xFF) == 0);
+    }
+
+    // Virtual time (last: it can't be switched off): still until the guest
+    // moves it, by work and by jumps, never back; the system time from
+    // 2001-11-15 (100 ns since 1601); rdtsc's reads cost a little each.
+    // A real DirectSound mixer starts on another thread and must be joined
+    // before its guest RAM goes away. Shutdown finalises the capture, twice safely.
+    {
+        const auto wav_path = std::filesystem::temp_directory_path() / std::filesystem::path("roadrage-mixer.wav");
+        Guest guest;
+        guest.ram = std::make_unique<uint8_t[]>(16 * 1024 * 1024);
+        guest.c.mem = guest.ram.get(); guest.c.mem_size = 16 * 1024 * 1024;
+        host::vm().init(guest.ram.get(), 0x10000, 0x80000);
+        host::register_dsound(qilin::utf8_path(wav_path), nullptr);
+        const auto* create = host::xdk_symbol("DirectSoundCreate");
+        CHECK(create != nullptr);
+        if (create) {
+            const uint32_t device_out = guest.alloc(4);
+            CHECK(guest.call_xdk("DirectSoundCreate", {0, device_out, 0}) == 0);
+            const uint32_t device = guest.u32(device_out);
+            const uint32_t desc = guest.alloc(24), format = guest.alloc(18), result = guest.alloc(4);
+
+            guest.put32(format, 1 | (1u << 16));  // PCM, mono
+            guest.put32(format + 4, 22050); guest.put32(format + 8, 22050);
+            guest.put32(format + 12, 1 | (8u << 16));  // 8-bit, one byte per frame
+            guest.put32(desc, 24); guest.put32(desc + 12, format);
+            for (const uint32_t bytes : {1u, 2u, 3u, 5u, 6u, 7u, 4099u}) {
+                guest.put32(desc + 8, bytes);
+                uint32_t owned = 0;
+                const auto reserved = host::vm().reserved_bytes();
+                uint64_t after_first = 0;
+                for (int reuse = 0; reuse < 2; ++reuse) {
+                    std::vector<uint32_t> previous;
+                    for (uint32_t at = 0x10000; at < 0x80000; at += 0x1000)
+                        if (host::vm().region_size(at)) previous.push_back(at);
+                    CHECK(guest.call_xdk("IDirectSound_CreateSoundBuffer", {device, desc, result, 0}) == 0);
+                    const uint32_t handle = guest.u32(result);
+                    uint32_t data = owned;
+                    if (!reuse) {
+                        unsigned added = 0;
+                        for (uint32_t at = 0x10000; at < 0x80000; at += 0x1000)
+                            if (host::vm().region_size(at) && std::find(previous.begin(), previous.end(), at) == previous.end()) { data = at; ++added; }
+                        CHECK(added == 1);
+                        owned = data; after_first = host::vm().reserved_bytes();
+                    } else CHECK(host::vm().reserved_bytes() == after_first);
+                    CHECK(data >= 0x10000 && uint64_t(data) + bytes <= 0x80000 && after_first >= reserved);
+                    CHECK(std::all_of(guest.ram.get() + data, guest.ram.get() + data + bytes, [](uint8_t b) { return b == 0; }));
+                    std::memset(guest.ram.get() + data, 0xA5, bytes);
+                    CHECK(guest.call_xdk("IDirectSoundBuffer_Release", {handle}) == 0);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            host::pump_audio(guest.c);
+        }
+        host::shutdown_dsound(); host::shutdown_dsound();
+        CHECK(std::filesystem::file_size(wav_path) > 44);
+        std::ifstream wave(wav_path, std::ios::binary);
+        char riff[4]{}; wave.read(riff, 4);
+        CHECK(std::memcmp(riff, "RIFF", 4) == 0);
+        wave.close();
+        std::filesystem::remove(wav_path);
+    }
+
+    {
+        host::clock::use_virtual();
+        const auto t0 = host::clock::now();
+        CHECK(host::clock::is_virtual() && host::clock::now() == t0);
+        host::clock::spend(std::chrono::microseconds(3));
+        CHECK(host::clock::now() - t0 == std::chrono::microseconds(3));
+        host::clock::advance_to(t0 + std::chrono::milliseconds(10));
+        host::clock::advance_to(t0 + std::chrono::milliseconds(5));  // no going back
+        CHECK(host::clock::now() - t0 == std::chrono::milliseconds(10));
+        CHECK(host::clock::system_time() == 126502560000000000LL + 10 * 10000);
+        const uint64_t a = rt::rdtsc(0), b = rt::rdtsc(0);
+        CHECK(b > a && b - a < 1000);  // 20 ns of work at 733 MHz: about 15 ticks
+    }
+
+#if !defined(_WIN32)
+    // An access to guest memory that isn't mapped stops the runtime, naming
+    // the guest address (guest_ram.cpp's fault handler), in a child process.
+    {
+        int out[2];
+        CHECK(pipe(out) == 0);
+        const pid_t child = fork();
+        if (child == 0) {
+            dup2(out[1], 2);
+            std::string why;
+            uint8_t* base = host::map_guest_ram(0x100000, &why);
+            if (!base) std::_Exit(10);
+            base[0x1234] = 1;                                  // RAM: fine
+            volatile uint8_t* past = base + 0x7FFE1230u;       // the virtual memory, not committed
+            *past = 1;
+            std::_Exit(11);                                    // not reached
+        }
+        close(out[1]);
+        std::string text;
+        char buf[256];
+        for (ssize_t n; (n = read(out[0], buf, sizeof buf)) > 0;) text.append(buf, size_t(n));
+        close(out[0]);
+        int status = 0;
+        waitpid(child, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 3);
+        CHECK(text.find("guest memory access at 7FFE1230") != std::string::npos);
+    }
+#endif
+
+    if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
+    else std::printf("all host tests passed\n");
+    return failures != 0;
+}
+
