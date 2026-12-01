@@ -2,10 +2,40 @@
 // recomp/src/game.hpp says why each can't be lifted), registered at their
 // addresses in the supported build. One that isn't registered here stops
 // the runtime, named, if anything calls it.
+#include <cstdio>
+#include <string>
+
 #include "host.hpp"
 
 namespace qilin::host {
+namespace {
 
-void register_game_natives() {}
+// 0x137BD0, VOID OutputDebugStringA(LPCSTR): XAPI hands the string to the
+// kernel debugger (int 0x2D, BREAKPOINT_PRINT). The runtime prints it.
+void output_debug_string_a(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    std::string text;
+    for (uint32_t a = arg(c, 0); a && text.size() < 4096; ++a) {
+        const char ch = char(rt::ld8(m, a, 0));
+        if (!ch) break;
+        text += ch;
+    }
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    std::fprintf(stderr, "[guest] %s\n", text.c_str());
+    ret(c, c.eax, 4);
+}
+
+// 0x1A5210, Bink's MMX probe (cdecl, from 0x19B175): toggles EFLAGS' ID bit
+// to see that cpuid exists, then answers cpuid's MMX bit (EDX bit 23) as 1
+// or 0. The Xbox's Pentium III has MMX, so Bink takes its MMX paths, which
+// are lifted like the rest.
+void bink_has_mmx(rt::Context& c) { ret(c, 1, 0); }
+
+}  // namespace
+
+void register_game_natives() {
+    register_hle(0x137BD0, "OutputDebugStringA", output_debug_string_a);
+    register_hle(0x1A5210, "Bink's MMX probe", bink_has_mmx);
+}
 
 }  // namespace qilin::host

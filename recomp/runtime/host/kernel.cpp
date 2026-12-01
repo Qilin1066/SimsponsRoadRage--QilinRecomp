@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
+#include <string>
 #include <string_view>
 
 #include "clock.hpp"
@@ -664,7 +666,85 @@ void ke_raise_irql_to_dpc_level(rt::Context& c) {
     ret(c, (c.eax & ~0xFFu) | old, 0);
 }
 
+// ---------------------------------------------------------------- performance counter
+// LARGE_INTEGER KeQueryPerformanceCounter(VOID) (126) and
+// KeQueryPerformanceFrequency(VOID) (127), in edx:eax: XAPI's
+// QueryPerformanceCounter and QueryPerformanceFrequency (0x977FB, 0x97810),
+// which the game's timers (0x116220 on) and Bink call. The counter is the
+// console's ACPI timer, 3.375 MHz; every caller divides by the frequency, so
+// only the two agreeing matters. It runs off the time-stamp counter, so the
+// time the game stood still under the settings menu is taken off it too, and
+// with virtual time each read is a little work (a loop waiting on it ends).
+constexpr uint64_t kPerformanceHz = 3375000, kTscHz = 733333333;
+void ke_query_performance_counter(rt::Context& c) {
+    clock::spend(clock::kRdtscCost);
+    const uint64_t t = tsc_now();
+    const uint64_t n = t / kTscHz * kPerformanceHz + t % kTscHz * kPerformanceHz / kTscHz;
+    c.edx = uint32_t(n >> 32);
+    ret(c, uint32_t(n), 0);
+}
+void ke_query_performance_frequency(rt::Context& c) {
+    c.edx = 0;
+    ret(c, uint32_t(kPerformanceHz), 0);
+}
+
+// PVOID MmAllocateSystemMemory(SIZE_T NumberOfBytes, ULONG Protect) (167) and
+// ULONG MmFreeSystemMemory(PVOID BaseAddress, SIZE_T NumberOfBytes) (172):
+// pages from the kernel's own pool. XAPI's CopyFileEx (0x98725, the game's
+// CopyFile at 0x98A07, called from 0x11B7E3) takes its 64 KB copy buffer
+// here. Physical pages, so the same RAM as contiguous memory; the free
+// answers the pages it gave back.
+void mm_allocate_system_memory(rt::Context& c) { ret(c, contiguous(arg(c, 0), 0, 0xFFFFFFFFu, VirtualMemory::kPage, arg(c, 1)), 8); }
+void mm_free_system_memory(rt::Context& c) {
+    const uint32_t base = arg(c, 0), bytes = vm().region_size(base);
+    if (!bytes) {
+        static std::string why;
+        why = strf("MmFreeSystemMemory: %08X isn't an allocation of MmAllocateSystemMemory", base);
+        rt::trap(kernel_addr(172), why.c_str());
+    }
+    vm().release(base);
+    ret(c, bytes / VirtualMemory::kPage, 8);
+}
+
+// NTSTATUS RtlAnsiStringToUnicodeString(PUNICODE_STRING Dest, PSTRING Src,
+//     BOOLEAN AllocateDestinationString) (260): XAPI's MultiByteToWideChar
+// (0x981B9, which the game's text code calls from 0x93EE0). The kernel's
+// code page is Latin-1: each byte is its character. A destination too short
+// for the string and its NUL gets nothing and STATUS_BUFFER_OVERFLOW.
+void rtl_ansi_string_to_unicode_string(rt::Context& c) {
+    const uint32_t d = arg(c, 0), sp = arg(c, 1);
+    if (arg(c, 2) & 0xFF) rt::trap(kernel_addr(260), "RtlAnsiStringToUnicodeString: AllocateDestinationString (pool allocation) isn't modelled yet");
+    const uint32_t n = rt::ld16(mem(c), sp, 0), src = ld(c, sp + 4);
+    const uint32_t max = rt::ld16(mem(c), d + 2, 0), buf = ld(c, d + 4);
+    if (2 * n + 2 > max) return ret(c, 0x80000005, 12);  // STATUS_BUFFER_OVERFLOW
+    for (uint32_t k = 0; k < n; ++k) rt::st16(mem(c), buf + 2 * k, rt::ld8(mem(c), src + k, 0), 0);
+    rt::st16(mem(c), buf + 2 * n, 0, 0);
+    rt::st16(mem(c), d, uint16_t(2 * n), 0);
+    ret(c, kStatusSuccess, 12);
+}
+
+// VOID HalReturnToFirmware(FIRMWARE_REENTRY Routine) (49): the console
+// restarts, into the dashboard or the title XLaunchNewImage named (XAPI's
+// 0x95E57 passes HalQuickRebootRoutine, 2; XapiBootToDash after the game's
+// main returns, and the game's own 0x92E90 launching the dashboard). The
+// runtime has nothing to restart into, so the run ends here, cleanly.
+void hal_return_to_firmware(rt::Context& c) {
+    static constexpr const char* kRoutines[] = {"halt", "reboot", "quick reboot", "debugger reboot", "fatal error reboot"};
+    const uint32_t routine = arg(c, 0);
+    std::printf("qilin_run: the game left (HalReturnToFirmware: %s); the console would restart now\n",
+                routine < std::size(kRoutines) ? kRoutines[routine] : "unknown routine");
+    std::fflush(stdout);
+    shutdown_dsound();
+    std::_Exit(routine == 4 ? 1 : 0);
+}
+
 constexpr KernelFn kKernel[] = {
+    {"KeQueryPerformanceCounter", 0, ke_query_performance_counter},
+    {"KeQueryPerformanceFrequency", 0, ke_query_performance_frequency},
+    {"MmAllocateSystemMemory", 8, mm_allocate_system_memory},
+    {"MmFreeSystemMemory", 8, mm_free_system_memory},
+    {"RtlAnsiStringToUnicodeString", 12, rtl_ansi_string_to_unicode_string},
+    {"HalReturnToFirmware", 4, hal_return_to_firmware},
     {"KfRaiseIrql", 4, kf_raise_irql},
     {"KfLowerIrql", 4, kf_lower_irql},
     {"KeRaiseIrqlToDpcLevel", 0, ke_raise_irql_to_dpc_level},
