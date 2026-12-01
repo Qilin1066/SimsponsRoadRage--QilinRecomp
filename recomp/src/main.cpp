@@ -202,6 +202,27 @@ std::vector<std::string> check_replaced(const Xbe& xbe, Decoder& dec, const Cfg&
     return out;
 }
 
+// game.hpp's start-up roots and lifted library functions must each be a
+// function's entry (the CFG seeds them: CfgConfig::entries). One that isn't
+// would be left out of the lift without a word, so each is named: an address
+// inside another function (a label of it, not an entry), or not code.
+std::vector<std::string> check_declared_entries(const Cfg& cfg) {
+    std::vector<std::string> out;
+    std::set<uint32_t> declared(startup_roots().begin(), startup_roots().end());
+    declared.insert(lifted_library_functions().begin(), lifted_library_functions().end());
+    for (uint32_t a : declared) {
+        if (cfg.functions().contains(a) || is_native(a)) continue;
+        std::string where = "no function's code";
+        for (auto& [s0, fn] : cfg.functions())
+            if (a >= fn.lo && a < fn.hi && std::ranges::binary_search(fn.insns, a)) {
+                where = std::format("an instruction of the function at {:08X}", s0);
+                break;
+            }
+        out.push_back(std::format("{:08X} (game.hpp's start-up roots or lifted library functions) isn't a function's entry: it is {}", a, where));
+    }
+    return out;
+}
+
 // Library (CRT, XAPI) functions reachable from `from` and the start-up
 // roots: direct calls and tail calls, and function addresses as immediates or
 // displacements (pointers for indirect calls), followed transitively; plus
@@ -273,6 +294,10 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
 
     Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
     cfg.run();
+    if (auto bad = check_declared_entries(cfg); !bad.empty()) {
+        for (auto& b : bad) std::println(stderr, "qilin: error: {}", b);
+        return 3;
+    }
     const Conventions conv = g_supported ? game::conventions() : Conventions{};
     Lifter lifter(dec, &conv);
     const std::filesystem::path dir = native_path(*outdir);
