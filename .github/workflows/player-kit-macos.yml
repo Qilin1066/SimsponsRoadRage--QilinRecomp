@@ -132,8 +132,8 @@ jobs:
                 *) gh release edit "$GITHUB_REF_NAME" --notes "$body"$'\n\n'"$mac" || return 1 ;;
               esac
             else
-              gh release create "$GITHUB_REF_NAME" "$dmg" --title "Barbie Horse Adventures: $TITLE QilinRecomp $VERSION" \
-                --notes "$mac You need your own disc, the USA release (VU-042), extracted to a folder (with extract-xiso or xdvdfs) holding default.xbe and the Packages and Video folders: choose it in the app (or drag it onto the window), and the first start builds the game from it in a few minutes. Changes: CHANGELOG.md."
+              gh release create "$GITHUB_REF_NAME" "$dmg" --title "The Simpsons: $TITLE QilinRecomp $VERSION" \
+                --notes "$mac You need your own disc, the USA release (EA-019), extracted to a folder (with extract-xiso or xdvdfs) holding default.xbe, the .rcf files and the art, movies and sound folders: choose it in the app (or drag it onto the window), and the first start builds the game from it in a few minutes. Changes: CHANGELOG.md."
             fi
           }
           # One retry: another workflow may have created the release meanwhile.

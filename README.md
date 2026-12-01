@@ -1,38 +1,34 @@
 # SimsponsRoadRage--QilinRecomp
 
-A static recompilation of **The Simpsons: Road Rage** (Blitz Games / Vivendi Universal Games, original Xbox, 2003) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK (macOS 10.15 or later).
+A static recompilation of **The Simpsons: Road Rage** (Radical Entertainment / Electronic Arts / Fox Interactive, original Xbox, 2001) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK. Efficiency is the first priority: a Raspberry Pi 4–class board is the reference for low-end hardware, not a floor.
 
-> **No game data is included, and none ever will be.** You need your own copy of the game: the USA release. The tools read your disc image, or the files extracted from it, from a path you give them.
+It has the same requirements and scope as its sister projects, down to the same settings menu: [GBTGhoulies--QilinRecomp](https://github.com/Qilin1066/GBTGhoulies--QilinRecomp) and [BarbieWildHorseRescue--QilinRecomp](https://github.com/Qilin1066/BarbieWildHorseRescue--QilinRecomp) (the same console, and the models: this repository was seeded from Barbie's), [ToyCommander--QilinRecomp](https://github.com/Qilin1066/ToyCommander--QilinRecomp) (whose launcher the downloads share) and the other QilinRecomp projects. ("Simspons" is the repository's spelling; the game is The Simpsons.)
+
+> **No game data is included, and none ever will be.** You need your own copy of the game: the USA release (EA-019). The tools read your disc image, or the files extracted from it, from a path you give them. `.gitignore` keeps game files, and anything generated from them, out of the repo.
 
 ## Status
 
-**It runs the game's opening scenes, not yet the whole game.** With scripted input it runs without a stop from power-on through the intro movie and menus to the stable yard, the dressing room and the stables, and plays all four mini-games to their results. All nine trails load and can be ridden once unlocked in memory. Nothing has been played through.
+**Early: it doesn't run the game yet.** v0.1.0 is the recompiler and runtime brought over from BarbieWildHorseRescue--QilinRecomp, with everything that described that game taken out. The tools read this game's executable and lift almost all of it; the runtime has not yet been brought up on it.
 
 | Part | State |
 |---|---|
-| Disc image reader (full-disc dump or game partition) | ✅ tested on synthetic images, malformed ones included; not yet on a real image |
-| XBE loader, the supported build recognised by SHA-256 | ✅ reads the game |
-| x86 decoder (Zydis, vendored) | ✅ agrees with LLVM on all 500,668 reachable instructions |
-| Function discovery, control flow and byte coverage | ✅ 0 unknown bytes in lifted regions; the 73 unresolved indirect jumps are all run-time targets ([`docs/code-analysis.md`](docs/code-analysis.md)) |
-| Lifter, x86 → C++ | ✅ all 6,772 functions lift and compile |
-| Differential test against the original x86 | ✅ 6,772 functions, 40,632 trials, 0 mismatches |
-| Runtime: kernel, scheduler, file system; `qilin_run` | ✅ the game starts at its lifted entry point and runs |
-| Renderer (Vulkan 1.3), audio engine, window, controllers, sound output (SDL3) | ✅ driven by the game |
-| Settings menu and settings file | ✅ every entry acts on this game |
-| Controller library | ✅ native |
-| DirectSound | 🔨 native over the mixer, with 3D positioning |
-| Direct3D | 🔨 native over the renderer, with fixed-function lighting ([`docs/graphics.md`](docs/graphics.md)) |
-| XMV movie player | ✅ lifted whole, through the video overlay |
-| Enhancements | ✅ widescreen (Hor+, up to 4:1), HUD placement, 1× to 4× resolution, anisotropic filtering, frame rate, five text languages |
-| Downloads for Windows, Linux (x86-64, ARM64) and macOS, with the shared launcher | ✅ built and checked by CI on every push; not yet run by a player |
-
-Latest validation record: [`docs/validation-0.16.md`](docs/validation-0.16.md).
+| Disc image reader (full-disc dump or game partition) | ✅ carried over; tested on synthetic images, malformed ones included |
+| XBE loader, the supported build recognised by SHA-256 | ✅ reads the game; the USA release's hash is recorded |
+| x86 decoder (Zydis, vendored) | ✅ carried over; its cross-check against LLVM on this game is to do |
+| Function discovery, control flow and byte coverage | 🔨 13,074 functions found; the game's regions and libraries still to be mapped |
+| Lifter, x86 → C++ | 🔨 11,929 of 11,961 functions lift; the rest are the C runtime's hand-written assembly |
+| XDK functions named (XbSymbolDatabase) | ✅ 315 (Direct3D 8, DirectSound, XAPI, XGraphics) |
+| Differential test against the original x86 | to do, on this game |
+| Runtime: kernel, scheduler, file system; `qilin_run` | ✅ carried over and tested on test programs; not yet run on the game |
+| Renderer (Vulkan 1.3), audio engine, window, controllers, sound output (SDL3) | ✅ carried over, with their tests; nothing drives them from this game yet |
+| Direct3D, DirectSound | to do: the inherited code describes another XDK build; this game's are XDK 4034 and DirectSound 3936 |
+| Bink movie player | to do: lifted, as GBTGhoulies does |
+| Settings menu and settings file | ✅ carried over; the entries that need the game act on nothing yet |
+| Downloads for Windows, Linux (x86-64, ARM64) and macOS, with the shared launcher | ✅ built and checked by CI; none released until the game runs |
 
 ## Playing
 
-### Downloads
-
-Each release on the [Releases page](https://github.com/Qilin1066/SimsponsRoadRage--QilinRecomp/releases) has a download for each system:
+Not yet: there is nothing to play until the game boots. When it does, each release on the [Releases page](https://github.com/Qilin1066/SimsponsRoadRage--QilinRecomp/releases) will have a download for each system:
 
 | System | Download | Then |
 |---|---|---|
@@ -41,21 +37,17 @@ Each release on the [Releases page](https://github.com/Qilin1066/SimsponsRoadRag
 | Linux ARM64: Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS) | `SimsponsRoadRage--QilinRecomp-<version>-linux-arm64.tar.gz` | the same |
 | macOS 14.5 or later, Apple silicon or Intel | `SimsponsRoadRage--QilinRecomp-<version>-macos.dmg` | drag the app onto Applications and open it; the first time, Privacy & Security's **Open Anyway** |
 
-Then choose the folder you extracted your disc into (the one holding `default.xbe`, `Packages` and `Video`), or drag it onto the window: it says straight away if it's another game, another release, or a disc image still to be extracted (with extract-xiso or xdvdfs). The first start builds the game from it on your computer, in a few minutes (longer on a Raspberry Pi); after that, **Play** starts it. Each download's `README.txt` has the details, the controls and where saves go. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere (on a Pi, Raspberry Pi OS Trixie or later). The game's code is built from your copy and never distributed. The launcher is the one all the QilinRecomp projects share (`tools/player-kit/launcher`, from ToyCommander--QilinRecomp); [`docs/platforms.md`](docs/platforms.md) describes the downloads.
+Then you choose the folder you extracted your disc into (the one holding `default.xbe`, the `.rcf` files and the `art`, `movies` and `sound` folders), or drag it onto the window: it says straight away if it's another game, another release, or a disc image still to be extracted (with extract-xiso or xdvdfs). The first start builds the game from it on your computer; after that, **Play** starts it. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere. The game's code is built from your copy and never distributed. [`docs/platforms.md`](docs/platforms.md) describes the downloads.
 
-### From the source on Windows
+### From the source
 
-With Visual Studio 2022, **`Play Road Rage.bat`** in a clone builds and starts the game; **`Update Road Rage.bat`** pulls the latest code first. Both run `tools/build-roadrage.ps1`.
-
-### Linux and macOS
-
-From a clone, with CMake 3.25 and GCC 14 or Clang 19 (Xcode 16 on macOS; on Linux, the SDL packages under [Building](#building)):
+On Windows with Visual Studio 2022, **`Play Road Rage.bat`** in a clone builds and starts the game; **`Update Road Rage.bat`** pulls the latest code first. Both run `tools/build-roadrage.ps1`. On Linux and macOS, from a clone, with CMake 3.25 and GCC 14 or Clang 19 (Xcode 16 on macOS; on Linux, the SDL packages under [Building](#building)):
 
 ```sh
 tools/build-roadrage.sh <disc folder> --run
 ```
 
-This builds the recompiler, lifts your `default.xbe` into `build-game/gen`, builds the game and starts it. After a `git pull`, run it again (with no folder it reuses the last); only what changed is rebuilt. The game is `build-game/qilin_run "<disc folder>"`.
+This builds the recompiler, lifts your `default.xbe` into `build-game/gen`, builds the game and starts it. Today it stops where the lift or the runtime does: that is the work in progress.
 
 ## Building
 
@@ -115,7 +107,7 @@ Code that compiles lifted C++ must link the `qilin_runtime` target (or pass `-ff
 ### Checks
 
 - **`ctest`**: unit tests on a synthetic XBE and disc image, and three hand-assembled programs lifted, built and run. No game files needed.
-- **Decoder check** (`tools/check/verify_decoder.py`): Zydis against LLVM on the game's `qilin insns` listings; every reachable instruction agrees.
+- **Decoder check** (`tools/check/verify_decoder.py`): Zydis against LLVM on the game's `qilin insns` listings (not yet run on this game).
 - **x87 checks** (`tools/check/x87/`): x87 arithmetic against exact results and mpmath. No game needed.
 - **Differential test** (`tools/difftest/`): every lifted function against the original x86 under Unicorn on random states, registers and written memory compared bit for bit ([`docs/recompiler-core.md`](docs/recompiler-core.md)).
 
@@ -142,7 +134,7 @@ On Windows, with Visual Studio 2022 17.10 or later ("Desktop development with C+
 | `tools/gen/` | Generators for committed tables and shaders |
 | `tools/analyse-game.ps1` | What `Analyse game.bat` runs |
 | `third_party/` | Vendored dependencies: Zydis and Zycore, Dear ImGui, FSR 1, SMAA and volk (MIT), the Vulkan headers (Apache-2.0 or MIT), nxdk's kernel export list (CC0), XbSymbolDatabase's licence (MIT; the XDK function names). See `third_party/README.md` |
-| `docs/` | The roadmap and design targets, the recompiler core, the runtime, graphics, the executable and code analysis, naming, prior art, validation records |
+| `docs/` | The roadmap and design targets, the recompiler core, the runtime, graphics, the executable and code analysis, naming, prior art, the downloads |
 
 ## Versions and changes
 
@@ -152,7 +144,7 @@ Releases are numbered `vX.Y.Z`, and every release is recorded in [`CHANGELOG.md`
 
 This project's own code and documentation are under the [GNU General Public License, version 3](LICENSE) (GPL-3.0): you may use, share, change and sell it, but anything you distribute that is built from it must come with its full source under the same licence. Vendored code in `third_party/` keeps its own licences (`third_party/README.md`); SDL3 keeps its zlib licence.
 
-The game itself belongs to its owners (Mattel, Vivendi Universal Games, Blitz Games) and is not covered by anything here: you need your own copy, and nothing built from it may be shared.
+The game itself belongs to its owners (Electronic Arts, Fox Interactive, Radical Entertainment, and The Simpsons' rights holders) and is not covered by anything here: you need your own copy, and nothing built from it may be shared.
 
 ## Design targets
 
@@ -160,6 +152,6 @@ The game itself belongs to its owners (Mattel, Vivendi Universal Games, Blitz Ga
 - **Static recompilation, x86 → C++, compiled ahead of time.** No interpreter and no JIT. Hand-written C++ can override any lifted function.
 - **Vulkan 1.3 only.** Direct3D 8 is translated at API level, using 1.3 core plus what the Pi 4's driver offers, so one render path runs everywhere.
 - **The kernel and the hardware-facing XDK libraries are replaced natively.** The C runtime and other pure-computation libraries are lifted with the game, for exact behaviour.
-- **Ground truth is xemu** running the original game.
+- **Ground truth is xemu** running the original game (which xemu rates "Perfect").
 
 See [`docs/`](docs/) for the roadmap and the analysis notes.
