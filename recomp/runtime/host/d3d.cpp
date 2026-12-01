@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <map>
 #include <unordered_map>
 #include <memory>
@@ -2244,13 +2245,50 @@ void lighting_program(gfx::vsh::Program& p, const Lighting& l) {
     }
 }
 
+// The fixed-function pipeline's vertices as an FVF. SetVertexShader with an
+// FVF keeps it at +0x4FC (and makes D3D's shader object at 0x178780 from
+// it, 0x15CDA0). A shader made from a declaration alone (CreateVertexShader
+// with no program: the engine's, 0x13F310) is fixed-function too, its
+// handle at +0x4FC; its vertices are what its attribute slots ({stream,
+// offset, format} at +0x14 + 16·n; format 2 unused) say, which make the
+// same FVF: the position (v0, three floats), the normal (v2), the diffuse
+// and specular colours (v3, v4) and texture coordinates (v9 on, one to four
+// floats each). Anything else in a declaration stops.
+uint32_t vertex_format(const rt::Context& c, const char* fn) {
+    const uint32_t handle = ld(c, kDeviceStorage + kDevVertexShader + 4);
+    if (!(handle & 1u)) return handle;
+    const uint32_t vs = ld(c, kDeviceStorage + kDevVertexShader);
+    auto format = [&](uint32_t n) { return ld(c, vs + 0x14 + 16 * n + 8); };
+    auto want = [&](uint32_t n, std::initializer_list<uint32_t> ok) {
+        const uint32_t f = format(n);
+        if (f != 2 && std::ranges::find(ok, f) == ok.end())
+            unmodelled(fn, strf("a fixed-function declaration with attribute %u of format %#x", n, f));
+        return f != 2;
+    };
+    uint32_t fvf = 0;
+    if (!want(0, {0x32})) unmodelled(fn, "a fixed-function declaration without a position");
+    fvf |= 0x2;  // D3DFVF_XYZ
+    want(1, {});  // vertex-blend weights: none
+    if (want(2, {0x32})) fvf |= 0x10;  // D3DFVF_NORMAL
+    if (want(3, {0x40})) fvf |= 0x40;  // D3DFVF_DIFFUSE
+    if (want(4, {0x40})) fvf |= 0x80;  // D3DFVF_SPECULAR
+    for (uint32_t n = 5; n < 9; ++n) want(n, {});
+    uint32_t sets = 0;
+    for (uint32_t n = 9; n < 13 && format(n) != 2; ++n, ++sets) {
+        want(n, {0x12, 0x22, 0x32, 0x42});
+        constexpr uint32_t kCode[5] = {0, 3, 0, 1, 2};  // FVF size codes for 1-4 components
+        fvf |= kCode[(format(n) >> 4) & 0xF] << (16 + 2 * sets);
+    }
+    for (uint32_t n = 9 + sets; n < 16; ++n) want(n, {});
+    return fvf | sets << 8;
+}
+
 FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points) {
     using namespace gfx::vsh;
-    const uint32_t fvf = ld(c, kDeviceStorage + kDevVertexShader + 4);
+    const uint32_t fvf = vertex_format(c, fn);
     auto rs = [&](uint32_t i) { return ld(c, kRenderStateTable + 4 * i); };
     auto ts = [&](uint32_t stage, uint32_t i) { return ld(c, kTextureStateTable + 4 * (32 * stage + i)); };
     const uint32_t position = fvf & 0xE, texcount = (fvf >> 8) & 0xF;
-    if (fvf & 1u) unmodelled(fn, strf("FVF %#x: a vertex shader handle where an FVF was expected", fvf));
     if (position != 0x2) unmodelled(fn, strf("the fixed-function pipeline with FVF %#x (positions other than D3DFVF_XYZ)", fvf));
     // Normals (D3DFVF_NORMAL) are read only by lighting and texture
     // coordinate generation, which stop below until they're modelled.
@@ -2808,8 +2846,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         composite_constants(c, vsu.data());  // c0-c3, and the model view in c4-c7 (the program's own constants aren't used)
     }
     if (fixed_function) {
-        texture_transform_constants(c, ld(c, dev + kDevVertexShader + 4), &vsu[10 * 4]);
-        const Lighting lit = lighting_of(c, fn, ld(c, dev + kDevVertexShader + 4));
+        texture_transform_constants(c, vertex_format(c, fn), &vsu[10 * 4]);
+        const Lighting lit = lighting_of(c, fn, vertex_format(c, fn));
         if (lit.on) lighting_constants(c, lit, vsu.data());
     }
     if (prim == 1) {
@@ -3004,7 +3042,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                           fl(m + 48), fl(m + 52), fl(m + 56));
                 {
                     std::vector<float> k(4 * 192, 0.0f);
-                    if (rs(kRsLighting)) lighting_constants(c, lighting_of(c, "trace", ld(c, kDeviceStorage + kDevVertexShader + 4)), k.data());
+                    if (rs(kRsLighting)) lighting_constants(c, lighting_of(c, "trace", vertex_format(c, "trace")), k.data());
                     auto len = [&](int reg) { return std::sqrt(double(k[4 * reg]) * k[4 * reg] + double(k[4 * reg + 1]) * k[4 * reg + 1] + double(k[4 * reg + 2]) * k[4 * reg + 2]); };
                     x += strf("  normalize=%u normal matrix rows' lengths %.4g %.4g %.4g\n", rs(kRsNormalizeNormals), len(kCNormal), len(kCNormal + 1), len(kCNormal + 2));
                 }
