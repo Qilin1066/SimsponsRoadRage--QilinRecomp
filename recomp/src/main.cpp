@@ -53,6 +53,7 @@
 #include "game.hpp"
 #include "game_file.hpp"
 #include "identify.hpp"
+#include "json.hpp"
 #include "lifter.hpp"
 #include "sha256.hpp"
 #include "xbe.hpp"
@@ -419,6 +420,34 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     for (uint32_t t : tail_targets)
         if (!direct_calls.contains(t) && std::ranges::binary_search(done, t)) tail_only += std::format("{:08x}\n", t);
     write_file(dir / "tail_only.txt", tail_only);
+    // The build's facts the difftest needs (tools/difftest/settings.py), so
+    // that it never keeps a copy of game.hpp's: the code sections, the
+    // library ranges, the C runtime's hand-written conventions.
+    {
+        JsonWriter j(true);
+        j.begin_object().key("code").begin_array();
+        for (const XbeSection& sec : xbe.sections)
+            if (sec.code) j.begin_object().kv("name", sec.name).kv("lo", sec.va).kv("hi", sec.end()).end_object();
+        j.end_array().key("libraries").begin_array();
+        for (const Range& lib : libraries()) j.begin_array().value(lib.lo).value(lib.hi).end_array();
+        j.end_array();
+        auto addrs = [&](std::string_view name, const std::set<uint32_t>& set) {
+            j.key(name).begin_array();
+            for (uint32_t addr : set) j.value(addr);
+            j.end_array();
+        };
+        auto masks = [&](std::string_view name, const std::map<uint32_t, uint8_t>& map) {
+            j.key(name).begin_array();
+            for (auto [addr, mask] : map) j.begin_array().value(addr).value(mask).end_array();
+            j.end_array();
+        };
+        addrs("stack_glue", conv.stack_glue);
+        addrs("returns_past_caller", conv.returns_past_caller);
+        masks("flags_in", conv.flags_in);
+        masks("flags_out", conv.flags_out);
+        j.end_object();
+        write_file(dir / "conventions.json", j.str() + '\n');
+    }
 
     std::println("lifted {} of {} functions ({} call targets without a lifted body get stubs)", done.size(), total, stubs.size());
     if (lib_n) std::println("  {} of them are library functions that lifted code can reach", lib_n);
