@@ -264,7 +264,7 @@ constexpr XdkSymbol kXdkSymbols[] = {
     {0, "", ""},
 #include "xdk_symbols.inc"
     // Identified by reading them.
-    {0x00167250, "D3D8", "D3DDevice_BlockUntilIdle"},  // a jump to D3D_KickOffAndWaitForIdle
+    {0x0015B530, "D3D8", "D3DDevice_BlockUntilIdle"},  // a jump to D3D_KickOffAndWaitForIdle (0x15E310); the game calls it from 0x1382AE
 };
 }  // namespace
 

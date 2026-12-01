@@ -12,7 +12,6 @@ namespace {
 
 // 0x137BD0, VOID OutputDebugStringA(LPCSTR): XAPI hands the string to the
 // kernel debugger (int 0x2D, BREAKPOINT_PRINT). The runtime prints it.
-// (core: registered with the kNative entry.)
 void output_debug_string_a(rt::Context& c) {
     const rt::Mem m{c.mem, c.mem_size};
     std::string text;
@@ -26,11 +25,11 @@ void output_debug_string_a(rt::Context& c) {
     ret(c, c.eax, 4);
 }
 
-// 0x1A5210, Bink's MMX probe (cdecl, no arguments; called once, from
-// 0x19B175): toggles EFLAGS.ID to see whether cpuid exists, then returns
-// cpuid's MMX bit (1 or 0). The Xbox's Pentium III has MMX: 1.
-// (core: registered with the kNative entry.)
-void bink_mmx_probe(rt::Context& c) { ret(c, 1, 0); }
+// 0x1A5210, Bink's MMX probe (cdecl, from 0x19B175): toggles EFLAGS' ID bit
+// to see that cpuid exists, then answers cpuid's MMX bit (EDX bit 23) as 1
+// or 0. The Xbox's Pentium III has MMX, so Bink takes its MMX paths, which
+// are lifted like the rest.
+void bink_has_mmx(rt::Context& c) { ret(c, 1, 0); }
 
 // 0x0D3F10, Pure3D's debug break: int3; ret. Its debug hooks (0x1F8E5C:
 // the print function 0xD3F00, which calls OutputDebugStringA, this, and
@@ -44,7 +43,7 @@ void debug_break(rt::Context&) { rt::trap(0x0D3F10, "Pure3D's debug break (int3)
 void register_game_natives() {
     register_hle(0x0D3F10, "Pure3D's debug break", debug_break);
     register_hle(0x137BD0, "OutputDebugStringA", output_debug_string_a);
-    register_hle(0x1A5210, "Bink's MMX probe", bink_mmx_probe);
+    register_hle(0x1A5210, "Bink's MMX probe", bink_has_mmx);
 }
 
 }  // namespace qilin::host
