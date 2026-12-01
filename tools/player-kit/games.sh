@@ -9,8 +9,8 @@ REPO="Qilin1066/SimsponsRoadRage--QilinRecomp"
 # FULL_TITLE is the game's whole name, for the READMEs' prose.
 TITLE="Road Rage"; FULL_TITLE="The Simpsons: Road Rage"
 PACKAGE="SimsponsRoadRage--QilinRecomp"; EXE="RoadRage.exe"; BOOT="default.xbe"
-BUILD_TITLE="The Simpsons: Road Rage (USA)"; RELEASE="the USA release, VU-042"; PRODUCT="VU-042"
-STUDIO="Blitz Games / Vivendi Universal Games, Xbox, 2003"
+BUILD_TITLE="The Simpsons: Road Rage (USA)"; RELEASE="the USA release, EA-019"; PRODUCT="EA-019"
+STUDIO="Radical Entertainment / Electronic Arts / Fox Interactive, Xbox, 2001"
 # Fills a template's @NAME@ places with the game's details.
 fill() {
     sed -e "s|@GAME@|$game|g" -e "s|@FULL_TITLE@|$FULL_TITLE|g" -e "s|@TITLE@|$TITLE|g" -e "s|@PACKAGE@|$PACKAGE|g" \
@@ -26,28 +26,22 @@ fill() {
 # recomp/src/identify.hpp's supported build, which `qilin identify --build`
 # checks); how it is recompiled (one step: qilin lift of the folder, which
 # finds its default.xbe whatever its case); what one compile needs at its
-# peak (the biggest lifted file, 4.3 MB, took about 1160 MB with
-# zig's Clang at -O2: 1300 leaves some room); how the game starts (the
-# disc's folder, as qilin_run takes it); where releases are published (tags
-# vX.Y.Z); and what the Windows downloads before the launcher (0.13 to
-# 0.16: Play Road Rage.bat running kit\play.ps1 and Ninja, the game
-# and its logs beside them) left in the folder, removed at the launcher's
-# start, with the disc folder they remembered taken over (launcher 2's
-# old_files and old_input_file). The launcher builds the game in work\, so
-# the old top-level RoadRage.exe is one of those leftovers.
+# peak (1300 MB is the sister project's figure, kept until this game's
+# biggest lifted file is measured with zig's Clang at -O2); how the game
+# starts (the disc's folder, as qilin_run takes it); and where releases are
+# published (tags vX.Y.Z). This project had no downloads before the
+# launcher, so there is no old_files or old_input_file.
 write_game_txt() {
     {
         printf 'game=%s\ntitle=%s\nexe=%s\nboot=%s\n' "$game" "$TITLE" "$2" "$BOOT"
         printf 'build=%s\nproduct=%s\nrelease=%s\n' "$BUILD_TITLE" "$PRODUCT" "$RELEASE"
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
         printf 'input=folder\ninput_noun=disc folder\n'
-        printf 'input_hint=Choose the folder you extracted your disc into (with extract-xiso or xdvdfs, for example): the one holding default.xbe and the Packages and Video folders.\n'
+        printf 'input_hint=Choose the folder you extracted your disc into (with extract-xiso or xdvdfs, for example): the one holding default.xbe, the .rcf files and the art, movies and sound folders.\n'
         printf 'identify={qilin} identify {input} --json --build {game:build}\n'
         printf 'step.1={qilin} lift {input} --out {gen}\n'
         printf 'compile_memory_mb=1300\nbuild_space_mb=2048\ncache_mb=2048\n'
         printf 'run_args={input}\n'
-        printf 'old_files=Play Road Rage.bat; RoadRage.exe; RoadRage.exe.previous; RoadRage.exe.new; run.log; run-errors.log; kit/play.ps1; kit/ninja.exe; kit/kit.ninja; work/build.ninja; work/.ninja_log; work/.ninja_deps; work/built-with.txt\n'
-        printf 'old_input_file=work/disc-folder.txt\n'
         printf 'compiler=%s\n' "$3"
         if [ -n "${4:-}" ]; then printf 'compiler_args=%s\n' "$4"; fi
     } | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$1"
