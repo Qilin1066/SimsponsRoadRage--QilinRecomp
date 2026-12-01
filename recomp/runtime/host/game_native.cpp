@@ -32,9 +32,17 @@ void output_debug_string_a(rt::Context& c) {
 // (core: registered with the kNative entry.)
 void bink_mmx_probe(rt::Context& c) { ret(c, 1, 0); }
 
+// 0x0D3F10, Pure3D's debug break: int3; ret. Its debug hooks (0x1F8E5C:
+// the print function 0xD3F00, which calls OutputDebugStringA, this, and
+// an enabled byte) call it after a failed check, whose message has been
+// printed. On a retail console there is no debugger to catch it: stop.
+// (core: registered with the kNative entry.)
+void debug_break(rt::Context&) { rt::trap(0x0D3F10, "Pure3D's debug break (int3) after a failed check: see the message before"); }
+
 }  // namespace
 
 void register_game_natives() {
+    register_hle(0x0D3F10, "Pure3D's debug break", debug_break);
     register_hle(0x137BD0, "OutputDebugStringA", output_debug_string_a);
     register_hle(0x1A5210, "Bink's MMX probe", bink_mmx_probe);
 }

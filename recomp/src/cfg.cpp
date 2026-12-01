@@ -693,7 +693,14 @@ bool Cfg::entry_ok(uint32_t a) {
     for (auto [lo, hi] : cfg_.aligned_regions)
         if (a >= lo && a < hi && a % cfg_.alignment) return false;
     const Insn* i = dec_.decode(a);
-    return i && !i->is_pad();  // a function never starts on alignment padding
+    if (!i) return false;
+    // A function never starts on alignment padding, but a debug break does
+    // start with int3: `int3; ret` (__debugbreak(); return;).
+    if (i->mnem == ZYDIS_MNEMONIC_INT3) {
+        const Insn* n = dec_.decode(i->end());
+        return n && n->is_ret();
+    }
+    return !i->is_pad();
 }
 
 bool Cfg::plausible(const Function& f) const {
@@ -1143,8 +1150,10 @@ void Cfg::run() {
         const uint32_t lo = lib ? cfg_.lib_dataptr_lo : cfg_.dataptr_lo, hi = lib ? cfg_.lib_dataptr_hi : cfg_.dataptr_hi;
         for (uint32_t k = 0; k + 3 < s.rsize; k += 4) {
             const uint32_t v = xbe_.u32(s.va + k);
-            if (v >= lo && v < hi && v % 16 == 0 && dec_.decode(v) && entry_ok(v) && !eh_roots_.contains(v))
+            if (v >= lo && v < hi && v % 16 == 0 && dec_.decode(v) && entry_ok(v) && !eh_roots_.contains(v)) {
                 dptr.insert(v);
+                dptr_at_[v].push_back(s.va + k);
+            }
         }
     }
 
@@ -1170,6 +1179,30 @@ void Cfg::run() {
         known_.insert(acc.begin(), acc.end());
         cand_.insert(acc.begin(), acc.end());
         run_queue({acc.rbegin(), acc.rend()}, Origin::DataPtr, round);
+    }
+    {
+        // Short functions (one or two instructions: `mov eax, imm; ret`, an
+        // adjustor thunk `sub ecx, n; jmp f`) fail clean_seed's three-
+        // instruction minimum. One is taken when it sits in a table of
+        // functions: a neighbouring dword of the data holding the pointer is
+        // a function's entry already (a vtable's next or previous method).
+        std::vector<uint32_t> acc;
+        for (const auto& [v, at] : dptr_at_) {
+            if (funcs_.contains(v) || owned_.contains(v)) continue;
+            Explored r = explore(v, bound_of(v));
+            if (!r.bad.empty() || !r.overlap.empty() || r.insns.empty() || r.insns.size() >= 3) continue;
+            if (std::ranges::any_of(r.insns, [&](auto& p) { return owned_.contains(p.first) || is_zero_bytes_insn(*p.second); }))
+                continue;
+            const bool in_table = std::ranges::any_of(at, [&](uint32_t d) {
+                return (xbe_.mapped(d - 4, 4) && funcs_.contains(xbe_.u32(d - 4))) || (xbe_.mapped(d + 4, 4) && funcs_.contains(xbe_.u32(d + 4)));
+            });
+            if (in_table) acc.push_back(v);
+        }
+        if (!acc.empty()) {
+            known_.insert(acc.begin(), acc.end());
+            cand_.insert(acc.begin(), acc.end());
+            run_queue({acc.rbegin(), acc.rend()}, Origin::DataPtr, 4);
+        }
     }
     {
         std::vector<uint32_t> q;

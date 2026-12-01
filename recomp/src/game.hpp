@@ -57,6 +57,7 @@ inline const std::vector<Replaced> kReplaced = {};
 // registered replacement.
 inline const std::vector<Replaced> kNative = {
     {0x137BD0, "OutputDebugStringA: int 0x2D, the kernel debugger's print service; the runtime prints the string"},
+    {0x0D3F10, "Pure3D's debug break (int3; ret), its debug hooks' (0x1F8E5C: print 0xD3F00, break, enabled) after a failed check: the runtime stops, naming it"},
     {0x1A5210, "Bink's MMX probe (pushfd/popfd on the ID flag, then cpuid; push ds/es around it): the runtime answers as the Xbox's Pentium III, which has MMX"},
 };
 // A library's own data section holding tables of its functions, and the
