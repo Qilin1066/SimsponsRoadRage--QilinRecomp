@@ -87,6 +87,13 @@ inline const std::vector<uint32_t> kStartupRoots = {
     // CDevice_InitializeFrameBuffers, the default state, SetVertexShader,
     // SetRenderTarget.
     0x159110, 0x1593D0, 0x1591F0, 0x15D780, 0x15B7B0,
+    // d3d: the complex render-state setters, which D3D reaches only through
+    // its table at 0x17459C (in its code section, which the closure doesn't
+    // scan): SetRenderStateNotInline calls them for states 117-145.
+    0x15A010, 0x15A720, 0x15A290, 0x15A600, 0x15A650, 0x15A6B0, 0x15A390, 0x15ADD0,
+    0x15AE70, 0x15AF00, 0x15A350, 0x15A2E0, 0x15A3D0, 0x15A520, 0x15A5A0, 0x15A210,
+    0x15B0E0, 0x15B140, 0x159FB0, 0x159FE0, 0x15A250, 0x15A430, 0x15A4A0, 0x15AF70,
+    0x15AFA0, 0x15B010, 0x15B080, 0x15B0A0, 0x15B0C0,
 };
 // Functions inside lifted regions that belong to a replaced library and that
 // only it calls: not lifted, and `qilin lift` fails if lifted code can reach one.
