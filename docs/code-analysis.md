@@ -1,108 +1,74 @@
 # Code analysis: the regions of `.text`, what is lifted, what is native
 
-Results on the supported build (`docs/xbe-analysis.md`), v0.5.0. Addresses are in the XBE as loaded.
+Results on the supported build (`docs/xbe-analysis.md`). Addresses are in the XBE as loaded. Everything here was read from this executable; nothing is carried over from the sister games but the shape of the C runtime's hand-written assembly, which was found again here by reading it.
 
 ## The regions
-`.text` runs from `0x011000` to `0x167098`. `recomp/src/build.hpp` (`game::kTextRegions`) divides it in five:
+`.text` runs from `0x011000` to `0x158EF0`. `recomp/src/build.hpp` (`game::kTextRegions`) divides it in eight:
 
 | Region | Range | Lifted | Evidence |
 |---|---|---|---|
-| `game` | `0x011000`–`0x0E9BDC` | whole | Every directly-called function starts on a 16-byte boundary (1,882 of them). Its assertions name the game's source files (`.\Trail\…`, `.\MainMenu\…`, `.\Ranch\…`, `.\SubGames\…`, `.\Main\Game.cpp`). The last aligned function is at `0x0E9B60`; `0x0E9BDC` is the first function off the grid |
-| `xapi` | `0x0E9BDC`–`0x0EFC00` | function by function | Unaligned entries, the XBE's entry point (`0x0EA60F`), kernel calls through the thunk table, six-byte import stubs at its end (`0x0EFBCE`–`0x0EFBF2`) |
-| `babel` | `0x0EFC00`–`0x146506` | whole | 16-byte entries again (685 called functions, all aligned). Blitz Games' engine: its strings call its heap the "Babel heap", its functions `bk…`, `bd…`, `ba…`, `b…` (`bdOpenDisplay`, `bkGenerateEvent`, `baGenerateShader`, `bPlaySample3D`), its source files `.\xbHeap.cpp`, `.\xbRender.cpp`, `.\xbAudioStreamWMA.cpp`, `.\package.cpp`, `.\xbShaderSelector.cpp`. The Xbox layer of a multi-platform engine: heap, rendering over Direct3D, input, files and packages, a file cache on the `Z:` partition, background loading, sound over DirectSound, WMA and ADPCM streams, XMV playback, game saves |
-| `libs` | `0x146506`–`0x160130` | function by function | Unaligned from `0x146506` on: the C runtime (its buffer-overrun report, `printf`'s `(null)`, `1#SNAN`, the x87 maths helpers) and more of XAPI (saved games' `SaveMeta.xbx`, the soundtrack paths under `TDATA\FFFE0000\MUSIC`). The two are not yet told apart |
-| `eh-funclets` | `0x160130`–`0x167098` | whole | Nothing but exception-handling funclets and handler stubs (8 to 25 bytes each) from `0x160130`, the end of the last function longer than 40 bytes; they refer to the game's and the engine's objects |
+| `game` | `0x011000`–`0x095AD0` | whole | Every directly-called function starts on a 16-byte boundary (1,946), padded with `nop`. Its strings are the game's: its classes' messages (`DBLoader::LoadVehicleDB()`, `VehicleDB::GetMass()`), the characters' and levels' Pure3D files (`homer.p3d`, `dtownrr.p3d`), the front end's (`Start a new game`, `Memory Unit %d%s`). Calls Radical's libraries 1,467 times and Direct3D once. Its last function (`0x095820`, with a jump stub to it at `0x095AC0`) ends before `0x095AD0` |
+| `xapi` | `0x095AD0`–`0x09C200` | by reach | XbSymbolDatabase's `CreateEventA` at `0x095AD0` opens it and `XAutoPowerDownResetTimer` (`0x09C135`) is among its last; unaligned entries padded with `int3`; the entry point (`mainCRTStartup`, `0x09836F`); six-byte import stubs (`jmp [thunk]`) at its end (`0x09C1D4`–`0x09C1EC`) |
+| `radical` | `0x09C200`–`0x128740` | whole | 16-byte entries again (2,016 called functions, all aligned), `nop` padding. Radical Entertainment's libraries: the physics (`Physics Warning : Chopping name:`), Pure3D (`tSkeletonLoader`, `tImageConverter`, `Pure3D : …`, `Cannot initialize PDDI library`), its sequencer and state machines' parsers, libpng (`libpng warning: %s`, its chunk errors) and zlib (`incomplete distance tree`), Scrooby, the front-end layer (`FeResourceManager`, `textBible`), radcore (`Failed to open file [ %s ] on host server`, the memory regions) and radsound (`radSoundClip`, `radSoundStreamPlayer`). It holds every call into DirectSound (48) and Bink (14). Its 79 calls into `game` go to small shared functions (identical-code folding keeps one copy) |
+| `libs` | `0x128740`–`0x137E30` | by reach | `operator new` (`0x128740`, called 556 times) opens it; unaligned, `int3`-padded. The C runtime: `LIBCPMT`'s C++ library (`invalid string position`, `Bad dynamic_cast!`), `LIBCI`'s name undecorator (`` `local static destructor helper' ``, `__int64`), the x87 maths, the SEH and EH helpers; and XAPI's `OutputDebugStringA` (`0x137BD0`). Ends with an import stub (`0x137E26`) |
+| `pddi` | `0x137E30`–`0x1471A0` | whole | 16-byte entries (153 called, all aligned), `nop` padding. Pure3D's Direct3D device layer ("PDDI"): 201 of the 202 calls into Direct3D in `.text` are here, and its strings are the device's (`Cube Maps not supported on this device.`, `BumpMap Shader - DotProduct3 operation not supported`, `%.2fms (%2.0ffps)`) |
+| `libs-tail` | `0x1471A0`–`0x147280` | by reach | Three C runtime string functions linked after the PDDI library (`_strnicmp` over the locale at `0x1471A0`, `_strlwr` at `0x1471F5`, the ASCII `_strnicmp` at `0x147220`), `int3`-padded |
+| `eh-funclets` | `0x147280`–`0x14C760` | whole | Nothing but exception-handling funclets and handler stubs (`mov eax, FuncInfo; jmp __CxxFrameHandler`, unwind calls of destructors, 8 to 43 bytes each), referring to the game's and the libraries' objects |
+| `static-init` | `0x14C760`–`0x158EF0` | whole | Static initializers (`fld; fmul; fstp` into globals, constructors followed by `push dtor; call atexit`) and, from about `0x158A60`, the destructors they register: 16-byte entries, entered only through the C runtime's initializer tables and `atexit` |
 
-The layout is the sister game's: the title's own code, XAPI, the title's libraries, the C runtime, the funclets.
+`kAlignedRegions` are `game`, `radical`, `pddi` and `static-init`. The order is the link order: the game's objects, XAPI, Radical's libraries, the C runtime, PDDI (a library linked late, with the C runtime functions only it needed after it), then the compiler's funclets and initializers.
+
+The other code sections: `D3D`, `DSOUND` and `XPP` are replaced natively (only pure-computation functions of theirs are lifted, by the Direct3D and DirectSound work, in `kLiftedLibraryFunctions`); `BINK`, its eleven blitter sections (`0x196640`–`0x1AEF2C`) and `XGRPH` (`0x1AEF40`–`0x1B0160`) are libraries lifted by reach, as GBTGhoulies lifts Bink. `BINKDATA` is `kLibDataSection`: its 16-byte-aligned pointers into the Bink sections seed function discovery there (the blitter tables).
 
 ## Accounting (`qilin coverage`)
 | Region | Code | Tables | Padding | Unknown | Accounted |
 |---|---|---|---|---|---|
-| `game` | 858,870 | 5,657 | 23,178 | **67** | 99.992% |
-| `babel` | 345,353 | 2,194 | 7,019 | **0** | 100% |
-| `eh-funclets` | 25,701 | 0 | 2,819 | **0** | 100% |
-| `xapi` | 24,579 | 0 | 24 | 9 | (lifted by reach) |
-| `libs` | 77,416 | 235 | 3,679 | 24,184 | (lifted by reach: the unknown bytes are library functions nothing reaches) |
+| `game` | 514,417 | 4,865 | 24,158 | **0** | 100% |
+| `radical` | 537,510 | 4,813 | 32,461 | **0** | 100% |
+| `pddi` | 57,593 | 513 | 4,214 | **0** | 100% |
+| `eh-funclets` | 17,443 | 0 | 4,285 | **0** | 100% |
+| `static-init` | 34,868 | 0 | 16,220 | **0** | 100% |
+| `xapi` | 26,391 | 0 | 21 | 4 | (lifted by reach) |
+| `libs` | 61,615 | 357 | 329 | 915 | (lifted by reach: library code nothing reaches) |
+| `libs-tail` | 211 | 0 | 13 | 0 | (lifted by reach) |
 
-The 67 unknown bytes in `game`:
-- `0x0800C0`–`0x0800EF` (44 bytes): a function nothing refers to, which gap seeding doesn't accept (to look at: probably one that ends in a call that doesn't return).
-- Three places of 7 to 8 bytes at `0x0567B3`, `0x0567EE` and `0x05741A`: the tails of byte index tables whose length isn't proven.
+**No unknown byte in a lifted region.** The last 16 were three short functions and a debug break that discovery didn't take:
+- `0x070400` (`sub ecx, 0x38; jmp 0x70410`) and `0x092DA0` (`sub ecx, 4; jmp 0x92DB0`): C++ adjustor thunks in vtables (`0x1BE330`, `0x1C12B0`); `0x141FE0` (`mov eax, 0x200C10; ret`), a PDDI method in the vtable at `0x1D5270`. A pointer in data must explore to three instructions to be a function; one or two now count when a neighbouring dword of the same table is a function already.
+- `0x0D3F10` (`int3; ret`): Pure3D's debug break, the second entry of its debug hooks at `0x1F8E5C` (print `0xD3F00`, break, an enabled byte). An entry starting with `int3` was taken for padding; `int3` followed by `ret` is an entry now. It is native (below).
 
-Still open in the control flow: **73 indirect jumps unresolved** and 9 jump tables sized by heuristic. Every table in lifted code must have a proven size before the lifted code is trusted there.
+**Jump tables:** every table in lifted code is proven (`cmp`, `cmp` with a byte index table, the value-range analysis): 111 in `game`, 89 in `radical`, 14 in `pddi`, 23 in the C runtime. The five heuristic ones are Direct3D's (`0x15CAA6`, `0x15E6CF`, `0x15E7EB`, `0x160130`, `0x164367`), replaced.
 
-Function discovery changed in two ways for this game (both general): a `mov` or `push` of a segment register marks data decoded as code (a false seed at `0x07A120`, inside a `push` of a real function, was kept alive by one); and gaps are seeded again after validation drops a false seed, which had been hiding the real function at `0x07A010`.
+**Indirect jumps:** 285 in the lifted regions, all run-time targets, sent through the dispatcher: 276 through a pointer in an object (C++ virtual calls made as tail calls), 5 to a register (callbacks tail-called: libpng's error and I/O hooks at `0x0FA7DF`, `0x0FAA52`, `0x0FAA92`, `0x0E4BCF`), 4 through a global pointer (`0x0D3300`, `0x0D331C`, `0x11DFB0`, `0x13C7C9`).
 
 ## What is lifted
-`qilin lift`: **6,621 functions, all of them lift** (v0.5.0; 6,772 since the libraries added later, v0.11.0). 5,250 are the three whole regions; 1,371 are library functions lifted code can reach (XAPI, the C runtime, XGraphics, the WMA decoder), followed from the entry point. 96 call targets have no lifted body and get stubs that stop the runtime, named: the hardware libraries' functions.
+`qilin lift`: **12,155 functions, all of them lift** (game 3,192, radical 4,276, pddi 556, eh-funclets 1,510, static-init 1,726; by reach XAPI 145, the C runtime 485, Bink 247, XGraphics 18). 123 call targets have no lifted body and get stubs that stop the runtime, named: Direct3D (75), DirectSound (37) and XPP (9), which their native replacements provide, and the natives below.
 
-The lifter gained, for this game: the one-operand 8-bit multiply (`imul r/m8`, `mul r/m8`), `xlat`, `sfence` (nothing to do), `fstp m80` and `fprem` (the C runtime's `fmod` and number formatting).
+The lifter gained, for this game: `bt`, `bts`, `btr`, `btc` (register and immediate bit offsets; a register offset into memory addresses a bit string, its signed high bits choosing the dword). The C runtime's `strpbrk` and `strcspn` build a 256-bit table on the stack with `bts [esp], eax` and test it with `bt`.
 
 ### The C runtime's conventions (`game::conventions()`)
-The same hand-written assembly as the sister game's C runtime, at other addresses, each read before it was listed:
+The same hand-written assembly as the sister games' C runtime, at other addresses, each read before it was listed:
 
 | Address | What | Exception |
 |---|---|---|
-| `0x149015`, `0x149058` | x87 maths: load the operand, return ZF if it is infinite or a NaN | ZF out |
-| `0x1474FD`, `0x147605` | the routines called next, which branch on that ZF first | ZF in |
-| `0x1478A4`, `0x1478DF` | `__SEH_prolog`, `__SEH_epilog` | build and tear down the caller's frame |
-| `0x151DD4` | `__EH_prolog` | returns through a pushed address with the frame built |
-| `0x146799` | `pop eax; pop ecx; xchg [esp], eax; jmp eax` | calls a `__finally` block |
-| `0x146C24` | `_NLG_Notify`'s shared body, entered by a jump after its two pushes | pops what its other entry pushed |
-| `0x146D50` | `strchr`'s shared exit | pops its caller's `ebx` |
-| `0x148CB8` | x87 maths: `pop eax` drops its return address | returns to its caller's caller |
-| `0x14906E`, `0x14907B`, `0x1490B9` | x87 maths epilogues | pop the saved control word, return |
+| `0x12F64D`, `0x12F690` | x87 maths: load the operand, return ZF if it is infinite or a NaN | ZF out |
+| `0x12A04D`, `0x12ACC9` | the routines called next, which branch on that ZF first | ZF in |
+| `0x12AA74`, `0x12AAAD` | `__SEH_prolog`, `__SEH_epilog` | build and tear down the caller's frame |
+| `0x12BDE0` | `__EH_prolog` | returns through a pushed address with the frame built |
+| `0x128CBE` | `pop eax; pop ecx; xchg [esp], eax; jmp eax` | calls a `__finally` block |
+| `0x1290E0` | `_NLG_Notify`'s shared body, entered by a jump from `_NLG_Notify1` (`0x1290CD`) after its two pushes | pops what the other entry pushed |
+| `0x12BC60` | `strchr`'s shared exit | pops its caller's `ebx` |
+| `0x12F6A6`, `0x12F6B3`, `0x12F6F1` | x87 maths epilogues | pop the saved control word, return |
+| `0x12F894` | x87 maths: `pop eax` drops its return address | returns to its caller's caller |
+| `0x12F8E2` | the range check before `f2xm1`, which jumps there out of range | `returns_past_caller` |
 
 ### Native (`game::kNative`, `recomp/runtime/host/game_native.cpp`)
 | Address | What | The runtime |
 |---|---|---|
-| `0x0EBDEC` | XAPI start-up: patches a word of kernel code on the kernel builds it knows (`cli` … `sti`), then through `0x0EBD88` reads the kernel image's headers and swaps two descriptor-table words | does nothing: there is no kernel image and no descriptor table |
-| `0x0EF4E4` | the descriptor-table swap itself (`sgdt`, `cli`, `xchg`, a far jump) | not registered: reached only through the above; stops, named, if anything else calls it |
-| `0x150018` | `OutputDebugStringA` (`int 0x2D`) | prints the string |
-| `0x115580` | the engine's `wbinvd; ret` | does nothing |
+| `0x137BD0` | `OutputDebugStringA` (`int 0x2D`, the kernel debugger's print service) | prints the string |
+| `0x1A5210` | Bink's MMX probe (`push ds`/`es`, `pushfd`/`popfd` on the ID flag, `cpuid`), called once from `0x19B175` | returns 1: the Xbox's Pentium III has MMX |
+| `0x0D3F10` | Pure3D's debug break (`int3; ret`), called through its debug hooks after a failed check | stops, naming it (no debugger on a retail console: the failed check's message is printed just before) |
 
-`rdtsc` (XAPI's `QueryPerformanceCounter` at `0x14FFF7`, the engine's timers at `0x0F6026`–`0x0F60F4`) is lifted and reads the runtime's 733 MHz counter.
+XAPI 4034 has none of the start-up kernel patches the sisters' XAPI made natively: nothing privileged is reached in lifted code but these. `rdtsc` (XAPI's `QueryPerformanceCounter`, Bink's timer at `0x19AC76`) is lifted and reads the runtime's counter.
 
-## The library functions by name
-`tools/gen/xdk_symbols.py` ran XbSymbolDatabase (MIT, commit `20eced5`) on the executable: **322 symbols** of XDK 5558 named (`recomp/runtime/host/xdk_symbols.inc`): 151 in Direct3D, 102 in DirectSound, 62 in XAPI and the controller library, 6 in XGraphics. None in XMV.
-
-### What lifted code calls in the replaced libraries (the stubs)
-96 call targets have no lifted body. They are the work list for the hardware libraries:
-
-| Library | Count | Functions |
-|---|---|---|
-| Direct3D | 48 | `Direct3D_CreateDevice`, `D3DDevice_Swap`, `_Clear`, `_DrawVertices`, `_DrawVerticesUP`, `_SetVertexShader`, `_CreateVertexShader`, `_SetVertexShaderConstant1`/`4`/`NotInline`, `_SetShaderConstantMode`, `_SetStreamSource`, `_SetTexture`, `_SetPalette`, `_SetTransform`, `_SetMaterial`, `_SetLight`, `_LightEnable`, `_SetViewport`, `_SetRenderTarget`, `_GetBackBuffer2`, `_GetDepthStencilSurface2`, `_SetRenderState_Simple`/`FogColor`/`CullMode`/`TextureFactor`, `_SetTextureState_TexCoordIndex`, `_CreateTexture2`, `_GetDeviceCaps`, `_KickPushBuffer`, `_SetVerticalBlankCallback`, `_PersistDisplay`, `_Release`, the overlay calls (`_EnableOverlay`, `_UpdateOverlay`, `_GetOverlayUpdateStatus`: the movie player's), `D3DResource_Release`/`IsBusy`/`Register`/`BlockUntilNotBusy`, `D3DVertexBuffer_Lock2`, `D3DPalette_Lock2`, `D3DTexture_GetSurfaceLevel2`/`LockRect`, `D3D_GetDeviceCaps`, and three unnamed (`0x167250`, `0x174900`, `0x1749F0`) |
-| DirectSound | 27 | `DirectSoundCreate`, `DirectSoundDoWork`, `DirectSoundUseFullHRTF`, `IDirectSound_CreateSoundBuffer`/`GetCaps`/`GetSpeakerConfig`/`DownloadEffectsImage`/`CommitDeferredSettings`/`SetAllParameters`/`SetI3DL2Listener`/`Release`, `IDirectSoundBuffer_Play`/`Stop`/`GetStatus`/`GetCurrentPosition`/`SetBufferData`/`SetNotificationPositions`/`SetVolume`/`SetFrequency`/`SetPosition`/`SetVelocity`/`SetMinDistance`/`SetMaxDistance`/`SetRolloffCurve`/`Release`, `IDirectSoundStream_SetVolume`, and one unnamed (`0x1A5BC3`) |
-| XMV | 6 | unnamed: `0x1DAE6D`, `0x1DB3B1`, `0x1DB495`, `0x1DB502`, `0x1DB681`, `0x1DB6A0` |
-| Controller library | 9 | `XInitDevices` (through its jump at `0x20421F`), `XGetDevices`, `XGetDeviceChanges`, `XInputOpen`/`Close`/`GetState`/`SetState`: **provided since v0.6.0**; `XMountMUA`, `XUnmountMU`: an empty slot's answer (v0.11.0) |
-| In `.text` | 6 | the four natives above (`OutputDebugStringA` among them), and `0x14F143` and `0x15FF41`, labels inside library functions that the discovery pass took for tail calls (v0.11.0: see below) |
-
-The game draws through a small part of Direct3D: no index buffers, no `DrawIndexedVertices`, vertex shaders throughout (the engine generates them: `baGenerateShader`), palettes, and the overlay for movies.
-
-### Static initializers of replaced libraries
-The C runtime's start-up runs three tables of initializers (`0x231860`, `0x231870`, `0x2318AC`). Seven entries belong to libraries that are replaced, and each only stores into its library's own data: three of the controller library's (`0x2040BD`, `0x20B291`, `0x20B2C1`) and four of DirectSound's (`0x1A7153`, `0x1A715E`, `0x1AA01C`, `0x1AA027`). They are lifted (`game::kLiftedLibraryFunctions`), so start-up runs its tables as on the console.
-
-## The run so far
-The lifted game compiles (34 generated files; about six minutes with GCC 14 at `-O2` on two cores) and starts. With v0.7.0:
-
-```
-qilin_run: thread 2 started (000EA59B, priority 8)
-qilin_run: the entry point returned 1
-qilin_run: thread 3 started (00118460, priority 8)
-qilin_run: DirectSound: 48000 Hz software mix on its own thread, to stereo
-qilin_run: DirectSound: effects image of 24824 bytes (I3DL2 reverb at effect 0, crosstalk at 1), run natively
-qilin: stopped at 00174900: no replacement for D3D code at 00174900, called from 000F1995
-```
-
-XAPI's entry point creates the title's main thread and returns. The main thread runs XAPI's and the C runtime's start-up (initializer tables, heap, time zone, drive letters), enters the game's `main` and the engine's start-up: its heap, its background loader's thread (thread 3), its input (the controller library, natively), a write test on the disc that fails as it should, its sound start-up (`bInitSpecificWave`: DirectSound created, the effects image downloaded, the listener set), and then its display start-up (`0x0F1970`), whose first Direct3D call stops it. That call, `0x174900`, is `mov eax, 1; ret 4`: the library's object creation (it returns the constant the XDK uses for the one Direct3D object), a pure function to lift.
-
-What each stop needed, in order: the replaced libraries' static initializers lifted; the settings' whole user section (`ExQueryNonVolatileSetting` index `0xFF`, read by `GetTimeZoneInformation`); `RtlTimeToTimeFields`; named events and mutants; the controller library; the Win32 error for a write-protected volume; DirectSound.
-
-The differential test (lifted code against the original x86, v0.12.0) passes over every lifted function: "lifts" is now also "computes the same" on random states (`recompiler-core.md`, "Differential test").
-
-## What the discovery pass leaves dynamic (v0.11.0)
-
-Every byte of the lifted regions is now accounted for (code, tables or padding): the last 23 unknown bytes were the byte index tables of three switches whose index is in `ebp` (`0x5632C`, `0x564DB`, `0x5707B`). An `ebp`-based operand is SS-relative by default, and jump-table recognition took only DS; on the Xbox every segment is flat. Two of the C runtime's switches compare against a constant pushed and popped into a register (`push 7; pop ecx; cmp eax, ecx`, its formatted output's state machine), which the value-range analysis doesn't follow through the stack; recognised now. Heuristic jump tables: 9 → 4, every target as before (1,837). The four left are Direct3D's switches on a texture format byte (`0x16DA3F`, `0x16DB5B`, `0x16E6D6`, `0x1733C7`), which have no bound in the code at all.
-
-The 73 unresolved indirect jumps are all run-time targets by nature, which lifted code sends through the dispatcher: 51 through a pointer in an object (C++ virtual calls made as tail calls), 17 through a global pointer (import thunks, a handler table in `.data` at `0x24D2A8` indexed by a type byte), 3 to a register (the C runtime's exception handling, to catch-block continuations), and a far jump in XAPI's shutdown (`0xEF4FD`).
-
-Two jumps in library code end in stubs (`call_unlifted`, a stop if reached): `0x14F07B` → `0x14F143`, in the C runtime's file-handle allocator (`0x14F039`, called by `_open`), where a `__finally` block between the function's parts made the pass split it; the branch allocates a second block of handles, so it would take some thirty C runtime files open at once, and the engine does its file work through XAPI. And `0x160004` → `0x15FF41`, in an SSE routine nothing references: a data word equal to `0x00160000` made the library closure lift a piece of it as a function. Merging such pieces into their parent (a piece that jumps back into the middle of the function before it; a handler the function falls into) was tried and destabilised the pass (merges went from 434 to over 800, with new false functions), so both are left as they are and named here.
+## Static initializers
+The `static-init` region is lifted whole: the C runtime's start-up runs its initializer tables, whose entries are these functions, and they register their destructors with `atexit`. Which entries of those tables belong to the replaced libraries (Direct3D, DirectSound, XPP) and must be lifted as `kLiftedLibraryFunctions` is found at the first run: each stops by name.
