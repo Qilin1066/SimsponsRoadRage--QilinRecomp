@@ -228,6 +228,7 @@ private:
     AddrSet owned_;
     std::set<uint32_t> imm_seeds_;
     std::set<uint32_t> dptr_;
+    std::map<uint32_t, std::vector<uint32_t>> dptr_at_;  // each data pointer's addresses in the data
     std::set<uint32_t> unprovable_;    // table jumps the range analysis can't bound (not retried)          // 16-aligned code pointers found in .rdata/.data
     std::set<uint32_t> evidence_;      // addresses with independent evidence of being a function entry
     size_t absorbed_ = 0;              // fragments merged back into their parent
