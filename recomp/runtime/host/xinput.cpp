@@ -1,18 +1,29 @@
 // XInput (the XPP library: the Xbox's controller ports), replaced natively
 // over platform::Input (SDL3's gamepads, and the keyboard on port 1).
 //
-// From GBTGhoulies--QilinRecomp's, with the functions found by name in this
-// game's XDK build (xdk_symbols.inc) and one difference: the engine here
-// also asks about memory units, microphones and headphones (its start-up
-// reports how many of each are connected). The runtime has none of those
-// plugged in, so for a device type that isn't the gamepad's it answers what
-// the console does with nothing in the slots: no devices, no changes.
-// Opening one stops the runtime.
+// From GBTGhoulies--QilinRecomp's, against this game's XDK 4034 build of the
+// library. XbSymbolDatabase finds XPP's functions by signature and files
+// them under XAPILIB (xdk_symbols.inc: g_DeviceType_Gamepad 0x1B021C,
+// XInitDevices 0x1B0447, XGetDevices 0x1B0F81, XGetDeviceChanges 0x1B0FA3,
+// XInputOpen 0x1B6837, XInputClose 0x1B68AC, XInputGetState 0x1B68B8,
+// XInputSetState 0x1B6929, XMountMUA 0x1B1463, XUnmountMU 0x1B1572, all in
+// the XPP section); every one's `ret n` was checked against the stdcall
+// argument bytes below. The game reaches XInitDevices through the library's
+// jump at 0x1B0F7C (from 0x11779B), which is registered too.
 //
-// The engine's input code (bInput, called from 0x115E12 at start-up) calls
-// XInitDevices, then XGetDevices and XGetDeviceChanges per type, opens and
-// closes ports as they change, reads every open port with XInputGetState,
-// and sends rumble with XInputSetState.
+// The game's input code: 0x117530 (each frame) asks XGetDevices which ports
+// hold a gamepad, opens new ones (XInputOpen, slot 0, no polling
+// parameters) and closes removed ones; 0x117010 reads an open port
+// (XInputGetState) and sends rumble (XInputSetState with no event, after its
+// last request's status has left ERROR_IO_PENDING). XINPUT_STATE and
+// XINPUT_FEEDBACK are laid out as in later XDKs (4034's XInputSetState puts
+// the report's header at +0x40 and the motors at +0x42). The game also
+// asks about memory units (XGetDevices and XGetDeviceChanges with
+// g_DeviceType_MU, from its save code at 0x4D1E0, 0x765C0, 0x7D4C0 and
+// 0x94EB0, which mounts with XMountMUA): none is ever plugged in, so for a
+// device type that isn't the gamepad's it answers what the console does
+// with nothing in the slots: no devices, no changes. Opening one stops the
+// runtime.
 #include <algorithm>
 #include <array>
 #include <string>
@@ -160,8 +171,8 @@ void x_input_set_state(rt::Context& c) {
 
 // DWORD XMountMUA(DWORD dwPort, DWORD dwSlot, PCHAR pchDrive) and
 // DWORD XUnmountMU(DWORD dwPort, DWORD dwSlot): a memory unit. None is ever
-// plugged in (XGetDevices), and the engine mounts only what it was told of
-// (0x1294DF), so these answer as the console does for an empty slot.
+// plugged in (XGetDevices), and the game mounts only what it was told of
+// (0x94EB0), so these answer as the console does for an empty slot.
 void x_mount_mu(rt::Context& c) { ret(c, kErrorDeviceNotConnected, 12); }
 void x_unmount_mu(rt::Context& c) { ret(c, kErrorDeviceNotConnected, 8); }
 
@@ -180,7 +191,7 @@ void register_xinput(platform::Input* input) {
     };
     g_gamepad = symbol("g_DeviceType_Gamepad");
     g_set_last_error = symbol("SetLastError");
-    register_hle(0x20421F, "XInitDevices", x_init_devices);  // the library's jump to it, which the engine calls
+    register_hle(0x1B0F7C, "XInitDevices", x_init_devices);  // the library's jump to it, which the game calls (0x11779B)
     register_hle(symbol("XInitDevices"), "XInitDevices", x_init_devices);
     register_hle(symbol("XGetDevices"), "XGetDevices", x_get_devices);
     register_hle(symbol("XGetDeviceChanges"), "XGetDeviceChanges", x_get_device_changes);

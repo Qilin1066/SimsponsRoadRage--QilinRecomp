@@ -33,10 +33,11 @@ struct Language {
     uint32_t value;
     const char* name;
 };
-// The console's languages the disc has string tables for. This US build always loads
-// the US English table; the runtime gives it the one asked for here instead
-// (host/game_hooks.cpp). The disc's Dutch and UK English tables have no console
-// language. The voices are English whatever the text.
+// The console's languages the game has a language for on this disc. The US
+// build keeps English; the runtime gives the game the one asked for here
+// (host/game_hooks.cpp). On this disc it changes the loading screen's caption
+// (the disc has it in these five); the menus' text and the voices are English
+// whatever the choice.
 constexpr Language kLanguages[] = {{1, "English"}, {3, "Deutsch"}, {4, "Fran\xc3\xa7" "ais"}, {5, "Espa\xc3\xb1ol"}, {6, "Italiano"}};
 
 }  // namespace

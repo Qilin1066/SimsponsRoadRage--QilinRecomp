@@ -1,13 +1,49 @@
 // Native code the lifted game runs before or after some of its own
 // functions (game.hpp's conventions, before_entry and after_return): where an
-// enhancement adjusts what the game's code passes or computed. None yet: each
-// is added from a reading of this game's code (docs/code-analysis.md).
+// enhancement adjusts what the game's code passes or computed. Each is added
+// from a reading of this game's code (docs/runtime.md).
 #include "host.hpp"
+
+namespace qilin::host {
+namespace {
+
+// The game's language: an index at 0x2079EC (the game-state object at
+// 0x207918, +0xD4) into its list of language letters at 0x9247C: e
+// (English), u, g (German), f (French), s (Spanish), i (Italian), j. The game
+// never reads the console's language (it calls neither XGetLanguage nor
+// ExQueryNonVolatileSetting for it). 0x14C40 resets the game's settings,
+// language 0 among them; 0x15170 loads them from a save, language included
+// (0x15220 stores it). What the index picks on this disc is the loading
+// screen's caption, loading.rcf's loadtxt<letter>.png, which the disc has for
+// e, f, g, i and s; the menus' text is drawn in English and the voices
+// (sound\dialog\english) are English only. After either function the
+// settings' language (the console's, XC_LANGUAGE) goes in, so the menu's
+// choice holds over a saved one.
+constexpr uint32_t kLanguageIndex = 0x2079EC;
+uint32_t game_language(uint32_t console_language) {
+    switch (console_language) {
+        case 3: return 2;    // German: g
+        case 4: return 3;    // French: f
+        case 5: return 4;    // Spanish: s
+        case 6: return 5;    // Italian: i
+        default: return 0;   // English: e, the game's own
+    }
+}
+
+void language_set(rt::Context& c) { rt::st32(rt::Mem{c.mem, c.mem_size}, kLanguageIndex, game_language(console_language()), 0); }
+
+}  // namespace
+}  // namespace qilin::host
 
 namespace qilin::rt {
 
-void after_return(Context&, uint32_t fn) {
-    trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");
+void after_return(Context& c, uint32_t fn) {
+    switch (fn) {
+        case 0x14C40:  // the game's settings reset
+        case 0x15170:  // the game's settings loaded from a save
+            return host::language_set(c);
+        default: trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");
+    }
 }
 
 void before_entry(Context&, uint32_t fn) {
