@@ -31,14 +31,20 @@ struct Replaced {
 };
 
 // Regions lifted whole. Empty: the whole of .text.
-inline const std::vector<Range> kLiftedRegions = {};
+inline const std::vector<Range> kLiftedRegions = {{0x11000, 0x95AD0}, {0x9C200, 0x128740}, {0x137E30, 0x1471A0}, {0x147280, 0x14C760}, {0x14C760, 0x158EF0}};
 // Regions where every function entry is aligned to kAlignment bytes (to be
 // measured on the directly-called functions, never assumed).
-inline const std::vector<Range> kAlignedRegions = {};
+inline const std::vector<Range> kAlignedRegions = {{0x11000, 0x95AD0}, {0x9C200, 0x128740}, {0x137E30, 0x1471A0}, {0x14C760, 0x158EF0}};
 inline constexpr uint32_t kAlignment = 16;
 // Library code (the C runtime, XAPI, pure-computation XDK libraries) lifted
 // function by function: only what lifted code can reach.
-inline const std::vector<Range> kLibraries = {};
+inline const std::vector<Range> kLibraries = {
+    {0x95AD0, 0x9C200},    // XAPI
+    {0x128740, 0x137E30},  // the C runtime (and OutputDebugStringA)
+    {0x1471A0, 0x147280},  // three more of the C runtime's string functions
+    {0x196640, 0x1AEF2C},  // RAD's Bink video: the BINK section and its blitters (BINK32 ... BINK32M)
+    {0x1AEF40, 0x1B0160},  // the XGRPH section: XGraphics
+};
 // Single functions of natively replaced libraries that are lifted all the
 // same (pure computation whose exact results matter).
 inline const std::vector<uint32_t> kLiftedLibraryFunctions = {};
@@ -49,19 +55,45 @@ inline const std::vector<uint32_t> kStartupRoots = {};
 inline const std::vector<Replaced> kReplaced = {};
 // Functions the runtime replaces natively: never lifted, each needs a
 // registered replacement.
-inline const std::vector<Replaced> kNative = {};
+inline const std::vector<Replaced> kNative = {
+    {0x137BD0, "OutputDebugStringA: int 0x2D, the kernel debugger's print service; the runtime prints the string"},
+    {0x1A5210, "Bink's MMX probe (pushfd/popfd on the ID flag, then cpuid; push ds/es around it): the runtime answers as the Xbox's Pentium III, which has MMX"},
+};
 // A library's own data section holding tables of its functions, and the
 // range those point into ("" for none).
-inline constexpr std::string_view kLibDataSection = "";
-inline constexpr Range kLibDataPointers = {0, 0};
+inline constexpr std::string_view kLibDataSection = "BINKDATA";  // Bink's blitter tables
+inline constexpr Range kLibDataPointers = {0x196640, 0x1AEF2C};
 
 // Hand-written assembly that breaks the usual function contract (flags
 // passed between routines, shared stack epilogues), reviewed one by one.
 inline Conventions conventions() {
-    // Hand-written assembly breaking the usual contract (flags passed between
-    // routines, shared epilogues) and the native hooks (before_entry,
-    // after_return): none recorded until this game's code is read.
-    return {};
+    // The C runtime here (XDK 4034's LIBC) has the hand-written assembly of
+    // the sister games' at other addresses; each was read before it was
+    // listed (docs/code-analysis.md).
+    constexpr uint8_t ZF = 8;
+    Conventions c;
+    // x87 maths: a helper loads the operand and returns ZF (it is infinite or
+    // a NaN); the routine called next branches on that ZF.
+    c.flags_out = {{0x12F64D, ZF}, {0x12F690, ZF}};
+    c.flags_in = {{0x12A04D, ZF}, {0x12ACC9, ZF}};
+    c.stack_glue = {
+        0x128CBE,  // pop eax; pop ecx; xchg [esp], eax; jmp eax (calls a __finally block)
+        0x1290E0,  // _NLG_Notify's shared body, entered by a jump after its two pushes: pop ecx; pop ebx; ret 4
+        0x12AA74,  // __SEH_prolog: builds the caller's frame
+        0x12AAAD,  // __SEH_epilog: tears it down
+        0x12BC60,  // strchr's shared exit: lea eax, [edx-1]; pop ebx; ret
+        0x12BDE0,  // __EH_prolog: returns through a pushed address with the frame built
+        0x12F6A6,  // x87 maths epilogues: pop the saved control word, return
+        0x12F6B3,
+        0x12F6F1,
+        0x12F894,  // x87 maths: pop eax (drops its return address), returns to the caller's caller
+    };
+    // x87 maths: the range check before f2xm1 (0x12F8E2) jumps, out of
+    // range, to the glue at 0x12F894, which drops its return address and runs
+    // the maths' shared error path in its caller's frame, returning to that
+    // caller's caller.
+    c.returns_past_caller = {0x12F8E2};
+    return c;
 }
 
 // The control-flow pass's settings: for the supported build, what the

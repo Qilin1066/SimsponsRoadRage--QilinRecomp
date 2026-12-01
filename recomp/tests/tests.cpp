@@ -268,6 +268,18 @@ std::vector<uint8_t> make_xbe() {
         0xC3,                          // 120BC ret
     };
     std::memcpy(&d[0x14A0], libops, sizeof libops);
+    // 120C0: the bit tests (the C runtime's strpbrk: `bts [esp], eax`).
+    const uint8_t bitops[] = {
+        0x0F, 0xAB, 0x04, 0x24,              // 120C0 bts dword ptr [esp], eax
+        0x0F, 0xA3, 0x04, 0x24,              // 120C4 bt dword ptr [esp], eax
+        0x0F, 0xBA, 0x6C, 0x24, 0x04, 0x25,  // 120C8 bts dword ptr [esp+4], 0x25
+        0x0F, 0xB3, 0xC8,                    // 120CE btr eax, ecx
+        0x0F, 0xBB, 0xC8,                    // 120D1 btc eax, ecx
+        0x72, 0x01,                          // 120D4 jb 120D7
+        0x40,                                // 120D6 inc eax
+        0xC3,                                // 120D7 ret
+    };
+    std::memcpy(&d[0x14C0], bitops, sizeof bitops);
     return d;
 }
 
@@ -854,6 +866,21 @@ int main(int argc, char** argv) {
             CHECK(r->contains("rt::st64(m, uint32_t(edi), c.mm[0], 0x120AFu);"));
             CHECK(r->contains("rt::st128(m, uint32_t(edi), xmm0, true, 0x120B4u);"));  // movntps: aligned, as movaps
             CHECK(r->contains("eax = rt::mmio_read32(0xFE80200Cu, 0x120B7u);"));
+        }
+    }
+    {
+        Function bits;
+        bits.start = 0x120C0;
+        bits.insns = {0x120C0, 0x120C4, 0x120C8, 0x120CE, 0x120D1, 0x120D4, 0x120D6, 0x120D7};
+        auto r = lifter.lift(bits);
+        CHECK(r.has_value());
+        if (r) {
+            // A register offset picks the dword (signed, high bits); an immediate one is modulo 32.
+            CHECK(r->contains("const uint32_t a_ = uint32_t(uint32_t(esp) + uint32_t(int32_t(o_) >> 5) * 4u);"));
+            CHECK(r->contains("rt::st32(m, a_, (v_ | b_), 0x120C0u);"));
+            CHECK(r->contains("const uint32_t o_ = 5u;") && r->contains("const uint32_t a_ = uint32_t(esp + 0x4u);"));
+            CHECK(r->contains("eax = (v_ & ~b_);") && r->contains("eax = (v_ ^ b_);"));
+            CHECK(r->contains("cf = (v_ & b_) != 0;"));  // btc's CF is read by the jb
         }
     }
     if (f.contains(0x11340)) {

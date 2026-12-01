@@ -858,6 +858,36 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
                              write(i, d, 32, M == ZYDIS_MNEMONIC_BSF ? "uint32_t(std::countr_zero(v_))" : "uint32_t(31 - std::countl_zero(v_))")));
             return;
         }
+        case ZYDIS_MNEMONIC_BT: case ZYDIS_MNEMONIC_BTS: case ZYDIS_MNEMONIC_BTR: case ZYDIS_MNEMONIC_BTC: {
+            // CF = the bit; BTS/BTR/BTC then set, clear or flip it (OF, SF,
+            // AF and PF are left undefined: flag_fx takes Zydis' table; ZF
+            // is untouched). A register bit offset into memory addresses a
+            // bit string: the offset is signed and its high bits pick the
+            // dword (the C runtime's strpbrk and strcspn build a 256-bit
+            // table on the stack with `bts [esp], eax`). An immediate offset
+            // is taken modulo 32.
+            if (width(i, d) != 32) unsupported(i, "16-bit bit test");
+            const bool by_reg = s.kind == Operand::Kind::Reg;
+            line("{");
+            line(std::format("const uint32_t o_ = {};", by_reg ? read(i, s, 32) : std::format("{}u", uint32_t(s.imm) & 31u)));
+            if (d.kind == Operand::Kind::Mem) {
+                if (mmio_register(i, d, 32)) unsupported(i, "bit test of a hardware register");
+                const std::string base = addr(i, d);
+                line(std::format("const uint32_t a_ = {};", by_reg ? std::format("uint32_t({} + uint32_t(int32_t(o_) >> 5) * 4u)", base) : base));
+                line(std::format("const uint32_t v_ = rt::ld32(m, a_, 0x{:X}u);", i.addr));
+            } else {
+                line(std::format("const uint32_t v_ = {};", read(i, d, 32)));
+            }
+            line("const uint32_t b_ = 1u << (o_ & 31u);");
+            if (need & CF) line("cf = (v_ & b_) != 0;");
+            if (M != ZYDIS_MNEMONIC_BT) {
+                const char* r = M == ZYDIS_MNEMONIC_BTS ? "(v_ | b_)" : M == ZYDIS_MNEMONIC_BTR ? "(v_ & ~b_)" : "(v_ ^ b_)";
+                if (d.kind == Operand::Kind::Mem) line(std::format("rt::st32(m, a_, {}, 0x{:X}u);", r, i.addr));
+                else line(write(i, d, 32, r));
+            }
+            line("}");
+            return;
+        }
         case ZYDIS_MNEMONIC_JECXZ: {  // flags untouched
             use(ECX);
             const uint32_t t = *i.rel_target();
