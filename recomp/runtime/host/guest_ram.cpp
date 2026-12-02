@@ -103,6 +103,12 @@ void host_commit(uint8_t* p, size_t n) {
 }
 void host_free(uint8_t* p, size_t n) { VirtualFree(p, n, MEM_DECOMMIT); }
 size_t host_page() { return 0x1000; }
+bool host_read_only(uint8_t* p, size_t n, std::string* error) {
+    DWORD old = 0;
+    if (VirtualProtect(p, n, PAGE_READONLY, &old)) return true;
+    *error = "VirtualProtect failed (" + std::to_string(GetLastError()) + ")";
+    return false;
+}
 #else
 uint8_t* map(uint32_t ram, std::string* error) {
     int fd = -1;
@@ -149,6 +155,11 @@ void host_commit(uint8_t* p, size_t n) {
 }
 void host_free(uint8_t* p, size_t n) {  // fresh inaccessible pages, the old ones returned to the host
     mmap(p, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+}
+bool host_read_only(uint8_t* p, size_t n, std::string* error) {
+    if (mprotect(p, n, PROT_READ) == 0) return true;
+    *error = std::string("mprotect failed: ") + std::strerror(errno);
+    return false;
 }
 #endif
 
@@ -249,6 +260,18 @@ void free_guest_pages(uint32_t at, uint32_t size) {
     const size_t page = host_page();
     const size_t lo = (size_t(at) + page - 1) & ~(page - 1), hi = (size_t(at) + size) & ~(page - 1);
     if (hi > lo) host_free(g_base + lo, hi - lo);
+}
+
+// Only whole host pages (16 KB on Apple's ARM): a page the range shares with
+// a writable neighbour stays writable.
+bool protect_guest_pages(uint32_t at, uint32_t size, std::string* error) {
+    if (!g_base || uint64_t(at) + size > rt::g_ram_size) {
+        *error = "not inside guest RAM";
+        return false;
+    }
+    const size_t page = host_page();
+    const size_t lo = (size_t(at) + page - 1) & ~(page - 1), hi = (size_t(at) + size) & ~(page - 1);
+    return hi <= lo || host_read_only(g_base + lo, hi - lo, error);
 }
 
 }  // namespace qilin::host
