@@ -176,10 +176,15 @@ add_test(NAME qilin_x87_consistency COMMAND qilin_x87_consistency 200000)
 add_library(qilin_volk STATIC third_party/volk/volk.c)
 target_include_directories(qilin_volk PUBLIC third_party/volk third_party/vulkan-headers/include)
 target_link_libraries(qilin_volk PUBLIC ${CMAKE_DL_LIBS})
+# The player's files (settings, pipeline cache, save history), replaced whole
+# through a checked, synced temporary (recomp/runtime/platform/file_store.hpp).
+add_library(qilin_file_store STATIC recomp/runtime/platform/file_store.cpp)
+target_include_directories(qilin_file_store PUBLIC recomp/runtime/platform)
+target_link_libraries(qilin_file_store PRIVATE qilin_warnings)
 add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/capture.cpp recomp/runtime/gfx/vsh.cpp
     recomp/runtime/gfx/spirv.cpp recomp/runtime/gfx/nv2a_vs.cpp recomp/runtime/gfx/nv2a_ps.cpp recomp/runtime/gfx/texture.cpp)
 target_include_directories(qilin_gfx PUBLIC recomp/runtime/gfx PRIVATE recomp/runtime)
-target_link_libraries(qilin_gfx PUBLIC qilin_volk PRIVATE qilin_warnings)
+target_link_libraries(qilin_gfx PUBLIC qilin_volk qilin_file_store PRIVATE qilin_warnings)
 add_executable(qilin_gfx_tests recomp/runtime/gfx/gfx_tests.cpp)
 target_link_libraries(qilin_gfx_tests PRIVATE qilin_gfx qilin_warnings)
 add_test(NAME qilin_gfx_tests COMMAND qilin_gfx_tests)
@@ -235,7 +240,7 @@ find_package(Threads REQUIRED)
 add_library(qilin_platform STATIC recomp/runtime/platform/window.cpp recomp/runtime/platform/input.cpp recomp/runtime/platform/settings.cpp
     recomp/runtime/platform/audio_out.cpp)
 target_include_directories(qilin_platform PUBLIC recomp/runtime/platform PRIVATE recomp/runtime)
-target_link_libraries(qilin_platform PUBLIC SDL3::SDL3 PRIVATE qilin_warnings)
+target_link_libraries(qilin_platform PUBLIC SDL3::SDL3 qilin_file_store PRIVATE qilin_warnings)
 
 # ---- The settings menu: Dear ImGui (MIT, vendored as ApbArcade--QilinRecomp has it) over the window ----
 add_library(qilin_imgui STATIC
@@ -265,6 +270,13 @@ add_executable(qilin_settings_tests recomp/runtime/platform/settings_tests.cpp)
 target_include_directories(qilin_settings_tests PRIVATE recomp/runtime)
 target_link_libraries(qilin_settings_tests PRIVATE qilin_platform qilin_warnings)
 add_test(NAME qilin_settings_tests COMMAND qilin_settings_tests)
+# The player's files replaced whole, rumble stopped, a fifth controller taking a
+# freed port, the sound output through an outage (SDL's virtual controllers and
+# dummy audio: no window, device or game files).
+add_executable(qilin_platform_tests recomp/runtime/platform/platform_tests.cpp)
+target_include_directories(qilin_platform_tests PRIVATE recomp/runtime)
+target_link_libraries(qilin_platform_tests PRIVATE qilin_platform qilin_warnings)
+add_test(NAME qilin_platform_tests COMMAND qilin_platform_tests)
 
 # The downloads' launcher, `Play Road Rage` (Windows: .exe; macOS: the
 # app's program): Dear ImGui over SDL_Renderer, with the vendored Dear ImGui's
@@ -368,7 +380,7 @@ if(QILIN_PLAYER_KIT)
         target_compile_definitions(roadrage_kit_main PRIVATE QILIN_CHECKED_MEMORY)
     endif()
     target_link_libraries(roadrage_kit_main PRIVATE qilin_host qilin_xbe qilin_warnings)
-    set(kit_libraries roadrage_kit_main qilin_host qilin_ui qilin_imgui qilin_gfx qilin_audio qilin_platform qilin_xbe qilin_volk SDL3-static)
+    set(kit_libraries roadrage_kit_main qilin_host qilin_ui qilin_imgui qilin_gfx qilin_audio qilin_platform qilin_file_store qilin_xbe qilin_volk SDL3-static)
     set(kit_dir "${CMAKE_BINARY_DIR}/kit")
     set(kit_archive "${kit_dir}/libroadrage_kit.a")
     if(APPLE)

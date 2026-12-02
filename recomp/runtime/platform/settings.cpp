@@ -10,6 +10,7 @@
 #include <iterator>
 #include <sstream>
 
+#include "file_store.hpp"
 #include "path.hpp"
 
 namespace qilin::platform {
@@ -308,13 +309,22 @@ std::filesystem::path settings_file(const std::filesystem::path& folder) { retur
 
 Settings load_settings(const std::filesystem::path& folder) {
     const std::filesystem::path path = settings_file(folder);
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
+    std::string text;
+    if (!read_file(path, text)) {
+        // Written with the defaults only when there's no file: one that is
+        // there but can't be read (locked, a folder, no permission) is kept
+        // as it is, never replaced with the defaults.
         Settings s = default_settings();
-        if (!save_settings(folder, s)) std::printf("qilin_run: can't write the settings to %s\n", qilin::utf8_path(path).c_str());
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path, ec);
+        if (!exists && !ec) {
+            if (!save_settings(folder, s)) std::printf("qilin_run: can't write the settings to %s\n", qilin::utf8_path(path).c_str());
+        } else {
+            std::printf("qilin_run: can't read the settings in %s; using the defaults, the file left as it is\n",
+                        qilin::utf8_path(path).c_str());
+        }
         return s;
     }
-    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     std::vector<std::string> warnings;
     Settings s = parse_settings(text, warnings);
     for (const std::string& w : warnings) std::printf("qilin_run: %s, %s\n", qilin::utf8_path(path).c_str(), w.c_str());
@@ -324,17 +334,10 @@ Settings load_settings(const std::filesystem::path& folder) {
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
-    // The temporary name as a path, never through path.string(): on Windows
-    // that is the code page, which loses a user name outside it.
-    const std::filesystem::path path = settings_file(folder);
-    std::filesystem::path temp = path;
-    temp += ".new";
-    {
-        std::ofstream f(temp, std::ios::binary | std::ios::trunc);
-        if (!(f << settings_text(s))) return false;
-    }
-    std::filesystem::rename(temp, path, ec);
-    return !ec;
+    if (ec) return false;
+    // Replaced whole through a checked, synced temporary (file_store.hpp): a
+    // full disk or a crash leaves the settings that were there.
+    return atomic_write(settings_file(folder), settings_text(s));
 }
 
 }  // namespace qilin::platform

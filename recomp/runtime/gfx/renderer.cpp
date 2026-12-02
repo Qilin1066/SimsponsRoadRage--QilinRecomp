@@ -37,6 +37,7 @@
 #include "fsr/fsr_constants.hpp"
 #include "gfx.hpp"
 #include "nv2a_shaders.hpp"
+#include "file_store.hpp"
 #include "path.hpp"
 #include "spirv.hpp"
 #include "texture.hpp"
@@ -1341,8 +1342,8 @@ void VulkanRenderer::load_pipeline_cache() {
     else ++unsaved_pipelines_;
 }
 
-// Written to a new file and renamed over the old one, so a run stopped
-// halfway leaves the last whole cache.
+// Replaced whole through a checked, synced temporary (platform/file_store.hpp),
+// so a run stopped halfway or a full disk leaves the last whole cache.
 void VulkanRenderer::save_pipeline_cache() {
     if (library_.out.is_open()) library_.out.flush();
     if (!pipeline_cache_ || !unsaved_pipelines_ || config_.pipeline_cache.empty()) return;
@@ -1351,15 +1352,9 @@ void VulkanRenderer::save_pipeline_cache() {
     std::vector<char> data(size);
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS) return;
     const std::filesystem::path to = qilin::native_path(config_.pipeline_cache);
-    const std::filesystem::path tmp = std::filesystem::path(to).concat(".new");
     std::error_code ec;
     std::filesystem::create_directories(to.parent_path(), ec);
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out.write(data.data(), std::streamsize(size))) return;
-    }
-    std::filesystem::rename(tmp, to, ec);
-    if (!ec) unsaved_pipelines_ = 0;
+    if (!ec && platform::atomic_write(to, {data.data(), size})) unsaved_pipelines_ = 0;
 }
 
 void VulkanRenderer::present_again() {
