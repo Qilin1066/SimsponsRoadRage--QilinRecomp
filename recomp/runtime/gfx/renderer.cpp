@@ -2214,7 +2214,8 @@ void VulkanRenderer::smaa_objects(const Target& frame) {
             VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
             dyn.dynamicStateCount = 2;
             dyn.pDynamicStates = dynamic;
-            const VkFormat format = pass == 2 ? frame.format : VK_FORMAT_R8G8B8A8_UNORM;
+            // The edges in two channels (all SMAA reads of them), the weights in four, the result as the frame.
+            const VkFormat format = pass == 0 ? VK_FORMAT_R8G8_UNORM : pass == 1 ? VK_FORMAT_R8G8B8A8_UNORM : frame.format;
             VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
             ri.colorAttachmentCount = 1;
             ri.pColorAttachmentFormats = &format;
@@ -2256,7 +2257,7 @@ void VulkanRenderer::smaa_objects(const Target& frame) {
             vkDestroyImage(device_, t.image, nullptr);
             vkFreeMemory(device_, t.memory, nullptr);
         }
-        t = create_image(i == 2 ? frame.format : VK_FORMAT_R8G8B8A8_UNORM,
+        t = create_image(i == 0 ? VK_FORMAT_R8G8_UNORM : i == 1 ? VK_FORMAT_R8G8B8A8_UNORM : frame.format,
                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          VK_IMAGE_ASPECT_COLOR_BIT, frame.width,
                          frame.height);
