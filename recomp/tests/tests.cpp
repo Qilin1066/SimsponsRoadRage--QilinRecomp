@@ -268,6 +268,22 @@ std::vector<uint8_t> make_xbe() {
         0xC3,                          // 120BC ret
     };
     std::memcpy(&d[0x14A0], libops, sizeof libops);
+    // 12070 (.rdata, lifted by hand in main): x87 stacks whose depth is known
+    // only at run time, and a value kept on the stack over a call.
+    const uint8_t x87depth[] = {
+        0xD9, 0xE8,                    // 12070 fld1: one more each time round
+        0x49,                          // 12072 dec ecx
+        0x75, 0xFB,                    // 12073 jnz 12070
+        0xC3,                          // 12075 ret
+        0xD9, 0xFB,                    // 12076 fsincos: pushes only in range
+        0xC3,                          // 12078 ret
+        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+        0xD9, 0xE8,                    // 12080 fld1
+        0xE8, 0xE9, 0xF2, 0xFF, 0xFF,  // 12082 call 11370 (returns in ST0)
+        0xDE, 0xC1,                    // 12087 faddp st1, st0
+        0xC3,                          // 12089 ret
+    };
+    std::memcpy(&d[0x1470], x87depth, sizeof x87depth);
     // 120C0: the bit tests (the C runtime's strpbrk: `bts [esp], eax`).
     const uint8_t bitops[] = {
         0x0F, 0xAB, 0x04, 0x24,              // 120C0 bts dword ptr [esp], eax
@@ -871,13 +887,19 @@ int main(int argc, char** argv) {
         auto r = lifter.lift(f.at(0x11370));
         CHECK(r.has_value());
         if (r) {
-            CHECK(r->contains("{ const double v_ = rt::fld32(rt::ld32(m, uint32_t(esp + 0x4u), 0x11370u)); ftop = (ftop - 1u) & 7u; "
-                              "ftag |= 1u << ftop; ST(0u) = v_; }"));
-            CHECK(r->contains("ST(0u) = rt::fmul(fpcw, ST(0u), rt::f32_raw(rt::ld32(m, uint32_t(esp + 0x8u), 0x11374u)));"));
-            CHECK(r->contains("ST(1u) = rt::fadd(fpcw, ST(1u), ST(0u));"));
+            // The stack in locals: ST(k) at depth d is fr{(k - d) & 7}, fr{j} register c.ftop + j.
+            CHECK(r->contains("uint32_t fb = c.ftop, rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu;"));
+            CHECK(r->contains("double fr6 = c.st[(fb + 6u) & 7u], fr7 = c.st[(fb + 7u) & 7u];"));
+            CHECK(r->contains("{ const double v_ = rt::fld32(rt::ld32(m, uint32_t(esp + 0x4u), 0x11370u)); fr7 = v_; rtag |= 0x80u; }"));
+            CHECK(r->contains("fr7 = rt::fmul(fpcw, fr7, rt::f32_raw(rt::ld32(m, uint32_t(esp + 0x8u), 0x11374u)));"));
+            CHECK(r->contains("{ const double v_ = fr7; fr6 = v_; rtag |= 0x40u; }"));  // fld st0
+            CHECK(r->contains("fr7 = rt::fadd(fpcw, fr7, fr6);") && r->contains("rtag &= 0xBFu;"));
+            CHECK(r->contains("const double a_ = fr6, b_ = fr7;"));
             CHECK(r->contains("zf = un_ || a_ == b_;") && r->contains("cf = un_ || a_ < b_;"));
-            CHECK(r->contains("ST(0u) = rt::dfrom(rt::dbits(ST(0u)) ^ 0x8000000000000000ull);"));
-            CHECK(r->contains("c.ftop = ftop; c.ftag = ftag;"));  // the return value stays on the x87 stack
+            CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
+            CHECK(r->contains("c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; c.ftop = (fb - d_) & 7u;"));
+            CHECK(r->contains("writeback(); fwb(1u); return;"));  // the return value stays on the x87 stack
+            CHECK(!r->contains("ST(") && !r->contains("ftop = (ftop"));
         }
     }
     if (f.contains(0x11390)) {
@@ -939,6 +961,34 @@ int main(int argc, char** argv) {
             CHECK(r->contains("rt::st64(m, uint32_t(edi), c.mm[0], 0x120AFu);"));
             CHECK(r->contains("rt::st128(m, uint32_t(edi), xmm0, true, 0x120B4u);"));  // movntps: aligned, as movaps
             CHECK(r->contains("eax = rt::mmio_read32(0xFE80200Cu, 0x120B7u);"));
+        }
+    }
+    {
+        // A loop that pushes each time round: the depth isn't known at lift
+        // time, and the stack stays in the Context.
+        Function loop;
+        loop.start = 0x12070;
+        loop.insns = {0x12070, 0x12072, 0x12073, 0x12075};
+        auto r = lifter.lift(loop);
+        CHECK(r.has_value() && r->contains("ftop = (ftop - 1u) & 7u; ftag |= 1u << ftop; ST(0u) = v_;") && !r->contains("fb ="));
+        // fsincos pushes only in range: the same.
+        Function sincos;
+        sincos.start = 0x12076;
+        sincos.insns = {0x12076, 0x12078};
+        r = lifter.lift(sincos);
+        CHECK(r.has_value() && r->contains("ST(0u) = rt::fsin(x_);") && r->contains("c.ftop = ftop;"));
+        // A value kept over a call that returns one in ST0: written back with
+        // the depth before the call, read again from the callee's TOP after it.
+        Function over;
+        over.start = 0x12080;
+        over.insns = {0x12080, 0x12082, 0x12087, 0x12089};
+        r = lifter.lift(over);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("writeback(); fwb(1u); fn_00011370(c); reload(); frl(0u); rt::check_return(c, 0x12087u, 0x12082u);"));
+            CHECK(r->contains("auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u];"));
+            CHECK(r->contains("fr1 = rt::fadd(fpcw, fr1, fr0);"));
+            CHECK(r->contains("writeback(); fwb(7u); return;"));  // one below the base: the caller's TOP
         }
     }
     {
