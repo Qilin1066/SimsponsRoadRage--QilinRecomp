@@ -103,16 +103,17 @@ int main() {
         s.keys[kCtlBlack].clear();
         s.volume = 5;
         s.channels = 6;
+        s.sound_device = "USB interface";
         s.language = 4;
         std::vector<std::string> warnings;
-        const Settings b = parse_settings(settings_text(s), warnings);
+        const Settings b = parse_settings(std::string("\xEF\xBB\xBF") + settings_text(s), warnings);  // read past an editor's byte-order mark
         CHECK(warnings.empty());
         CHECK(b.fullscreen && b.scaling == Settings::Scaling::Integer && b.smooth && b.fsr && b.sharpness == 35 && b.smaa);
         CHECK(b.look == Settings::Look::Crt && b.scanlines == 10 && b.mask == 90 && !b.vsync);
         CHECK(b.frame_rate == Settings::FrameRate::Unlimited && !b.low_latency && b.performance_overlay && b.anisotropy == 16);
         CHECK(b.aspect_w == 21 && b.aspect_h == 9 && b.resolution == 3 && b.hud == Settings::Hud::Middle);
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
-        CHECK(b.volume == 5 && b.channels == 6 && b.language == 4);
+        CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);
         CHECK(settings_text(b) == settings_text(s));
     }
     // Lines that can't be read: each named, each left at its default, the rest still read.

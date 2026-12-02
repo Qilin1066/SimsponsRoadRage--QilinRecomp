@@ -56,7 +56,7 @@ The effects image isn't run: the DSP isn't emulated. The game's image has no rev
 
 ## Output
 
-The mixer, its thread and clock, the 5.1 and stereo output, the 24-bit saturation, the stereo fold's limiter, the device's queue and `--audio-channels`, `--mute`, `--dump-audio` are the sisters' (Ghoulies' `docs/audio.md`, Output). The WAV capture reports a failure and stops capturing, keeping its header current. `QILIN_AUDIO_STATS=1` logs the buffers playing once a second; the run log has the sound's state every 10 s for the first two minutes.
+The mixer, its thread and clock, the 5.1 and stereo output, the 24-bit saturation, the stereo fold's limiter, the device's queue and `--audio-channels`, `--mute`, `--dump-audio` are the sisters' (Ghoulies' `docs/audio.md`, Output). The WAV capture reports a failure and stops capturing, keeping its header current. The playback device is the settings' (`[sound] device`, the menu's "Sound device": a device by its name, or the system's default, which is followed when it changes); one that fails to open or goes away is tried again each second, the mix dropped meanwhile, as in Ghoulies. `QILIN_AUDIO_STATS=1` logs the buffers playing once a second; the run log has the sound's state every 10 s for the first two minutes.
 
 ## Not modelled
 
