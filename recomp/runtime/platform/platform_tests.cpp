@@ -1,0 +1,190 @@
+// The platform layer's reliability without a game disc, a window or a real
+// controller: the player's files replaced whole (file_store), the settings
+// across a replacement, a byte-order mark and an unreadable file, rumble
+// stopped by the settings and at shutdown, a fifth controller taking the
+// port a removed one leaves, and the sound output through an outage.
+// From GBTGhoulies--QilinRecomp's platform_tests (0.44.0, 0.46.0).
+#include <SDL3/SDL.h>
+
+#include <array>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "audio_out.hpp"
+#include "file_store.hpp"
+#include "input.hpp"
+#include "path.hpp"
+#include "settings.hpp"
+
+namespace {
+int failures = 0;
+#define CHECK(cond)                                                                      \
+    do {                                                                                 \
+        if (!(cond)) {                                                                   \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                  \
+        }                                                                                \
+    } while (0)
+
+struct Motors {
+    Uint16 left = 0, right = 0;
+};
+bool SDLCALL rumble_motors(void* user, Uint16 left, Uint16 right) {
+    *static_cast<Motors*>(user) = {left, right};
+    return true;
+}
+
+// No temporary left behind in `folder` (file_store's ".tmp." siblings).
+bool no_temporaries(const std::filesystem::path& folder) {
+    for (const auto& entry : std::filesystem::directory_iterator(folder))
+        if (qilin::utf8_path(entry.path().filename()).find(".tmp.") != std::string::npos) return false;
+    return true;
+}
+}  // namespace
+
+int main() {
+    using namespace qilin::platform;
+    namespace fs = std::filesystem;
+    // A folder named outside every code page, as a player's may be.
+    const fs::path root = fs::temp_directory_path() / qilin::native_path("qilin-roadrage-platform-\xc3\xa9-\xe4\xbf\x9d\xe5\xad\x98");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+
+    // The settings: written, replaced (Windows too), read back; a BOM from an editor accepted.
+    Settings s = default_settings();
+    s.volume = 37;
+    s.sound_device = "USB interface";
+    CHECK(save_settings(root, s));
+    s.volume = 62;
+    CHECK(save_settings(root, s));
+    CHECK(load_settings(root).volume == 62);
+    CHECK(load_settings(root).sound_device == "USB interface");
+    std::vector<std::string> warnings;
+    CHECK(parse_settings("\xef\xbb\xbf[sound]\r\nvolume = 27\r\n", warnings).volume == 27 && warnings.empty());
+    CHECK(no_temporaries(root));
+    // A settings file that is there but can't be read (here a folder) gives
+    // the defaults and is left as it is, never replaced with them.
+    {
+        const fs::path locked = root / "locked";
+        fs::create_directories(settings_file(locked));
+        CHECK(load_settings(locked).volume == default_settings().volume);
+        CHECK(fs::is_directory(settings_file(locked)));
+    }
+
+    // file_store: a destination that can't be replaced isn't, and leaves no temporary.
+    const fs::path blocked = root / "blocked";
+    fs::create_directory(blocked);
+    CHECK(!atomic_write(blocked, "must fail"));
+    CHECK(fs::is_directory(blocked));
+    std::string unchanged = "untouched";
+    CHECK(!read_file(blocked, unchanged) && unchanged == "untouched");
+    CHECK(!read_file(root / "missing", unchanged) && unchanged == "untouched");
+    CHECK(no_temporaries(root));
+    // Copies (the save history's) stream past a chunk, keep every byte and
+    // replace what was there; a failed one leaves the destination as it was.
+    const fs::path source = root / qilin::native_path("source-\xc3\xa9.bin"), destination = root / "snapshot.bin";
+    std::string contents(200003, '\0');
+    for (size_t i = 0; i < contents.size(); ++i) contents[i] = char((i * 37 + i / 251) & 255);
+    CHECK(atomic_write(source, contents));
+    CHECK(atomic_copy(source, destination));
+    std::string copied;
+    CHECK(read_file(destination, copied) && copied == contents);
+    CHECK(atomic_write(source, "new version") && atomic_copy(source, destination));
+    CHECK(read_file(destination, copied) && copied == "new version");
+    CHECK(!atomic_copy(root / "missing", destination));
+    CHECK(read_file(destination, copied) && copied == "new version");
+    CHECK(!atomic_copy(blocked, destination) && !atomic_copy(source, blocked));
+    CHECK(read_file(destination, copied) && copied == "new version");
+    CHECK(atomic_copy(destination, destination));  // onto itself: nothing changes
+    CHECK(read_file(destination, copied) && copied == "new version");
+    CHECK(atomic_write(source, "") && atomic_copy(source, destination));
+    CHECK(fs::file_size(destination) == 0);
+    CHECK(no_temporaries(root));
+    fs::remove_all(root, ec);
+
+    // Rumble: set, stopped when the setting goes off, by the settings menu,
+    // and when the controllers go (the player's shutdown).
+    CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_EVENTS));
+    Motors motors;
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = "Road Rage test controller";
+    desc.userdata = &motors;
+    desc.Rumble = rumble_motors;
+    const SDL_JoystickID first = SDL_AttachVirtualJoystick(&desc);
+    CHECK(first && SDL_IsGamepad(first));
+    {
+        Input input;
+        CHECK(input.start());
+        input.set_keys(default_settings().keys);
+        CHECK(hold_key("Space", true));
+        CHECK(input.state(0).analog[kPadA] == 255);
+        CHECK(hold_key("Space", false));
+        input.rumble(0, 12345, 23456);
+        CHECK(motors.left == 12345 && motors.right == 23456);
+        input.set_rumble(false);
+        CHECK(!motors.left && !motors.right);
+        input.set_rumble(true);
+        input.rumble(0, 23456, 12345);
+        input.stop_rumble();  // the settings menu opening, a run ending
+        CHECK(!motors.left && !motors.right);
+        input.rumble(0, 12345, 23456);
+    }
+    CHECK(!motors.left && !motors.right);  // the controllers closed
+    // A fifth controller, left out while all four ports are taken, takes the
+    // port the one unplugged leaves, without being plugged in again.
+    {
+        std::array<SDL_JoystickID, 4> extra{};
+        for (SDL_JoystickID& joystick : extra) joystick = SDL_AttachVirtualJoystick(&desc);
+        Input input;
+        CHECK(input.start() && input.connected_ports() == 15);
+        auto pump = [&] {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) input.on_event(e);
+        };
+        pump();
+        CHECK(SDL_DetachVirtualJoystick(first));
+        pump();
+        CHECK(input.connected_ports() == 15);  // the fifth took port 1
+        SDL_Joystick* fifth = SDL_OpenJoystick(extra.back());
+        CHECK(fifth != nullptr);
+        if (fifth) {
+            CHECK(SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_SOUTH, true));
+            SDL_UpdateJoysticks();
+            pump();
+            CHECK(input.state(0).analog[kPadA] == 255);
+            CHECK(input.state(1).analog[kPadA] == 0);
+            SDL_CloseJoystick(fifth);
+        }
+        for (SDL_JoystickID joystick : extra) CHECK(SDL_DetachVirtualJoystick(joystick));
+        pump();
+        CHECK(input.connected_ports() == 1);  // the keyboard's alone
+    }
+    SDL_Quit();
+
+    // The sound output: refused formats, a device missing at the start and
+    // found again a second later; SDL's audio left as it was found.
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "not-a-real-driver");
+    {
+        AudioOut output;
+        CHECK(!output.start(0, 2));
+        CHECK(!output.start(48000, 4));
+        CHECK(!output.start(48000, 2));  // no device to start with
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        SDL_Delay(1100);
+        float samples[960] = {};
+        output.push(samples, 480);
+        CHECK(output.channels() == 2 && output.pushed() == 480 && output.queued_frames() >= 0);
+    }
+    CHECK(!SDL_WasInit(SDL_INIT_AUDIO));
+    if (failures) return 1;
+    std::printf("all platform tests passed\n");
+    return 0;
+}

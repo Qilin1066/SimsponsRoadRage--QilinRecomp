@@ -97,8 +97,10 @@ public:
     // back on decommit and release (commit_guest_pages, free_guest_pages).
     void init(uint8_t* ram, uint32_t lo, uint32_t hi, bool host_backed = false);
     // Reserves `size` bytes (rounded up to pages) at `base` (rounded down to
-    // 64 KB), or anywhere free if base is 0, lowest first or highest first.
-    // Returns the base, or 0 if that range isn't free.
+    // 64 KB, the reservation still covering every page of base..base+size),
+    // or anywhere free if base is 0, lowest first or highest first, at
+    // `align`. Returns the base, or 0 if that range isn't free (nothing is
+    // changed then; a size of 0 or an alignment not a power of two is refused).
     // lowest/highest bound the whole reservation (contiguous allocations' limits).
     uint32_t reserve(uint32_t base, uint32_t size, uint32_t protect, bool top_down, uint32_t align = kGranularity,
                      uint32_t lowest = 0, uint32_t highest = 0xFFFFFFFFu);
@@ -158,6 +160,18 @@ struct D3dConfig {
 };
 void register_d3d(const D3dConfig& config);
 const D3dConfig& d3d_config();
+// The Direct3D device destroyed (the menu, then the renderer: its worker
+// threads joined, the GPU idle, the pipeline cache saved, the surface gone
+// before the window), queued frames written and an unfinished F9 capture
+// closed. Safe to call again, and before any device.
+void shutdown_d3d();
+// The player's orderly end, on every way a run stops (the game leaving
+// through HalReturnToFirmware, the window or the menu's Quit, --frames, a
+// renderer that can't start) before std::exit: the controllers' motors
+// stopped, the mixer joined and a --dump-audio file finished
+// (shutdown_dsound), then shutdown_d3d; the window, controllers and sound
+// device go after it, at exit. Safe to call again.
+void shutdown_player();
 
 // The console's audio setting the game reads (ExQueryNonVolatileSetting):
 // surround with Dolby Digital when the output is 5.1, else stereo.
