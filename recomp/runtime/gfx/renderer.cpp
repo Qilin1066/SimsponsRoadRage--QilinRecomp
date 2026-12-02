@@ -360,8 +360,11 @@ private:
         bool bias_on = false;
         float bias = 0, slope = 0, line = 0;
         VkBuffer index_buffer = VK_NULL_HANDLE;  // bound at 0: a draw's indices are its firstIndex on
+        VkIndexType index_type = VK_INDEX_TYPE_UINT32;
         VkDescriptorSet set = VK_NULL_HANDLE;
         uint32_t set_offsets[2] = {};
+        VkBuffer buffers[16] = {};  // the vertex buffer bindings
+        VkDeviceSize offsets[16] = {};
     } drawn_;
     // The uniform blocks last put in the current slot's ring, and where: a
     // draw whose block is the same bytes uses it where it is rather than
@@ -443,7 +446,8 @@ private:
         VkRect2D scissor{};
         VkCullModeFlags cull = 0;
         VkFrontFace front = VK_FRONT_FACE_CLOCKWISE;
-        bool depth_test = false, depth_write = false, stencil_test = false, bias_on = false, indexed = false;
+        bool depth_test = false, depth_write = false, stencil_test = false, bias_on = false, indexed = false, index_u16 = false;
+        int32_t base_vertex = 0;
         VkCompareOp depth_compare = VK_COMPARE_OP_NEVER, stencil_compare = VK_COMPARE_OP_NEVER;
         VkStencilOp stencil_fail = VK_STENCIL_OP_KEEP, stencil_pass = VK_STENCIL_OP_KEEP, stencil_depth_fail = VK_STENCIL_OP_KEEP;
         uint32_t stencil_read = 0, stencil_write = 0, stencil_ref = 0;
@@ -533,7 +537,17 @@ private:
     struct DescriptorKey {
         VkImageView views[4] = {};
         VkSampler samplers[4] = {};
-        auto operator<=>(const DescriptorKey&) const = default;
+        bool operator==(const DescriptorKey&) const = default;
+    };
+    struct DescriptorKeyHash {
+        size_t operator()(const DescriptorKey& k) const {
+            static_assert(sizeof(DescriptorKey) % 8 == 0);
+            uint64_t w[sizeof(DescriptorKey) / 8];
+            std::memcpy(w, &k, sizeof w);
+            uint64_t h = 0x9E3779B97F4A7C15ull;
+            for (uint64_t x : w) h = (h ^ x) * 0xFF51AFD7ED558CCDull, h ^= h >> 32;
+            return size_t(h);
+        }
     };
     // The last descriptor set's key, a quick look before the slot's map.
     DescriptorKey last_key_{};
@@ -549,7 +563,7 @@ private:
         VkSemaphore acquired = VK_NULL_HANDLE;
         std::vector<Texture> dead;
         std::vector<std::pair<VkBuffer, VkDeviceMemory>> staging;
-        std::map<DescriptorKey, VkDescriptorSet> sets;  // allocated from `pool` this submission
+        std::unordered_map<DescriptorKey, VkDescriptorSet, DescriptorKeyHash> sets;  // allocated from `pool` this submission
         std::vector<std::pair<uint64_t, uint64_t>> arena_freed;  // arena ranges given back while this submission was recorded
         bool pending = false;
         // Acquire semaphores this submission waits on: free again once it's done.
@@ -3155,6 +3169,7 @@ void VulkanRenderer::set_resolution_scale(uint32_t x, uint32_t y) {
         vkFreeMemory(device_, t.memory, nullptr);
     }
     for (Slot& s : slots_) s.sets.clear();  // they named the old images' views
+    last_set_ = VK_NULL_HANDLE;
     drawn_.valid = false;
 }
 
@@ -3356,13 +3371,20 @@ void VulkanRenderer::set_render_target(uint32_t id, uint32_t depth) {
 }
 
 void VulkanRenderer::draw(const DrawCmd& c) {
-    if (c.vertex_count == 0 || (c.indices && c.index_count == 0)) return;
-    // A render target sampled here must be ready to read: its last pass
-    // ended and the image made readable, outside any pass.
+    const bool indexed = c.indices || c.indices_u16;
+    if (c.vertex_count == 0 || (indexed && c.index_count == 0)) return;
+    // Each stage's view; a render target sampled here must be ready to
+    // read: its last pass ended and the image made readable, outside any pass.
+    VkImageView views[kSamplers] = {};
     for (uint32_t i = 0; i < kSamplers; ++i) {
         if (!c.textures[i]) continue;
+        if (auto it = textures_.find(c.textures[i]); it != textures_.end()) {
+            views[i] = it->second.view;
+            continue;
+        }
         auto rt = render_targets_.find(c.textures[i]);
         if (rt == render_targets_.end()) continue;
+        views[i] = rt->second.view;
         if (c.textures[i] == current_rt_) {
             std::fprintf(stderr, "qilin: renderer: a draw samples the texture it draws into\n");
             std::exit(3);
@@ -3381,7 +3403,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         uint32_t from_ring = 0;
         for (uint32_t n = 0; n < 16; ++n) from_ring += (c.inputs >> n & 1) && c.arena[n] == DrawCmd::kNoArena && !(c.constant_inputs >> n & 1);
         VkDeviceSize need = VkDeviceSize(from_ring) * (VkDeviceSize(c.vertex_count) * 16 + 16) + VkDeviceSize(std::popcount(c.constant_inputs)) * 32 +
-                            (c.indices ? VkDeviceSize(c.index_count) * 4 + 4 : 0) + 2 * (nv2a::kVsUniformVec4s * 16 + uniform_align_);
+                            (indexed ? VkDeviceSize(c.index_count) * 4 + 4 : 0) + 2 * (nv2a::kVsUniformVec4s * 16 + uniform_align_);
         if (ring_used_ + need > ring_size_) ring_alloc(need, 16, nullptr), ring_used_ = 0;
     }
     begin_pass();
@@ -3394,30 +3416,25 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     DescriptorKey key{};
     VkDescriptorImageInfo images[kSamplers]{};
     for (uint32_t i = 0; i < kSamplers; ++i) {
-        if (!c.textures[i]) continue;
-        VkImageView view = VK_NULL_HANDLE;
-        if (auto it = textures_.find(c.textures[i]); it != textures_.end()) view = it->second.view;
-        else if (auto rt = render_targets_.find(c.textures[i]); rt != render_targets_.end()) view = rt->second.view;
+        const VkImageView view = views[i];
         if (!view) continue;
         images[i] = {sampler(c.samplers[i]), view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         key.views[i] = view, key.samplers[i] = images[i].sampler;
     }
     // A new set when the pool is nearly spent starts a new submission first,
     // keeping eight sets for presentation and the picture's passes.
-    const bool same_set = last_set_ && key == last_key_;  // (the slot's map has it)
-    if (!same_set && !slots_[slot_].sets.contains(key) && slots_[slot_].sets.size() >= std::max(16u, config_.descriptor_sets) - 8) {
-        end_pass();
-        submit();
-        record();
-        begin_pass();
-    }
     VkDescriptorSet set = VK_NULL_HANDLE;
-    auto& cache = slots_[slot_].sets;
-    if (same_set) {
+    if (last_set_ && key == last_key_) {  // (the slot's map has it)
         set = last_set_;
-    } else if (auto hit = cache.find(key); hit != cache.end()) {
+    } else if (auto hit = slots_[slot_].sets.find(key); hit != slots_[slot_].sets.end()) {
         set = hit->second;
     } else {
+        if (slots_[slot_].sets.size() >= std::max(16u, config_.descriptor_sets) - 8) {
+            end_pass();
+            submit();
+            record();
+            begin_pass();
+        }
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = descriptor_pool_;
         ai.descriptorSetCount = 1;
@@ -3477,6 +3494,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         }
     VkDeviceSize index_at = 0;
     if (c.indices) index_at = ring_alloc(VkDeviceSize(c.index_count) * 4, 4, c.indices);
+    else if (c.indices_u16) index_at = ring_alloc(VkDeviceSize(c.index_count) * 2, 2, c.indices_u16);
     // The vertex block (3 KB, its matrices new for nearly every draw) is copied each time;
     // the combiners' (half a kilobyte, often the same as the last draw's) only when it changed.
     const uint32_t uniform_offsets[2] = {uint32_t(ring_alloc(vs_bytes, uniform_align_, c.vs_uniforms)), put_uniforms(1, c.fs_uniforms, fs_bytes)};
@@ -3529,9 +3547,10 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     r.bias = c.depth_bias;
     r.bias_on = c.depth_bias != 0 || r.slope != 0;
     r.line = wide_lines_ ? std::clamp(c.line_width * float(ssy), 1.0f, line_width_max_) : 1.0f;
-    r.indexed = c.indices != nullptr;
-    r.count = c.indices ? c.index_count : c.vertex_count;
-    r.first_index = uint32_t(index_at / 4);  // the ring is the index buffer, at 4-byte alignment: index_at is a whole index
+    r.indexed = indexed, r.index_u16 = !c.indices && c.indices_u16;
+    r.base_vertex = r.index_u16 ? c.base_vertex : 0;
+    r.count = indexed ? c.index_count : c.vertex_count;
+    r.first_index = uint32_t(index_at / (r.index_u16 ? 2 : 4));  // the ring is the index buffer: index_at is a whole index
     if (r.build || !deferred_.empty()) deferred_.push_back(std::move(r));
     else record_draw(r);
 }
@@ -3540,12 +3559,24 @@ void VulkanRenderer::draw(const DrawCmd& c) {
 void VulkanRenderer::record_draw(const DrawRecord& r) {
     DrawState& was = drawn_;
     const bool all = !was.valid;
+    if (all) std::fill(std::begin(was.buffers), std::end(was.buffers), VkBuffer(VK_NULL_HANDLE));  // nothing bound in this command buffer yet
     if (all || was.pipeline != r.pipeline) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeline), was.pipeline = r.pipeline;
     if (all || was.set != r.set || was.set_offsets[0] != r.set_offsets[0] || was.set_offsets[1] != r.set_offsets[1]) {
         vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &r.set, 2, r.set_offsets);
         was.set = r.set, was.set_offsets[0] = r.set_offsets[0], was.set_offsets[1] = r.set_offsets[1];
     }
-    if (r.bindings) vkCmdBindVertexBuffers(cmd_, r.first, r.bindings, r.buffers, r.offsets);
+    if (r.bindings) {  // only the span of bindings that differ from what's bound (a mesh drawn again: none)
+        uint32_t lo = 0, hi = r.bindings;
+        if (!all) {
+            while (lo < hi && was.buffers[r.first + lo] == r.buffers[lo] && was.offsets[r.first + lo] == r.offsets[lo]) ++lo;
+            while (hi > lo && was.buffers[r.first + hi - 1] == r.buffers[hi - 1] && was.offsets[r.first + hi - 1] == r.offsets[hi - 1]) --hi;
+        }
+        if (lo < hi) {
+            vkCmdBindVertexBuffers(cmd_, r.first + lo, hi - lo, r.buffers + lo, r.offsets + lo);
+            std::copy(r.buffers + lo, r.buffers + hi, was.buffers + r.first + lo);
+            std::copy(r.offsets + lo, r.offsets + hi, was.offsets + r.first + lo);
+        }
+    }
     if (all || std::memcmp(&was.viewport, &r.viewport, sizeof r.viewport) != 0) vkCmdSetViewport(cmd_, 0, 1, &r.viewport), was.viewport = r.viewport;
     if (all || std::memcmp(&was.scissor, &r.scissor, sizeof r.scissor) != 0) vkCmdSetScissor(cmd_, 0, 1, &r.scissor), was.scissor = r.scissor;
     if (all || was.cull != r.cull) vkCmdSetCullMode(cmd_, r.cull), was.cull = r.cull;
@@ -3574,8 +3605,10 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     was.valid = true;
     if (r.indexed) {
         // The ring bound once as the index buffer.
-        if (all || was.index_buffer != ring_) vkCmdBindIndexBuffer(cmd_, ring_, 0, VK_INDEX_TYPE_UINT32), was.index_buffer = ring_;
-        vkCmdDrawIndexed(cmd_, r.count, 1, r.first_index, 0, 0);
+        const VkIndexType type = r.index_u16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+        if (all || was.index_buffer != ring_ || was.index_type != type)
+            vkCmdBindIndexBuffer(cmd_, ring_, 0, type), was.index_buffer = ring_, was.index_type = type;
+        vkCmdDrawIndexed(cmd_, r.count, 1, r.first_index, r.base_vertex, 0);
     } else {
         vkCmdDraw(cmd_, r.count, 1, 0, 0);
     }

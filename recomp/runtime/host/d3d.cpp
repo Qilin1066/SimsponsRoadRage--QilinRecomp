@@ -114,6 +114,16 @@ void st(const rt::Context& c, uint32_t a, uint32_t v) { rt::st32(mem(c), a, v, 0
 }
 
 // ---------------------------------------------------------------- device state
+// The hash for the maps a draw looks things up in: their keys are hashes
+// or addresses, so one multiply mixes them enough (the standard library's
+// std::hash for integers is a byte-at-a-time FNV in one of them).
+struct KeyHash {
+    size_t operator()(uint64_t k) const {
+        k = (k ^ (k >> 32)) * 0xFF51AFD7ED558CCDull;
+        return size_t(k ^ (k >> 29));
+    }
+};
+
 struct Device {
     std::unique_ptr<gfx::Renderer> renderer;
     std::unique_ptr<ui::Menu> menu;  // the settings menu, once the window has shown a frame
@@ -167,27 +177,30 @@ struct Device {
     float attribute_values[16][4] = {};
     uint32_t attributes_written = 0;
     // Shaders made so far, by key, and textures uploaded, by their header and address.
-    std::unordered_map<uint64_t, std::vector<uint32_t>> shaders;
+    std::unordered_map<uint64_t, std::vector<uint32_t>, KeyHash> shaders;
     // What each was made from, for the renderer's pipeline library (gfx::DrawCmd::vs_program).
-    std::unordered_map<uint64_t, gfx::vsh::Program> vs_programs;
-    std::unordered_map<uint64_t, gfx::nv2a::CombinerSetup> fs_setups;
+    std::unordered_map<uint64_t, gfx::vsh::Program, KeyHash> vs_programs;
+    std::unordered_map<uint64_t, gfx::nv2a::CombinerSetup, KeyHash> fs_setups;
     // Programs that place vertices by one matrix, oPos = (v0·c[n], …, v0·c[n+3])
     // as the first four instructions: n (0-191), or -1.
-    std::unordered_map<uint64_t, int> position_matrix;
-    // The last draw's vertex program and combiners, which most draws share
-    // with the one before: looked up (and the combiners hashed) only when
-    // they change. The maps' entries are never erased, so the pointers hold.
+    std::unordered_map<uint64_t, int, KeyHash> position_matrix;
+    // The last draw's vertex program, which most draws share with the one
+    // before, and the last few combiner set-ups (draws alternate between a
+    // handful): looked up, and the combiners hashed, only when they're new.
+    // The maps' entries are never erased, so the pointers hold.
     struct LastVs {
         uint64_t key = 0;
         const std::vector<uint32_t>* code = nullptr;  // null: none yet
         const gfx::vsh::Program* program = nullptr;
     } last_vs;
-    struct LastFs {
+    struct RecentFs {
         gfx::nv2a::CombinerSetup setup{};
         uint64_t key = 0;
         const std::vector<uint32_t>* code = nullptr;  // null: none yet
         const gfx::nv2a::CombinerSetup* made_from = nullptr;
-    } last_fs;
+    };
+    std::array<RecentFs, 8> recent_fs;
+    uint32_t recent_fs_next = 0;  // the entry replaced next
     struct CachedTexture {
         uint32_t id = 0;
         std::vector<uint8_t> texels;  // the guest's texels when uploaded, compared byte for byte
@@ -197,7 +210,7 @@ struct Device {
         bool linear = false;
         uint32_t width = 0, height = 0, depth = 1;
     };
-    std::unordered_map<uint64_t, CachedTexture> textures;
+    std::unordered_map<uint64_t, CachedTexture, KeyHash> textures;
     // A vertex buffer as the write tracking (Tracking, below) knows it.
     struct TrackedBuffer {
         uint32_t gen = 0;  // its last lock
@@ -221,7 +234,7 @@ struct Device {
         const TrackedBuffer* buffer = nullptr;  // its tracking
         uint32_t seen = 0;               // track.gen when they were last found the same (0: compare)
     };
-    std::unordered_map<uint64_t, VertexRun> vertex_runs;
+    std::unordered_map<uint64_t, VertexRun, KeyHash> vertex_runs;
     // Textures the game renders into: the renderer's image for each, by the
     // guest address of its texels. Their texels live on the GPU; guest
     // memory keeps what the CPU last put there, hashed, so a CPU write (the
@@ -258,7 +271,7 @@ struct Device {
         uint32_t everything = 0;            // a write event whose extent isn't known: everything before it is stale
         std::map<uint32_t, uint32_t> freed;    // [lo, hi): a destroyed resource's memory, anyone's until locked again
         std::map<uint32_t, uint32_t> foreign;  // [lo, hi): locked by a thread that doesn't draw
-        std::unordered_map<uint32_t, TrackedBuffer> buffers;  // vertex buffers, by their data's address (never erased: runs point into it)
+        std::unordered_map<uint32_t, TrackedBuffer, KeyHash> buffers;  // vertex buffers, by their data's address (never erased: runs point into it)
         uint32_t draw_thread = 0;           // the guest thread (its TIB) that made the device and draws
         bool exact = true;                  // false once another thread draws: every resource compared each frame
     } track;
@@ -1573,6 +1586,13 @@ struct Slot {
 };
 std::array<Slot, 16> slots(rt::Context& c, const char* fn) {
     const uint32_t vs = ld(c, kDeviceStorage + kDevVertexShader);
+    // The same 256 bytes of slots as the last draw's (most draws): the same answer.
+    thread_local uint8_t t_bytes[256];
+    thread_local std::array<Slot, 16> t_slots;
+    thread_local bool t_valid = false;
+    rt::check(mem(c), vs + 0x14, sizeof t_bytes, 0);
+    const uint8_t* bytes = mem(c).base + vs + 0x14;
+    if (t_valid && std::memcmp(t_bytes, bytes, sizeof t_bytes) == 0) return t_slots;
     std::array<Slot, 16> out{};
     for (uint32_t n = 0; n < 16; ++n) {
         const uint32_t a = vs + 0x14 + 16 * n;
@@ -1582,6 +1602,8 @@ std::array<Slot, 16> slots(rt::Context& c, const char* fn) {
         if (!out[n].bytes || out[n].stream > 15)
             unmodelled(fn, strf("vertex attribute %u: format %#x, stream %u", n, out[n].format, out[n].stream));
     }
+    std::memcpy(t_bytes, bytes, sizeof t_bytes);
+    t_slots = out, t_valid = true;
     return out;
 }
 
@@ -2292,10 +2314,7 @@ uint32_t fvf_tex_size(uint32_t fvf, uint32_t n) {
     return kSize[(fvf >> (16 + 2 * n)) & 3];
 }
 
-struct FixedFunction {
-    gfx::vsh::Program program;
-    uint64_t key = 0;
-};
+struct Lighting;
 
 // ---------------------------------------------------------------- fixed-function lighting
 // D3D 8's vertex lighting, in eye space, as the fixed-function program does
@@ -2352,6 +2371,16 @@ struct Lighting {
     uint8_t diffuse[2] = {}, ambient[2] = {}, emissive[2] = {}, specular_source[2] = {};
     std::vector<uint32_t> lights;  // enabled lights' records, in the list's order
     std::vector<uint8_t> types;
+};
+
+// The fixed-function program for a draw (its program only if `known`
+// doesn't know its key), with the vertex format and lighting it was made
+// for, which the draw's constants are made from too.
+struct FixedFunction {
+    gfx::vsh::Program program;
+    uint64_t key = 0;
+    uint32_t fvf = 0;
+    Lighting lit;
 };
 
 Lighting lighting_of(const rt::Context& c, const char* fn, uint32_t fvf) {
@@ -2672,7 +2701,10 @@ FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points
     // Normals (D3DFVF_NORMAL) are read only by lighting and texture
     // coordinate generation, which stop below until they're modelled.
     if (fvf & ~0xFFFF0FF2u) unmodelled(fn, strf("FVF %#x", fvf));
-    const Lighting lit = lighting_of(c, fn, fvf);
+    FixedFunction f;
+    f.fvf = fvf;
+    f.lit = lighting_of(c, fn, fvf);
+    const Lighting& lit = f.lit;
     if (rs(kRsVertexBlend)) unmodelled(fn, "vertex blending (D3DRS_VERTEXBLEND)");
     for (uint32_t n = 0; n < texcount; ++n) {
         if (ts(n, kTsTexCoordIndex) != n) unmodelled(fn, strf("stage %u's texture coordinates from set %#x", n, ts(n, kTsTexCoordIndex)));
@@ -2688,17 +2720,18 @@ FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points
     // transform's columns in c4-c7 (fixed_function_constants).
     const uint32_t fog_gen = rs(kRsFogEnable) ? (rs(kRsFogTableMode) == 0 ? 0u : rs(kRsRangeFogEnable) ? 1u : 2u) : 3u;
 
-    FixedFunction f;
     const bool point_scale = points && rs(kRsPointScaleEnable);
     {  // the key: everything the program depends on
-        thread_local std::vector<uint32_t> k;  // kept from draw to draw: no allocation each time
-        k = {fvf, fog_gen, uint32_t(points) | uint32_t(point_scale) << 1, uint32_t(transforms), uint32_t(transforms >> 32),
+        uint32_t k[6 + 8];  // (at most eight lights' types)
+        const uint32_t head[6] = {fvf, fog_gen, uint32_t(points) | uint32_t(point_scale) << 1, uint32_t(transforms), uint32_t(transforms >> 32),
                                    uint32_t(lit.on) | uint32_t(lit.normalize) << 1 | uint32_t(lit.diffuse[0]) << 2 | uint32_t(lit.ambient[0]) << 4 |
                                        uint32_t(lit.emissive[0]) << 6 | uint32_t(lit.specular_source[0]) << 8 | uint32_t(lit.diffuse[1]) << 10 |
                                        uint32_t(lit.ambient[1]) << 12 | uint32_t(lit.emissive[1]) << 14 | uint32_t(lit.specular_source[1]) << 16 |
                                        uint32_t(lit.specular) << 18 | uint32_t(lit.local_viewer) << 19 | uint32_t(lit.two_sided) << 20};
-        for (uint8_t t : lit.types) k.push_back(t);
-        f.key = (hash_bytes(reinterpret_cast<const uint8_t*>(k.data()), k.size() * 4) & 0x0FFFFFFFFFFFFFFFull) | 0xF000000000000000ull;
+        std::copy_n(head, 6, k);
+        size_t n = 6;
+        for (uint8_t t : lit.types) k[n++] = t;
+        f.key = (hash_bytes(reinterpret_cast<const uint8_t*>(k), n * 4) & 0x0FFFFFFFFFFFFFFFull) | 0xF000000000000000ull;
     }
     if (known && known(f.key)) return f;
     auto input = [](uint8_t i) { Operand o; o.kind = Src::Input; o.index = i; return o; };
@@ -3162,8 +3195,15 @@ void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool pas
 
 // A draw, as the original's state flush leaves the GPU, into the renderer
 // (`first`: the vertex its vertices start at, base vertex included).
+// `raw`: an indexed draw's 16-bit indices where they are in guest memory,
+// for primitives Vulkan draws as they are (seq is then unused).
+struct RawIndices {
+    const uint8_t* at = nullptr;
+    uint32_t count = 0;
+    int32_t base_vertex = 0;  // added to each
+};
 void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertices& v, std::vector<uint32_t>& seq, bool indexed,
-                uint32_t first) {
+                uint32_t first, const RawIndices& raw = {}) {
     st(c, kDeviceStorage + 8, ld(c, kDeviceStorage + 8) | 0x800u);
     if (!v.count) return;
     // An attribute the vertices don't have reads the GPU's register for it.
@@ -3200,6 +3240,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool fixed_function = !(vs_flags & 0x10) && !passthrough;
     uint64_t vs_key = 0;
     std::optional<gfx::vsh::Program> prog;
+    FixedFunction ff;  // the fixed-function program's key, format and lighting
     auto vs_known = [&](uint64_t key) {
         if (d.last_vs.code && d.last_vs.key == key) return true;
         const auto it = d.shaders.find(key);
@@ -3221,9 +3262,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
     } else if (fixed_function) {
         const uint64_t mask_bits = uint64_t(v.mask) << 40;
-        FixedFunction f = fixed_function_program(c, fn, prim == 1, [&](uint64_t key) { return vs_known(key ^ mask_bits); });
-        vs_key = f.key ^ mask_bits;
-        if (!f.program.code.empty()) prog = std::move(f.program);  // else made already: d.vs_programs has it
+        ff = fixed_function_program(c, fn, prim == 1, [&](uint64_t key) { return vs_known(key ^ mask_bits); });
+        vs_key = ff.key ^ mask_bits;
+        if (!ff.program.code.empty()) prog = std::move(ff.program);  // else made already: d.vs_programs has it
     } else {
         // The program memory as D3D's shadow of it holds it (LoadVertexShader
         // and SetVertexShader, lifted, write it there).
@@ -3334,7 +3375,13 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 2] = 1.0f / float(t->depth);
         }
     }
-    if (!d.last_fs.code || !(cs == d.last_fs.setup)) {
+    const Device::RecentFs* fs = nullptr;
+    for (const Device::RecentFs& r : d.recent_fs)
+        if (r.code && r.setup == cs) {
+            fs = &r;
+            break;
+        }
+    if (!fs) {
         if (const char* why = gfx::nv2a::combiners_unsupported(cs)) {
             std::string formats;
             for (uint32_t stage = 0; stage < 4; ++stage)
@@ -3346,11 +3393,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         auto& code = d.shaders[key];
         if (code.empty()) code = gfx::nv2a::combiners(cs), d.fs_setups[key] = cs;
         const auto it = d.fs_setups.find(key);
-        d.last_fs.setup = cs, d.last_fs.key = key, d.last_fs.code = &code;
-        d.last_fs.made_from = it != d.fs_setups.end() ? &it->second : nullptr;
+        Device::RecentFs& r = d.recent_fs[d.recent_fs_next];
+        d.recent_fs_next = (d.recent_fs_next + 1) % uint32_t(d.recent_fs.size());
+        r.setup = cs, r.key = key, r.code = &code;
+        r.made_from = it != d.fs_setups.end() ? &it->second : nullptr;
+        fs = &r;
     }
-    const uint64_t fs_key = d.last_fs.key;
-    const std::vector<uint32_t>& fs_code = *d.last_fs.code;
+    const uint64_t fs_key = fs->key;
+    const std::vector<uint32_t>& fs_code = *fs->code;
     if (!fixed_pixels) {
         for (uint32_t i = 0; i < 8; ++i) {
             color_to_float(rs(kRsPsConstant0 + i), &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
@@ -3376,9 +3426,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         composite_constants(c, vsu.data());  // c0-c3, and the model view in c4-c7 (the program's own constants aren't used)
     }
     if (fixed_function) {
-        texture_transform_constants(c, vertex_format(c, fn), &vsu[10 * 4]);
-        const Lighting lit = lighting_of(c, fn, vertex_format(c, fn));
-        if (lit.on) lighting_constants(c, lit, vsu.data());
+        texture_transform_constants(c, ff.fvf, &vsu[10 * 4]);
+        if (ff.lit.on) lighting_constants(c, ff.lit, vsu.data());
     }
     if (prim == 1) {
         // The point size's constants (fixed_function_program): c8 the
@@ -3526,7 +3575,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     cmd.primitive = convert_primitive(fn, prim, seq, indexed);
     cmd.vs_key = vs_key, cmd.fs_key = fs_key, cmd.vs_code = &vs_code, cmd.fs_code = &fs_code;
     cmd.vs_program = d.last_vs.program;
-    cmd.fs_setup = d.last_fs.made_from;
+    cmd.fs_setup = fs->made_from;
     cmd.inputs = v.mask;
     cmd.vertex_count = v.count;
     for (uint32_t n = 0; n < 16; ++n)
@@ -3535,7 +3584,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             cmd.arena[n] = v.arena[n];
             if (v.constant & (1u << n)) cmd.constant_inputs |= 1u << n;
         }
-    if (indexed) cmd.indices = seq.data(), cmd.index_count = uint32_t(seq.size());
+    if (raw.at) cmd.indices_u16 = raw.at, cmd.index_count = raw.count, cmd.base_vertex = raw.base_vertex;
+    else if (indexed) cmd.indices = seq.data(), cmd.index_count = uint32_t(seq.size());
     cmd.vs_uniforms = vsu.data();
     cmd.fs_uniforms = fsu.data();
     if (trace_draws(d)) {
@@ -3669,7 +3719,9 @@ void draw_vertices(rt::Context& c) {
     Device& d = device(fn);
     const uint32_t primitive = arg(c, 0), start = arg(c, 1), count = arg(c, 2);
     consume_dirty_state(c, 0);
-    std::vector<uint32_t>& seq = identity_sequence(count);
+    // (The sequence only for the primitives convert_primitive makes lists of.)
+    const bool as_they_are = primitive == 1 || primitive == 2 || primitive == 4 || primitive == 5 || primitive == 6;
+    std::vector<uint32_t>& seq = identity_sequence(as_they_are ? 0 : count);
     issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, 0, start, count), seq, false, start);
     ret(c, c.eax, 12);
 }
@@ -3682,9 +3734,8 @@ void draw_indexed_vertices(rt::Context& c) {
     const uint32_t primitive = arg(c, 0), count = arg(c, 1), index_data = arg(c, 2);
     const uint32_t base = ld(c, kDeviceStorage + kDevIndexBase);
     consume_dirty_state(c, base);
-    std::vector<uint32_t>& indices = take_sequence(count);
-    // The whole list checked once, then read in place: the bounds, then the
-    // indices less the lowest (two plain loops the compiler vectorises).
+    // The whole list checked once, then read in place for its bounds (a
+    // plain loop the compiler vectorises).
     rt::check(mem(c), index_data, uint64_t(count) * 2, 0);
     const uint8_t* src = mem(c).base + index_data;
     uint32_t lo = 0xFFFF, hi = 0;
@@ -3695,14 +3746,24 @@ void draw_indexed_vertices(rt::Context& c) {
         hi = std::max<uint32_t>(hi, i);
     }
     if (!count) lo = hi = 0;
-    uint32_t* out = indices.data();
-    for (uint32_t k = 0; k < count; ++k) {
-        uint16_t i;
-        std::memcpy(&i, src + 2 * k, 2);
-        out[k] = uint32_t(i) - lo;
+    // The vertices from the lowest index on. Points, lines, line strips,
+    // triangle lists and strips take the game's indices as they are, the
+    // lowest taken off by the draw's base vertex; the rest are made lists
+    // (convert_primitive) from the indices less the lowest.
+    const bool as_they_are = primitive == 1 || primitive == 2 || primitive == 4 || primitive == 5 || primitive == 6;
+    std::vector<uint32_t>& indices = take_sequence(as_they_are ? 0 : count);
+    if (!as_they_are) {
+        uint32_t* out = indices.data();
+        for (uint32_t k = 0; k < count; ++k) {
+            uint16_t i;
+            std::memcpy(&i, src + 2 * k, 2);
+            out[k] = uint32_t(i) - lo;
+        }
     }
     Vertices& v = vertex_arrays(c, fn, base, lo, count ? hi - lo + 1 : 0);
-    issue_draw(c, d, fn, primitive, v, indices, true, base + lo);
+    RawIndices raw;
+    if (as_they_are && count) raw = {src, count, -int32_t(lo)};
+    issue_draw(c, d, fn, primitive, v, indices, true, base + lo, raw);
     ret(c, c.eax, 12);
 }
 
