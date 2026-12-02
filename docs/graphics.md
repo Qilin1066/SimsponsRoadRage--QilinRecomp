@@ -183,10 +183,10 @@ The movie player (around `0x1282A0`) has Bink decode each frame (`BinkCopyToBuff
 The width is the game's multisample type's: with `0x1121` (two samples across) the console's back buffer holds 1280×480 samples, and the game addresses it so. Here the frame buffers are 640×480 (Multisampling, above), so a copy into one takes the mean of each pixel's samples, as the console's filter does at Swap; the movies' doubled pixels come out exact. A rectangle that splits a pixel's samples, or a copy out of a multisampled frame buffer, stops the runtime.
 
 ### The frame clock
-**The clock:** the game times its frames in whole milliseconds of `GetTickCount` (`0x15310`, which reads `KeTickCount`).
+**The clock:** the game times its frames in whole milliseconds of `GetTickCount` (`0x15310`, a jump to XAPI's `0x960B2`, which reads `KeTickCount`).
 
 **The main loop** (`GameLoopInfo::Tick` at `0x13C30`, its outer loop at `0x13FB0`) runs its updates until they have caught up with the time that passed, in one of three modes:
-- by default, steps of up to 16 ms (with up to 1 ms ahead);
+- by default, steps of up to 16 ms: a pass with *e* ms to catch up on (at most 16) steps *e* + 1, so the game's time ends each pass a millisecond ahead of the clock;
 - after eight slow passes, one variable step;
 - a fixed 16 ms step.
 
@@ -199,7 +199,9 @@ The width is the game's multisample type's: with `0x1121` (two samples across) t
 
 **Under the settings menu:** the game's clock stands still while the menu is open (`host::game_clock_pause`): the time-stamp counter and `KeTickCount` both leave the menu's time out, so when it closes the game carries on from where it stopped, with nothing to catch up on.
 
-**The frame-rate settings** (the console's, 60, the display's refresh rate, unlimited) are only the pacing in `frame_pacing`, and that is all this game needs: it steps by the time that passed, so above 60 frames a second its updates are shorter and it draws more often, and a pass with less than a millisecond to catch up on runs no update and draws nothing (the loop draws only after an update), so the frame rate tops out near 1000. Below 60 (a slow host) each frame runs several steps of up to 16 ms.
+**The frame-rate settings** (the console's, 60, the display's refresh rate, unlimited) are only the pacing in `frame_pacing`, and that is all this game needs: it steps by the time that passed, so above 60 frames a second its updates are shorter and it draws more often. Because each pass ends a millisecond ahead, the next pass's step is exactly the clock's milliseconds since the last (at 60: 16 and 17 in turn; at 144: 6 and 7; at 240: 4 and 5), with no drift and no catch-up stall; the only unevenness is the millisecond clock's own, under a millisecond a frame. A pass less than 2 ms after the last finds the game's time not behind and runs no update, and the loop draws only after an update, so the game draws at most about 500 frames a second; unlimited past that spins on `Tick`. Below 60 (a slow host) each frame runs several steps of up to 16 ms.
+
+**The clock read up to date:** the scheduler's clock thread moves `KeTickCount` on at most once a millisecond, and a host timer wakes it late, so the count the game read could be a millisecond or two old, which at high frame rates would make its steps uneven by as much (at 144 frames a second, where 6 and 7 ms are due). A `before_entry` hook on XAPI's `GetTickCount` (`0x960B2`, `host::sched::refresh_tick_count`) brings it up to the clock's millisecond as the game reads it, never backwards; with virtual time, where the clock's work keeps it exact, it does nothing. `QILIN_FPS=1` prints the frame rate and the spread of the game's clock between frames once a second: headless and unlimited on the development PC the radlogo loop ran at about 340 frames a second with 2–4 ms steps, the front end at about 88 (the PC's own limit there) with 10–15 ms.
 
 ## The settings' picture
 SMAA 1x and FSR 1 run on the frame as the sisters' do, at presentation (`gfx/renderer.cpp`). Checked headless with `QILIN_DUMP_SHOWN` (`docs/runtime.md`) on the main menu (frame 1800 of the race script): SMAA changes 6.4% of the frame's pixels, all along edges (the sign's lettering, the wire); FSR at 1440×1080 gives clean upscaled edges, its colours in the right order.

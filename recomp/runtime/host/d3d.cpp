@@ -949,16 +949,22 @@ void swap(rt::Context& c) {
     // (The render target stays: the back buffer's object is still the back buffer.)
     frame_pacing(c, d);
     long_frames(d, present_from);
-    // QILIN_FPS=1: frames per second, and the game's time step, once a second.
+    // QILIN_FPS=1: frames per second, and the game's clock between frames
+    // (GetTickCount's milliseconds from one Swap to the next, what its frame
+    // loop steps by: docs/graphics.md), once a second.
     static const bool fps = std::getenv("QILIN_FPS") != nullptr;
     if (fps) {
         static auto since = std::chrono::steady_clock::now();
-        static uint32_t from = d.swaps;
+        static uint32_t from = d.swaps, last_tick = 0, step_min = UINT32_MAX, step_max = 0;
+        const uint32_t tick = sched::tick_count(), step = tick - last_tick;
+        if (last_tick) step_min = std::min(step_min, step), step_max = std::max(step_max, step);
+        last_tick = tick;
         const auto now = std::chrono::steady_clock::now();
         if (now - since >= std::chrono::seconds(1)) {
             const double s = std::chrono::duration<double>(now - since).count();
-            std::fprintf(stderr, "qilin: %.1f frames a second\n", (d.swaps - from) / s);
-            since = now, from = d.swaps;
+            std::fprintf(stderr, "qilin: %.1f frames a second, the game's clock %u-%u ms a frame\n", (d.swaps - from) / s,
+                         step_min == UINT32_MAX ? 0u : step_min, step_max);
+            since = now, from = d.swaps, step_min = UINT32_MAX, step_max = 0;
         }
     }
     deliver_frame(d);
