@@ -209,6 +209,7 @@ public:
     std::function<void(void*)> overlay_;
     Image read_back_buffer() override { return read(color_[back_]); }
     Image read_shown(uint32_t width, uint32_t height) override;
+    Image read_presented(uint32_t width, uint32_t height) override;
     Image read_frame_buffer(uint32_t index) override { return read(color_.at(index)); }
     void write_frame_buffer(uint32_t index, const Image& image) override { write(color_.at(index), image); }
     void write_frame_buffer_rect(uint32_t index, uint32_t x, uint32_t y, const Image& image) override {
@@ -745,12 +746,21 @@ private:
     VkPipeline present_pipeline_ = VK_NULL_HANDLE;
     VkFormat present_format_ = VK_FORMAT_UNDEFINED;
     VkShaderModule present_shaders_[2] = {};
+    uint32_t present_variant_ = UINT32_MAX;  // what the fragment shader was made for (present_fs's smooth and crt)
     uint32_t gamma_texture_ = 0;
     uint8_t gamma_[3][256] = {};
     bool gamma_set_ = false;
+    // Where the frame goes in a window of sw × sh: its shape kept (bars at
+    // the sides or above and below) as the picture's scaling says.
+    void fit(uint64_t sw, uint64_t sh, int32_t* dx, int32_t* dy, uint64_t* dw, uint64_t* dh) const;
     void present_through_pass(Target& frame, uint32_t index, int32_t dx, int32_t dy, uint64_t dw, uint64_t dh);
+    // The present pass's commands: the frame (through SMAA and FSR as the
+    // picture says) into `view` at (dx, dy, dw × dh), black around it, the
+    // menu over it; the image from nothing to `final_layout`.
+    void record_present(Target& frame, VkImage image, VkImageView view, VkFormat format, VkExtent2D extent, int32_t dx, int32_t dy, uint64_t dw,
+                        uint64_t dh, VkImageLayout final_layout);
     void drop_early_image();
-    VkPipeline present_pipeline();
+    VkPipeline present_pipeline(VkFormat format, bool smooth, bool crt);
     VkBuffer staging_buffer(const void* data, VkDeviceSize bytes);
 };
 
@@ -1649,6 +1659,23 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     return true;
 }
 
+void VulkanRenderer::fit(uint64_t sw, uint64_t sh, int32_t* dx, int32_t* dy, uint64_t* dw, uint64_t* dh) const {
+    // The frame's shape on screen: its aspect (4:3, or 16:9 for a
+    // widescreen game), as a width over a height of 1000.
+    const uint64_t fh = config_.height;
+    const uint64_t aw = uint64_t(std::lround(std::clamp(picture_.aspect, 0.5f, 4.0f) * 1000.0f)), ah = 1000;
+    uint64_t w = sw, h = sh;
+    if (picture_.scaling != Picture::Scaling::Stretch) {
+        if (sw * ah > sh * aw) w = std::max<uint64_t>(1, sh * aw / ah);  // wider than the picture: bars at the sides
+        else h = std::max<uint64_t>(1, sw * ah / aw);
+        if (picture_.scaling == Picture::Scaling::Integer && h >= fh) {  // whole multiples of the frame's lines
+            h = fh * (h / fh);
+            w = std::min<uint64_t>(sw, std::max<uint64_t>(1, h * aw / ah));
+        }
+    }
+    *dx = int32_t((sw - w) / 2), *dy = int32_t((sh - h) / 2), *dw = w, *dh = h;
+}
+
 // The frame, scaled to fit the window with its shape kept (black bars on the
 // sides or above and below), filtered linearly, then presented.
 void VulkanRenderer::show(Target& frame) {
@@ -1676,21 +1703,10 @@ void VulkanRenderer::show(Target& frame) {
         present_wait_ = sem;
     }
 
-    // The frame's shape on screen: its aspect (4:3, or 16:9 for a
-    // widescreen game), as a width over a height of 1000.
-    const uint64_t fh0 = config_.height, fw0 = config_.width, sw0 = swap_extent_.width, sh0 = swap_extent_.height;
-    const uint64_t aw = uint64_t(std::lround(std::clamp(picture_.aspect, 0.5f, 4.0f) * 1000.0f)), ah = 1000;
-    uint64_t dw0 = sw0, dh0 = sh0;
-    if (picture_.scaling != Picture::Scaling::Stretch) {
-        if (sw0 * ah > sh0 * aw) dw0 = std::max<uint64_t>(1, sh0 * aw / ah);  // wider than the picture: bars at the sides
-        else dh0 = std::max<uint64_t>(1, sw0 * ah / aw);
-        if (picture_.scaling == Picture::Scaling::Integer && dh0 >= fh0) {  // whole multiples of the frame's lines
-            dh0 = fh0 * (dh0 / fh0);
-            dw0 = std::min<uint64_t>(sw0, std::max<uint64_t>(1, dh0 * aw / ah));
-        }
-    }
-    (void)fw0;
-    if (present_pass_) return present_through_pass(frame, index, int32_t((sw0 - dw0) / 2), int32_t((sh0 - dh0) / 2), dw0, dh0);
+    int32_t dx = 0, dy = 0;
+    uint64_t dw0 = 0, dh0 = 0;
+    fit(swap_extent_.width, swap_extent_.height, &dx, &dy, &dw0, &dh0);
+    if (present_pass_) return present_through_pass(frame, index, dx, dy, dw0, dh0);
 
     // Without a pass (images that can only be copied into): a scaled copy, no gamma ramp.
     record();
@@ -1723,7 +1739,6 @@ void VulkanRenderer::show(Target& frame) {
             VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 
     const uint64_t fw = frame.width, fh = frame.height, dw = dw0, dh = dh0;
-    const int32_t dx = int32_t((sw0 - dw) / 2), dy = int32_t((sh0 - dh) / 2);
     VkImageBlit blit{};
     blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.srcOffsets[1] = {int32_t(fw), int32_t(fh), 1};
@@ -1749,8 +1764,8 @@ void VulkanRenderer::show(Target& frame) {
 // ---- Presenting through the gamma ramp
 namespace {
 // A triangle over the destination rectangle: position xy, texture coordinate zw.
-// The picture's settings come in as a second attribute, the same at each
-// vertex: (smooth, CRT, scanlines, mask).
+// The CRT's settings come in as a second attribute, the same at each
+// vertex: (0, 1, scanlines, mask).
 std::vector<uint32_t> present_vs() {
     spv::Builder b{spv::Stage::Vertex};
     const spv::Id f = b.t_float(), v4 = b.t_vec(4);
@@ -1773,17 +1788,19 @@ std::vector<uint32_t> present_vs() {
 // is blurred. Then each channel through the gamma ramp.
 // width × height: the frame image's size (sharp scaling snaps to its
 // texels); lines: the game's frame lines (the CRT's scanlines).
-std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines) {
+// Made for the picture's settings: smooth (the frame sampled at the
+// window pixel's own position, bilinear, as FSR's output, already the
+// shown size, is) or sharp; the CRT's code only with the CRT look. Each
+// window pixel then runs only what it shows: a sharp, plain picture is a
+// third of the generic shader's instructions.
+std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines, bool smooth, bool crt) {
     namespace op = spv::op;
     namespace glsl = spv::glsl;
     spv::Builder b{spv::Stage::Fragment};
     const spv::Id f = b.t_float(), v2 = b.t_vec(2), v4 = b.t_vec(4), s2 = b.t_sampler2d();
-    const spv::Id frag_coord = b.builtin_var(spv::Storage::Input, v4, spv::builtin::FragCoord);
-    const spv::Id in = b.input(v4, 0), params_in = b.input(v4, 1);
-    b.decorate(params_in, spv::deco::Flat);
-    const spv::Id uv = b.load(v4, in), params = b.load(v4, params_in);
-    const spv::Id smooth = b.extract(f, params, 0), crt = b.extract(f, params, 1);
-    const spv::Id scanlines = b.extract(f, params, 2), mask = b.extract(f, params, 3);
+    const spv::Id in = b.input(v4, 0);
+    std::vector<spv::Id> interface{in};
+    const spv::Id uv = b.load(v4, in);
     const spv::Id frame = b.load(s2, b.sampler(s2, 0, 0)), ramp = b.load(s2, b.sampler(s2, 0, 1));
     auto axis = [&](uint32_t k, float size, uint16_t deriv) {
         const spv::Id texel = b.op(op::FMul, f, {b.extract(f, uv, k), b.c_float(size)});
@@ -1797,17 +1814,21 @@ std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines
         const spv::Id moved = b.op(op::FAdd, f, {b.op(op::FMul, f, {b.op(op::FSub, f, {centre, held}), scale}), b.c_float(0.5f)});
         return b.op(op::FDiv, f, {b.op(op::FAdd, f, {base, moved}), b.c_float(size)});
     };
-    const spv::Id sharp = b.op(op::CompositeConstruct, v2, {axis(0, float(width), op::DPdx), axis(1, float(height), op::DPdy)});
-    // Smooth: the frame's own position, bilinear (also FSR's output, already
-    // the shown size); else sharp, as for the CRT, its raster lines below.
-    const spv::Id plain = b.shuffle(v2, uv, uv, {0, 1});
-    const spv::Id at = b.ext(glsl::FMix, v2, {sharp, plain, b.splat(smooth, 2)});
+    const spv::Id at = smooth ? b.shuffle(v2, uv, uv, {0, 1})
+                              : b.op(op::CompositeConstruct, v2, {axis(0, float(width), op::DPdx), axis(1, float(height), op::DPdy)});
     spv::Id c = b.op(op::ImageSampleImplicitLod, v4, {frame, at});
     // A CRT: each of the frame's lines lit across its middle and dark at its
     // edges (by `scanlines`), and the window's columns through red, green and
     // blue phosphor stripes in turn (by `mask`), brightened back to the
-    // frame's average level.
-    {
+    // frame's average level. Its settings come in as the vertices' second
+    // attribute (crt, the mix towards it, is 1).
+    if (crt) {
+        const spv::Id frag_coord = b.builtin_var(spv::Storage::Input, v4, spv::builtin::FragCoord);
+        const spv::Id params_in = b.input(v4, 1);
+        b.decorate(params_in, spv::deco::Flat);
+        interface.push_back(frag_coord), interface.push_back(params_in);
+        const spv::Id params = b.load(v4, params_in);
+        const spv::Id mix = b.extract(f, params, 1), scanlines = b.extract(f, params, 2), mask = b.extract(f, params, 3);
         const spv::Id line = b.op(op::FSub, f, {b.ext(glsl::Fract, f, {b.op(op::FMul, f, {b.extract(f, uv, 1), b.c_float(float(lines))})}), b.c_float(0.5f)});
         const spv::Id d2 = b.op(op::FMul, f, {b.c_float(4), b.op(op::FMul, f, {line, line})});
         const spv::Id scan = b.op(op::FSub, f, {b.c_float(1), b.op(op::FMul, f, {scanlines, d2})});
@@ -1825,16 +1846,19 @@ std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines
         const spv::Id tv = b.vec4(b.op(op::FMul, f, {b.extract(f, c, 0), b.op(op::FMul, f, {gain, stripe(0)})}),
                                   b.op(op::FMul, f, {b.extract(f, c, 1), b.op(op::FMul, f, {gain, stripe(1)})}),
                                   b.op(op::FMul, f, {b.extract(f, c, 2), b.op(op::FMul, f, {gain, stripe(2)})}), b.extract(f, c, 3));
-        c = b.ext(glsl::FClamp, v4, {b.ext(glsl::FMix, v4, {c, tv, b.splat(crt)}), b.splat(b.c_float(0)), b.splat(b.c_float(1))});
+        c = b.ext(glsl::FClamp, v4, {b.ext(glsl::FMix, v4, {c, tv, b.splat(mix)}), b.splat(b.c_float(0)), b.splat(b.c_float(1))});
     }
+    // (Without the CRT, c is the frame's texel, in 0..1 as its UNORM format
+    // holds it: the clamp the CRT's sum needs has nothing to do.)
     auto through = [&](uint32_t k) {
         const spv::Id x = b.op(op::FAdd, f, {b.op(op::FMul, f, {b.extract(f, c, k), b.c_float(255.0f / 256.0f)}), b.c_float(0.5f / 256.0f)});
         const spv::Id pos = b.op(op::CompositeConstruct, v2, {x, b.c_float(0.5f)});
         return b.extract(f, b.op(op::ImageSampleImplicitLod, v4, {ramp, pos}), k);
     };
     const spv::Id out = b.output(v4, 0);
+    interface.push_back(out);
     b.store(out, b.vec4(through(0), through(1), through(2), b.c_float(1)));
-    return b.finish({in, params_in, frag_coord, out});
+    return b.finish(interface);
 }
 }  // namespace
 
@@ -1862,18 +1886,10 @@ void VulkanRenderer::set_gamma_ramp(const uint8_t ramp[3][256]) {
     gamma_texture_ = create_texture(t);
 }
 
-VkPipeline VulkanRenderer::present_pipeline() {
+VkPipeline VulkanRenderer::present_pipeline(VkFormat format, bool smooth, bool crt) {
     const bool rescaled = present_scale_[0] != config_.scale_x || present_scale_[1] != config_.scale_y;
-    if (present_pipeline_ && present_format_ == swap_format_ && !rescaled) return present_pipeline_;
-    if (rescaled && present_shaders_[1]) {  // the fragment shader samples the frame at its size
-        vkDestroyShaderModule(device_, present_shaders_[1], nullptr);
-        const std::vector<uint32_t> fs = present_fs(config_.width * config_.scale_x, config_.height * config_.scale_y, config_.height);
-        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        mi.codeSize = fs.size() * 4;
-        mi.pCode = fs.data();
-        check(vkCreateShaderModule(device_, &mi, nullptr, &present_shaders_[1]), "vkCreateShaderModule");
-    }
-    present_scale_[0] = config_.scale_x, present_scale_[1] = config_.scale_y;
+    const uint32_t variant = uint32_t(smooth) | uint32_t(crt) << 1;
+    if (present_pipeline_ && present_format_ == format && !rescaled && present_variant_ == variant) return present_pipeline_;
     if (!present_set_layout_) {
         VkDescriptorSetLayoutBinding b[2]{};
         for (uint32_t i = 0; i < 2; ++i) {
@@ -1890,16 +1906,27 @@ VkPipeline VulkanRenderer::present_pipeline() {
         pl.setLayoutCount = 1;
         pl.pSetLayouts = &present_set_layout_;
         check(vkCreatePipelineLayout(device_, &pl, nullptr, &present_layout_), "vkCreatePipelineLayout");
-        const std::vector<uint32_t> code[2] = {present_vs(),
-                                               present_fs(config_.width * config_.scale_x, config_.height * config_.scale_y, config_.height)};
-        for (int i = 0; i < 2; ++i) {
-            VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            mi.codeSize = code[i].size() * 4;
-            mi.pCode = code[i].data();
-            check(vkCreateShaderModule(device_, &mi, nullptr, &present_shaders_[i]), "vkCreateShaderModule");
-        }
+        const std::vector<uint32_t> vs = present_vs();
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = vs.size() * 4;
+        mi.pCode = vs.data();
+        check(vkCreateShaderModule(device_, &mi, nullptr, &present_shaders_[0]), "vkCreateShaderModule");
     }
-    if (present_pipeline_) vkDestroyPipeline(device_, present_pipeline_, nullptr);
+    // The fragment shader samples the frame at its size, and is made for the settings.
+    if (rescaled || present_variant_ != variant || !present_shaders_[1]) {
+        if (present_shaders_[1]) vkDestroyShaderModule(device_, present_shaders_[1], nullptr);
+        const std::vector<uint32_t> fs = present_fs(config_.width * config_.scale_x, config_.height * config_.scale_y, config_.height, smooth, crt);
+        VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        mi.codeSize = fs.size() * 4;
+        mi.pCode = fs.data();
+        check(vkCreateShaderModule(device_, &mi, nullptr, &present_shaders_[1]), "vkCreateShaderModule");
+    }
+    present_scale_[0] = config_.scale_x, present_scale_[1] = config_.scale_y;
+    present_variant_ = variant;
+    if (present_pipeline_) {  // a frame on its way may still use it
+        wait_idle();
+        vkDestroyPipeline(device_, present_pipeline_, nullptr);
+    }
     VkPipelineShaderStageCreateInfo stages[2]{};
     for (int i = 0; i < 2; ++i) {
         stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1935,7 +1962,7 @@ VkPipeline VulkanRenderer::present_pipeline() {
     dyn.pDynamicStates = dynamic;
     VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     ri.colorAttachmentCount = 1;
-    ri.pColorAttachmentFormats = &swap_format_;
+    ri.pColorAttachmentFormats = &format;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     info.pNext = &ri;
     info.stageCount = 2;
@@ -1950,37 +1977,51 @@ VkPipeline VulkanRenderer::present_pipeline() {
     info.pDynamicState = &dyn;
     info.layout = present_layout_;
     check(vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &present_pipeline_), "vkCreateGraphicsPipelines");
-    present_format_ = swap_format_;
+    present_format_ = format;
     return present_pipeline_;
 }
 
 // The frame into the window's image `index` at (dx, dy, dw × dh), black
 // around it, through the gamma ramp (the identity until the title sets one).
 void VulkanRenderer::present_through_pass(Target& frame, uint32_t index, int32_t dx, int32_t dy, uint64_t dw, uint64_t dh) {
+    record_present(frame, swap_images_[index], swap_views_[index], swap_format_, swap_extent_, dx, dy, dw, dh, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    submit(present_wait_, rendered_[index]);
+
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &rendered_[index];
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &swapchain_;
+    pi.pImageIndices = &index;
+    const VkResult shown = vkQueuePresentKHR(queue_, &pi);
+    if (shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR) swap_stale_ = true;
+    else check(shown, "vkQueuePresentKHR");
+}
+
+void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView view, VkFormat format, VkExtent2D extent, int32_t dx, int32_t dy,
+                                    uint64_t dw, uint64_t dh, VkImageLayout final_layout) {
     if (!gamma_set_) {
         uint8_t identity[3][256];
         for (int k = 0; k < 3; ++k)
             for (int i = 0; i < 256; ++i) identity[k][i] = uint8_t(i);
         set_gamma_ramp(identity);
     }
-    const VkPipeline pl = present_pipeline();
     // FSR where the frame is shown larger than it is (not at whole multiples:
     // there it would only blur).
     const bool fsr = picture_.fsr && picture_.scaling != Picture::Scaling::Integer && (dw > frame.width || dh > frame.height);
+    // Sampled as it is (smooth) where FSR made it the shown size, or with smooth pixels and no CRT.
+    const bool crt = picture_.look == Picture::Look::Crt, smooth = fsr || (picture_.smooth && !crt);
+    const VkPipeline pl = present_pipeline(format, smooth, crt);
     if (fsr) fsr_objects(uint32_t(dw), uint32_t(dh));
     if (picture_.smaa) smaa_objects(frame);
     // The vertices first: a full ring submits, which must come before the window's image is touched.
-    // Sampled as it is (smooth) where FSR made it the shown size, or with smooth pixels and no CRT.
-    const float crt = picture_.look == Picture::Look::Crt ? 1.0f : 0.0f;
-    const float smooth = fsr || (picture_.smooth && !crt) ? 1.0f : 0.0f;
-    const float sl = std::clamp(picture_.scanlines, 0.0f, 1.0f), mk = std::clamp(picture_.mask, 0.0f, 1.0f);
-    const float tri[24] = {-1, -1, 0, 0, smooth, crt, sl, mk, 3, -1, 2, 0, smooth, crt, sl, mk, -1, 3, 0, 2, smooth, crt, sl, mk};
+    const float sl = std::clamp(picture_.scanlines, 0.0f, 1.0f), mk = std::clamp(picture_.mask, 0.0f, 1.0f), on = crt ? 1.0f : 0.0f;
+    const float tri[24] = {-1, -1, 0, 0, 0, on, sl, mk, 3, -1, 2, 0, 0, on, sl, mk, -1, 3, 0, 2, 0, on, sl, mk};
     const VkDeviceSize at = ring_alloc(sizeof tri, 16, tri);
     record();
     transition(frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     Target& smoothed = picture_.smaa ? run_smaa(frame) : frame;
     Target& source = fsr ? run_fsr(smoothed) : smoothed;
-    const VkImage image = swap_images_[index];
     auto barrier = [&](VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 src, VkAccessFlags2 src_access,
                        VkPipelineStageFlags2 dst, VkAccessFlags2 dst_access) {
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -2025,13 +2066,13 @@ void VulkanRenderer::present_through_pass(Target& frame, uint32_t index, int32_t
     vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
 
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    color.imageView = swap_views_[index];
+    color.imageView = view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     color.clearValue.color = VkClearColorValue{};
     VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    info.renderArea = {{0, 0}, swap_extent_};
+    info.renderArea = {{0, 0}, extent};
     info.layerCount = 1;
     info.colorAttachmentCount = 1;
     info.pColorAttachments = &color;
@@ -2045,27 +2086,38 @@ void VulkanRenderer::present_through_pass(Target& frame, uint32_t index, int32_t
     const VkRect2D scissor{{dx, dy}, {uint32_t(dw), uint32_t(dh)}};
     vkCmdSetScissor(cmd_, 0, 1, &scissor);
     vkCmdDraw(cmd_, 3, 1, 0, 0);
-    if (overlay_) {  // the menu over it, on the whole window
-        const VkViewport whole{0, 0, float(swap_extent_.width), float(swap_extent_.height), 0, 1};
+    if (overlay_ && final_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {  // the menu over it, on the whole window
+        const VkViewport whole{0, 0, float(extent.width), float(extent.height), 0, 1};
         vkCmdSetViewport(cmd_, 0, 1, &whole);
-        const VkRect2D all{{0, 0}, swap_extent_};
+        const VkRect2D all{{0, 0}, extent};
         vkCmdSetScissor(cmd_, 0, 1, &all);
         overlay_(cmd_);
     }
     vkCmdEndRendering(cmd_);
-    barrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);  // before the semaphore present waits on
-    submit(present_wait_, rendered_[index]);
+    // Before the semaphore present waits on, or the copy that reads it back.
+    barrier(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, final_layout, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+            final_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ? 0 : VK_ACCESS_2_MEMORY_READ_BIT);
+}
 
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &rendered_[index];
-    pi.swapchainCount = 1;
-    pi.pSwapchains = &swapchain_;
-    pi.pImageIndices = &index;
-    const VkResult shown = vkQueuePresentKHR(queue_, &pi);
-    if (shown == VK_ERROR_OUT_OF_DATE_KHR || shown == VK_SUBOPTIMAL_KHR) swap_stale_ = true;
-    else check(shown, "vkQueuePresentKHR");
+// The front buffer as the present pass shows it in a window of width ×
+// height, without one: an image of the window's format (B8G8R8A8 with no
+// window yet) drawn as present_through_pass draws, read back.
+Image VulkanRenderer::read_presented(uint32_t width, uint32_t height) {
+    end_pass(EndWhy::Read);
+    if (width == 0 || height == 0 || width > 16384 || height > 16384) return {};
+    const VkFormat format = swap_format_ != VK_FORMAT_UNDEFINED ? swap_format_ : VK_FORMAT_B8G8R8A8_UNORM;
+    Target t = create_image(format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, width, height);
+    int32_t dx = 0, dy = 0;
+    uint64_t dw = 0, dh = 0;
+    fit(width, height, &dx, &dy, &dw, &dh);
+    record_present(color_[front_], t.image, t.view, format, {width, height}, dx, dy, dw, dh, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    t.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    Image im = read(t, true);  // (waits for the GPU)
+    vkDestroyImageView(device_, t.view, nullptr);
+    vkDestroyImage(device_, t.image, nullptr);
+    vkFreeMemory(device_, t.memory, nullptr);
+    return im;
 }
 
 void VulkanRenderer::fsr_objects(uint32_t width, uint32_t height) {

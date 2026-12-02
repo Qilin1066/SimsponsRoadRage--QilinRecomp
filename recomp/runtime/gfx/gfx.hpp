@@ -236,6 +236,10 @@ public:
     // the picture's SMAA and FSR (no window needed): the frame dumps' check
     // of them (QILIN_DUMP_SHOWN).
     virtual Image read_shown(uint32_t width, uint32_t height) = 0;
+    // The front buffer as the present pass shows it in a window of width ×
+    // height, without one: read_shown's SMAA and FSR, then the scaling, the
+    // CRT look and the gamma ramp, with the bars around it.
+    virtual Image read_presented(uint32_t width, uint32_t height) { return read_shown(width, height); }
     // Frame buffer `index` (0 … back_buffers, as back_index and front_index
     // number them), read back or written from the CPU: on the Xbox they're
     // memory the title can lock and write. show_front shows the front

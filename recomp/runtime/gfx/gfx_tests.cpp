@@ -761,6 +761,50 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
 
     graphics_regressions(*r, cfg);
 
+    // The present pass without a window (read_presented): the frame
+    // stretched to twice its size, sharp, is each texel as a 2×2 block,
+    // through the identity gamma ramp; fitted into a wider window (4:3, a
+    // width of 96 × 1.333 = 127), black bars at the sides; the CRT look and
+    // smooth scaling change it.
+    {
+        gfx::Image frame{cfg.width, cfg.height, {}};
+        for (uint32_t y = 0; y < cfg.height; ++y)
+            for (uint32_t x = 0; x < cfg.width; ++x)
+                for (uint8_t v : {uint8_t(x * 4), uint8_t(y * 5), uint8_t((x * 7 + y * 3) & 255), uint8_t(255)}) frame.rgba.push_back(v);
+        r->write_frame_buffer(r->front_index(), frame);
+        const gfx::Image shown_frame = r->read_front_buffer();
+        gfx::Picture pic;
+        pic.scaling = gfx::Picture::Scaling::Stretch;
+        r->set_picture(pic);
+        const gfx::Image two = r->read_presented(cfg.width * 2, cfg.height * 2);
+        CHECK(two.width == cfg.width * 2 && two.height == cfg.height * 2);
+        bool blocks = two.width == cfg.width * 2;
+        for (uint32_t y = 0; y < two.height && blocks; ++y)
+            for (uint32_t x = 0; x < two.width; ++x)
+                blocks = blocks && std::equal(&two.rgba[(size_t(y) * two.width + x) * 4], &two.rgba[(size_t(y) * two.width + x) * 4 + 3],
+                                              &shown_frame.rgba[(size_t(y / 2) * shown_frame.width + x / 2) * 4]);
+        CHECK(blocks);
+        pic.scaling = gfx::Picture::Scaling::Fit;
+        r->set_picture(pic);
+        const gfx::Image wide = r->read_presented(cfg.width * 2 + 40, cfg.height * 2);
+        CHECK(wide.width == cfg.width * 2 + 40 && pixel_is(wide, 19, 10, 0, 0, 0, 0) && pixel_is(wide, 147, 10, 0, 0, 0, 0) &&
+              pixel_is(wide, 20, 10, 0, 25, 15, 255) && pixel_is(wide, 146, 10, 252, 25, 200, 255));
+        pic.scaling = gfx::Picture::Scaling::Stretch;
+        for (int change = 0; change < 2; ++change) {
+            gfx::Picture other = pic;
+            if (change) other.smooth = true;
+            else other.look = gfx::Picture::Look::Crt;
+            r->set_picture(other);
+            const gfx::Image im = r->read_presented(cfg.width * 2 + 7, cfg.height * 2);
+            r->set_picture(pic);
+            CHECK(im.rgba.size() == r->read_presented(cfg.width * 2 + 7, cfg.height * 2).rgba.size() &&
+                  im.rgba != r->read_presented(cfg.width * 2 + 7, cfg.height * 2).rgba);
+        }
+        r->set_picture({});
+        std::puts("present pass drawn without a window: blocks at twice the size, bars, the CRT look and smooth scaling");
+        CHECK(r->validation_errors() == 0);
+    }
+
     // DXT1, 3 and 5 sampled from their blocks on the GPU (BC1-3) against the
     // CPU decoder: an 8×8 texture of pseudo-random blocks (both DXT1 modes,
     // both DXT5 alpha modes) on an 8×8 square, one pixel a texel.
