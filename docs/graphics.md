@@ -3,8 +3,7 @@
 `recomp/runtime/host/d3d.cpp` is the Direct3D 8 layer, seeded from the Barbie recomp's (XDK 5558), which was itself taken from Ghoulies' (5659). It has been ported to this game's D3D8, XDK **4034**. That library is much older: its device object, render-state numbering, push-buffer code and frame-buffer set-up all differ. Every address and offset in `d3d.cpp`, `aspect.cpp` and the `d3d:` blocks of `game.hpp` was read from this executable, not carried over. This file records those findings.
 
 **Where it stands:**
-- **Working:** the game creates its device (640×480, A8R8G8B8, two back buffers, D24S8, presentation interval 1, multisample type `0x1121`, swap effect DISCARD). Start-up then continues past Direct3D to the next kernel call.
-- **Not reached yet:** no draw, clear or Swap has run on the game.
+- **Working:** the game creates its device (640×480, A8R8G8B8, two back buffers, D24S8, presentation interval 1, multisample type `0x1121`, swap effect DISCARD), plays its Bink movies (the Radical logo, the intro, the front end's opening) and draws its title screen ("Press Start").
 - **Unregistered:** a Direct3D function that is neither lifted nor replaced stops the runtime with its name (`host.cpp`'s `call_unlifted`).
 - **Argument checks:** each replacement is registered by name, and its argument bytes are checked against `xdk_ret_bytes.inc`. A replacement whose function this build lacks also stops the runtime at registration.
 
@@ -33,7 +32,7 @@ Unlike the sisters, which replaced many state setters natively, this port lifts 
 | `D3DDevice_SetGammaRamp` `0x15B200` | into the device's ramp for the frame (the swap count's parity) and to the renderer; `GetGammaRamp` is lifted and reads it back |
 | `D3DDevice_Clear` `0x15C9B0` | clipped to the viewport, as the original |
 | `D3DDevice_DrawVertices` `0x165550`, `DrawIndexedVertices` `0x1655F0` | the draw, from D3D's state |
-| `D3DDevice_CopyRects` `0x15BC80` | between 32-bit surfaces; frame to texture on the GPU |
+| `D3DDevice_CopyRects` `0x15BC80` | between 32-bit surfaces; frame to texture on the GPU; a surface into a frame buffer (the movies, below) |
 | `D3DDevice_Swap` `0x1652F0` | flip, pacing, the menu; keeps the swap count at `+0x2C38` |
 | `D3DDevice_MakeSpace` `0x15E2C0`, `0x15E2D0` (room for n dwords) | rewind the push-buffer sink |
 | `CDevice_KickOff` `0x15DE70`, `D3D_KickOffAndWaitForIdle` `0x15E310`, `D3DDevice_BlockUntilIdle` `0x15B530`, `D3D_BlockOnTime` `0x15E010` | return: the renderer's work is done by the time Swap returns, and every draw copies what it reads |
@@ -172,6 +171,11 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 - So the HUD setting places them as the sisters' flat draws are placed (`d3d.cpp`).
 - Projection type 1 (normalised orthographic, `_22` = 2·aspect) also reads the camera's aspect; who uses it isn't known yet.
 
+### The movies
+The movie player (around `0x1282A0`) has Bink decode each frame (`BinkCopyToBuffer`, `0x196C70`, flags `0xB0080003`: 32-bit, the whole frame, `BINKCOPY2XW`) into a linear A8R8G8B8 image surface of twice the movie's width (1280×480 for the disc's 640×480 movies), made by the display object's `0x1387A0` and locked for the copy. The display object's blit (`0x138660`, slot 15 of the vtable at `0x1D4628`) then copies it with `CopyRects` from (0, 0) into the back buffer at the rectangle's corner.
+
+The width is the game's multisample type's: with `0x1121` (two samples across) the console's back buffer holds 1280×480 samples, and the game addresses it so. Here the frame buffers are 640×480 (Multisampling, above), so a copy into one takes the mean of each pixel's samples, as the console's filter does at Swap; the movies' doubled pixels come out exact. A rectangle that splits a pixel's samples, or a copy out of a multisampled frame buffer, stops the runtime.
+
 ### The frame clock
 **The clock:** the game times its frames in whole milliseconds of `GetTickCount` (`0x15310`, which reads `KeTickCount`).
 
@@ -187,11 +191,12 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 - So at any frame rate the game moves by the time that passed, and the frame-rate settings need only the pacing.
 - `QueryPerformanceCounter` is used only by radcore's timers and Pure3D's frame counter.
 
-**Under the settings menu:** the menu's time is taken off the time-stamp counter, but `KeTickCount` is the scheduler's (bringup's), not adjusted yet. The game would see the menu's time pass when it closes, but in steps of at most 16 ms, or one step after a slow spell.
+**Under the settings menu:** the game's clock stands still while the menu is open (`host::game_clock_pause`): the time-stamp counter and `KeTickCount` both leave the menu's time out, so when it closes the game carries on from where it stopped, with nothing to catch up on.
+
+**The frame-rate settings** (the console's, 60, the display's refresh rate, unlimited) are only the pacing in `frame_pacing`, and that is all this game needs: it steps by the time that passed, so above 60 frames a second its updates are shorter and it draws more often, and a pass with less than a millisecond to catch up on runs no update and draws nothing (the loop draws only after an update), so the frame rate tops out near 1000. Below 60 (a slow host) each frame runs several steps of up to 16 ms.
 
 ## Still to do
 - The first draws, clears and Swaps on the game, and each stop they reach.
 - **Occlusion queries:** the visibility tests, for what the engine uses them for.
 - **Patches:** `DrawRectPatch`, if the game draws any.
-- **Movies:** how the game shows its Bink movies through Direct3D, once a run gets there.
 - **The HUD:** checking its placement and the type 1 projection at a wide shape.

@@ -118,6 +118,10 @@ struct Device {
     float aspect = 0;                // the shape the game draws for and frames are shown at (0: not yet set)
     D3dConfig config;
     uint32_t width = 0, height = 0, interval = 1;
+    // The game's multisample type's sample grid (across, down): the console's
+    // frame buffers hold that many samples a pixel, and the game addresses
+    // their memory in samples (CopyRects into the back buffer). 1, 1 without.
+    uint32_t samples_x = 1, samples_y = 1;
     // The frame rate (the settings'): original (the game's interval) and 60
     // keep the console's vblank clock; display and unlimited pace frames by
     // the display (frame_pacing).
@@ -347,7 +351,7 @@ void deliver_frame(Device& d) {
     const uint64_t n = ++d.frames_shown;
     frame_shown();
     static const char* trace_dir = std::getenv("QILIN_TRACE_DUMP");
-    if (!d.config.dump_dir.empty() || (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false))) {
+    if ((!d.config.dump_dir.empty() && n % d.config.dump_every == 0) || (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false))) {
         gfx::Image im = d.renderer->read_front_buffer();
         for (size_t i = 0; i < im.rgba.size(); i += 4) {  // as the TV gets it: through the gamma ramp, alpha unused
             for (int k = 0; k < 3; ++k) im.rgba[i + k] = d.gamma[k][im.rgba[i + k]];
@@ -425,6 +429,7 @@ void create_device(rt::Context& c) {
     d->config = d3d_config();
     d->width = width;
     d->height = height;
+    d->samples_x = std::max(1u, (multisample >> 4) & 0xF), d->samples_y = std::max(1u, multisample & 0xF);  // 0x1121: 2 across, 1 down
     d->interval = interval == 0 ? 1 : interval == 4 ? 3 : interval == 8 ? 4 : interval;  // ONE, TWO, THREE (4), FOUR (8)
     gfx::Config gc;
     gc.width = width;
@@ -880,6 +885,7 @@ void swap(rt::Context& c) {
     // the game's clock (its vblanks) and the sound's, so nothing jumps.
     if (d.menu && d.menu->open()) {
         const auto paused = host::clock::now();
+        host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
         while (d.menu->open()) {
             pump_window(d);
@@ -889,7 +895,7 @@ void swap(rt::Context& c) {
         }
         pause_audio(false);
         d.epoch += host::clock::now() - paused;  // (no time passes in virtual time)
-        host::tsc_skip(std::chrono::duration_cast<std::chrono::nanoseconds>(host::clock::now() - paused));  // the time-stamp counter's readers
+        host::game_clock_pause(false);
         d.last_shown = {};
         d.menu->restart_frame_times();
         d.frame_began = {};
@@ -968,7 +974,8 @@ uint32_t pixel_offset(const SurfacePixels& p, uint32_t x, uint32_t y) {
 // and a texture the GPU drew into is handed back to guest memory first;
 // the destination is written in guest memory, where the texture is decoded
 // from when it's next drawn (or a render target's image starts from when
-// it's next drawn into). A frame buffer as the destination stops the runtime.
+// it's next drawn into). A frame buffer as the destination is written into
+// the renderer's image.
 void copy_rects(rt::Context& c) {
     static constexpr const char* fn = "D3DDevice_CopyRects";
     Device& d = device(fn);
@@ -977,8 +984,16 @@ void copy_rects(rt::Context& c) {
     if (trace_draws(d))
         trace_line(strf("copy %u from=%08X %ux%u fb=%d to=%08X %ux%u count=%u\n", d.swaps, from.data, from.width, from.height, from.frame_buffer, to.data,
                         to.width, to.height, count));
-    if (to.frame_buffer >= 0) unmodelled(fn, "a copy into a frame buffer");
+    if (to.frame_buffer >= 0 && from.frame_buffer >= 0) unmodelled(fn, "a copy from a frame buffer into a frame buffer");
     if (count == 0 && rects) unmodelled(fn, "a rectangle list with no rectangles");
+    // A frame buffer's memory on the console holds the game's multisample
+    // type's samples (twice as wide for its 0x1121), and that is how the game
+    // addresses it: its movies are copied out twice as wide (Bink's
+    // BINKCOPY2XW) and into the back buffer whole.
+    const uint32_t to_w = to.frame_buffer >= 0 ? to.width * d.samples_x : to.width;
+    const uint32_t to_h = to.frame_buffer >= 0 ? to.height * d.samples_y : to.height;
+    if (from.frame_buffer >= 0 && (d.samples_x != 1 || d.samples_y != 1))
+        unmodelled(fn, "a copy out of a multisampled frame buffer");
     // The rectangles: source (left, top, right, bottom) and where each goes.
     struct Move {
         int32_t l, t, r, b, x, y;
@@ -993,9 +1008,9 @@ void copy_rects(rt::Context& c) {
         mv.x = mv.l, mv.y = mv.t;
         if (points) mv.x = int32_t(ld(c, points + 8 * k)), mv.y = int32_t(ld(c, points + 8 * k + 4));
         if (mv.l < 0 || mv.t < 0 || mv.r > int32_t(from.width) || mv.b > int32_t(from.height) || mv.l > mv.r || mv.t > mv.b || mv.x < 0 ||
-            mv.y < 0 || mv.x + (mv.r - mv.l) > int32_t(to.width) || mv.y + (mv.b - mv.t) > int32_t(to.height))
+            mv.y < 0 || mv.x + (mv.r - mv.l) > int32_t(to_w) || mv.y + (mv.b - mv.t) > int32_t(to_h))
             unmodelled(fn, strf("a rectangle (%d,%d)-(%d,%d) to (%d,%d) outside a surface (%ux%u to %ux%u)", mv.l, mv.t, mv.r, mv.b, mv.x, mv.y,
-                                from.width, from.height, to.width, to.height));
+                                from.width, from.height, to_w, to_h));
         moves.push_back(mv);
     }
     // The frame into a texture (the page turns and the pause screen, every
@@ -1015,6 +1030,44 @@ void copy_rects(rt::Context& c) {
         for (const Move& mv : moves)
             regions.push_back({uint32_t(mv.l), uint32_t(mv.t), uint32_t(mv.r - mv.l), uint32_t(mv.b - mv.t), uint32_t(mv.x), uint32_t(mv.y)});
         d.renderer->copy_frame_to_target(frame, t.texture.id, regions);
+        ret(c, 0, 20);
+        return;
+    }
+    // A surface into a frame buffer (the game's blit to the screen,
+    // 0x138660, which the movie player uses for each frame): the pixels go
+    // into the renderer's image, read back first unless one rectangle covers
+    // all of it. With multisampling each pixel is the mean of its samples, as
+    // the console's filter at Swap makes it (a box over the sample grid; the
+    // movies' doubled pixels come out exactly). Rectangles must then cover
+    // whole pixels.
+    if (to.frame_buffer >= 0) {
+        if (!d.cpu_frames.empty()) flush_cpu_frames(c, d);
+        hand_back_target(c, d, from.data);
+        const uint32_t i = uint32_t(to.frame_buffer), sx = d.samples_x, sy = d.samples_y;
+        for (const Move& mv : moves)
+            if (mv.x % int32_t(sx) || mv.y % int32_t(sy) || (mv.r - mv.l) % int32_t(sx) || (mv.b - mv.t) % int32_t(sy))
+                unmodelled(fn, "a copy into part of a multisampled pixel");
+        const bool whole = moves.size() == 1 && moves[0].x == 0 && moves[0].y == 0 && uint32_t(moves[0].r - moves[0].l) == to_w &&
+                           uint32_t(moves[0].b - moves[0].t) == to_h;
+        gfx::Image im = whole ? gfx::Image{to.width, to.height, std::vector<uint8_t>(size_t(to.width) * to.height * 4)}
+                              : d.renderer->read_frame_buffer(i);
+        if (im.width != to.width || im.height != to.height) unmodelled(fn, "a frame buffer whose image isn't the surface's size");
+        const rt::Mem m = mem(c);
+        for (const Move& mv : moves)
+            for (int32_t y = mv.t; y < mv.b; y += int32_t(sy))
+                for (int32_t x = mv.l; x < mv.r; x += int32_t(sx)) {
+                    uint32_t sum[4] = {};
+                    for (uint32_t v = 0; v < sy; ++v)
+                        for (uint32_t u = 0; u < sx; ++u) {
+                            const uint32_t w = rt::ld32(m, from.data + pixel_offset(from, uint32_t(x) + u, uint32_t(y) + v), 0);
+                            sum[0] += w >> 16 & 0xFF, sum[1] += w >> 8 & 0xFF, sum[2] += w & 0xFF, sum[3] += w >> 24;
+                        }
+                    const uint32_t n = sx * sy;
+                    uint8_t* o = &im.rgba[(size_t(mv.y + y - mv.t) / sy * im.width + size_t(mv.x + x - mv.l) / sx) * 4];
+                    for (int k = 0; k < 4; ++k) o[k] = uint8_t((sum[k] + n / 2) / n);
+                }
+        d.renderer->write_frame_buffer(i, im);
+        if (i == d.renderer->front_index()) d.renderer->show_front();
         ret(c, 0, 20);
         return;
     }
