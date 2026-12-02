@@ -74,7 +74,11 @@ struct Context {
     // st[(ftop + i) & 7]. See the x87 section below for why doubles are exact.
     double st[8];
     uint32_t ftop;  // TOP
-    uint32_t ftag;  // bit p set: physical register p holds a value
+    // Tags relative to TOP: bit i set, ST(i) (register (ftop + i) & 7) holds a
+    // value. Relative, so that the lifted code keeping the stack in locals,
+    // whose tags are relative to its own base, moves them at a call or a
+    // return by a shift known at lift time (tag_rotl), not by TOP.
+    uint32_t ftag;
     uint32_t fpcw;  // control word: precision control in bits 8-9, rounding in 10-11
     uint32_t fpsw;  // status word except TOP: condition codes C0-C3, sticky exception bits
     uint8_t* mem;
@@ -819,6 +823,13 @@ inline void st80(const Mem& m, uint32_t a, double v, uint32_t at) {
     st64(m, a, mant, at);
     st16(m, a + 8, uint16_t(sign | ex), at);
 }
+// The 8-bit tag word rotated by n (0-7): bit j to bit j + n, or j - n.
+// Context::ftag is relative to TOP; code moving TOP at run time keeps the
+// physical word (bit p: register p), ftag_phys and ftag_rel convert.
+QILIN_HOT uint32_t tag_rotl(uint32_t t, uint32_t n) { return ((t << n) | (t >> (8u - n))) & 0xFFu; }
+QILIN_HOT uint32_t tag_rotr(uint32_t t, uint32_t n) { return ((t >> n) | (t << (8u - n))) & 0xFFu; }
+QILIN_HOT uint32_t ftag_phys(uint32_t rel, uint32_t top) { return tag_rotl(rel, top & 7u); }
+QILIN_HOT uint32_t ftag_rel(uint32_t phys, uint32_t top) { return tag_rotr(phys, top & 7u); }
 // fnsave / frstor, 32-bit protected-mode layout (108 bytes): control,
 // status (with TOP) and tag words as dwords, the instruction and operand
 // pointers (stored as 0, as the difftest's emulator does; nothing reads

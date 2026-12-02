@@ -344,13 +344,18 @@ private:
     // x87 control state held in locals: bit 16 + k of used_/written_ for kX87[k].
     // With the stack in locals (fstatic_), TOP and the tags are fb and rtag
     // instead: anything else touching them moves TOP at run time.
+    // The Context's tags are relative to its TOP (rt::ftag_rel): moving TOP
+    // rewrites them, so the tags are stored with it, and whatever can touch
+    // the tags is taken to touch TOP (Refs, the stores at a call).
     void use_fx(int k) {
         if (fstatic_ && (k == FTOP || k == FTAG)) throw X87Dynamic{};
         use_bit(1u << (16 + k));
+        if (k == FTAG) use_bit(1u << (16 + FTOP));
     }
     void mark_fx(int k) {
         use_fx(k);
         def_bit(1u << (16 + k));
+        if (k == FTOP) def_bit(1u << (16 + FTAG));
     }
 
     // ---- The x87 stack in locals (fstatic_). Where the stack's depth at
@@ -359,11 +364,13 @@ private:
     // depth (pushes less pops since the base) and the locals holding the
     // physical registers c.st[(fb + j) & 7]. fb is TOP at the base: entry,
     // then after each call (the callee may push a result), when it is read
-    // again from c.ftop. rtag is the tag word rotated the same way (bit j:
-    // register fb + j). At a call or an exit only the registers written since
-    // the last one (on some path) are stored, and after a call only those
-    // read before being written again are loaded (sync), as for the
-    // general registers.
+    // again from c.ftop. rtag is the tag word relative to fb (bit j: register
+    // fb + j), as the Context's is to TOP: the two differ by the depth, a
+    // shift known at lift time. At a call or an exit only the registers
+    // written since the last one (on some path) are stored, and after a call
+    // only those read before being written again are loaded (sync), as for
+    // the general registers; TOP and the tags only if a push, a pop or a tag
+    // set or cleared since the last one may have changed them (ftw_).
     void plan_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
     std::string st(int k);    // ST(k), read
     std::string stw(int k);   // ST(k), read and written
@@ -378,13 +385,25 @@ private:
     void sync(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
     std::string wb() {
         sync_[cur_] = true;
-        if (!fstatic_ || x87_passes(*ins_[cur_])) return std::format("\x01{}\x02", cur_);
-        return std::format("\x01{}\x02" "fwb({}u); ", cur_, unsigned(fd_now_) & 7u);
+        if (cur_ < wbd_.size()) wbd_[cur_] = fd_now_;
+        return std::format("\x01{}\x02", cur_);
     }
+    // After a call that may move TOP: the base is TOP plus the depth after
+    // it, the tags the Context's shifted by that depth.
     std::string reload() const {
         std::string s = std::format("\x04{}\x02", cur_);
-        if (fstatic_ && !x87_passes(*ins_[cur_])) s += std::format("frl({}u);\x03{}\x02 ", unsigned(fd_.at(cur_ + 1)) & 7u, cur_);
+        if (fstatic_ && !x87_passes(*ins_[cur_])) {
+            const unsigned d = unsigned(fd_.at(cur_ + 1)) & 7u;
+            s += d ? std::format("fb = (c.ftop + {0}u) & 7u; rtag = rt::tag_rotr(c.ftag, {0}u);", d) : std::string("fb = c.ftop; rtag = c.ftag;");
+            s += std::format("\x03{}\x02 ", cur_);
+        }
         return s;
+    }
+    // An instruction changing TOP or the tags with the stack in locals (a
+    // push, a pop, a tag set or cleared): they are stored at the next call
+    // or exit (sync).
+    void tag_op() {
+        if (cur_ < ftw_.size()) ftw_[cur_] = true;
     }
     // A direct call whose callee can't touch the x87 (Lifter::set_touched):
     // with the stack in locals, its depth, registers and tags carry over the
@@ -490,6 +509,8 @@ private:
     uint8_t entry_live_ = 0;            // locals read before being written from entry
     uint32_t reg_entry_live_ = 0;       // used_ bits read before being written from entry
     std::vector<uint8_t> fuse_, fdef_;  // per instruction: the locals it reads / writes
+    std::vector<bool> ftw_;             // per instruction: changes TOP or the tags (tag_op)
+    std::vector<int> wbd_;              // per call or exit: the x87 depth where it stores (wb)
     std::vector<bool> sync_;            // per instruction: stores to the Context (a call or an exit)
     std::vector<uint32_t> ruse_, rdef_; // per instruction: the used_ / written_ bits it references / modifies
     std::vector<uint32_t> cut_;         // per call: the used_ bits its callee may touch (stored before, loaded after)
@@ -1642,6 +1663,7 @@ void FnEmitter::fpush(const std::string& v) {
         ++fd_now_;
         const std::string r = stdef(0);
         line(std::format("{{ const double v_ = {}; {} = v_; rtag |= 0x{:X}u; }}", v, r, 1u << slot(0)));
+        tag_op();
         return;
     }
     mark_fx(FTOP);
@@ -1653,6 +1675,7 @@ void FnEmitter::fpop() {
     if (fstatic_) {
         line(std::format("rtag &= 0x{:X}u;", ~(1u << slot(0)) & 0xFFu));
         --fd_now_;
+        tag_op();
         return;
     }
     mark_fx(FTOP);
@@ -1745,6 +1768,7 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
                     if (fstatic_) {
                         const std::string dst = stdef(k), src = st(0);
                         line(std::format("{} = {}; rtag |= 0x{:X}u;", dst, src, 1u << slot(k)));
+                        tag_op();
                     } else {
                         mark_fx(FTAG);
                         line(std::format("ST({0}u) = ST(0u); ftag |= 1u << ((ftop + {0}u) & 7u);", k));
@@ -1880,6 +1904,7 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
         case ZYDIS_MNEMONIC_FFREE:
             if (fstatic_) {
                 line(std::format("rtag &= 0x{:X}u;", ~(1u << slot(st_index(i, d))) & 0xFFu));
+                tag_op();
                 return true;
             }
             mark_fx(FTAG);
@@ -2014,6 +2039,8 @@ void FnEmitter::plan_x87(const std::vector<std::vector<size_t>>& succ, const std
     fstatic_ = true;
     fuse_.assign(n, 0);
     fdef_.assign(n, 0);
+    ftw_.assign(n, false);
+    wbd_.assign(n, 0);
 }
 
 // Which locals each store (\x01k\x02) and load (\x04k\x02, \x03k\x02) takes,
@@ -2057,14 +2084,22 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
     };
     const Flow r = solve(ruse_, rdef_, cut_);
     reg_entry_live_ = r.live[idx_.at(f_.start)];
+    // The x87 stack's locals are bits 0-7; bit 8 is TOP and the tags
+    // (kTags), dirty after a push, a pop or a tag changed (ftw_).
+    constexpr uint32_t kTags = 0x100u;
     Flow x;
+    std::vector<uint32_t> xdefs;
     if (fstatic_) {
         std::vector<uint32_t> cut(n, ~0u);
         for (size_t k = 0; k < n; ++k)
             if (x87_passes(*ins_[k])) cut[k] = 0;
-        x = solve(std::vector<uint32_t>(fuse_.begin(), fuse_.end()), std::vector<uint32_t>(fdef_.begin(), fdef_.end()), cut);
+        xdefs.assign(fdef_.begin(), fdef_.end());
+        for (size_t k = 0; k < n; ++k)
+            if (ftw_[k]) xdefs[k] |= kTags;
+        x = solve(std::vector<uint32_t>(fuse_.begin(), fuse_.end()), xdefs, cut);
         entry_live_ = uint8_t(x.live[idx_.at(f_.start)]);
     }
+    constexpr uint32_t kTopTags = 3u << (16 + FTOP);
     std::string done;
     done.reserve(out_.size());
     for (size_t p = 0; p < out_.size();) {
@@ -2083,11 +2118,23 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
                 if (stores & (1u << g)) done += std::format("c.{0} = {0}; ", kGpr[size_t(g)]);
             for (int j = 0; j < 8; ++j)
                 if (stores & (1u << (8 + j))) done += std::format("c.xmm[{0}] = xmm{0}; ", j);
+            // Moving TOP at run time (not fstatic_), the tags are physical
+            // here, relative to TOP in the Context: stored after TOP, with it.
+            if ((stores & kTopTags) && (cut_[k] & kTopTags) != kTopTags)
+                unsupported(*ins_[k], "the x87 TOP and tags stored apart");
             for (int j = 0; j < 4; ++j)
-                if (stores & (1u << (16 + j))) done += std::format("c.{0} = {0}; ", kX87[size_t(j)]);
-            if (fstatic_ && !x87_passes(*ins_[k]))
+                if (stores & (1u << (16 + j)))
+                    done += j == FTAG ? std::string("c.ftag = rt::ftag_rel(ftag, c.ftop); ") : std::format("c.{0} = {0}; ", kX87[size_t(j)]);
+            if (fstatic_ && !x87_passes(*ins_[k])) {
                 for (unsigned j = 0; j < 8; ++j)
                     if (x.dirty[k] & (1u << j)) done += std::format("c.st[(fb + {0}u) & 7u] = fr{0}; ", j);
+                // TOP is the base less the depth here; the tags shift by it.
+                if ((x.dirty[k] | xdefs[k]) & kTags) {
+                    const unsigned d = unsigned(wbd_[k]) & 7u;
+                    done += d ? std::format("c.ftop = (fb - {0}u) & 7u; c.ftag = rt::tag_rotl(rtag, {0}u); ", d)
+                              : std::string("c.ftop = fb; c.ftag = rtag; ");
+                }
+            }
         } else if (ch == '\x04') {
             const uint32_t loads = r.live[k + 1] & cut_[k];
             for (int g = 0; g < 8; ++g)
@@ -2095,7 +2142,8 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
             for (int j = 0; j < 8; ++j)
                 if (loads & (1u << (8 + j))) done += std::format("xmm{0} = c.xmm[{0}]; ", j);
             for (int j = 0; j < 4; ++j)
-                if (loads & (1u << (16 + j))) done += std::format("{0} = c.{0}; ", kX87[size_t(j)]);
+                if (loads & (1u << (16 + j)))
+                    done += j == FTAG ? std::string("ftag = rt::ftag_phys(c.ftag, c.ftop); ") : std::format("{0} = c.{0}; ", kX87[size_t(j)]);
         } else {
             for (unsigned j = 0; j < 8; ++j)
                 if (x.live[k + 1] & (1u << j)) done += std::format(" fr{0} = c.st[(fb + {0}u) & 7u];", j);
@@ -2443,7 +2491,8 @@ std::string FnEmitter::run() {
     for (int k = 0; k < 4; ++k)
         if (own & (1u << (16 + k)))
             fx += std::format("{}{} = {}", fx.empty() ? "" : ", ", kX87[size_t(k)],
-                              init(1u << (16 + k), std::format("c.{}", kX87[size_t(k)]), "0u"));
+                              init(1u << (16 + k), k == FTAG ? std::string("rt::ftag_phys(c.ftag, c.ftop)") : std::format("c.{}", kX87[size_t(k)]),
+                                   "0u"));
 
     std::string fn;
     if (inline_mode_) {
@@ -2478,13 +2527,8 @@ std::string FnEmitter::run() {
             if ((fused_ | fwritten_) & (1u << j))
                 ld += std::format("{}fr{} = {}", ld.empty() ? "" : ", ", j,
                                   entry_live_ & (1u << j) ? std::format("c.st[(fb + {}u) & 7u]", j) : std::string("0.0"));
-        fn += "    uint32_t fb = c.ftop, rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu;\n";
+        fn += "    [[maybe_unused]] uint32_t fb = c.ftop;\n    [[maybe_unused]] uint32_t rtag = c.ftag;\n";
         if (!ld.empty()) fn += std::format("    double {};\n", ld);
-        fn += "    [[maybe_unused]] auto fwb = [&](uint32_t d_) { c.ftop = (fb - d_) & 7u; "
-              "c.ftag = ((rtag << fb) | (rtag >> (8u - fb))) & 0xFFu; };\n";
-        if (calls_)
-            fn += "    [[maybe_unused]] auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; "
-                  "rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu; };\n";
     }
     fn += "    [[maybe_unused]] bool cf = false, pf = false, af = false, zf = false, sf = false, of = false;\n";
     if (fused_any_) {

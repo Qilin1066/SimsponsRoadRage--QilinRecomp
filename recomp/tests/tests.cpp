@@ -919,8 +919,9 @@ int main(int argc, char** argv) {
         auto r = lifter.lift(f.at(0x11370));
         CHECK(r.has_value());
         if (r) {
-            // The stack in locals: ST(k) at depth d is fr{(k - d) & 7}, fr{j} register c.ftop + j.
-            CHECK(r->contains("uint32_t fb = c.ftop, rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu;"));
+            // The stack in locals: ST(k) at depth d is fr{(k - d) & 7}, fr{j} register c.ftop + j;
+            // the tags relative to TOP, in the Context as here.
+            CHECK(r->contains("    [[maybe_unused]] uint32_t fb = c.ftop;\n    [[maybe_unused]] uint32_t rtag = c.ftag;\n"));
             CHECK(r->contains("double fr6 = 0.0, fr7 = 0.0;"));  // both written before they are read: not loaded
             CHECK(r->contains("{ const double v_ = rt::fld32(rt::ld32(m, uint32_t(esp + 0x4u), 0x11370u)); fr7 = v_; rtag |= 0x80u; }"));
             CHECK(r->contains("fr7 = rt::fmul(fpcw, fr7, rt::f32_raw(rt::ld32(m, uint32_t(esp + 0x8u), 0x11374u)));"));
@@ -929,9 +930,10 @@ int main(int argc, char** argv) {
             CHECK(r->contains("const double a_ = fr6, b_ = fr7;"));
             CHECK(r->contains("zf = un_ || a_ == b_;") && r->contains("cf = un_ || a_ < b_;"));
             CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
-            CHECK(r->contains("auto fwb = [&](uint32_t d_) { c.ftop = (fb - d_) & 7u;"));
-            // The return value stays on the x87 stack.
-            CHECK(r->contains("esp += 4u; c.esp = esp; c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
+            // The return value stays on the x87 stack: TOP one below the base, the tags shifted by one.
+            CHECK(r->contains("esp += 4u; c.esp = esp; c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; "
+                              "c.ftop = (fb - 1u) & 7u; c.ftag = rt::tag_rotl(rtag, 1u); return;"));
+            CHECK(!r->contains("<< fb") && !r->contains(">> fb"));  // no shift by TOP at run time
             CHECK(!r->contains("ST(") && !r->contains("ftop = (ftop"));
         }
     }
@@ -1010,12 +1012,18 @@ int main(int argc, char** argv) {
         sincos.insns = {0x12076, 0x12078};
         r = lifter.lift(sincos);
         CHECK(r.has_value() && r->contains("ST(0u) = rt::fsin(x_);") && r->contains("c.ftop = ftop;"));
+        // TOP moves at run time: the tags are physical here, relative to TOP in the Context.
+        CHECK(r.has_value() && r->contains("ftag = rt::ftag_phys(c.ftag, c.ftop)") && r->contains("c.ftop = ftop; c.ftag = rt::ftag_rel(ftag, c.ftop);"));
         // Out of range is a finite |x| >= 2^63: a NaN or an infinity pushes its NaN results.
         CHECK(r.has_value() && r->contains("if (rt::x87_trig_in_range(ST(0u))) {"));
         CHECK(rt::x87_trig_in_range(1.0) && rt::x87_trig_in_range(-0x1.fffffffffffffp62) && !rt::x87_trig_in_range(0x1p63) &&
               !rt::x87_trig_in_range(-0x1p100) && !rt::x87_trig_in_range(0x1.fffffffffffffp1023));
         CHECK(rt::x87_trig_in_range(rt::dfrom(0x7FF8000000000000ull)) && rt::x87_trig_in_range(rt::dfrom(0xFFF0000000000000ull)) &&
               rt::x87_trig_in_range(rt::dfrom(0x7FF0000000000000ull)));  // NaN and infinities: in range
+        // The Context's tags relative to TOP: bit i is register (TOP + i) & 7.
+        CHECK(rt::ftag_rel(1u << 5, 5u) == 1u && rt::ftag_phys(1u, 5u) == (1u << 5) && rt::ftag_phys(rt::ftag_rel(0x81u, 3u), 3u) == 0x81u);
+        CHECK(rt::tag_rotl(0x80u, 1u) == 1u && rt::tag_rotr(1u, 1u) == 0x80u && rt::tag_rotl(0xA5u, 0u) == 0xA5u &&
+              rt::tag_rotr(0xA5u, 0u) == 0xA5u);
         // A value kept over a call that returns one in ST0: written back with
         // the depth before the call, read again from the callee's TOP after it.
         Function over;
@@ -1025,12 +1033,25 @@ int main(int argc, char** argv) {
         CHECK(r.has_value());
         if (r) {
             // Stored before the call: only what was written; loaded after it: only what is read.
-            CHECK(r->contains("c.esp = esp; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); fn_00011370(c); esp = c.esp; fpcw = c.fpcw; frl(0u); "
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 7u) & 7u] = fr7; c.ftop = (fb - 1u) & 7u; c.ftag = rt::tag_rotl(rtag, 1u); "
+                              "fn_00011370(c); esp = c.esp; fpcw = c.fpcw; fb = c.ftop; rtag = c.ftag; "
                               "fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u]; rt::check_return(c, 0x12087u, 0x12082u);"));
-            CHECK(r->contains("auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; rtag ="));
             CHECK(r->contains("double fr0 = 0.0, fr1 = 0.0, fr7 = 0.0;"));
             CHECK(r->contains("fr1 = rt::fadd(fpcw, fr1, fr0);"));
-            CHECK(r->contains("c.esp = esp; c.st[(fb + 1u) & 7u] = fr1; fwb(7u); return;"));  // one below the base: the caller's TOP
+            // One below the base: the caller's TOP.
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 1u) & 7u] = fr1; c.ftop = (fb - 7u) & 7u; c.ftag = rt::tag_rotl(rtag, 7u); return;"));
+        }
+        // Nothing pushed, popped or tagged since entry: TOP and the tags in
+        // the Context are already the guest's at the call, not stored again.
+        Function clean;
+        clean.start = 0x12082;
+        clean.insns = {0x12082, 0x12087, 0x12089};
+        r = lifter.lift(clean);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("rt::st32(m, esp, 0x12087u, 0x12082u); c.esp = esp; fn_00011370(c); esp = c.esp; fpcw = c.fpcw; "
+                              "fb = c.ftop; rtag = c.ftag; fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u];"));
+            CHECK(r->contains("c.st[(fb + 1u) & 7u] = fr1; c.ftop = (fb - 7u) & 7u; c.ftag = rt::tag_rotl(rtag, 7u); return;"));
         }
         // The same with a callee known to touch only esp (Lifter::set_touched):
         // the x87 stack and the control word stay in locals over the call.
@@ -1043,7 +1064,7 @@ int main(int argc, char** argv) {
             CHECK(r->contains("rt::st32(m, esp, 0x12087u, 0x12082u); c.esp = esp; fn_00011370(c); esp = c.esp; "
                               "rt::check_return(c, 0x12087u, 0x12082u);"));
             CHECK(r->contains("fr0 = rt::fadd(fpcw, fr0, fr7);"));  // the depth carries over the call
-            CHECK(r->contains("c.esp = esp; c.st[(fb + 0u) & 7u] = fr0; c.st[(fb + 7u) & 7u] = fr7; fwb(0u); return;"));
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 0u) & 7u] = fr0; c.st[(fb + 7u) & 7u] = fr7; c.ftop = fb; c.ftag = rtag; return;"));
         }
         // The callee as a small leaf run inline (Lifter::set_inline): its
         // registers are the caller's, by reference, so esp is neither stored
@@ -1062,19 +1083,20 @@ int main(int argc, char** argv) {
                 CHECK(li->regs == ((1u << 4) | (1u << 18)) && li->written == (1u << 4));  // esp, and the control word read
                 CHECK(li->text.starts_with("QILIN_HOT static void il_00011370([[maybe_unused]] rt::Context& c, [[maybe_unused]] const rt::Mem& m, "
                                            "uint32_t& back_, [[maybe_unused]] uint32_t& esp, uint32_t& fpcw) {\n    QILIN_FRAME(0x11370u, esp);\n"
-                                           "    uint32_t fb = c.ftop,"));
+                                           "    [[maybe_unused]] uint32_t fb = c.ftop;\n"));
                 CHECK(!li->text.contains("c.esp") && !li->text.contains("c.ret_to") && !li->text.contains("c.fpcw"));
                 CHECK(li->text.contains("back_ = rt::ld32(m, esp, 0x11384u); esp += 4u; c.st[(fb + 6u) & 7u] = fr6; "
-                                        "c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
+                                        "c.st[(fb + 7u) & 7u] = fr7; c.ftop = (fb - 1u) & 7u; c.ftag = rt::tag_rotl(rtag, 1u); return;"));
                 const std::unordered_map<uint32_t, Lifter::Inline> inl{{0x11370u, *li}};
                 inliner.set_inline(&inl);
                 Lifter::Refs used;
                 r = inliner.lift(over, &used);
                 CHECK(r.has_value() && used.inlined == std::vector<uint32_t>{0x11370u});
                 // esp and fpcw neither stored nor loaded; the x87 stack as at any call.
-                CHECK(r && r->contains("{ esp -= 4u; rt::st32(m, esp, 0x12087u, 0x12082u); c.st[(fb + 7u) & 7u] = fr7; fwb(1u); "
-                                       "uint32_t back_ = 0u; il_00011370(c, m, back_, esp, fpcw); frl(0u); fr0 = c.st[(fb + 0u) & 7u]; "
-                                       "fr1 = c.st[(fb + 1u) & 7u]; rt::check_return(back_, 0x12087u, 0x12082u); }"));
+                CHECK(r && r->contains("{ esp -= 4u; rt::st32(m, esp, 0x12087u, 0x12082u); c.st[(fb + 7u) & 7u] = fr7; "
+                                       "c.ftop = (fb - 1u) & 7u; c.ftag = rt::tag_rotl(rtag, 1u); "
+                                       "uint32_t back_ = 0u; il_00011370(c, m, back_, esp, fpcw); fb = c.ftop; rtag = c.ftag; "
+                                       "fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u]; rt::check_return(back_, 0x12087u, 0x12082u); }"));
                 CHECK(r && r->contains("    uint32_t fpcw = c.fpcw;\n"));  // read by the leaf before anything writes it
             }
         }
