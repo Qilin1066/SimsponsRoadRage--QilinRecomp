@@ -31,6 +31,7 @@ struct Config {
     // Where compiled pipelines are kept between runs (Vulkan's pipeline
     // cache, saved as the driver gives it); empty for none.
     std::string pipeline_cache;
+    uint32_t descriptor_sets = 8192;  // per-submission pool capacity, at least 16; small for rollover tests
 
     // A window to show frames in; without one (create empty) frames are
     // only kept, to read back. The renderer stays free of any windowing
@@ -106,7 +107,7 @@ struct SamplerDesc {
     Address u = Address::Wrap, v = Address::Wrap, w = Address::Wrap;
     uint32_t border = 0;  // A8R8G8B8
     float lod_bias = 0;
-    uint32_t max_level = 0, anisotropy = 1;
+    uint32_t min_level = 0, max_level = 0, anisotropy = 1;  // min_level: D3DTSS_MAXMIPLEVEL, the most detailed level sampled
     bool operator==(const SamplerDesc&) const = default;
 };
 
@@ -222,6 +223,8 @@ public:
     // or the back buffer as drawn so far.
     virtual Image read_front_buffer() = 0;
     virtual Image read_back_buffer() = 0;
+    // The front buffer as rendered, at the render resolution (read_front_buffer gives it at the game's size).
+    virtual Image read_front_buffer_full() { return read_front_buffer(); }
     // The front buffer as it would be shown at width × height pixels, with
     // the picture's SMAA and FSR (no window needed): the frame dumps' check
     // of them (QILIN_DUMP_SHOWN).
@@ -265,8 +268,8 @@ public:
 
     // Rendering into textures: a texture (an id like create_texture's, which
     // draws can sample and destroy_texture frees) that draws and clears go to
-    // while it's the render target. 0 is the back buffer, with the depth
-    // buffer. `depth` is what goes with a texture target: 0 none, kDeviceDepth
+    // while it's the render target. 0 is the back buffer. `depth` selects
+    // the attachment for either a back buffer or texture target: 0 none, kDeviceDepth
     // the depth buffer, or a depth target (create_depth_target), any of them
     // at least the target's size. A draw can't sample the texture it draws into.
     static constexpr uint32_t kDeviceDepth = 0xFFFFFFFFu;
@@ -316,7 +319,12 @@ public:
     virtual uint32_t resolution_scale_y() const = 0;
 };
 
-// Writes an image as a PNG (uncompressed). False if the file can't be written.
+// Writes an image as a PNG (deflated). False if the file can't be written.
 bool write_png(const std::string& path, const Image& image);
+// The same on a worker thread, in the order queued; a write that fails is
+// reported on stderr. finish_png_writes returns once every queued image is
+// written; whatever is still queued at exit is written then.
+void write_png_later(std::string path, Image image);
+void finish_png_writes();
 
 }  // namespace qilin::gfx
