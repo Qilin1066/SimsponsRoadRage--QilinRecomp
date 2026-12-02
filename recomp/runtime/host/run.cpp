@@ -12,6 +12,7 @@
 //
 // Direct3D, DirectSound and the controller library are registered here when
 // they arrive (they depend on the game's XDK build: docs/roadmap...md step 3).
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -109,6 +110,8 @@ int main(int argc, char** argv) {
             fullscreen = true;
         } else if (a == "--dump-frames" && k + 1 < argc) {
             d3d.dump_dir = argv[++k];
+        } else if (a == "--dump-every" && k + 1 < argc) {
+            d3d.dump_every = std::max<uint64_t>(1, std::strtoull(argv[++k], nullptr, 10));
         } else if (a == "--frames" && k + 1 < argc) {
             d3d.max_frames = std::strtoull(argv[++k], nullptr, 10);
         } else if (a == "--gpu" && k + 1 < argc) {
@@ -125,7 +128,7 @@ int main(int argc, char** argv) {
     if (!path) {
         std::fprintf(stderr,
                      "usage: qilin_run [--ram-mb N] [--game-dir DIR] [--data-dir DIR] [--dump-audio FILE.wav] [--mute] [--audio-channels 2|6]\n"
-                     "                 [--headless] [--fullscreen] [--dump-frames DIR] [--frames N] [--press SCRIPT] [--virtual-time] [--gpu N] [--any-build] <game>\n"
+                     "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT] [--virtual-time] [--gpu N] [--any-build] <game>\n"
                      "  <game>           an extracted disc's folder, or its default.xbe\n"
                      "  --ram-mb N       guest RAM in MB (%u by default, as the retail Xbox)\n"
                      "  --game-dir DIR   the extracted disc (default: default.xbe's directory)\n"
@@ -136,6 +139,7 @@ int main(int argc, char** argv) {
                      "  --headless       no window and no sound device (frames are still drawn, for --dump-frames)\n"
                      "  --fullscreen     start full screen\n"
                      "  --dump-frames DIR  write each frame shown there as frame_NNNNN.png\n"
+                     "  --dump-every N   with --dump-frames, only every Nth frame\n"
                      "  --frames N       stop after N frames\n"
                      "  --press SCRIPT   controller presses on port 1 by frame: FRAME:BUTTONS[/FRAMES],... (e.g. 2100:start/8,2400:lu/60)\n"
                      "  --virtual-time   time moves as the game runs, not by the host's clock: a run goes the same way\n"
