@@ -1341,11 +1341,13 @@ void copy_rects(rt::Context& c) {
     }
     // A surface into a frame buffer (the game's blit to the screen,
     // 0x138660, which the movie player uses for each frame): the pixels go
-    // into the renderer's image, read back first unless one rectangle covers
-    // all of it. With multisampling each pixel is the mean of its samples, as
-    // the console's filter at Swap makes it (a box over the sample grid; the
-    // movies' doubled pixels come out exactly). Rectangles must then cover
-    // whole pixels.
+    // into the renderer's image, the whole of it when one rectangle covers
+    // it, else each rectangle into its place, the rest of the frame left as
+    // drawn (at a render resolution above the game's too: nothing is read
+    // back and written again at the game's size). With multisampling each
+    // pixel is the mean of its samples, as the console's filter at Swap
+    // makes it (a box over the sample grid; the movies' doubled pixels come
+    // out exactly). Rectangles must then cover whole pixels.
     if (to.frame_buffer >= 0) {
         if (!d.cpu_frames.empty()) flush_cpu_frames(c, d);
         hand_back_target(c, d, from.data);
@@ -1353,13 +1355,15 @@ void copy_rects(rt::Context& c) {
         for (const Move& mv : moves)
             if (mv.x % int32_t(sx) || mv.y % int32_t(sy) || (mv.r - mv.l) % int32_t(sx) || (mv.b - mv.t) % int32_t(sy))
                 unmodelled(fn, "a copy into part of a multisampled pixel");
+        if (to.width != d.renderer->config().width || to.height != d.renderer->config().height)
+            unmodelled(fn, "a frame buffer whose image isn't the surface's size");
         const bool whole = moves.size() == 1 && moves[0].x == 0 && moves[0].y == 0 && uint32_t(moves[0].r - moves[0].l) == to_w &&
                            uint32_t(moves[0].b - moves[0].t) == to_h;
-        gfx::Image im = whole ? gfx::Image{to.width, to.height, std::vector<uint8_t>(size_t(to.width) * to.height * 4)}
-                              : d.renderer->read_frame_buffer(i);
-        if (im.width != to.width || im.height != to.height) unmodelled(fn, "a frame buffer whose image isn't the surface's size");
         const rt::Mem m = mem(c);
-        for (const Move& mv : moves)
+        // A rectangle's pixels, in the frame's (whole pixels, samples averaged).
+        auto pixels = [&](const Move& mv, gfx::Image& im) {
+            im.width = uint32_t(mv.r - mv.l) / sx, im.height = uint32_t(mv.b - mv.t) / sy;
+            im.rgba.resize(size_t(im.width) * im.height * 4);
             for (int32_t y = mv.t; y < mv.b; y += int32_t(sy))
                 for (int32_t x = mv.l; x < mv.r; x += int32_t(sx)) {
                     uint32_t sum[4] = {};
@@ -1369,10 +1373,21 @@ void copy_rects(rt::Context& c) {
                             sum[0] += w >> 16 & 0xFF, sum[1] += w >> 8 & 0xFF, sum[2] += w & 0xFF, sum[3] += w >> 24;
                         }
                     const uint32_t n = sx * sy;
-                    uint8_t* o = &im.rgba[(size_t(mv.y + y - mv.t) / sy * im.width + size_t(mv.x + x - mv.l) / sx) * 4];
+                    uint8_t* o = &im.rgba[(size_t(y - mv.t) / sy * im.width + size_t(x - mv.l) / sx) * 4];
                     for (int k = 0; k < 4; ++k) o[k] = uint8_t((sum[k] + n / 2) / n);
                 }
-        d.renderer->write_frame_buffer(i, im);
+        };
+        gfx::Image im;
+        if (whole) {
+            pixels(moves[0], im);
+            d.renderer->write_frame_buffer(i, im);
+        } else {
+            for (const Move& mv : moves) {
+                if (mv.r == mv.l || mv.b == mv.t) continue;
+                pixels(mv, im);
+                d.renderer->write_frame_buffer_rect(i, uint32_t(mv.x) / sx, uint32_t(mv.y) / sy, im);
+            }
+        }
         if (i == d.renderer->front_index()) d.renderer->show_front();
         ret(c, 0, 20);
         return;

@@ -203,6 +203,9 @@ public:
     Image read_shown(uint32_t width, uint32_t height) override;
     Image read_frame_buffer(uint32_t index) override { return read(color_.at(index)); }
     void write_frame_buffer(uint32_t index, const Image& image) override { write(color_.at(index), image); }
+    void write_frame_buffer_rect(uint32_t index, uint32_t x, uint32_t y, const Image& image) override {
+        write(color_.at(index), image, x, y);
+    }
     Image read_render_target(uint32_t id) override { return read(render_targets_.at(id)); }
     void write_render_target(uint32_t id, const Image& image) override { write(render_targets_.at(id), image); }
     void show_front() override {
@@ -279,6 +282,7 @@ private:
     VkSampler sampler(const SamplerDesc& d);
     Image read(Target& t, bool full = false);
     void write(Target& t, const Image& image);
+    void write(Target& t, const Image& image, uint32_t x, uint32_t y);  // a rectangle of it, in the game's pixels
 
     Config config_;
     std::string device_name_;
@@ -2128,11 +2132,19 @@ VkBuffer VulkanRenderer::staging_buffer(const void* data, VkDeviceSize bytes) {
 void VulkanRenderer::write(Target& t, const Image& im) {
     // At the game's size: each pixel becomes sx × sy of the image's.
     if (im.width * t.sx != t.width || im.height * t.sy != t.height) return;
-    std::vector<uint8_t> bgra(size_t(t.width) * t.height * 4);
-    for (uint32_t y = 0; y < t.height; ++y) {
+    write(t, im, 0, 0);
+}
+
+// The same into the rectangle at x, y of the game's pixels, leaving the rest.
+void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0) {
+    const uint64_t right = (uint64_t(x0) + im.width) * t.sx, bottom = (uint64_t(y0) + im.height) * t.sy;
+    if (!im.width || !im.height || right > t.width || bottom > t.height) return;
+    const uint32_t w = im.width * t.sx, h = im.height * t.sy;
+    std::vector<uint8_t> bgra(size_t(w) * h * 4);
+    for (uint32_t y = 0; y < h; ++y) {
         const uint8_t* row = &im.rgba[size_t(y / t.sy) * im.width * 4];
-        uint8_t* out = &bgra[size_t(y) * t.width * 4];
-        for (uint32_t x = 0; x < t.width; ++x, out += 4) {
+        uint8_t* out = &bgra[size_t(y) * w * 4];
+        for (uint32_t x = 0; x < w; ++x, out += 4) {
             const uint8_t* p = row + size_t(x / t.sx) * 4;
             out[0] = p[2], out[1] = p[1], out[2] = p[0], out[3] = p[3];
         }
@@ -2145,7 +2157,8 @@ void VulkanRenderer::write(Target& t, const Image& im) {
     transition(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy r{};
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    r.imageExtent = {t.width, t.height, 1};
+    r.imageOffset = {int32_t(x0 * t.sx), int32_t(y0 * t.sy), 0};
+    r.imageExtent = {w, h, 1};
     vkCmdCopyBufferToImage(cmd_, staging, t.image, t.layout, 1, &r);
     if (before == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) transition(t, before);
     if (was_open) begin_pass();
