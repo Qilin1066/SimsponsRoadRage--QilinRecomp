@@ -97,5 +97,49 @@ The sister project's results, for its build, follow.
 
 A second run, float-heavy heaps included (`--variants 4 --trials 16 --seed 2`): 108,258 trials, 4,777 functions exercised, that one mismatch, which led to the change above; the default run after it: 40,632 trials, 0 mismatches, in 10 minutes (no time spent running data).
 
+## Speed
+The goal is for a Pi 4 class ARM board to run the game well at native resolution. So the work went where a profile said the time goes, and every change keeps the game's behaviour bit for bit.
+
+**How it was measured.** An outside sampling profiler (not in the repository) ran the MSVC release build (no checked memory) on the headless `--virtual-time` press script that reaches a race. It sampled the game thread every 250 µs over frames 3300 to 4200, which is the race. Virtual time makes the run the same every time, so the game thread's cycle count over those 900 frames can be compared between builds. Other builds running on the machine add a few percent of noise, so each figure below comes from two or more runs.
+
+**Where the time went** (main before this work, 2430ad2, 33.8 million cycles a frame):
+- lifted code's own instructions: about 26%;
+- the x87 helpers: about 12%, all called out of line (`fmul` 3.7%, the double-double division in the sine and cosine slow path 2.3%, `fadd` 1.9%, `fld32` 0.8%, the sine and cosine kernels and reduction about 3%);
+- indirect-call dispatch: 1.8%;
+- `memcpy` in the renderer's texture and vertex staging: 10%;
+- heap work: 8%;
+- the Vulkan driver: 7%;
+- the rest of the renderer: about 20%;
+- audio: 3%.
+
+In the menus, Bink's MMX decoder (`0x1AE840`) takes 11%.
+
+**The x87 helpers' common cases are inline** (`guest.hpp`). In functions thousands of lines long, MSVC's inliner runs out of budget. So `rt::fmul` and the like were calls at about 15,000 sites, and the `std::isfinite` inside each was itself a call into the C runtime. Now `fadd`, `fsub`, `fmul`, `fdiv` and `fsqrt` first test for the common cases:
+- 24-bit precision, with 24-bit operands and a finite result;
+- 53- or 64-bit precision, with no NaN.
+
+Those cases take a few instructions and are always inlined (`QILIN_HOT`). The rest call the full version (`QILIN_COLD`). `finite64` is a bit test. The results are the same by construction: the fast cases are exactly the ones where the full version did the same arithmetic.
+
+**Sine and cosine remember their slow path** (`x87_math.hpp`). Within 2^-20 of a multiple of pi/2, the fast range reduction can't decide, and the slow path takes over (Payne-Hanek and fifteen double-double divisions). Every frame, the game's rotation matrices call `fsincos` with arguments that end up on that slow path. Each thread keeps the last 64 slow results, keyed by the argument's bits. A remembered result is the one the slow path gave for those bits.
+
+**The x87 stack is in locals** (`lifter.cpp`: `plan_x87`, `sync_x87`). Before, ST(k) was `c.st[(ftop + k) & 7]`: an indexed load or store in the Context at every operand. Any guest store through a byte pointer may alias it, so the compiler kept it in memory. Now, where each instruction's stack depth is known at lift time, ST(k) is a local whose name is fixed at lift time. The depth is relative to entry, or to the last call, since a callee may push a result. The tags are a local, rotated to match.
+- A forward pass works out the depths. A weighted union-find ties a call's base to the path it meets.
+- After emission, two more passes decide the stores and loads. A forward pass finds the registers written since the last call, which are stored at calls and exits. A backward pass finds the ones read before being written, which are loaded at entry and after calls.
+- Some functions keep the stack in the Context, and the emitter starts them again in that mode: paths that meet at different depths, `fsincos` and `fptan` (which push only in range), `fnsave`/`frstor`, `fincstp`/`fdecstp`, and MMX.
+
+2,531 of the game's 2,543 x87 functions use locals. Tests cover the lifter's text for a float function, a value kept over a call, and a loop and `fsincos` that stay dynamic. The `x87` program lifts, builds and runs end to end.
+
+**Results** (main after the merge, e170c3a, compared with this work on top of it):
+- Race, game thread: 21.4 billion cycles for 900 frames (23.8 million a frame) before. 20.1 with only the runtime changes. 19.4 with the lifter change as well (21.5 million a frame): 9.6% less. On 2430ad2 the runtime changes alone took it from 30.4 to 23.6. The frames dumped every 300 are identical (14 of 14).
+- Difftest (`--trials 8`): 73,914 trials, with the same 17 failures in the same 7 known functions as before.
+- AArch64 (zig's Clang, `-O2`), `.text` of the four lifted files with the most x87 arithmetic (`lifted_001`, `016`, `018`, `060`): 2,391,916 bytes before, 2,073,748 with the runtime changes, 2,025,876 with both (15% less). Compile time of `lifted_060`, the largest file: 20.7 s before, 16.3 s after.
+- MSVC x64, `lifted_060`: `.text` went from 601,491 bytes to 784,637 (876,086 without the lifter change), and compile time from about 17 s to 24 s. Inlining the helpers' fast paths costs size where MSVC had left them as calls, and buys the time saved above.
+- Generated source: 58.4 MB before and after.
+
+**Left, by the profile:**
+- the renderer's staging copies and heap churn: about 20% of the race, runtime work;
+- keeping registers across calls that don't touch them (per-function clobber summaries);
+- Bink's MMX registers in locals, as the x87 ones now are.
+
 ## Next
 All of the steps (the first analysis, `game.hpp`, the decoder cross-check, coverage to zero, every function lifting, the differential test) are done. Left: the difftest under UBSan, on Linux/GCC and an ARM64 host, and mutation checks on this build; the four unexplained difftest mismatches above (`0x196C70`, `0x19ACC0`, `0x112F90`, `0x12A124`).
