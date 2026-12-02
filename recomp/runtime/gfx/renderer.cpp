@@ -197,6 +197,7 @@ public:
     uint32_t anisotropy_ = 1, max_anisotropy_ = 1;
     std::function<void(void*)> overlay_;
     Image read_back_buffer() override { return read(color_[back_]); }
+    Image read_shown(uint32_t width, uint32_t height) override;
     Image read_frame_buffer(uint32_t index) override { return read(color_.at(index)); }
     void write_frame_buffer(uint32_t index, const Image& image) override { write(color_.at(index), image); }
     Image read_render_target(uint32_t id) override { return read(render_targets_.at(id)); }
@@ -1717,8 +1718,8 @@ void VulkanRenderer::fsr_objects(uint32_t width, uint32_t height) {
             vkDestroyImage(device_, t.image, nullptr);
             vkFreeMemory(device_, t.memory, nullptr);
         }
-        t = create_image(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-                         width, height);
+        t = create_image(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                         VK_IMAGE_ASPECT_COLOR_BIT, width, height);
     }
 }
 
@@ -1862,7 +1863,8 @@ void VulkanRenderer::smaa_objects(const Target& frame) {
             vkFreeMemory(device_, t.memory, nullptr);
         }
         t = create_image(i == 2 ? frame.format : VK_FORMAT_R8G8B8A8_UNORM,
-                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT, frame.width,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                         VK_IMAGE_ASPECT_COLOR_BIT, frame.width,
                          frame.height);
         t.sx = frame.sx, t.sy = frame.sy;
     }
@@ -1980,6 +1982,22 @@ void VulkanRenderer::write(Target& t, const Image& im) {
     if (was_open) begin_pass();
 }
 
+// The front buffer as present_through_pass shows it at width × height,
+// without a window: SMAA, then FSR where that is larger than the frame, as
+// the picture's settings say (the CRT look, the scaling and the gamma ramp
+// left out). At the frame's own size with neither.
+Image VulkanRenderer::read_shown(uint32_t width, uint32_t height) {
+    end_pass();
+    Target& frame = color_[front_];
+    const bool fsr = picture_.fsr && (width > frame.width || height > frame.height);
+    if (fsr) fsr_objects(width, height);
+    if (picture_.smaa) smaa_objects(frame);
+    record();
+    transition(frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    Target& smoothed = picture_.smaa ? run_smaa(frame) : frame;
+    return read(fsr ? run_fsr(smoothed) : smoothed);
+}
+
 Image VulkanRenderer::read(Target& t) {
     // The read-back buffer, kept and grown to the largest image read.
     const VkDeviceSize bytes = VkDeviceSize(t.width) * t.height * 4;
@@ -2024,13 +2042,14 @@ Image VulkanRenderer::read(Target& t) {
     void* mapped = nullptr;
     check(vkMapMemory(device_, readback_memory_, 0, bytes, 0, &mapped), "vkMapMemory");
     const uint8_t* bgra = static_cast<const uint8_t*>(mapped);
+    const int r = t.format == VK_FORMAT_R8G8B8A8_UNORM ? 0 : 2, b = 2 - r;  // the frame buffers' BGRA, or FSR's and SMAA's RGBA
     const uint32_t n = t.sx * t.sy;
     for (uint32_t y = 0; y < out.height; ++y)
         for (uint32_t x = 0; x < out.width; ++x) {
             uint32_t sum[4] = {};
             for (uint32_t j = 0; j < t.sy; ++j) {
                 const uint8_t* p = bgra + (size_t(y * t.sy + j) * t.width + size_t(x) * t.sx) * 4;
-                for (uint32_t i = 0; i < t.sx; ++i, p += 4) sum[0] += p[2], sum[1] += p[1], sum[2] += p[0], sum[3] += p[3];
+                for (uint32_t i = 0; i < t.sx; ++i, p += 4) sum[0] += p[r], sum[1] += p[1], sum[2] += p[b], sum[3] += p[3];
             }
             uint8_t* o = &out.rgba[(size_t(y) * out.width + x) * 4];
             for (int k = 0; k < 4; ++k) o[k] = uint8_t((sum[k] + n / 2) / n);
