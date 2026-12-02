@@ -10,7 +10,7 @@
     "sha1": "fd450329f44853575adf56baa13e79d938a9a7ca"
   },
   "project": "SimsponsRoadRage--QilinRecomp",
-  "status": "in-progress",
+  "status": "released",
   "targets": [
     "Windows",
     "Linux",
@@ -22,8 +22,24 @@
       "link": "https://github.com/Qilin1066"
     }
   ],
+  "links": [
+    {
+      "label": "Downloads",
+      "url": "https://github.com/Qilin1066/SimsponsRoadRage--QilinRecomp/releases"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "SimsponsRoadRage--QilinRecomp/kit/game.txt",
+      "in": "release",
+      "format": "qilin-game.txt"
+    }
+  ],
+  "help": [
+    "Raspberry Pi testing"
+  ],
   "tags": [
     "in-progress"
   ],
-  "notes": "Not yet playable: the recompiler reads and lifts the game's executable, and the runtime is being brought up on it. No downloads yet. Needs your own disc, the USA release, extracted to a folder."
+  "notes": "Early but running: the game plays from start-up through the movies and menus into a race, with pictures and sound, so far checked in scripted runs; it has not been played through. Bug reports are welcome. Needs your own disc, the USA release, extracted to a folder; the downloads build the game from it on your computer. The Linux ARM64 download is for the Raspberry Pi."
 }

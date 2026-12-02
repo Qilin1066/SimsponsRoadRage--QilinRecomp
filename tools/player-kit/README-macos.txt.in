@@ -12,9 +12,10 @@ xdvdfs). That gives a folder holding default.xbe, the .rcf files and the
 folders art, movies and sound. If you have the disc image (an .iso file), extract it first:
 the game reads its files from that folder while it runs.
 
-This is an early work in progress: the game doesn't start yet, and a lot
-will be missing or wrong until it does. Changes: CHANGELOG.md on the
-project's page.
+This is a work in progress: the game runs from start-up through the
+movies and menus into a race, with pictures and sound; it hasn't been
+played through yet, and some things may still be missing or wrong (two
+players haven't been tried). Changes: CHANGELOG.md on the project's page.
 
 
 Playing
@@ -76,6 +77,8 @@ F1 or Esc, or Back and Start together on a controller: the settings menu
 (the game pauses): the display, the controls and the game's sound and
 language. On a Mac keyboard F1 may need the fn key. Option+Return, F11, or
 the window's green button: full screen.
+F9: a capture of the next few frames (the captures folder beside your
+saves, below), to send with a report of something drawn wrong.
 
 Saves and settings are kept in ~/Library/Application
 Support/qilin/@GAME@ (the settings in roadrage.ini), with the disc folder
