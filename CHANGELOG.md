@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-02
+
+Speed and correctness: cheaper drawing (write tracking from the game's own locks, 16-bit indices, repeated per-draw work skipped) and mixing, pipelines built off the game's thread, render resolution and anisotropic filtering checked on this game, and the recompiler's registers kept in locals; the race's frames are unchanged.
+
 ### Changed
 - Lift: small leaf functions (12 instructions or fewer, no calls, no x87) run inline in their callers, at 4,071 call sites, with the return address still checked; `qilin lift --inline n` sets the size. No measurable speed change in the race.
 - Difftest: fnstsw is compared without the sticky exception bits, an infinity in fsin/fcos/fsincos is modelled as the hardware does, and worker errors are reported: 8 mismatches in 2 known-harmless functions (was 17 in 7).
