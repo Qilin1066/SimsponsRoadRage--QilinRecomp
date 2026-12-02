@@ -675,6 +675,7 @@ void nt_query_information_file(rt::Context& c) {
     switch (cls) {
         case 4: need = 40; break;   // FileBasicInformation
         case 5: need = 24; break;   // FileStandardInformation
+        case 6: need = 8; break;    // FileInternalInformation
         case 14: need = 8; break;   // FilePositionInformation
         case 34: need = 56; break;  // FileNetworkOpenInformation
         default: unmodelled("NtQueryInformationFile", strf("information class %u", cls));
@@ -700,6 +701,19 @@ void nt_query_information_file(rt::Context& c) {
             rt::st8(mem(c), out + 20, h->delete_on_close ? 1 : 0, 0);
             rt::st8(mem(c), out + 21, dir ? 1 : 0, 0);
             rt::st16(mem(c), out + 22, 0, 0);
+            break;
+        }
+        case 6: {  // IndexNumber: XAPI's GetFileInformationByHandle (0x97683) makes it nFileIndexHigh/Low.
+                   // The game asks for it with the times when it checks its file cache on the utility
+                   // drive (Z:\radcache0R1G, 0x11B6BA and 0x11B707), and compares only the times. A FATX
+                   // file's number is where its directory entry lies; here it is the same for the same
+                   // file every run, wherever the data folder is: a hash of its device and its name
+                   // there, lower-case.
+            const std::u8string name = h->host.lexically_relative(h->device->root).generic_u8string();
+            uint64_t n = 0xCBF29CE484222325ull;
+            for (const char ch : h->device->name) n = (n ^ uint8_t(ch)) * 0x100000001B3ull;
+            for (const char8_t ch : name) n = (n ^ uint8_t(std::tolower(uint8_t(ch)))) * 0x100000001B3ull;
+            st64(c, out, n);
             break;
         }
         case 14: st64(c, out, h->position); break;
