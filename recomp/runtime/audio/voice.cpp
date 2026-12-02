@@ -481,20 +481,13 @@ namespace {
 // 3105): 8-point Lagrange interpolation over the frames at −3 … +4 around
 // the cursor, the weights rounded to 1/65536; the cursor 16.16 fixed point,
 // advancing 2^(pitch/4096) a sample.
-// std::round (halves away from zero), exactly, without the library call:
-// x less its truncation is exact below 2^52, and past that x is whole.
-double round_half_away(double x) {
-    if (!(std::fabs(x) < 4503599627370496.0)) return x;
-    const double r = double(int64_t(x));
-    return std::copysign(std::fabs(x - r) >= 0.5 ? r + (x < 0 ? -1.0 : 1.0) : r, x);  // (-0.4 is -0)
-}
 void lagrange8(double t, float w[8]) {
     static constexpr double kDenominator[8] = {-5040, 720, -240, 144, -144, 240, -720, 5040};  // Π (j − k), k ≠ j, nodes −3 … 4
     double prefix[9], suffix[9];
     prefix[0] = 1, suffix[8] = 1;
     for (int j = 0; j < 8; ++j) prefix[j + 1] = prefix[j] * (t - double(j - 3));
     for (int j = 7; j >= 0; --j) suffix[j] = suffix[j + 1] * (t - double(j - 3));
-    for (int j = 0; j < 8; ++j) w[j] = float(round_half_away(prefix[j] * suffix[j + 1] / kDenominator[j] * 65536.0) / 65536.0);
+    for (int j = 0; j < 8; ++j) w[j] = float(std::round(prefix[j] * suffix[j + 1] / kDenominator[j] * 65536.0) / 65536.0);
 }
 double cursor_step(int32_t pitch) { return std::round(std::pow(2.0, double(pitch) / 4096.0) * 65536.0) / 65536.0; }
 // One output frame at frame f0 + t (t in [0, 1)): frame_at(n, lr) gives frame n.
