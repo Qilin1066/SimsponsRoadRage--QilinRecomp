@@ -143,10 +143,11 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 - It stores fov at `+0x50` and aspect at `+0x54`.
 - It builds the camera's culling planes from half the fov across, with the vertical angle `atan(tan(fov/2)/aspect)`.
 
-**The values the game passes** (`0x45DE8`):
-- one player: 70° and 4/3;
-- two players: 68° and 8/3, or 48° and 0.97;
-- the camera's default (`0xD3E44`): 90° and 4/3, with near 1 and far 1000.
+**The values the game passes:**
+- the game's code: one player 70° and 4/3 (`0x45DE8`); two players one above the other 68° and 8/3 (`0x45DCD`, `0x69C05`), side by side 48° and 0.97 (`0x45DBB`) or 16/15 (`0x69C7E`); the start-up screens' camera 90° and 1.33333 (`0x91B81`); the camera's default (`0xD3E44`) 90° and 4/3, with near 1 and far 1000.
+- the art's: Pure3D's camera chunk (read at `0xCEE40` into a `tVectorCamera`) carries its own fov and aspect, which it gives SetFOV from the file. The front end's road, its driver-select car and the loading screen's Bart are drawn through such cameras (the title screen's has aspect 1.49995).
+- camera animations (`0xC8B5C`): a new fov each frame, with the aspect read back from the camera.
+- The camera classes, each with SetFOV at slot 1: `tCamera` (`0x1C456C`), `tPointCamera` (`0x1C2534`), `tVectorCamera` (`0x1C51E4`).
 
 **From camera to projection:**
 1. Each frame the camera hands near, far, fov and aspect to the Pure3D context (`0x13DDC0`).
@@ -156,8 +157,15 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 **Hor+:** `aspect.cpp` widens both values at SetFOV's entry (`projection_built`, a `before_entry` hook at `0xD39D0`).
 - The fov becomes 2·atan(tan(fov/2)·k) and the aspect is multiplied by k, with k = A/(4/3).
 - The vertical view is kept. The projection, the culling planes and everything that reads them back widen together.
-- Only the three aspects the game passes are widened, so a camera set again from its own (widened) values isn't widened twice.
+- Every aspect is widened, the code's and the art's alike, except one this hook gave: a camera set again from its own widened values is left as it is, and one given a new fov with its own widened aspect (an animation) has the fov widened against the aspect it was given first. Another camera's widened aspect stops the runtime, named.
 - After a change of shape in the settings menu, the cameras it widened are set again from the game's values (`rewiden_cameras`, from Swap). This happens only for cameras that still hold what they were given and still have a camera vtable.
+- Until 0.2.0 only the code's three one- and two-player aspects were widened: the art's cameras (the front end's road and car, the loading screen's Bart), the side-by-side 16/15 and the start-up camera stayed 4:3, stretched with the frame. Checked headless on the race script (`docs/runtime.md`): at 4:3 every dumped frame (every 300th to 4200) is byte-identical to before; at 16:9 only the front end's road and car and the loading screen's Bart change (frames 1800–2700), the driver-select car's right edge moving from x 343 to 337 of 640 (320 + 23·¾) with its top kept at y 296. At 32:9 the wider view reaches past the front end's set at the bottom corners (the clear colour shows there), as Hor+ does.
+
+### The projections
+SetFOV's cameras are the only 3D views. The Pure3D context's projection builder (`0x139F50`) has three kinds (`SetProjectionType`, `0x13DD20`, context vtable `0x1D46A0` slot `0x4C`; near, far, fov and aspect by slot `0x5C`, `0x13DDC0`):
+- **type 0**, perspective: the cameras', and a 90° 4:3 perspective (`0x102390`, set on the context directly) through which the GUI's text and signs are drawn (below);
+- **type 1** (`0x13A096`), orthographic over the 4:3 screen normalised: `_11` = 2, `_22` = 2·aspect (x across 1, y across 1/aspect, centred), depth from near and far. Its users are the GUI's classes, each with an aspect of its own: `CGuiSprite::Render` (`0x8E0A0`, aspect 4/3 at `0x218CEC`, sprites offset by (−0.5, −0.375) so they are laid out in 0–1 across, 0–0.75 down), `CGuiHudIcon::Render` (`0x84FA0`, 1.333: the race HUD's clock and coin, 3D models drawn flat), `CNavMap::Render` (`0x38D90`, 1 in its square viewport: the race map), and the start-up screens (`0x918A0`, `BootCheck` `0x92FE0`: 1.33). It is 2D laid out for the 4:3 screen, not a view: widening it would move and cut that layout. It is left as the game builds it, and its draws, orthographic, are placed for the wider picture by the HUD setting with the rest of the 2D (below; checked at 16:9: every type 1 draw of the race script is placed so, the EA logo 294 pixels of 640 wide against 392 at 4:3);
+- **type 2** (`0x13A024`), 640×480 pixels (below).
 
 ### The HUD and menus
 **The projection:**
@@ -169,7 +177,7 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 - They are XYZ, not pre-transformed: Pure3D's declarations always put a three-float position at v0 (`0x13F310`).
 - They go through the fixed-function pipeline with a flat matrix.
 - So the HUD setting places them as the sisters' flat draws are placed (`d3d.cpp`).
-- Projection type 1 (normalised orthographic, `_22` = 2·aspect) also reads the camera's aspect; who uses it isn't known yet.
+- Type 1, the normalised projection (The projections, above), is placed the same way.
 
 **The race's HUD** (the timer, the money and their icons) is not flat: it is 3D, drawn in front of a camera of its own with a 90° view at 4:3 that the game never widens (it isn't a camera `SetFOV` reaches). Its composite's x and y rows are 1 and 4/3 long where the widened scene's are in the picture's shape, so `d3d.cpp` takes a perspective draw whose rows are still 4:3 at a wider picture as an overlay too, with every vertex in front of the eye, and places it as the flat draws (at 32:9 the timer and the money sit at the left edge at their own shape). At 4:3 nothing changes. The map in the bottom left corner draws, flat and 3D, in a viewport of its own (45, 315, 125×125). A viewport in a frame buffer less than half the frame across and down is taken as such an inset (a split screen's views are a whole side long) and squeezed back to its shape whole, its draws, scissor and clears alike, about the screen's edge it's nearest, as the flat HUD is placed (`inset_squeeze`; about the middle with the HUD setting "middle", not at all with "stretched").
 
@@ -207,4 +215,4 @@ The width is the game's multisample type's: with `0x1121` (two samples across) t
 SMAA 1x and FSR 1 run on the frame as the sisters' do, at presentation (`gfx/renderer.cpp`). Checked headless with `QILIN_DUMP_SHOWN` (`docs/runtime.md`) on the main menu (frame 1800 of the race script): SMAA changes 6.4% of the frame's pixels, all along edges (the sign's lettering, the wire); FSR at 1440×1080 gives clean upscaled edges, its colours in the right order.
 
 ## Still to do
-- **The HUD:** the type 1 projection.
+- **Two players:** their cameras' aspects (8/3, 0.97, 16/15) are widened like the rest, but no run has reached a two-player race yet to see them.
