@@ -1071,7 +1071,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             if (!t) code += std::format("const uint32_t t = {}; ", target);
             code += std::format("esp -= 4u; rt::st32(m, esp, 0x{:X}u, 0x{:X}u); {}", ret, i.addr, wb());
             if (t && flags_in(*t)) code += pack_flags(flags_in(*t)) + " ";
-            code += t ? std::format("{}(c); ", callee(*t)) : opaque("dispatch(c, t); ");
+            code += t ? std::format("{}(c); ", callee(*t)) : opaque("static DispatchCache dc_; dispatch(c, t, dc_); ");
             if (t && flags_out(*t)) code += unpack_flags(flags_out(*t)) + " ";
             if (t && conv_ && conv_->returns_past_caller.contains(*t) && idx_.contains(ret)) {
                 // Returned past us (Conventions::returns_past_caller): our own
@@ -1120,7 +1120,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
                 // Indirect tail call (jmp eax, jmp [eax+0x14], jmp [0x304EC4]).
                 if (width(i, d) != 32) unsupported(i, "16-bit indirect jump");
                 line(std::format("{{ const uint32_t t = {}; QILIN_TAIL(); {}{}return; }}  // indirect tail call",
-                                 read(i, d, 32), wb(), opaque("dispatch(c, t); ")));
+                                 read(i, d, 32), wb(), opaque("static DispatchCache dc_; dispatch(c, t, dc_); ")));
                 return;
             }
             use(gpr(d.index)->gpr);
@@ -1915,8 +1915,8 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             // NaN results push like any others (only finite |x| >= 2^63 sets C2).
             line("if (rt::x87_trig_in_range(ST(0u))) {");
             if (M == ZYDIS_MNEMONIC_FSINCOS) {  // ST0 = sin, then push cos
-                line("const double x_ = ST(0u); ST(0u) = rt::fsin(x_); fpsw &= ~0x600u;");
-                fpush("rt::fcos(x_)");
+                line("double c_ = 0.0; ST(0u) = rt::fsincos(ST(0u), c_); fpsw &= ~0x600u;");
+                fpush("c_");
             } else {
                 line("ST(0u) = rt::ftan(ST(0u)); fpsw &= ~0x600u;");
                 fpush("1.0");
