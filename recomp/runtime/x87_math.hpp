@@ -375,10 +375,10 @@ inline dd cos_fast(dd r) {
 }
 
 // The slow paths' results, remembered per thread for the last few arguments
-// (64, by a hash of the bits). The fast path declines the same few
-// arguments over and over: angles of exactly 90 or 180 degrees as floats lie
-// within 2^-20 of a multiple of pi/2, where the fast reduction can't decide,
-// and in this game an object's rotation matrix is built from three fsincos
+// (64, by a hash of the bits). The fast reduction can't decide within 2^-20
+// of a multiple of pi/2, and floats there are few and common: angles of
+// exactly 90 or 180 degrees as floats (float(pi/2) is 2^-24 from pi/2) are
+// the likely ones, though which arguments came was not recorded. In this game an object's rotation matrix is built from three fsincos
 // every frame, so a race spent 3% of its time in the slow path. A result
 // remembered is the one the slow path returned for those bits, so nothing
 // changes but the time. Key 0 (+0.0) never comes here: it returns early.
