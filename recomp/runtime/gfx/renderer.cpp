@@ -9,6 +9,7 @@
 // operation, which is what tile-based GPUs (Raspberry Pi, Apple) want; a
 // clear inside a pass, or of a rectangle, is a vkCmdClearAttachments.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <chrono>
 #include <filesystem>
@@ -522,6 +523,13 @@ private:
     // nothing for a new image, else after the draws that sampled it.
     void upload_texels(VkImage image, const TextureData& t, bool fresh);
     std::unordered_map<uint32_t, Texture> textures_;
+    // Textures' views by id, a direct-mapped table in front of textures_ for
+    // the draws (ids aren't used again; destroy_texture forgets one).
+    struct ViewSlot {
+        uint32_t id = 0;
+        VkImageView view = VK_NULL_HANDLE;
+    };
+    std::array<ViewSlot, 256> texture_views_{};
     uint32_t next_texture_ = 1;
     // Textures drawn into (create_render_target), by the same ids as textures;
     // current_rt_ is the one draws go to, 0 for the back buffer.
@@ -3106,6 +3114,7 @@ void VulkanRenderer::destroy_texture(uint32_t id) {
     }
     auto it = textures_.find(id);
     if (it == textures_.end()) return;
+    if (texture_views_[id & 255].id == id) texture_views_[id & 255] = {};
     dead_textures_.push_back(it->second);
     textures_.erase(it);
 }
@@ -3391,8 +3400,14 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     VkImageView views[kSamplers] = {};
     for (uint32_t i = 0; i < kSamplers; ++i) {
         if (!c.textures[i]) continue;
+        ViewSlot& known = texture_views_[c.textures[i] & 255];
+        if (known.id == c.textures[i]) {
+            views[i] = known.view;
+            continue;
+        }
         if (auto it = textures_.find(c.textures[i]); it != textures_.end()) {
             views[i] = it->second.view;
+            known = {c.textures[i], views[i]};
             continue;
         }
         auto rt = render_targets_.find(c.textures[i]);

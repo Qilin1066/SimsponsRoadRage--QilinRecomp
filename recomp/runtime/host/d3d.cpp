@@ -124,6 +124,28 @@ struct KeyHash {
     }
 };
 
+// A small direct-mapped table in front of a node-based map: a key's entry
+// found again without walking the map's bucket and list (a draw looks up
+// each texture and vertex run; the map is a few cache misses a time). The
+// map's entries mustn't move while they're here: clear() when any is erased.
+template <class V>
+struct FrontCache {
+    struct Slot {
+        uint64_t key = 0;
+        V* value = nullptr;
+    };
+    std::array<Slot, 256> slots{};
+    template <class Map>
+    V& get(Map& map, uint64_t key) {
+        Slot& s = slots[KeyHash{}(key) & 255];
+        if (s.value && s.key == key) return *s.value;
+        V& v = map[key];
+        s.key = key, s.value = &v;
+        return v;
+    }
+    void clear() { slots.fill({}); }
+};
+
 struct Device {
     std::unique_ptr<gfx::Renderer> renderer;
     std::unique_ptr<ui::Menu> menu;  // the settings menu, once the window has shown a frame
@@ -210,7 +232,8 @@ struct Device {
         bool linear = false;
         uint32_t width = 0, height = 0, depth = 1;
     };
-    std::unordered_map<uint64_t, CachedTexture, KeyHash> textures;
+    std::unordered_map<uint64_t, CachedTexture, KeyHash> textures;  // (never erased)
+    FrontCache<CachedTexture> textures_front;
     // A vertex buffer as the write tracking (Tracking, below) knows it.
     struct TrackedBuffer {
         uint32_t gen = 0;  // its last lock
@@ -235,6 +258,7 @@ struct Device {
         uint32_t seen = 0;               // track.gen when they were last found the same (0: compare)
     };
     std::unordered_map<uint64_t, VertexRun, KeyHash> vertex_runs;
+    FrontCache<VertexRun> vertex_runs_front;  // cleared when a run is erased
     // Textures the game renders into: the renderer's image for each, by the
     // guest address of its texels. Their texels live on the GPU; guest
     // memory keeps what the CPU last put there, hashed, so a CPU write (the
@@ -1639,6 +1663,7 @@ void sweep_vertex_runs(Device& d, uint32_t idle) {
         if (d.swaps - it->second.used > idle) {
             forget_vertex_run(d, it->second);
             it = d.vertex_runs.erase(it);
+            d.vertex_runs_front.clear();
         } else {
             ++it;
         }
@@ -1669,7 +1694,7 @@ bool stream_from_arena(rt::Context& c, Device& d, const std::array<Slot, 16>& sl
     rt::check(mem(c), src_at, span, 0);
     const uint8_t* src = mem(c).base + src_at;
     const uint64_t key = (uint64_t(stream_at) << 32 | stride) * 0x9E3779B97F4A7C15ull ^ uint64_t(count) * 0xC2B2AE3D27D4EB4Full ^ layout;
-    Device::VertexRun& r = d.vertex_runs[key];
+    Device::VertexRun& r = d.vertex_runs_front.get(d.vertex_runs, key);
     const bool same_run = r.at == stream_at && r.stride == stride && r.count == count && r.layout == layout && r.base == base;
     if (!same_run) {  // new, or another run under the same key: start over
         forget_vertex_run(d, r);
@@ -1948,7 +1973,7 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
         palette_hash = hash_bytes(palette, sizeof palette) | 1;
     }
     const uint64_t key = (uint64_t(data) << 32 ^ uint64_t(format) * 0x9E3779B1u ^ size) + palette_hash * 31;
-    Device::CachedTexture& e = d.textures[key];
+    Device::CachedTexture& e = d.textures_front.get(d.textures, key);
     const uint8_t* texels = c.mem + data;
     const Since since = texture_since(d, data, shape.bytes, e.id ? e.seen : 0);
     if (since == Since::Same || (since == Since::EachFrame && e.checked == d.swaps)) {
