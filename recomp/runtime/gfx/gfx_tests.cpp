@@ -239,7 +239,7 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
         d.constant_inputs = inputs & ~1u & ~(1u << 3);  // positions and diffuse per vertex
         d.indices = nullptr, d.index_count = 0;
         auto expect = [&](int wr, int wg, int wb) {
-            const auto im = r.read_back_buffer(); const auto* p = &im.rgba[(5 * im.width + 5) * 4];
+            const auto shot = r.read_back_buffer(); const auto* p = &shot.rgba[(5 * shot.width + 5) * 4];
             const int want[] = {wr, wg, wb, 255};
             for (int i = 0; i < 4; ++i) CHECK(std::abs(int(p[i]) - want[i]) <= 1);
             if (std::abs(int(p[0]) - wr) > 1 || std::abs(int(p[1]) - wg) > 1 || std::abs(int(p[2]) - wb) > 1)
