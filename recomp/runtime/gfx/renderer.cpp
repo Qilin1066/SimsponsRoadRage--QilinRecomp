@@ -373,18 +373,30 @@ private:
         VkDeviceSize offsets[16] = {};
     } drawn_;
     // The uniform blocks last put in the current slot's ring, and where: a
-    // draw whose block is the same bytes uses it where it is rather than
-    // another copy (block 0 the vertex program's, the same as the last
-    // draw's for about two draws in three in the race; block 1 the
-    // combiners'), and with the same offsets as the last draw the uniform
-    // set needs no binding again. Forgotten when the ring starts over
-    // (use_slot).
+    // draw whose block is the same uses it where it is rather than another
+    // copy (block 0 the vertex program's, the same in every vec4 the program
+    // reads for about two draws in three in the race, put_vertex_uniforms;
+    // block 1 the combiners', the same bytes, put_uniforms), and with the
+    // same offsets as the last draw the uniform set needs no binding again.
+    // Forgotten when the ring starts over (use_slot).
     struct UniformCopy {
         std::vector<float> data;
         uint32_t at = 0;
         bool valid = false;
     } last_uniforms_[2];
     uint32_t put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);
+    uint32_t store_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);  // copied in, whatever was there
+    // Which of the vertex block's vec4s a vertex program reads (bit n: vec4
+    // n): the constants its instructions name (all of them if it indexes by
+    // a0.x, or isn't known) and the renderer's own two. Only those are
+    // compared with the last draw's block, as only they can change what it
+    // draws; comparing all 3 KB took as long as copying it. By vs_key.
+    using ConstantsRead = std::array<uint64_t, 4>;
+    std::unordered_map<uint64_t, ConstantsRead> constants_read_;
+    uint64_t last_read_key_ = 0;
+    const ConstantsRead* last_read_ = nullptr;
+    const ConstantsRead& constants_read(const DrawCmd& c);
+    uint32_t put_vertex_uniforms(const DrawCmd& c);
     // Likewise each binding's constant attribute (a vec4 for every vertex,
     // DrawCmd::constant_inputs): put in the ring again only when it changes,
     // so a mesh drawn again binds no vertex buffer.
@@ -2633,21 +2645,93 @@ void VulkanRenderer::wait_idle() {
     for (uint32_t i = 0; i < kSlots; ++i) retire(i);
 }
 
-// Space in the ring for this submission; when it's full, the work so far is
-// submitted (and waited for) and the ring starts again.
-// A uniform block into the ring, or where the same bytes already are
-// (block 0 the vertex program's, 1 the combiners').
+// Whether two runs of vec4s hold the same bytes: 64-bit words, four vec4s
+// at a time (which the compilers vectorise), stopping at the first group
+// that differs. MSVC's memcmp over the 3 KB vertex block cost more than
+// the copy it saved.
+bool same_vec4s(const float* a, const float* b, size_t vec4s) {
+    const auto* x = reinterpret_cast<const unsigned char*>(a);
+    const auto* y = reinterpret_cast<const unsigned char*>(b);
+    auto differ = [&](size_t from, size_t words) {
+        uint64_t d = 0;
+        for (size_t k = 0; k < words; ++k) {
+            uint64_t p = 0, q = 0;
+            std::memcpy(&p, x + from + 8 * k, 8), std::memcpy(&q, y + from + 8 * k, 8);
+            d |= p ^ q;
+        }
+        return d != 0;
+    };
+    size_t i = 0;
+    for (; i + 4 <= vec4s; i += 4)
+        if (differ(i * 16, 8)) return false;
+    for (; i < vec4s; ++i)
+        if (differ(i * 16, 2)) return false;
+    return true;
+}
+
+const VulkanRenderer::ConstantsRead& VulkanRenderer::constants_read(const DrawCmd& c) {
+    if (last_read_ && last_read_key_ == c.vs_key) return *last_read_;
+    auto [it, fresh] = constants_read_.try_emplace(c.vs_key);
+    ConstantsRead& read = it->second;
+    if (fresh) {
+        bool all = !c.vs_program;
+        if (c.vs_program)
+            for (const vsh::Instruction& in : c.vs_program->code) {
+                const bool reads = in.a.kind == vsh::Src::Const || in.b.kind == vsh::Src::Const || in.c.kind == vsh::Src::Const;
+                if (!reads) continue;
+                if (in.relative || in.constant >= nv2a::kVsConstants) all = true;
+                else read[in.constant / 64] |= uint64_t(1) << (in.constant % 64);
+            }
+        if (all) read = {~0ull, ~0ull, ~0ull, ~0ull};
+        for (const uint32_t own : {nv2a::kVsScreen, nv2a::kVsPixels}) read[own / 64] |= uint64_t(1) << (own % 64);
+    }
+    last_read_key_ = c.vs_key, last_read_ = &read;
+    return read;
+}
+
+// The vertex block (block 0): where the last draw's is, if every vec4 this
+// draw's program reads is the same there, else copied into the ring.
+uint32_t VulkanRenderer::put_vertex_uniforms(const DrawCmd& c) {
+    static_assert(nv2a::kVsUniformVec4s <= 256);
+    UniformCopy& u = last_uniforms_[0];
+    constexpr size_t n = size_t(nv2a::kVsUniformVec4s) * 4;
+    if (u.valid && u.data.size() == n) {
+        const ConstantsRead& read = constants_read(c);
+        bool same = true;
+        for (uint32_t w = 0; w < 4 && same; ++w)
+            for (uint64_t bits = read[w]; bits && same;) {  // each run of vec4s read
+                const uint32_t from = uint32_t(std::countr_zero(bits)), count = uint32_t(std::countr_one(bits >> from));
+                const size_t at = size_t(w) * 64 + from;
+                if (at < nv2a::kVsUniformVec4s)
+                    same = same_vec4s(u.data.data() + at * 4, c.vs_uniforms + at * 4, std::min<size_t>(count, nv2a::kVsUniformVec4s - at));
+                bits = count + from >= 64 ? 0 : bits & ~((uint64_t(1) << (from + count)) - 1);
+            }
+        if (same) return u.at;
+    }
+    return store_uniforms(0, c.vs_uniforms, VkDeviceSize(n) * sizeof(float));
+}
+
+// A uniform block into the ring, or where the same bytes already are.
 uint32_t VulkanRenderer::put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes) {
     UniformCopy& u = last_uniforms_[block];
     const size_t n = size_t(bytes / sizeof(float));
-    if (u.valid && u.data.size() == n && std::memcmp(u.data.data(), data, size_t(bytes)) == 0) return u.at;
+    if (u.valid && u.data.size() == n && same_vec4s(u.data.data(), data, n / 4)) return u.at;
+    return store_uniforms(block, data, bytes);
+}
+
+uint32_t VulkanRenderer::store_uniforms(uint32_t block, const float* data, VkDeviceSize bytes) {
+    UniformCopy& u = last_uniforms_[block];
+    const size_t n = size_t(bytes / sizeof(float));
     const uint32_t at = uint32_t(ring_alloc(bytes, uniform_align_, data));
     // (ring_alloc may have started the ring over, forgetting both blocks: this one is valid from here.)
-    u.data.assign(data, data + n);
+    u.data.resize(n);
+    std::memcpy(u.data.data(), data, size_t(bytes));
     u.at = at, u.valid = true;
     return at;
 }
 
+// Space in the ring for this submission; when it's full, the work so far is
+// submitted (and waited for) and the ring starts again.
 VkDeviceSize VulkanRenderer::ring_alloc(VkDeviceSize bytes, VkDeviceSize align, const void* data) {
     VkDeviceSize at = (ring_used_ + align - 1) / align * align;
     if (at + bytes > ring_size_) {
@@ -3628,7 +3712,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     }
     begin_pass();
 
-    const VkDeviceSize vs_bytes = nv2a::kVsUniformVec4s * 16, fs_bytes = nv2a::kFsUniformVec4s * 16;
+    const VkDeviceSize fs_bytes = nv2a::kFsUniformVec4s * 16;
 
     // The texture set: the four views and samplers (set 1, texture_set),
     // the same set for the same ones from frame to frame.
@@ -3654,7 +3738,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
                 offsets[count++] = c.arena[n];
             } else if (c.constant_inputs >> n & 1) {  // one vec4, where it is if the last draw's was the same
                 ConstantCopy& k = last_constants_[n];
-                if (!k.valid || std::memcmp(k.value, c.attributes[n], sizeof k.value) != 0) {
+                if (!k.valid || !same_vec4s(k.value, c.attributes[n], 1)) {
                     k.at = ring_alloc(16, 16, c.attributes[n]);
                     std::memcpy(k.value, c.attributes[n], sizeof k.value);
                     k.valid = true;
@@ -3670,9 +3754,9 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     if (c.indices) index_at = ring_alloc(VkDeviceSize(c.index_count) * 4, 4, c.indices);
     else if (c.indices_u16) index_at = ring_alloc(VkDeviceSize(c.index_count) * 2, 2, c.indices_u16);
     // The two uniform blocks (set 0), each copied only when it differs from
-    // the last draw's: the vertex block (3 KB) is the same for about two
-    // draws in three, the combiners' (half a kilobyte) more often.
-    const uint32_t uniform_offsets[2] = {put_uniforms(0, c.vs_uniforms, vs_bytes), put_uniforms(1, c.fs_uniforms, fs_bytes)};
+    // the last draw's where it matters: the vertex block (3 KB) in a vec4
+    // its program reads, the combiners' (half a kilobyte) in any byte.
+    const uint32_t uniform_offsets[2] = {put_vertex_uniforms(c), put_uniforms(1, c.fs_uniforms, fs_bytes)};
     // (A ring flush above may have ended the pass: make sure it's open.)
     begin_pass();
 
