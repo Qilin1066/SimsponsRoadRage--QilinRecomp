@@ -448,6 +448,11 @@ private:
         auto operator<=>(const PipelineKey&) const = default;
     };
     std::map<PipelineKey, VkPipeline> pipelines_;
+    // The last pipeline found made, with its key: about two draws in three
+    // have the same as the draw before (the map's search was 1.3% of the
+    // game thread).
+    PipelineKey found_key_{};
+    VkPipeline found_ = VK_NULL_HANDLE;
     Costs costs_;
     VkPipeline make_pipeline(const PipelineKey& k, VkShaderModule vs, VkShaderModule fs) const;
     // A pipeline no draw has needed before is made on a thread of its own
@@ -530,6 +535,14 @@ private:
     void record_in_library(const PipelineKey& k, const DrawCmd& c);
     void stop_library();
     std::vector<std::pair<SamplerDesc, VkSampler>> samplers_;
+    // Each stage's last sampler, as the draw asked for it and at the
+    // anisotropy then: most draws ask for the same as the last, and the
+    // search through samplers_ was half a percent of the game thread.
+    struct SamplerPick {
+        SamplerDesc wanted;
+        uint32_t anisotropy = 0;
+        VkSampler sampler = VK_NULL_HANDLE;
+    } picked_[4];  // (kSamplers)
     struct Texture {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -666,7 +679,8 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         uint8_t* mapped = nullptr;
     } planes_[16];
-    Plane& plane(uint32_t attribute);
+    Plane& plane(uint32_t attribute) { return planes_[attribute].buffer ? planes_[attribute] : make_plane(attribute); }
+    Plane& make_plane(uint32_t attribute);
     std::map<uint32_t, uint32_t> arena_free_;  // first vertex → vertices, merged with neighbours
     // Vertices given back while this submission is recorded: its slot's at
     // the submission (as dead_textures_), so that a wait_idle while
@@ -2500,9 +2514,8 @@ void VulkanRenderer::create_draw_objects() {
 // CPU can write where the GPU has it (integrated GPUs, Apple's, the
 // Raspberry Pi's, resizable BAR), else host memory, which the GPU reads as
 // it reads the ring.
-VulkanRenderer::Plane& VulkanRenderer::plane(uint32_t attribute) {
+VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute) {
     Plane& p = planes_[attribute];
-    if (p.buffer) return p;
     constexpr VkDeviceSize bytes = VkDeviceSize(kArenaVertices + kSlots * kSlotVertices) * 16;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = bytes;
@@ -2901,7 +2914,11 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pe
         k.factors[0] = uint8_t(c.src_color), k.factors[1] = uint8_t(c.dst_color), k.factors[2] = uint8_t(c.src_alpha), k.factors[3] = uint8_t(c.dst_alpha);
         k.ops[0] = uint8_t(c.color_op), k.ops[1] = uint8_t(c.alpha_op);
     }
-    if (auto it = pipelines_.find(k); it != pipelines_.end()) return it->second;
+    if (found_ && k == found_key_) return found_;
+    if (auto it = pipelines_.find(k); it != pipelines_.end()) {
+        found_key_ = k, found_ = it->second;
+        return found_;
+    }
     if (auto it = building_.find(k); it != building_.end()) {  // asked for already
         const std::shared_ptr<Build> b = it->second;
         if (deferred_.empty() && b->done) return take_build(b);
@@ -3804,7 +3821,10 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     DescriptorKey key{};
     for (uint32_t i = 0; i < kSamplers; ++i) {
         if (!views[i]) continue;
-        key.views[i] = views[i], key.samplers[i] = sampler(c.samplers[i]);
+        SamplerPick& p = picked_[i];
+        if (!p.sampler || p.anisotropy != anisotropy_ || !(p.wanted == c.samplers[i]))
+            p.wanted = c.samplers[i], p.anisotropy = anisotropy_, p.sampler = sampler(c.samplers[i]);
+        key.views[i] = views[i], key.samplers[i] = p.sampler;
     }
     const VkDescriptorSet set = last_set_ && key == last_key_ ? last_set_ : texture_set(key);
     last_key_ = key, last_set_ = set;
