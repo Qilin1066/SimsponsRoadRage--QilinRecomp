@@ -2827,8 +2827,124 @@ void absent_colour_registers(const rt::Context& c, Device& d, uint32_t vs) {
     if (!(flags & 0x2000u)) put(8, 0.0f);
 }
 
-// A draw, as the original's state flush leaves the GPU, into the renderer.
-void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertices&& v, std::vector<uint32_t> seq, bool indexed) {
+// The game's 3D and 2D (docs/graphics.md), told apart by the transform a
+// draw's vertices are placed by: true for 2D laid out for the game's 4:3
+// screen, false for a camera's 3D view.
+//  - Pre-transformed vertices are screen pixels: 2D.
+//  - An orthographic projection is 2D: Pure3D's type 2 (640×480 pixels) and
+//    type 1 (the screen normalised: the GUI's sprites, the HUD's icons, the
+//    race map).
+//  - A perspective is a camera's view if it was built with an aspect a
+//    camera was given (aspect.cpp: every camera SetFOV reaches is widened to
+//    the picture), and 2D laid out in 3D if it was built for the game's 4:3
+//    screen and no camera has that aspect: the GUI's text and signs through
+//    its 90° perspective (0x102390, the display's 640/480) and the race
+//    HUD's timer and money. At 4:3 the two are the same shape and nothing is
+//    placed: a perspective is a view there, and in a texture.
+// The fixed-function pipeline places by D3D's transforms, and its
+// projection's aspect is _22/_11, as the projection builder (0x139F50) makes
+// it from the camera's. A vertex program places by its own constants, which
+// need not follow D3D's projection (one draws orthographic while D3D's
+// projection is still a perspective): its position matrix is read instead,
+// the aspect being its y row's length over its x row's, each without its
+// part along the w row (an off-centre projection's), for a model placed
+// without shear or uneven scaling. A program that doesn't place by one
+// matrix (skinned models) is 3D. Anything else stops the runtime, named: a
+// projection of another form, a perspective of both kinds or neither.
+bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool passthrough, bool fixed_function, bool frame_buffer, uint64_t vs_key,
+                const float* vsu) {
+    if (passthrough) return true;
+    bool ortho = false;
+    float aspect = 0;
+    if (fixed_function) {
+        float p[16];  // D3DTS_PROJECTION, rows: w = x·_14 + y·_24 + z·_34 + _44
+        for (uint32_t k = 0; k < 16; ++k) p[k] = std::bit_cast<float>(ld(c, kDeviceStorage + kDevTransforms + 64 * kTsProjection + 4 * k));
+        ortho = p[3] == 0 && p[7] == 0 && p[11] == 0 && p[15] != 0;
+        const bool perspective = p[3] == 0 && p[7] == 0 && p[11] != 0 && p[15] == 0;
+        if ((!ortho && !perspective) || p[1] != 0 || p[4] != 0 || p[0] == 0 || p[5] == 0)
+            unmodelled(fn, strf("a projection that is neither orthographic nor a perspective along z (rows %g %g %g %g, %g %g %g %g, %g %g %g %g, %g %g %g %g)",
+                                double(p[0]), double(p[1]), double(p[2]), double(p[3]), double(p[4]), double(p[5]), double(p[6]), double(p[7]),
+                                double(p[8]), double(p[9]), double(p[10]), double(p[11]), double(p[12]), double(p[13]), double(p[14]), double(p[15])));
+        aspect = std::fabs(p[5] / p[0]);
+    } else {
+        const auto it = d.position_matrix.find(vs_key);
+        if (it == d.position_matrix.end() || it->second < 0) return false;
+        const float* m = &vsu[size_t(it->second) * 4];  // the x row at m[0], the w row at m[12]
+        const float* w = m + 12;
+        const float ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        ortho = ww == 0;
+        if (ortho && w[3] == 0) unmodelled(fn, "a vertex program's position matrix with no w");
+        if (!ortho) {
+            auto length_off_w = [&](const float* r) {
+                const float k = (r[0] * w[0] + r[1] * w[1] + r[2] * w[2]) / ww;
+                const float x = r[0] - k * w[0], y = r[1] - k * w[1], z = r[2] - k * w[2];
+                return std::sqrt(x * x + y * y + z * z);
+            };
+            const float across = length_off_w(m), down = length_off_w(m + 4);
+            if (!(across > 0) || !(down > 0)) unmodelled(fn, "a vertex program's perspective with a row along w alone");
+            aspect = down / across;
+        }
+    }
+    if (ortho) return true;
+    if (!frame_buffer || !(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
+    const float screen_shape = float(d.width) / float(d.height);
+    const bool camera = camera_aspect(aspect), screen = std::fabs(aspect - screen_shape) <= 1e-3f * screen_shape;
+    if (camera == screen)
+        unmodelled(fn, strf("a %s perspective of aspect %g that is %s (swap %u)", fixed_function ? "fixed-function" : "vertex program's",
+                            double(aspect), camera ? "both a camera's and the game's screen's" : "neither a camera's nor the game's screen's", d.swaps));
+    return screen;
+}
+
+// Where a 2D draw lands in the frame buffer, across and down (the game's
+// pixels): its vertices as given (pre-transformed, through c-96 and c-95) or
+// through its position matrix and the viewport. Positions kept in the vertex
+// arena are read from the guest's stream, from vertex `first` on. A draw laid
+// out in 3D (the GUI's perspective) that reaches behind the eye goes past
+// the screen's edges every way: it is across the whole frame (the front
+// end's overhead wire), which stays as it is.
+void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool passthrough, uint64_t vs_key, const float* vsu, const Vertices& v,
+                 uint32_t first, float* x0, float* x1, float* y0, float* y1) {
+    const float* m = nullptr;
+    if (!passthrough) {
+        const auto it = d.position_matrix.find(vs_key);
+        if (it == d.position_matrix.end() || it->second < 0) unmodelled(fn, "a 2D draw by a vertex program that doesn't place its vertices by one matrix");
+        m = &vsu[size_t(it->second) * 4];  // the x row at m[0], the w row at m[12]
+    }
+    const bool in_arena = v.attr[0].empty();
+    if (in_arena && v.arena[0] == gfx::DrawCmd::kNoArena) unmodelled(fn, "a 2D draw without positions");
+    uint32_t stride = 0, at = 0, format = 0;
+    if (in_arena) {  // as vertex_arrays reads attribute 0
+        const uint32_t vs = ld(c, kDeviceStorage + kDevVertexShader), stream = ld(c, vs + 0x14), entry = kStreams + 12 * stream;
+        stride = ld(c, entry), format = ld(c, vs + 0x14 + 8);
+        at = ld(c, ld(c, entry + 8) + 4) + ld(c, entry + 4) + stride * first + ld(c, vs + 0x14 + 4);
+    }
+    const float sx = passthrough ? vsu[0] : vsu[(96 - 38) * 4], ox = passthrough ? vsu[4] : vsu[(96 - 37) * 4];
+    const float sy = passthrough ? vsu[1] : vsu[(96 - 38) * 4 + 1], oy = passthrough ? vsu[5] : vsu[(96 - 37) * 4 + 1];
+    *x0 = *y0 = INFINITY, *x1 = *y1 = -INFINITY;
+    for (uint32_t i = 0; i < v.count; ++i) {
+        float q[4];
+        const float* p = q;
+        if (in_arena) rt::check(mem(c), at + stride * i, attribute_bytes(format), 0), convert_attribute(c.mem + at + stride * i, format, q);
+        else p = &v.attr[0][(v.constant & 1) ? 0 : size_t(i) * 4];
+        float x = p[0] * sx + ox, y = p[1] * sy + oy;
+        if (m) {
+            const float w = p[0] * m[12] + p[1] * m[13] + p[2] * m[14] + p[3] * m[15];
+            if (!(w > 0)) {  // reaching behind the eye: past the screen's edges every way
+                *x0 = *y0 = -INFINITY, *x1 = *y1 = INFINITY;
+                return;
+            }
+            x = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2] + p[3] * m[3]) * sx / w + ox;
+            y = (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * sy / w + oy;
+        }
+        *x0 = std::min(*x0, x), *x1 = std::max(*x1, x);
+        *y0 = std::min(*y0, y), *y1 = std::max(*y1, y);
+    }
+}
+
+// A draw, as the original's state flush leaves the GPU, into the renderer
+// (`first`: the vertex its vertices start at, base vertex included).
+void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertices&& v, std::vector<uint32_t> seq, bool indexed,
+                uint32_t first) {
     st(c, kDeviceStorage + 8, ld(c, kDeviceStorage + 8) | 0x800u);
     if (!v.count) {
         t_spare_vertices = std::move(v), t_spare_sequence = std::move(seq);
@@ -3055,51 +3171,15 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool in_inset = inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
 
-    // Flat: placed by a position matrix with no perspective (the HUD, the
-    // menus' and pages' pictures and text), and where on screen across. Or
-    // by a perspective still 4:3 when the picture is wider: this game draws
-    // its race HUD (the timer, the money) as 3D in front of a camera of its
-    // own (90°, 4:3) that SetFOV never widens (aspect.cpp), so its rows'
-    // lengths, down over across, are 4/3 where the widened scene's are the
-    // picture's shape; such a draw is an overlay, placed as the flat ones.
-    bool flat = false;
+    // 2D or 3D, from the transform state (flat_layer). 2D is drawn with no
+    // anisotropic filtering (the setting is for the 3D world's textures) and,
+    // on a picture wider than 4:3, placed by the HUD setting below.
+    const uint32_t drawn_into = ld(c, dev + kDevRenderTarget);
+    const bool frame_buffer = std::ranges::find(d.frame_buffers, drawn_into) != d.frame_buffers.end();
+    const bool flat = flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vs_key, vsu.data());
+    if (flat)
+        for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
-    if (const auto it = d.position_matrix.find(vs_key); !passthrough && it != d.position_matrix.end() && it->second >= 0 && !v.attr[0].empty()) {
-        const float* m = &vsu[size_t(it->second) * 4];  // the x row at m[0], the w row at m[12]
-        const bool ortho = m[12] == 0 && m[13] == 0 && m[14] == 0 && m[15] != 0;
-        auto len3 = [](const float* r) { return std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); };
-        const float across = len3(m), down = len3(m + 4);
-        const bool square = !ortho && d.aspect > 4.0f / 3.0f + 1e-3f && across > 0 && std::fabs(down / across - 4.0f / 3.0f) < 1e-3f;
-        if (ortho || square) {
-            const float sx = vsu[(96 - 38) * 4], ox = vsu[(96 - 37) * 4], sy = vsu[(96 - 38) * 4 + 1], oy = vsu[(96 - 37) * 4 + 1];
-            flat_x0 = flat_y0 = INFINITY, flat_x1 = flat_y1 = -INFINITY;
-            flat = v.count > 0;
-            for (uint32_t i = 0; i < v.count; ++i) {
-                const float* p = &v.attr[0][(v.constant & 1) ? 0 : size_t(i) * 4];
-                const float w = p[0] * m[12] + p[1] * m[13] + p[2] * m[14] + p[3] * m[15];
-                if (!(w > 0)) {  // behind the eye: not an overlay
-                    flat = false;
-                    break;
-                }
-                const float x = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2] + p[3] * m[3]) * sx / w + ox;
-                const float y = (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * sy / w + oy;
-                flat_x0 = std::min(flat_x0, x), flat_x1 = std::max(flat_x1, x);
-                flat_y0 = std::min(flat_y0, y), flat_y1 = std::max(flat_y1, y);
-            }
-        }
-    } else if (passthrough && !v.attr[0].empty()) {
-        // Pre-transformed vertices (this game's menus, buttons and text):
-        // screen positions already, scaled by c-96 and offset by c-95.
-        const float sx = vsu[0], ox = vsu[4], sy = vsu[1], oy = vsu[5];
-        flat_x0 = flat_y0 = INFINITY, flat_x1 = flat_y1 = -INFINITY;
-        for (uint32_t i = 0; i < v.count; ++i) {
-            const float* p = &v.attr[0][(v.constant & 1) ? 0 : size_t(i) * 4];
-            const float x = p[0] * sx + ox, y = p[1] * sy + oy;
-            flat_x0 = std::min(flat_x0, x), flat_x1 = std::max(flat_x1, x);
-            flat_y0 = std::min(flat_y0, y), flat_y1 = std::max(flat_y1, y);
-        }
-        flat = v.count > 0;
-    }
     // The HUD at its own shape on pictures wider than 4:3. The game lays its
     // 2D out in 640×480 and, for 16:9, lets the TV stretch it with the 3D;
     // what it draws flat across the whole frame (its menus and pages draw in
@@ -3121,9 +3201,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
     if (flat && hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f) {
-        const uint32_t target = ld(c, dev + kDevRenderTarget);
-        const bool frame_buffer = std::find(d.frame_buffers.begin(), d.frame_buffers.end(), target) != d.frame_buffers.end();
         const float w = float(target_w);
+        if (frame_buffer) flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         if (frame_buffer && (ld(c, dev + kDevViewport) != 0 || ld(c, dev + kDevViewport + 8) != target_w)) d.race_now = true;
         if (frame_buffer && ld(c, dev + kDevViewport) == 0 && ld(c, dev + kDevViewport + 8) == target_w && flat_x1 - flat_x0 < 0.9f * w) {
             d.flat_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
@@ -3240,7 +3319,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                  rs(kRsAlphaBlendEnable), rs(kRsSrcBlend), rs(kRsDestBlend), rs(kRsBlendOp), zenable, rs(kRsZWriteEnable), rs(kRsZFunc),
                  rs(kRsStencilEnable), ld(c, rs_slot(kRsZBias)), cw, rs(kRsAlphaTestEnable), rs(kRsAlphaRef), cull, cs.texture_modes,
                  rs(kRsPsRgbInputs), rs(kRsPsRgbOutputs), ld(c, dev + kDevVertexShader),
-                 flat ? strf(" flat=%.0f..%.0f", double(flat_x0), double(flat_x1)).c_str() : "");
+                 flat ? strf(" flat=%.0f..%.0f", double(flat_x0), double(flat_x1)).c_str() : "");  // (the extent where it's placed)
         // A capture (F9) has every draw of its first frame, and of the others
         // those that draw into a texture, sample one the game draws into, or
         // have a depth bias (the shadows, the effects), with their details: a
@@ -3359,7 +3438,7 @@ void draw_vertices(rt::Context& c) {
     Device& d = device(fn);
     const uint32_t primitive = arg(c, 0), start = arg(c, 1), count = arg(c, 2);
     consume_dirty_state(c, 0);
-    issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, 0, start, count), identity_sequence(count), false);
+    issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, 0, start, count), identity_sequence(count), false, start);
     ret(c, c.eax, 12);
 }
 
@@ -3380,7 +3459,7 @@ void draw_indexed_vertices(rt::Context& c) {
     }
     if (!count) lo = hi = 0;
     for (auto& i : indices) i -= lo;
-    issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, base, lo, count ? hi - lo + 1 : 0), std::move(indices), true);
+    issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, base, lo, count ? hi - lo + 1 : 0), std::move(indices), true, base + lo);
     ret(c, c.eax, 12);
 }
 
