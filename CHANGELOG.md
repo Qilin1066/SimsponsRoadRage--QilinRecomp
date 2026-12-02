@@ -22,6 +22,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The WAV capture reports failures, writes past 2 GB and stops at 4 GB (from Ghoulies).
 
 ### Changed
+- **Faster**: the common cases of the x87's `fadd`/`fsub`/`fmul`/`fdiv`/`fsqrt` are inline, and sine/cosine remember their slow path's results (same bits, less time); the lifter keeps the x87 register stack in locals wherever its depth is known at lift time (2,531 of 2,543 functions) and stores and loads only the registers each call needs. The race costs 9.6% fewer cycles a frame on the game thread (22% on the runtime side alone before the other round-3 changes); AArch64 code for the x87-heavy files is 15% smaller. Frames and the differential test are unchanged (`docs/recompiler-core.md`, "Speed").
 - The game's GetTickCount reads an up-to-date millisecond, so its frame steps are even at high frame rates; `QILIN_FPS` shows the spread of those steps.
 - Read-only data sections (`.rdata`, `DOLBY`) are mapped read-only, so a write there stops the run instead of putting memory out of step with the constants folded at lift time.
 - `SetRenderState_EdgeAntiAlias` and `_CIfmod` are lifted, no longer native; the runtime's indirect calls use the generated hash table.
