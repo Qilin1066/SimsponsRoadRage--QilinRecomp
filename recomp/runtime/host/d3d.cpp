@@ -3202,8 +3202,11 @@ void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool pas
         if (it == d.position_matrix.end() || it->second < 0) unmodelled(fn, "a 2D draw by a vertex program that doesn't place its vertices by one matrix");
         m = &vsu[size_t(it->second) * 4];  // the x row at m[0], the w row at m[12]
     }
-    const bool in_arena = v.attr[0].empty();
-    if (in_arena && v.arena[0] == gfx::DrawCmd::kNoArena) unmodelled(fn, "a 2D draw without positions");
+    // (Told by the arena, not by v.attr[0], which keeps whatever the last
+    // draw converted there: the draws' buffers are kept from draw to draw.)
+    const bool in_arena = v.arena[0] != gfx::DrawCmd::kNoArena;
+    if (!in_arena && (!(v.mask & 1) || v.attr[0].size() < ((v.constant & 1) ? 4 : size_t(v.count) * 4)))
+        unmodelled(fn, "a 2D draw without positions");
     uint32_t stride = 0, at = 0, format = 0;
     if (in_arena) {  // as vertex_arrays reads attribute 0
         const uint32_t vs = ld(c, kDeviceStorage + kDevVertexShader), stream = ld(c, vs + 0x14), entry = kStreams + 12 * stream;
