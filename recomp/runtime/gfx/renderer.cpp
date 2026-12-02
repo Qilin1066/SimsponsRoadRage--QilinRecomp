@@ -3916,7 +3916,10 @@ void VulkanRenderer::draw(const DrawCmd& c) {
 void VulkanRenderer::record_draw(const DrawRecord& r) {
     DrawState& was = drawn_;
     const bool all = !was.valid;
-    if (all) std::fill(std::begin(was.buffers), std::end(was.buffers), VkBuffer(VK_NULL_HANDLE));  // nothing bound in this command buffer yet
+    if (all) {  // nothing bound in this command buffer yet (its first draw needn't be indexed)
+        std::fill(std::begin(was.buffers), std::end(was.buffers), VkBuffer(VK_NULL_HANDLE));
+        was.index_buffer = VK_NULL_HANDLE;
+    }
     ++counts_.draws;
     if (all || was.pipeline != r.pipeline)
         vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeline), was.pipeline = r.pipeline, ++counts_.pipeline_binds;
