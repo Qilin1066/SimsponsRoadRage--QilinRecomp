@@ -462,6 +462,8 @@ function(qilin_add_program name expect)
     set_tests_properties(qilin_program_${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expect}" TIMEOUT 60 ENVIRONMENT "QILIN_EXIT_AFTER_ENTRY=1")
 endfunction()
 qilin_add_program(hello "the entry point returned 42")
+# The x87 stack in locals across calls: 1 + 2.25 and 2.25, stored as integers (3 + 2), plus 82.
+qilin_add_program(x87 "the entry point returned 87")
 # "Hello from the disc.": 20 bytes, which add up to 1818.
 qilin_add_program(files "the entry point returned 1818")
 # A kernel function the runtime doesn't provide stops it, named, with its caller.

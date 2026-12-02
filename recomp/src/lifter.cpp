@@ -218,9 +218,15 @@ struct StackState {
 };
 
 // ------------------------------------------------------------------ emitter
+// Thrown when a function's x87 stack can't be kept in locals after all (an
+// instruction that moves TOP at run time): Lifter::lift lifts it again with
+// the stack in the Context.
+struct X87Dynamic {};
+
 class FnEmitter {
 public:
-    FnEmitter(Decoder& d, const Function& f, const Conventions* conv) : dec_(d), f_(f), conv_(conv) {}
+    FnEmitter(Decoder& d, const Function& f, const Conventions* conv, bool x87_locals)
+        : dec_(d), f_(f), conv_(conv), x87_locals_(x87_locals) {}
     std::string run();
 
 private:
@@ -266,8 +272,42 @@ private:
     void mark(int g) { use(g); written_ |= 1u << g; }
     void mark_xmm(int x) { use_xmm(x); written_ |= 1u << (8 + x); }
     // x87 control state held in locals: bit 16 + k of used_/written_ for kX87[k].
-    void use_fx(int k) { used_ |= 1u << (16 + k); }
+    // With the stack in locals (fstatic_), TOP and the tags are fb and rtag
+    // instead: anything else touching them moves TOP at run time.
+    void use_fx(int k) {
+        if (fstatic_ && (k == FTOP || k == FTAG)) throw X87Dynamic{};
+        used_ |= 1u << (16 + k);
+    }
     void mark_fx(int k) { use_fx(k); written_ |= 1u << (16 + k); }
+
+    // ---- The x87 stack in locals (fstatic_). Where the stack's depth at
+    // every instruction is known at lift time relative to a base, ST(k) is a
+    // local named at lift time: fr{(k - d) & 7}, d being the instruction's
+    // depth (pushes less pops since the base) and the locals holding the
+    // physical registers c.st[(fb + j) & 7]. fb is TOP at the base: entry,
+    // then after each call (the callee may push a result), when it is read
+    // again from c.ftop. rtag is the tag word rotated the same way (bit j:
+    // register fb + j). At a call or an exit only the registers written since
+    // the last one (on some path) are stored, and after a call only those
+    // read before being written again are loaded (sync_x87).
+    void plan_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
+    void sync_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
+    std::string st(int k);    // ST(k), read
+    std::string stw(int k);   // ST(k), read and written
+    std::string stdef(int k); // ST(k), written only
+    int slot(int k) const { return (k - fd_now_) & 7; }
+    // Registers and x87 state to the Context before a call or an exit, and
+    // the x87 state back after a call. With the stack in locals the stores
+    // and loads are known only once every instruction is emitted: \x01k\x02
+    // and \x03k\x02 mark where instruction k's go (sync_x87).
+    std::string wb() {
+        if (!fstatic_) return "writeback(); ";
+        fsync_[cur_] = true;
+        return std::format("writeback(); \x01{}\x02" "fwb({}u); ", cur_, unsigned(fd_now_) & 7u);
+    }
+    std::string x87_reload() const {
+        return fstatic_ ? std::format("frl({}u);\x03{}\x02 ", unsigned(fd_.at(cur_ + 1)) & 7u, cur_) : std::string();
+    }
 
     void line(std::string_view s) {
         out_ += "    ";
@@ -301,6 +341,15 @@ private:
     bool x87_ = false;      // uses the x87 register stack (needs ST())
     bool calls_ = false;    // has a call that returns here (needs reload())
     bool esp0_ = false;     // needs its entry esp (a call that may return past it)
+    bool x87_locals_;       // may keep the x87 stack in locals
+    bool fstatic_ = false;  // does: fd_ holds each instruction's depth
+    std::vector<int> fd_;   // the x87 depth at each instruction, relative to fb
+    int fd_now_ = 0;        // the depth as the current instruction is emitted
+    size_t cur_ = 0;        // the current instruction's index
+    uint8_t fused_ = 0, fwritten_ = 0;  // locals fr0..fr7 referenced / written
+    uint8_t entry_live_ = 0;            // locals read before being written from entry
+    std::vector<uint8_t> fuse_, fdef_;  // per instruction: the locals it reads / writes
+    std::vector<bool> fsync_;           // per instruction: stores the stack (a call or an exit)
     std::string out_;
 };
 
@@ -483,7 +532,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
         if (i.is_cond_branch()) {
             const uint32_t t = *i.rel_target();
             if (idx_.contains(t)) line(std::format("if ({}) {{ {}goto L_{:08X}; }}", c->expr, tick(i, t), t));
-            else line(std::format("if ({}) {{ QILIN_TAIL(); writeback(); {}{}(c); return; }}  // conditional tail call", c->expr,
+            else line(std::format("if ({}) {{ QILIN_TAIL(); {}{}{}(c); return; }}  // conditional tail call", c->expr, wb(),
                                   flags_in(t) ? pack_flags(flags_in(t)) + " " : std::string(), Lifter::name(t)));
             return;
         }
@@ -781,7 +830,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             const uint32_t ret = i.end();
             std::string code = "{ ";
             if (!t) code += std::format("const uint32_t t = {}; ", target);
-            code += std::format("esp -= 4u; rt::st32(m, esp, 0x{:X}u, 0x{:X}u); writeback(); ", ret, i.addr);
+            code += std::format("esp -= 4u; rt::st32(m, esp, 0x{:X}u, 0x{:X}u); {}", ret, i.addr, wb());
             if (t && flags_in(*t)) code += pack_flags(flags_in(*t)) + " ";
             code += t ? std::format("{}(c); ", Lifter::name(*t)) : std::string("dispatch(c, t); ");
             if (t && flags_out(*t)) code += unpack_flags(flags_out(*t)) + " ";
@@ -791,7 +840,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
                 code += std::format("if (c.ret_to != 0x{:X}u && c.esp == esp0_ + 4u) {{ return; }} ", ret);
                 esp0_ = true;
             }
-            if (idx_.contains(ret)) code += std::format("reload(); rt::check_return(c, 0x{:X}u, 0x{:X}u); }}", ret, i.addr);
+            if (idx_.contains(ret)) code += std::format("reload(); {}rt::check_return(c, 0x{:X}u, 0x{:X}u); }}", x87_reload(), ret, i.addr);
             else code += std::format("rt::trap(0x{:X}u, \"returned from a call the CFG took as no-return\"); }}", i.addr);
             line(code);
             calls_ = true;
@@ -802,14 +851,14 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             mark(ESP);
             if (const uint8_t o = flags_out(f_.start)) line(pack_flags(o));
             const bool hooked = conv_ && conv_->after_return.contains(f_.start);
-            line(std::format("c.ret_to = rt::ld32(m, esp, 0x{:X}u); esp += {}u; writeback(); {}return;", i.addr, 4 + n,
+            line(std::format("c.ret_to = rt::ld32(m, esp, 0x{:X}u); esp += {}u; {}{}return;", i.addr, 4 + n, wb(),
                              hooked ? std::format("rt::after_return(c, 0x{:X}u); ", f_.start) : std::string()));
             return;
         }
         case ZYDIS_MNEMONIC_JMP: {
             if (auto t = i.rel_target()) {
                 if (idx_.contains(*t)) line(std::format("{}goto L_{:08X};", tick(i, *t), *t));
-                else line(std::format("QILIN_TAIL(); writeback(); {}{}(c); return;  // tail call",
+                else line(std::format("QILIN_TAIL(); {}{}{}(c); return;  // tail call", wb(),
                                       flags_in(*t) ? pack_flags(flags_in(*t)) + " " : std::string(), Lifter::name(*t)));
                 return;
             }
@@ -827,8 +876,8 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             if (jt == f_.jtabs.end()) {
                 // Indirect tail call (jmp eax, jmp [eax+0x14], jmp [0x304EC4]).
                 if (width(i, d) != 32) unsupported(i, "16-bit indirect jump");
-                line(std::format("{{ const uint32_t t = {}; QILIN_TAIL(); writeback(); dispatch(c, t); return; }}  // indirect tail call",
-                                 read(i, d, 32)));
+                line(std::format("{{ const uint32_t t = {}; QILIN_TAIL(); {}dispatch(c, t); return; }}  // indirect tail call",
+                                 read(i, d, 32), wb()));
                 return;
             }
             use(gpr(d.index)->gpr);
@@ -914,7 +963,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             use(ECX);
             const uint32_t t = *i.rel_target();
             if (idx_.contains(t)) line(std::format("if (ecx == 0u) {{ {}goto L_{:08X}; }}", tick(i, t), t));
-            else line(std::format("if (ecx == 0u) {{ QILIN_TAIL(); writeback(); {}(c); return; }}  // conditional tail call", Lifter::name(t)));
+            else line(std::format("if (ecx == 0u) {{ QILIN_TAIL(); {}{}(c); return; }}  // conditional tail call", wb(), Lifter::name(t)));
             return;
         }
         case ZYDIS_MNEMONIC_SHLD: case ZYDIS_MNEMONIC_SHRD: {
@@ -1373,15 +1422,40 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
 // The register stack lives in the Context (c.st, physical order); TOP, the
 // tag bits, the control and status words are locals (see kX87). ST(i) is
 // c.st[(ftop + i) & 7]. Arithmetic goes through rt::fadd & co, which apply
-// precision control exactly (see guest.hpp).
+// precision control exactly (see guest.hpp). Where the stack's depth is known
+// at lift time, the registers are locals instead (fstatic_, plan_x87).
 int FnEmitter::st_index(const Insn& i, const Operand& o) {
     if (o.kind != Operand::Kind::Reg || o.reg < ZYDIS_REGISTER_ST0 || o.reg > ZYDIS_REGISTER_ST7)
         unsupported(i, "x87 register operand");
     return int(o.reg - ZYDIS_REGISTER_ST0);
 }
 
+std::string FnEmitter::st(int k) {
+    if (!fstatic_) return std::format("ST({}u)", k);
+    const int j = slot(k);
+    fused_ |= uint8_t(1u << j);
+    fuse_[cur_] |= uint8_t(1u << j);
+    return std::format("fr{}", j);
+}
+
+std::string FnEmitter::stw(int k) {
+    if (!fstatic_) return st(k);
+    fdef_[cur_] |= uint8_t(1u << slot(k));
+    fwritten_ |= uint8_t(1u << slot(k));
+    return st(k);
+}
+
+std::string FnEmitter::stdef(int k) {
+    if (!fstatic_) return st(k);
+    const int j = slot(k);
+    fused_ |= uint8_t(1u << j);
+    fwritten_ |= uint8_t(1u << j);
+    fdef_[cur_] |= uint8_t(1u << j);
+    return std::format("fr{}", j);
+}
+
 std::string FnEmitter::fsrc(const Insn& i, const Operand& o) {
-    if (o.kind == Operand::Kind::Reg) return std::format("ST({}u)", st_index(i, o));
+    if (o.kind == Operand::Kind::Reg) return st(st_index(i, o));
     if (o.kind != Operand::Kind::Mem) unsupported(i, "x87 operand");
     if (o.size == 32 || o.size == 64)
         if (const auto k = read_only(o, o.size / 8))
@@ -1393,12 +1467,23 @@ std::string FnEmitter::fsrc(const Insn& i, const Operand& o) {
 }
 
 void FnEmitter::fpush(const std::string& v) {
+    if (fstatic_) {
+        ++fd_now_;
+        const std::string r = stdef(0);
+        line(std::format("{{ const double v_ = {}; {} = v_; rtag |= 0x{:X}u; }}", v, r, 1u << slot(0)));
+        return;
+    }
     mark_fx(FTOP);
     mark_fx(FTAG);
     line(std::format("{{ const double v_ = {}; ftop = (ftop - 1u) & 7u; ftag |= 1u << ftop; ST(0u) = v_; }}", v));
 }
 
 void FnEmitter::fpop() {
+    if (fstatic_) {
+        line(std::format("rtag &= 0x{:X}u;", ~(1u << slot(0)) & 0xFFu));
+        --fd_now_;
+        return;
+    }
     mark_fx(FTOP);
     mark_fx(FTAG);
     line("ftag &= ~(1u << ftop); ftop = (ftop + 1u) & 7u;");
@@ -1408,7 +1493,7 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
     const ZydisMnemonic M = i.mnem;
     const Operand& d = i.op[0];
     x87_ = true;
-    use_fx(FTOP);
+    if (!fstatic_) use_fx(FTOP);
     auto int_src = [&](const Operand& o) {
         if (o.kind != Operand::Kind::Mem) unsupported(i, "x87 integer operand");
         const std::string a = addr(i, o);
@@ -1420,19 +1505,25 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
     // Arithmetic: dst = dst op src, or src op dst for the reversed forms.
     auto arith = [&](const char* fn, bool reversed, bool integer, bool pop) {
         use_fx(FPCW);
-        std::string dst = "ST(0u)", src;
+        std::string dst, src;
         if (i.nops == 0) {
-            dst = "ST(1u)";  // faddp with no operands: st1 op= st0, pop
-            src = "ST(0u)";
+            dst = stw(1);  // faddp with no operands: st1 op= st0, pop
+            src = st(0);
         } else if (i.nops == 1) {
             src = integer ? int_src(d) : fsrc(i, d);
+            dst = stw(0);
         } else {
-            dst = std::format("ST({}u)", st_index(i, d));
+            dst = stw(st_index(i, d));
             src = fsrc(i, i.op[1]);
         }
         line(reversed ? std::format("{0} = rt::{1}(fpcw, {2}, {0});", dst, fn, src)
                       : std::format("{0} = rt::{1}(fpcw, {0}, {2});", dst, fn, src));
         if (pop) fpop();
+    };
+    // ST(0) = f(ST(0)), and the like: {0} in the pattern is ST(0).
+    auto unary = [&](std::string_view pattern) {
+        const std::string r = stw(0);
+        line(std::vformat(pattern, std::make_format_args(r)));
     };
     switch (M) {
         case ZYDIS_MNEMONIC_FADD: arith("fadd", false, false, false); return true;
@@ -1479,16 +1570,21 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             const bool pop = M == ZYDIS_MNEMONIC_FSTP;
             if (d.kind == Operand::Kind::Reg) {
                 const int k = st_index(i, d);
-                if (k != 0) {
-                    mark_fx(FTAG);  // the destination holds a value now, even if it was empty
-                    line(std::format("ST({0}u) = ST(0u); ftag |= 1u << ((ftop + {0}u) & 7u);", k));
+                if (k != 0) {  // the destination holds a value now, even if it was empty
+                    if (fstatic_) {
+                        const std::string dst = stdef(k), src = st(0);
+                        line(std::format("{} = {}; rtag |= 0x{:X}u;", dst, src, 1u << slot(k)));
+                    } else {
+                        mark_fx(FTAG);
+                        line(std::format("ST({0}u) = ST(0u); ftag |= 1u << ((ftop + {0}u) & 7u);", k));
+                    }
                 }
             } else if (d.size == 32) {
-                line(std::format("rt::st32(m, {}, rt::fst32(ST(0u)), 0x{:X}u);", addr(i, d), i.addr));
+                line(std::format("rt::st32(m, {}, rt::fst32({}), 0x{:X}u);", addr(i, d), st(0), i.addr));
             } else if (d.size == 64) {
-                line(std::format("rt::st64(m, {}, rt::dbits(ST(0u)), 0x{:X}u);", addr(i, d), i.addr));
+                line(std::format("rt::st64(m, {}, rt::dbits({}), 0x{:X}u);", addr(i, d), st(0), i.addr));
             } else if (d.size == 80 && pop) {  // fstp m80 (there is no fst m80): exact, every double is an extended real
-                line(std::format("rt::st80(m, {}, ST(0u), 0x{:X}u);", addr(i, d), i.addr));
+                line(std::format("rt::st80(m, {}, {}, 0x{:X}u);", addr(i, d), st(0), i.addr));
             } else {
                 unsupported(i, "x87 store size");
             }
@@ -1499,57 +1595,61 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             if (d.kind != Operand::Kind::Mem || (d.size != 32 && !(d.size == 64 && M == ZYDIS_MNEMONIC_FISTP)))
                 unsupported(i, "fist other than 32-bit, or 64-bit fistp");
             use_fx(FPCW);
-            if (d.size == 32) line(std::format("rt::st32(m, {}, rt::fist32(fpcw, ST(0u)), 0x{:X}u);", addr(i, d), i.addr));
-            else line(std::format("rt::st64(m, {}, rt::fist64(fpcw, ST(0u)), 0x{:X}u);", addr(i, d), i.addr));
+            if (d.size == 32) line(std::format("rt::st32(m, {}, rt::fist32(fpcw, {}), 0x{:X}u);", addr(i, d), st(0), i.addr));
+            else line(std::format("rt::st64(m, {}, rt::fist64(fpcw, {}), 0x{:X}u);", addr(i, d), st(0), i.addr));
             if (M == ZYDIS_MNEMONIC_FISTP) fpop();
             return true;
 
         case ZYDIS_MNEMONIC_FXCH: {
             const int k = i.nops == 0 ? 1 : st_index(i, i.nops == 2 ? i.op[1] : d);
-            line(std::format("{{ const double t_ = ST(0u); ST(0u) = ST({0}u); ST({0}u) = t_; }}", k));
+            const std::string a = stw(0), b = stw(k);
+            line(std::format("{{ const double t_ = {0}; {0} = {1}; {1} = t_; }}", a, b));
             return true;
         }
-        case ZYDIS_MNEMONIC_FCHS: line("ST(0u) = rt::dfrom(rt::dbits(ST(0u)) ^ 0x8000000000000000ull);"); return true;
-        case ZYDIS_MNEMONIC_FABS: line("ST(0u) = rt::dfrom(rt::dbits(ST(0u)) & 0x7FFFFFFFFFFFFFFFull);"); return true;
+        case ZYDIS_MNEMONIC_FCHS: unary("{0} = rt::dfrom(rt::dbits({0}) ^ 0x8000000000000000ull);"); return true;
+        case ZYDIS_MNEMONIC_FABS: unary("{0} = rt::dfrom(rt::dbits({0}) & 0x7FFFFFFFFFFFFFFFull);"); return true;
         case ZYDIS_MNEMONIC_FSQRT:
             use_fx(FPCW);
-            line("ST(0u) = rt::fsqrt(fpcw, ST(0u));");
+            unary("{0} = rt::fsqrt(fpcw, {0});");
             return true;
         case ZYDIS_MNEMONIC_FSIN: case ZYDIS_MNEMONIC_FCOS:
             mark_fx(FPSW);
-            line(std::format("if (rt::x87_trig_in_range(ST(0u))) {{ ST(0u) = rt::{}(ST(0u)); fpsw &= ~0x600u; }} else {{ fpsw = (fpsw & ~0x200u) | 0x400u; }}",
-                             M == ZYDIS_MNEMONIC_FSIN ? "fsin" : "fcos"));
+            unary(M == ZYDIS_MNEMONIC_FSIN
+                      ? "if (rt::x87_trig_in_range({0})) {{ {0} = rt::fsin({0}); fpsw &= ~0x600u; }} else {{ fpsw = (fpsw & ~0x200u) | 0x400u; }}"
+                      : "if (rt::x87_trig_in_range({0})) {{ {0} = rt::fcos({0}); fpsw &= ~0x600u; }} else {{ fpsw = (fpsw & ~0x200u) | 0x400u; }}");
             return true;
-        case ZYDIS_MNEMONIC_FSINCOS:  // ST0 = sin, then push cos
+        case ZYDIS_MNEMONIC_FSINCOS: case ZYDIS_MNEMONIC_FPTAN:
+            // In range they push, out of range they leave the stack as it is:
+            // the depth is known only at run time.
+            if (fstatic_) throw X87Dynamic{};
             mark_fx(FPSW);
             line("if (rt::x87_trig_in_range(ST(0u))) {");
-            line("const double x_ = ST(0u); ST(0u) = rt::fsin(x_); fpsw &= ~0x600u;");
-            fpush("rt::fcos(x_)");
+            if (M == ZYDIS_MNEMONIC_FSINCOS) {  // ST0 = sin, then push cos
+                line("const double x_ = ST(0u); ST(0u) = rt::fsin(x_); fpsw &= ~0x600u;");
+                fpush("rt::fcos(x_)");
+            } else {
+                line("ST(0u) = rt::ftan(ST(0u)); fpsw &= ~0x600u;");
+                fpush("1.0");
+            }
             line("} else { fpsw = (fpsw & ~0x200u) | 0x400u; }");
             return true;
-        case ZYDIS_MNEMONIC_FPTAN:
+        case ZYDIS_MNEMONIC_FPREM: {  // st0 = st0 rem st1, the quotient truncated; C0 C3 C1 = its low bits, C2 clear (done)
             mark_fx(FPSW);
-            line("if (rt::x87_trig_in_range(ST(0u))) {");
-            line("ST(0u) = rt::ftan(ST(0u)); fpsw &= ~0x600u;");
-            fpush("1.0");
-            line("} else { fpsw = (fpsw & ~0x200u) | 0x400u; }");
+            const std::string a = stw(0), b = st(1);
+            line(std::format("{0} = rt::fprem({0}, {1}, fpsw);", a, b));
             return true;
-        case ZYDIS_MNEMONIC_FPREM:  // st0 = st0 rem st1, the quotient truncated; C0 C3 C1 = its low bits, C2 clear (done)
-            mark_fx(FPSW);
-            line("ST(0u) = rt::fprem(ST(0u), ST(1u), fpsw);");
-            return true;
-        case ZYDIS_MNEMONIC_FPATAN:
-            line("ST(1u) = rt::fpatan(ST(1u), ST(0u));");
+        }
+        case ZYDIS_MNEMONIC_FPATAN: case ZYDIS_MNEMONIC_FYL2X: {
+            const std::string a = stw(1), b = st(0);
+            line(std::format("{0} = rt::{2}({0}, {1});", a, b, M == ZYDIS_MNEMONIC_FPATAN ? "fpatan" : "fyl2x"));
             fpop();
             return true;
-        case ZYDIS_MNEMONIC_FYL2X:
-            line("ST(1u) = rt::fyl2x(ST(1u), ST(0u));");
-            fpop();
-            return true;
+        }
 
         case ZYDIS_MNEMONIC_FCOMI: case ZYDIS_MNEMONIC_FCOMIP: case ZYDIS_MNEMONIC_FUCOMI: case ZYDIS_MNEMONIC_FUCOMIP: {
             const int k = st_index(i, i.nops == 2 ? i.op[1] : d);
-            line(std::format("{{ const double a_ = ST(0u), b_ = ST({}u); [[maybe_unused]] const bool un_ = a_ != a_ || b_ != b_;", k));
+            const std::string a = st(0), b = st(k);
+            line(std::format("{{ const double a_ = {}, b_ = {}; [[maybe_unused]] const bool un_ = a_ != a_ || b_ != b_;", a, b));
             if (need & ZF) line("zf = un_ || a_ == b_;");
             if (need & PF) line("pf = un_;");
             if (need & CF) line("cf = un_ || a_ < b_;");
@@ -1563,11 +1663,12 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
         case ZYDIS_MNEMONIC_FCOM: case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FCOMPP:
         case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FUCOMPP: case ZYDIS_MNEMONIC_FTST: {
             mark_fx(FPSW);
-            std::string src = "ST(1u)";
+            std::string src;
             if (M == ZYDIS_MNEMONIC_FTST) src = "0.0";
             else if (i.nops == 1) src = fsrc(i, d);
             else if (i.nops == 2) src = fsrc(i, i.op[1]);
-            line(std::format("fpsw = rt::fcom_codes(fpsw, ST(0u), {});", src));
+            else src = st(1);
+            line(std::format("fpsw = rt::fcom_codes(fpsw, {}, {});", st(0), src));
             const int pops = (M == ZYDIS_MNEMONIC_FCOMP || M == ZYDIS_MNEMONIC_FUCOMP) ? 1
                              : (M == ZYDIS_MNEMONIC_FCOMPP || M == ZYDIS_MNEMONIC_FUCOMPP) ? 2 : 0;
             for (int k = 0; k < pops; ++k) fpop();
@@ -1575,7 +1676,8 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
         }
         case ZYDIS_MNEMONIC_FNSTSW: {
             use_fx(FPSW);
-            const std::string sw = "((fpsw & ~0x3800u) | (ftop << 11)) & 0xFFFFu";
+            const std::string top = fstatic_ ? std::format("((fb - {}u) & 7u)", unsigned(fd_now_) & 7u) : std::string("ftop");
+            const std::string sw = std::format("((fpsw & ~0x3800u) | ({} << 11)) & 0xFFFFu", top);
             if (d.kind == Operand::Kind::Reg) {
                 if (d.reg != ZYDIS_REGISTER_AX) unsupported(i, "fnstsw to a register other than ax");
                 mark(EAX);
@@ -1602,21 +1704,31 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
         case ZYDIS_MNEMONIC_FWAIT: case ZYDIS_MNEMONIC_FNOP:
             return true;
         case ZYDIS_MNEMONIC_FFREE:
+            if (fstatic_) {
+                line(std::format("rtag &= 0x{:X}u;", ~(1u << slot(st_index(i, d))) & 0xFFu));
+                return true;
+            }
             mark_fx(FTAG);
             line(std::format("ftag &= ~(1u << ((ftop + {}u) & 7u));", st_index(i, d)));
             return true;
         case ZYDIS_MNEMONIC_FRNDINT:
             use_fx(FPCW);
-            line("ST(0u) = rt::frndint(fpcw, ST(0u));");
+            unary("{0} = rt::frndint(fpcw, {0});");
             return true;
         case ZYDIS_MNEMONIC_F2XM1:
-            line("ST(0u) = rt::f2xm1(ST(0u));");
+            unary("{0} = rt::f2xm1({0});");
             return true;
-        case ZYDIS_MNEMONIC_FSCALE:
-            line("ST(0u) = rt::fscale(ST(0u), ST(1u));");
+        case ZYDIS_MNEMONIC_FSCALE: {
+            const std::string a = stw(0), b = st(1);
+            line(std::format("{0} = rt::fscale({0}, {1});", a, b));
             return true;
+        }
         case ZYDIS_MNEMONIC_FXAM:
             mark_fx(FPSW);
+            if (fstatic_) {
+                line(std::format("fpsw = rt::fxam_codes(fpsw, ((rtag >> {}u) & 1u) == 0, {});", slot(0), st(0)));
+                return true;
+            }
             use_fx(FTAG);
             line("fpsw = rt::fxam_codes(fpsw, ((ftag >> (ftop & 7u)) & 1u) == 0, ST(0u));");
             return true;
@@ -1629,6 +1741,154 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
         default:
             return false;
     }
+}
+
+// The x87 stack's change in depth across an instruction (pushes less pops),
+// for plan_x87; nullopt: known only at run time.
+std::optional<int> x87_depth_change(const Insn& i) {
+    switch (i.mnem) {
+        case ZYDIS_MNEMONIC_FLD: case ZYDIS_MNEMONIC_FILD: case ZYDIS_MNEMONIC_FLDZ: case ZYDIS_MNEMONIC_FLD1:
+        case ZYDIS_MNEMONIC_FLDPI: case ZYDIS_MNEMONIC_FLDLG2: case ZYDIS_MNEMONIC_FLDLN2: case ZYDIS_MNEMONIC_FLDL2E:
+        case ZYDIS_MNEMONIC_FLDL2T:
+            return 1;
+        case ZYDIS_MNEMONIC_FADDP: case ZYDIS_MNEMONIC_FSUBP: case ZYDIS_MNEMONIC_FSUBRP: case ZYDIS_MNEMONIC_FMULP:
+        case ZYDIS_MNEMONIC_FDIVP: case ZYDIS_MNEMONIC_FDIVRP: case ZYDIS_MNEMONIC_FSTP: case ZYDIS_MNEMONIC_FISTP:
+        case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FCOMIP: case ZYDIS_MNEMONIC_FUCOMIP:
+        case ZYDIS_MNEMONIC_FPATAN: case ZYDIS_MNEMONIC_FYL2X:
+            return -1;
+        case ZYDIS_MNEMONIC_FCOMPP: case ZYDIS_MNEMONIC_FUCOMPP:
+            return -2;
+        case ZYDIS_MNEMONIC_FSINCOS: case ZYDIS_MNEMONIC_FPTAN: case ZYDIS_MNEMONIC_FNSAVE: case ZYDIS_MNEMONIC_FRSTOR:
+        case ZYDIS_MNEMONIC_FINCSTP: case ZYDIS_MNEMONIC_FDECSTP:
+            return std::nullopt;
+        default:
+            return 0;  // anything else that moves TOP (an MMX instruction) is caught as it is emitted (use_fx)
+    }
+}
+
+// Each instruction's x87 depth relative to its base, by a forward pass. The
+// base is entry, or the last call before the instruction: a call is a new
+// base, whose value is whatever the code after it needs, so where a call's
+// path and another meet, the call's base is tied to the other's (a weighted
+// union-find: each base's value relative to its root). Paths meeting at
+// different depths relative to the same root, or an instruction whose effect
+// is known only at run time, leave the stack in the Context.
+void FnEmitter::plan_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls) {
+    const size_t n = ins_.size();
+    bool any = false;
+    for (const Insn* i : ins_) {
+        if (i->isa_ext != ZYDIS_ISA_EXT_X87) continue;
+        if (!x87_depth_change(*i)) return;
+        any = true;
+    }
+    if (!any) return;
+    std::vector<int> parent, weight;  // base b: value(b) = value(parent[b]) + weight[b]
+    auto find = [&](int b) {
+        int w = 0;
+        while (parent[size_t(b)] != b) {
+            w += weight[size_t(b)];
+            b = parent[size_t(b)];
+        }
+        return std::pair{b, w};  // value(b) = value(root) + w
+    };
+    auto new_base = [&] {
+        parent.push_back(int(parent.size()));
+        weight.push_back(0);
+        return int(parent.size()) - 1;
+    };
+    constexpr int kUnset = INT_MIN;
+    std::vector<int> base(n, kUnset), off(n, 0);  // depth at k = value(base[k]) + off[k]
+    std::vector<size_t> work;
+    auto reach = [&](size_t t, int b, int o) {  // false: a conflict
+        if (base[t] == kUnset) {
+            base[t] = b;
+            off[t] = o;
+            work.push_back(t);
+            return true;
+        }
+        const auto [r1, w1] = find(b);
+        const auto [r2, w2] = find(base[t]);
+        if (r1 == r2) return w1 + o == w2 + off[t];
+        parent[size_t(r1)] = r2;  // value(r1) + w1 + o == value(r2) + w2 + off[t]
+        weight[size_t(r1)] = w2 + off[t] - w1 - o;
+        return true;
+    };
+    const size_t entry = idx_.at(f_.start);
+    reach(entry, new_base(), 0);
+    for (size_t seed = 0;;) {
+        while (!work.empty()) {
+            const size_t k = work.back();
+            work.pop_back();
+            const Insn& i = *ins_[k];
+            const int o = off[k] + (i.isa_ext == ZYDIS_ISA_EXT_X87 ? *x87_depth_change(i) : 0);
+            for (const size_t t : succ[k]) {
+                const bool after_call = i.is_call() && falls[k] && t == k + 1;
+                if (!(after_call ? reach(t, new_base(), 0) : reach(t, base[k], o))) return;
+            }
+        }
+        while (seed < n && base[seed] != kUnset) ++seed;
+        if (seed == n) break;
+        reach(seed, new_base(), 0);  // code only unreached code reaches: a base of its own
+    }
+    // Entry's root has the value that puts entry at depth 0; any other root is free: 0.
+    const auto [er, ew] = find(base[entry]);
+    fd_.assign(n, 0);
+    for (size_t k = 0; k < n; ++k) {
+        const auto [r, w] = find(base[k]);
+        fd_[k] = w + off[k] - (r == er ? ew : 0);
+    }
+    fstatic_ = true;
+    fuse_.assign(n, 0);
+    fdef_.assign(n, 0);
+    fsync_.assign(n, false);
+}
+
+// Which locals each store (\x01k\x02) and load (\x03k\x02) takes, once
+// every instruction is emitted. Dirty, forward: written since the last call
+// on some path; stored at a call or an exit. Live, backward: read (or
+// stored) before being written; loaded at entry and after a call. A call's
+// edge to its return ends both: the stack is stored before and loaded after.
+void FnEmitter::sync_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls) {
+    const size_t n = ins_.size();
+    auto call_edge = [&](size_t k, size_t t) { return ins_[k]->is_call() && falls[k] && t == k + 1; };
+    std::vector<uint8_t> dirty(n, 0), live(n, 0);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t k = 0; k < n; ++k)
+            for (const size_t t : succ[k]) {
+                const uint8_t d = uint8_t(dirty[t] | dirty[k] | fdef_[k]);
+                if (!call_edge(k, t) && d != dirty[t]) dirty[t] = d, changed = true;
+            }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t k = n; k-- > 0;) {
+            uint8_t out = 0;
+            for (const size_t t : succ[k])
+                if (!call_edge(k, t)) out |= live[t];
+            const uint8_t in = uint8_t(fuse_[k] | (fsync_[k] ? dirty[k] : 0) | (out & ~fdef_[k]));
+            if (in != live[k]) live[k] = in, changed = true;
+        }
+    }
+    entry_live_ = live[idx_.at(f_.start)];
+    std::string done;
+    done.reserve(out_.size());
+    for (size_t p = 0; p < out_.size();) {
+        const char ch = out_[p];
+        if (ch != '\x01' && ch != '\x03') {
+            done += ch;
+            ++p;
+            continue;
+        }
+        const size_t e = out_.find('\x02', p);
+        const size_t k = std::stoul(out_.substr(p + 1, e - p - 1));
+        for (unsigned j = 0; j < 8; ++j) {
+            if (ch == '\x01' && (dirty[k] & (1u << j))) done += std::format("c.st[(fb + {0}u) & 7u] = fr{0}; ", j);
+            if (ch == '\x03' && (live[k + 1] & (1u << j))) done += std::format(" fr{0} = c.st[(fb + {0}u) & 7u];", j);
+        }
+        p = e + 1;
+    }
+    out_ = std::move(done);
 }
 
 // Forward analysis of esp (and ebp) as constant offsets from esp at entry.
@@ -1753,6 +2013,7 @@ std::string FnEmitter::run() {
     }
 
     if (!(conv_ && conv_->stack_glue.contains(f_.start))) check_stack_balance(succ);
+    if (x87_locals_) plan_x87(succ, falls);
 
     // Backward flag liveness to a fixpoint.
     std::vector<uint8_t> live_in(n, 0), live_out(n, 0);
@@ -1828,9 +2089,16 @@ std::string FnEmitter::run() {
         if (labels.contains(i.addr)) out_ += std::format("L_{:08X}:;\n", i.addr);
         out_ += std::format("    // {:08X}  {}\n", i.addr, dec_.format(i));
         df_now_ = df[k] == 0xFF ? 0 : df[k];
+        cur_ = k;
+        if (fstatic_) fd_now_ = fd_[k];
         emit(i, live_out[k]);
+        if (fstatic_)  // the depth the emitter reached is the plan's at every successor (a call starts a base of its own)
+            for (const size_t t : succ[k])
+                if (!(i.is_call() && t == k + 1) && fd_[t] != fd_now_)
+                    unsupported(i, std::format("x87 depth {} after it, {} planned at {:08X}", fd_now_, fd_[t], ins_[t]->addr));
         if (falls[k] && !(k + 1 < n && ins_[k + 1]->addr == i.end())) out_ += std::format("    goto L_{:08X};\n", i.end());
     }
+    if (fstatic_) sync_x87(succ, falls);
 
     // Prologue: load the registers this function references. Epilogue (at
     // every ret): store back only the ones it can modify.
@@ -1857,7 +2125,23 @@ std::string FnEmitter::run() {
     if (!gprs.empty()) fn += std::format("    uint32_t {};\n", gprs);
     if (!xmms.empty()) fn += std::format("    rt::Xmm {};\n", xmms);
     if (!fx.empty()) fn += std::format("    uint32_t {};\n", fx);
-    if (x87_) fn += "    [[maybe_unused]] auto ST = [&](uint32_t k) -> double& { return c.st[(ftop + k) & 7u]; };\n";
+    if (x87_ && !fstatic_) fn += "    [[maybe_unused]] auto ST = [&](uint32_t k) -> double& { return c.st[(ftop + k) & 7u]; };\n";
+    if (fstatic_) {
+        // The x87 stack in locals (plan_x87): fr{j} is register fb + j, rtag's bit j its tag.
+        // Those not read before being written start at 0, which no path reads.
+        std::string ld;
+        for (unsigned j = 0; j < 8; ++j)
+            if ((fused_ | fwritten_) & (1u << j))
+                ld += std::format("{}fr{} = {}", ld.empty() ? "" : ", ", j,
+                                  entry_live_ & (1u << j) ? std::format("c.st[(fb + {}u) & 7u]", j) : std::string("0.0"));
+        fn += "    uint32_t fb = c.ftop, rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu;\n";
+        if (!ld.empty()) fn += std::format("    double {};\n", ld);
+        fn += "    [[maybe_unused]] auto fwb = [&](uint32_t d_) { c.ftop = (fb - d_) & 7u; "
+              "c.ftag = ((rtag << fb) | (rtag >> (8u - fb))) & 0xFFu; };\n";
+        if (calls_)
+            fn += "    [[maybe_unused]] auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; "
+                  "rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu; };\n";
+    }
     fn += "    [[maybe_unused]] bool cf = false, pf = false, af = false, zf = false, sf = false, of = false;\n";
     fn += std::format("    [[maybe_unused]] auto writeback = [&] {{{} }};\n", wb);
     if (calls_) {
@@ -1901,8 +2185,13 @@ std::string FnEmitter::unpack_flags(uint8_t mask) {
 
 std::expected<std::string, LiftFailure> Lifter::lift(const Function& f) {
     try {
-        FnEmitter e(dec_, f, conv_);
-        return e.run();
+        try {
+            FnEmitter e(dec_, f, conv_, true);
+            return e.run();
+        } catch (const X87Dynamic&) {
+            FnEmitter e(dec_, f, conv_, false);  // the x87 stack in the Context
+            return e.run();
+        }
     } catch (const Abort& a) {
         return std::unexpected(a.f);
     }
