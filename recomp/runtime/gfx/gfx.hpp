@@ -161,6 +161,10 @@ struct DrawCmd {
                           kNoArena, kNoArena, kNoArena, kNoArena, kNoArena, kNoArena, kNoArena, kNoArena};
     const uint32_t* indices = nullptr;
     uint32_t index_count = 0;
+    // Or 16-bit indices as they are in guest memory (no alignment assumed),
+    // index_count of them, each naming vertex index + base_vertex.
+    const void* indices_u16 = nullptr;
+    int32_t base_vertex = 0;
     const float* vs_uniforms = nullptr;
     const float* fs_uniforms = nullptr;
     uint32_t textures[4] = {};  // from create_texture; 0 none
