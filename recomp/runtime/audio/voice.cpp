@@ -414,8 +414,8 @@ void Voice::mix(const uint8_t* mem, size_t mem_size, Bins& out, uint32_t frames,
     // signal on 4-7 (DirectSound orders its bins so: the crosstalk
     // canceller's left inputs, then its right); the room path (I3DL2) on 5 and 7.
     const uint32_t ch = format_.channels;
-    std::vector<MixBinVolume> bins = mix_bins;
-    if (bins.empty()) bins = {{kFrontLeft, 0}, {kFrontRight, 0}};
+    static const std::vector<MixBinVolume> kFront = {{kFrontLeft, 0}, {kFrontRight, 0}};
+    const std::vector<MixBinVolume>& bins = mix_bins.empty() ? kFront : mix_bins;
     const bool hrtf = three_d.active && three_d.hrtf && ch == 1 && !hrtf_out_.empty();
     const bool by_route = hrtf && bins.size() >= 4;
     if (route_gain_.size() != bins.size()) route_gain_.assign(bins.size(), -1.0f);  // -1: no ramp (unless fresh)
@@ -481,13 +481,20 @@ namespace {
 // 3105): 8-point Lagrange interpolation over the frames at −3 … +4 around
 // the cursor, the weights rounded to 1/65536; the cursor 16.16 fixed point,
 // advancing 2^(pitch/4096) a sample.
+// std::round (halves away from zero), exactly, without the library call:
+// x less its truncation is exact below 2^52, and past that x is whole.
+double round_half_away(double x) {
+    if (!(std::fabs(x) < 4503599627370496.0)) return x;
+    const double r = double(int64_t(x));
+    return std::copysign(std::fabs(x - r) >= 0.5 ? r + (x < 0 ? -1.0 : 1.0) : r, x);  // (-0.4 is -0)
+}
 void lagrange8(double t, float w[8]) {
     static constexpr double kDenominator[8] = {-5040, 720, -240, 144, -144, 240, -720, 5040};  // Π (j − k), k ≠ j, nodes −3 … 4
     double prefix[9], suffix[9];
     prefix[0] = 1, suffix[8] = 1;
     for (int j = 0; j < 8; ++j) prefix[j + 1] = prefix[j] * (t - double(j - 3));
     for (int j = 7; j >= 0; --j) suffix[j] = suffix[j + 1] * (t - double(j - 3));
-    for (int j = 0; j < 8; ++j) w[j] = float(std::round(prefix[j] * suffix[j + 1] / kDenominator[j] * 65536.0) / 65536.0);
+    for (int j = 0; j < 8; ++j) w[j] = float(round_half_away(prefix[j] * suffix[j + 1] / kDenominator[j] * 65536.0) / 65536.0);
 }
 double cursor_step(int32_t pitch) { return std::round(std::pow(2.0, double(pitch) / 4096.0) * 65536.0) / 65536.0; }
 // One output frame at frame f0 + t (t in [0, 1)): frame_at(n, lr) gives frame n.
@@ -636,7 +643,11 @@ void saturate(Bins& bins, uint32_t first_bin, uint32_t count) {
     constexpr float kTop = 1.0f - 1.0f / 8388608.0f;
     for (uint32_t b = first_bin; b < first_bin + count && b < kMixBinCount; ++b) {
         float* x = bins.bin(b);
-        for (uint32_t i = 0; i < bins.frames; ++i) x[i] = std::isfinite(x[i]) ? std::clamp(x[i], -1.0f, kTop) : 0.0f;  // never pass on a NaN
+        for (uint32_t i = 0; i < bins.frames; ++i) {  // never pass on a NaN or an infinity (told by the exponent: a loop that vectorises)
+            uint32_t u;
+            std::memcpy(&u, &x[i], 4);
+            x[i] = (u & 0x7F800000u) != 0x7F800000u ? std::clamp(x[i], -1.0f, kTop) : 0.0f;
+        }
     }
 }
 
@@ -655,10 +666,15 @@ void Limiter::process(float* io, uint32_t frames) {
         const float incoming = peak > 1.0f ? 1.0f / peak : 1.0f;  // goes out kLookahead frames from now
         double next = incoming < gain_ ? gain_ - (gain_ - incoming) / double(kLookahead + 1) : gain_;
         double lowest = incoming;
-        for (uint32_t k = 0; k < kLookahead; ++k) {
-            const float n = need_[(pos_ + k) % kLookahead];
-            lowest = std::min(lowest, double(n));
-            if (n < gain_) next = std::min(next, gain_ - (gain_ - n) / double(k + 1));
+        // At unity with nothing in the window or coming in needing less, the
+        // search below finds nothing (next and lowest stay 1): skipped.
+        if (below_ || incoming < 1.0f || gain_ != 1.0) {
+            for (uint32_t k = 0; k < kLookahead; ++k) {
+                const uint32_t at = pos_ + k < kLookahead ? pos_ + k : pos_ + k - kLookahead;
+                const float n = need_[at];
+                lowest = std::min(lowest, double(n));
+                if (n < gain_) next = std::min(next, gain_ - (gain_ - n) / double(k + 1));
+            }
         }
         if (next < gain_) {
             gain_ = next;
@@ -668,6 +684,7 @@ void Limiter::process(float* io, uint32_t frames) {
         }
         const float out_l = delay_[2 * pos_], out_r = delay_[2 * pos_ + 1];
         delay_[2 * pos_] = l, delay_[2 * pos_ + 1] = r;
+        below_ += uint32_t(incoming < 1.0f) - uint32_t(need_[pos_] < 1.0f);
         need_[pos_] = incoming;
         pos_ = (pos_ + 1) % kLookahead;
         io[2 * i] = gain_ >= 1.0 ? out_l : float(out_l * gain_);
