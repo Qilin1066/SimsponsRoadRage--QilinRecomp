@@ -171,6 +171,8 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 - So the HUD setting places them as the sisters' flat draws are placed (`d3d.cpp`).
 - Projection type 1 (normalised orthographic, `_22` = 2·aspect) also reads the camera's aspect; who uses it isn't known yet.
 
+**The race's HUD** (the timer, the money and their icons) is not flat: it is 3D, drawn in front of a camera of its own with a 90° view at 4:3 that the game never widens (it isn't a camera `SetFOV` reaches). Its composite's x and y rows are 1 and 4/3 long where the widened scene's are in the picture's shape, so `d3d.cpp` takes a perspective draw whose rows are still 4:3 at a wider picture as an overlay too, with every vertex in front of the eye, and places it as the flat draws (at 32:9 the timer and the money sit at the left edge at their own shape). At 4:3 nothing changes. The map in the bottom left corner draws in a viewport of its own (45, 315, 125×125) and is left as it is: at a wide shape it stays stretched.
+
 ### The movies
 The movie player (around `0x1282A0`) has Bink decode each frame (`BinkCopyToBuffer`, `0x196C70`, flags `0xB0080003`: 32-bit, the whole frame, `BINKCOPY2XW`) into a linear A8R8G8B8 image surface of twice the movie's width (1280×480 for the disc's 640×480 movies), made by the display object's `0x1387A0` and locked for the copy. The display object's blit (`0x138660`, slot 15 of the vtable at `0x1D4628`) then copies it with `CopyRects` from (0, 0) into the back buffer at the rectangle's corner.
 
@@ -196,7 +198,6 @@ The width is the game's multisample type's: with `0x1121` (two samples across) t
 **The frame-rate settings** (the console's, 60, the display's refresh rate, unlimited) are only the pacing in `frame_pacing`, and that is all this game needs: it steps by the time that passed, so above 60 frames a second its updates are shorter and it draws more often, and a pass with less than a millisecond to catch up on runs no update and draws nothing (the loop draws only after an update), so the frame rate tops out near 1000. Below 60 (a slow host) each frame runs several steps of up to 16 ms.
 
 ## Still to do
-- The first draws, clears and Swaps on the game, and each stop they reach.
 - **Occlusion queries:** the visibility tests, for what the engine uses them for.
 - **Patches:** `DrawRectPatch`, if the game draws any.
-- **The HUD:** checking its placement and the type 1 projection at a wide shape.
+- **The HUD:** the race's map at a wide shape (stretched, in its own viewport); the type 1 projection.

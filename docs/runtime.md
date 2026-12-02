@@ -78,3 +78,14 @@ Everything in the runtime that reads time reads one clock (`host/clock.*`): the 
 **First run on the game:** the entry point creates the main thread (`0x98300`) and returns 1. XAPI's start-up runs through: the auto power-down timer, the title's `TDATA` and `UDATA` folders (`45410013`), its title and save images written there, the cache partition chosen and the utility drive (`Partition5`) mounted; then the C runtime's initializers, among them two of the replaced libraries' (Direct3D's `0x15C980` and XPP's `0x1B142B`, plain copies into their own data, lifted: `game.hpp`'s `kLiftedLibraryFunctions`). The game's `main` (`0x146C0`, then `0x14640`) then makes its first Direct3D call, `D3D_SetPushBufferSize` from `0x68585`, where the run stops until the Direct3D port registers it.
 
 The loop: run headless (`qilin_run --headless --mute --data-dir <scratch> <disc folder>`), read the stop, read the caller in a `qilin insns --linear` listing, provide what it needs, run again.
+
+**Where it stands:** the game runs from start-up through the Bink movies (the Radical logo, the intro, the front end's opening), the title screen, the front end's menus (driver, starting location) and the loading screen into a race, which plays with pictures and sound. Each stop on the way, in order: `NtQueryVolumeInformationFile` class 1, `CopyRects` into the back buffer (the movies), the file thread starved by its poller (the scheduler's priority boost), a packed normal in a declaration, `_CIfmod`'s dispatcher table, `MmFreeContiguousMemory` through the kernel window (nothing freed: out of memory loading the race), lights on vertices without normals.
+
+## Reaching the menus and a race in a scripted run
+`--press` takes `FRAME:BUTTONS[/FRAMES],...`: the frame shown (counted from the first Swap) at which port 1's buttons go down, held 6 frames unless `/FRAMES` says otherwise. Buttons: `a b x y black white lt rt up down left right start back ls rs`, and full stick deflections `ll lr lu ld` (left stick) and `rl rr ru rd`; `+` joins several (`a+up`). With `--virtual-time` a script lands on the same frames every run. This one, from an empty data folder, reaches a race in Evergreen Terrace with Homer:
+
+```
+qilin_run --headless --mute --virtual-time --data-dir <scratch> --frames 4200 --press 300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,3300:a,3400:a/700 <disc>
+```
+
+Start skips the movies and passes the title screen (from about frame 1500 the front end's menus are up), and A accepts the driver (Homer, the first) and the starting location (Evergreen Terrace); the race is on screen from about frame 3200 and the last press holds A (the accelerator) for 700 frames. `--dump-frames DIR --dump-every 300` shows its progress.

@@ -2933,22 +2933,36 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     vsu[gfx::nv2a::kVsPixels * 4 + 2] = 0.0f;
 
     // Flat: placed by a position matrix with no perspective (the HUD, the
-    // menus' and pages' pictures and text), and where on screen across.
+    // menus' and pages' pictures and text), and where on screen across. Or
+    // by a perspective still 4:3 when the picture is wider: this game draws
+    // its race HUD (the timer, the money) as 3D in front of a camera of its
+    // own (90°, 4:3) that SetFOV never widens (aspect.cpp), so its rows'
+    // lengths, down over across, are 4/3 where the widened scene's are the
+    // picture's shape; such a draw is an overlay, placed as the flat ones.
     bool flat = false;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
     if (const auto it = d.position_matrix.find(vs_key); !passthrough && it != d.position_matrix.end() && it->second >= 0 && !v.attr[0].empty()) {
         const float* m = &vsu[size_t(it->second) * 4];  // the x row at m[0], the w row at m[12]
-        if (m[12] == 0 && m[13] == 0 && m[14] == 0 && m[15] != 0) {
+        const bool ortho = m[12] == 0 && m[13] == 0 && m[14] == 0 && m[15] != 0;
+        auto len3 = [](const float* r) { return std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); };
+        const float across = len3(m), down = len3(m + 4);
+        const bool square = !ortho && d.aspect > 4.0f / 3.0f + 1e-3f && across > 0 && std::fabs(down / across - 4.0f / 3.0f) < 1e-3f;
+        if (ortho || square) {
             const float sx = vsu[(96 - 38) * 4], ox = vsu[(96 - 37) * 4], sy = vsu[(96 - 38) * 4 + 1], oy = vsu[(96 - 37) * 4 + 1];
             flat_x0 = flat_y0 = INFINITY, flat_x1 = flat_y1 = -INFINITY;
+            flat = v.count > 0;
             for (uint32_t i = 0; i < v.count; ++i) {
                 const float* p = &v.attr[0][(v.constant & 1) ? 0 : size_t(i) * 4];
-                const float x = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2] + p[3] * m[3]) * sx / (p[3] * m[15]) + ox;
-                const float y = (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * sy / (p[3] * m[15]) + oy;
+                const float w = p[0] * m[12] + p[1] * m[13] + p[2] * m[14] + p[3] * m[15];
+                if (!(w > 0)) {  // behind the eye: not an overlay
+                    flat = false;
+                    break;
+                }
+                const float x = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2] + p[3] * m[3]) * sx / w + ox;
+                const float y = (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * sy / w + oy;
                 flat_x0 = std::min(flat_x0, x), flat_x1 = std::max(flat_x1, x);
                 flat_y0 = std::min(flat_y0, y), flat_y1 = std::max(flat_y1, y);
             }
-            flat = v.count > 0;
         }
     } else if (passthrough && !v.attr[0].empty()) {
         // Pre-transformed vertices (this game's menus, buttons and text):
@@ -3118,6 +3132,11 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 x += strf("  fog=%u table=%u range=%u start=%g end=%g density=%g colour=%08X\n", rs(kRsFogEnable), rs(kRsFogTableMode),
                           rs(kRsRangeFogEnable), fl(kRenderStateTable + 4 * kRsFogStart), fl(kRenderStateTable + 4 * kRsFogEnd),
                           fl(kRenderStateTable + 4 * kRsFogDensity), rs(kRsFogColor));
+                if (fixed_function) {  // the composite the program places vertices by (c0-c3, rows)
+                    x += "  composite";
+                    for (int r = 0; r < 16; ++r) x += strf(r % 4 ? " %.4g" : " | %.4g", double(vsu[size_t(r)]));
+                    x += "\n";
+                }
                 uint32_t k = 0;
                 for (uint32_t rec = ld(c, kDeviceStorage + kDevEnabledLights); rec && k < 8; rec = ld(c, rec + 0x8C), ++k)
                         x += strf("  light %u type %u d=(%.3g %.3g %.3g) a=(%.3g %.3g %.3g) dir=(%.3g %.3g %.3g)\n", k, ld(c, rec), fl(rec + 4),
