@@ -115,7 +115,7 @@ fs::path child(const fs::path& dir, const std::string& name) {
     if (fs::exists(p, ec)) return p;
     const std::string want = lower(name);
     for (const auto& e : fs::directory_iterator(dir, ec))
-        if (lower(e.path().filename().string()) == want) return e.path();
+        if (lower(qilin::utf8_path(e.path().filename())) == want) return e.path();
     return p;
 }
 
@@ -141,9 +141,32 @@ std::map<std::string, std::string>& disc_fallbacks() {
     return f;
 }
 
+// A path component the host could read as something other than one name
+// inside its directory: a host separator ('/' anywhere, "C:" on Windows,
+// whose ':' also names an NTFS stream), a NUL the host would end the name
+// at, a run of dots ("..." is a name to neither FATX nor the disc, and
+// Windows trims trailing dots), or, on Windows, a device name (CON, NUL,
+// COM1, ...) that opens the device rather than a file. FATX and the disc's
+// file system allow none of these, so the game's own names never are.
+bool host_unsafe(std::string_view comp) {
+    if (comp.find_first_of(std::string_view("/:\0", 3)) != std::string_view::npos) return true;
+    if (comp.find_first_not_of('.') == std::string_view::npos) return comp.size() > 1;  // "." is handled by the caller
+#if defined(_WIN32)
+    std::string stem = lower(comp.substr(0, comp.find('.')));
+    while (!stem.empty() && stem.back() == ' ') stem.pop_back();
+    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || stem == "conin$" || stem == "conout$") return true;
+    if (stem.size() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem[3] >= '0' && stem[3] <= '9') return true;
+#endif
+    return false;
+}
+
 // An object name, relative to `root` (an object name too) if it isn't
-// absolute, through symbolic links to a device and a host path.
-std::optional<Resolved> resolve(std::string name, const std::string& root) {
+// absolute, through symbolic links to a device and a host path. A name that
+// can't be resolved sets *status: STATUS_OBJECT_PATH_NOT_FOUND for a ".."
+// (never above the device's directory) or a name on no device,
+// STATUS_OBJECT_NAME_INVALID for a component the host would read as more
+// than one name (host_unsafe).
+std::optional<Resolved> resolve(std::string name, const std::string& root, uint32_t* status) {
     if (!root.empty() && (name.empty() || name[0] != '\\')) name = root + (root.back() == '\\' ? "" : "\\") + name;
     for (int depth = 0; depth < 8; ++depth) {  // a link may point at another link
         const std::string low = lower(name);
@@ -175,16 +198,24 @@ std::optional<Resolved> resolve(std::string name, const std::string& root) {
             }
             const size_t end = rest.find('\\', at);
             const std::string comp = rest.substr(at, end == std::string::npos ? std::string::npos : end - at);
-            if (comp == "..") return std::nullopt;  // never leave the device's directory
+            if (comp == "..") {  // never leave the device's directory
+                *status = kPathNotFound;
+                return std::nullopt;
+            }
+            if (host_unsafe(comp)) {
+                *status = kObjectNameInvalid;
+                return std::nullopt;
+            }
             if (comp != ".") p = child(p, comp);
             at = end == std::string::npos ? rest.size() : end;
         }
         if (!d.writable && !fs::exists(p, ec))
-            if (const auto it = disc_fallbacks().find(lower(p.filename().string())); it != disc_fallbacks().end())
+            if (const auto it = disc_fallbacks().find(lower(qilin::utf8_path(p.filename()))); it != disc_fallbacks().end())
                 p = child(p.parent_path(), it->second);
         r.host = p;
         return r;
     }
+    *status = kPathNotFound;
     return std::nullopt;
 }
 
@@ -201,7 +232,7 @@ struct Handle {
     bool formatting = false;  // a raw partition handle that has written a FATX volume header
     std::vector<fs::directory_entry> entries;  // directory enumeration, filled on first query
     size_t cursor = 0;
-    bool scanned = false;
+    bool scanned = false, returned = false;  // returned: an entry has matched since the scan began
     std::string mask;
 };
 std::map<uint32_t, Handle>& handles() {
@@ -234,8 +265,7 @@ std::optional<Resolved> resolve_attributes(const rt::Context& c, uint32_t oa, ui
         base = h->object;
     }
     const std::string object = ansi(c, name);
-    auto r = resolve(object, base);
-    if (!r) *status = kPathNotFound;
+    auto r = resolve(object, base, status);
     // With QILIN_TRACE_HLE set, the trace shows each name and where it went.
     static const bool trace = [] {
         const char* v = std::getenv("QILIN_TRACE_HLE");
@@ -797,20 +827,25 @@ void nt_query_directory_file(rt::Context& c) {
         h->entries.clear();
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(h->host, ec)) h->entries.push_back(e);
-        std::ranges::sort(h->entries, {}, [](const fs::directory_entry& e) { return lower(e.path().filename().string()); });
+        std::ranges::sort(h->entries, {}, [](const fs::directory_entry& e) { return lower(qilin::utf8_path(e.path().filename())); });
         h->cursor = 0;
+        h->returned = false;
         if (mask || !h->scanned) h->mask = ansi(c, mask);
         h->scanned = true;
     }
-    while (h->cursor < h->entries.size() && !wildcard(h->mask, h->entries[h->cursor].path().filename().string())) ++h->cursor;
+    while (h->cursor < h->entries.size() && !wildcard(h->mask, qilin::utf8_path(h->entries[h->cursor].path().filename()))) ++h->cursor;
     if (h->cursor >= h->entries.size()) {
-        const uint32_t status = h->entries.empty() || h->cursor == 0 ? kNoSuchFile : kNoMoreFiles;
+        // Nothing matched since the scan began (or restarted): no such file,
+        // as for an empty directory, which XAPI's FindFirstFile turns into
+        // ERROR_FILE_NOT_FOUND. A mask that skipped every entry used to
+        // leave the cursor at the end and read as "no more files".
+        const uint32_t status = h->returned ? kNoMoreFiles : kNoSuchFile;
         io_status(c, iosb, status, 0);
         ret(c, status, 40);
         return;
     }
     const fs::path p = h->entries[h->cursor].path();
-    const std::string name = p.filename().string();
+    const std::string name = qilin::utf8_path(p.filename());
     const uint32_t need = 64 + uint32_t(name.size());
     if (len < 64) {
         ret(c, kInfoLengthMismatch, 40);
@@ -827,6 +862,7 @@ void nt_query_directory_file(rt::Context& c) {
     const uint32_t fit = std::min<uint32_t>(uint32_t(name.size()), len - 64);
     for (uint32_t k = 0; k < fit; ++k) rt::st8(mem(c), out + 64 + k, uint8_t(name[k]), 0);
     ++h->cursor;
+    h->returned = true;
     const uint32_t status = fit < name.size() ? kBufferOverflow : kSuccess;
     io_status(c, iosb, status, std::min(need, len));
     ret(c, status, 40);
