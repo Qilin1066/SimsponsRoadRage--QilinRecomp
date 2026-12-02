@@ -5,6 +5,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Changed
+- Textures and vertex streams are compared with the game's memory only after the game locked, destroyed or copied into them, not every frame: the tracking is read from this game's own Direct3D use and works the same on every platform. The race's game thread uses about 10% fewer cycles; frames byte-identical. `QILIN_CHECK_TRACKING=1` checks it, `QILIN_TRACE_LOCKS=1` logs the locks.
+- Pipelines no draw has needed before are built on a thread of their own while the game runs on; the draws are recorded in order once they are ready, so pictures are unchanged (`QILIN_SYNC_PIPELINES=1` builds them on the draw).
+
+### Fixed
+- The Vulkan pipeline cache is also saved when the game exits, and a damaged cache file is replaced instead of leaving the run without a cache.
 - Render resolution (1x–4x) checked on this game: every target, clear, scissor, copy and line is drawn at the larger size, the HUD and map placed as at 1x.
 - Anisotropic filtering applies to the 3D world's textures only; the GUI, HUD and map keep the console's filtering.
 - 2D and 3D are told apart from the transform each draw is placed by (orthographic, pre-transformed, or a perspective built for the 4:3 screen that no camera has), and an unclassifiable projection stops the run. 2D drawn from a stable vertex buffer is now placed too.
