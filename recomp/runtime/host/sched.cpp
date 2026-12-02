@@ -36,6 +36,7 @@
 #include "clock.hpp"
 #include "host.hpp"
 #include "strf.hpp"
+#include "time.hpp"
 
 namespace qilin::rt {
 void preempt();
@@ -335,10 +336,9 @@ uint32_t deliver_apcs(rt::Context& c, uint32_t status) {
 std::optional<Clock::time_point> timeout_at(const rt::Context& c, uint32_t p) {
     if (!p) return std::nullopt;
     const int64_t v = int64_t(uint64_t(ld(c, p + 4)) << 32 | ld(c, p));
-    if (v < 0) return clock::now() + std::chrono::nanoseconds(uint64_t(-v) * 100);
-    // Absolute: system time (100 ns since 1601), against the host's clock.
-    const int64_t now_sys = clock::system_time();
-    return clock::now() + std::chrono::nanoseconds(std::max<int64_t>(0, v - now_sys) * 100);
+    // Relative (negative) or a system time (100 ns since 1601, against the
+    // runtime's clock), saturating: INT64_MIN or a far date is a wait without end.
+    return time::deadline(clock::now(), time::interval_ticks(v, uint64_t(clock::system_time())));
 }
 
 // ------------------------------------------------------------ DPCs
@@ -420,7 +420,7 @@ void process_time(std::unique_lock<std::mutex>& lk, Clock::time_point now) {
         const uint32_t t = it->first;
         State::Timer tm = it->second;
         if (tm.period) {
-            it->second.due += uint64_t(tm.period) * 10000;
+            it->second.due = time::next_period(tm.due, uint64_t(tm.period) * 10000, it_now);
             ++it;
         } else {
             rt::st8(mem(mc()), t + 3, 0, 0);  // no longer inserted
@@ -1120,7 +1120,11 @@ void queue_apc_self(uint32_t routine, uint32_t context, uint32_t arg1, uint32_t 
 }
 
 uint64_t interrupt_time() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - s().start).count() / 100);
+    // The state made before the clock is read: in one expression the two
+    // could be evaluated the other way round, and the first call's start
+    // come after its now (an elapsed time wrapped to centuries).
+    const Clock::time_point start = s().start;
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - start).count() / 100);
 }
 
 void set_data_export(uint32_t ordinal, uint32_t addr) {
@@ -1138,13 +1142,15 @@ void set_data_export(uint32_t ordinal, uint32_t addr) {
 
 uint32_t set_timer(rt::Context& c, uint32_t t, int64_t due, uint32_t period, uint32_t dpc) {
     const uint64_t now = interrupt_time();
-    const uint64_t at = due < 0 ? now + uint64_t(-due) : uint64_t(due);  // absolute: as the interrupt clock's
+    // Relative (negative), or a system time (100 ns since 1601) turned into
+    // the interrupt clock's, which counts from the runtime's start.
+    const uint64_t at = time::add(now, time::interval_ticks(due, uint64_t(clock::system_time())));
     std::lock_guard lk(s().mu);
     const bool was = s().timers.erase(t) != 0;
     s().timers[t] = State::Timer{at, period, dpc};
-    note_due(s().start + std::chrono::nanoseconds(at * 100));
+    note_due(time::deadline(s().start, at));
     rt::st8(mem(c), t + 3, 1, 0);  // Header.Inserted
-    set_state(t, 0);
+    st(c, t + 4, 0);  // SignalState, through the caller's context (the same memory)
     st(c, t + 0x10, uint32_t(at));
     st(c, t + 0x14, uint32_t(at >> 32));
     st(c, t + 0x20, dpc);

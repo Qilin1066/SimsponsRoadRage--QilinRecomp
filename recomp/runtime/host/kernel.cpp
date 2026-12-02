@@ -144,22 +144,30 @@ void nt_allocate_virtual_memory(rt::Context& c) {
             status = base ? kStatusConflictingAddresses : kStatusNoMemory;
             if (!base) out_of_memory("NtAllocateVirtualMemory", size);
         } else {
-            if (type & kMemCommit) v.commit(at, bytes, protect);
-            st(c, pbase, at);
-            st(c, psize, bytes);
+            // A commit that fails takes its reservation back with it: never
+            // success with memory that can't be used, nor a reservation orphaned.
+            if ((type & kMemCommit) && !v.commit(at, bytes, protect)) {
+                v.release(at);
+                status = kStatusConflictingAddresses;
+            } else {
+                st(c, pbase, at);
+                st(c, psize, bytes);
+            }
         }
     } else {  // commit inside an existing reservation
         VirtualMemory& v = space_of(base);
         const uint32_t first = base & ~(VirtualMemory::kPage - 1);
-        const uint32_t end = uint32_t((uint64_t(base) + size + VirtualMemory::kPage - 1) & ~uint64_t(VirtualMemory::kPage - 1));
-        if (&v == &virtual_memory() && !physical_room(v.uncommitted_bytes(base, size))) {
+        const uint64_t end = (uint64_t(base) + size + VirtualMemory::kPage - 1) & ~uint64_t(VirtualMemory::kPage - 1);
+        if (end > uint64_t(UINT32_MAX) || end <= first) {  // past the address space
+            status = kStatusInvalidParameter;
+        } else if (&v == &virtual_memory() && !physical_room(v.uncommitted_bytes(base, size))) {
             out_of_memory("NtAllocateVirtualMemory (commit)", size);
             status = kStatusNoMemory;
         } else if (!v.commit(base, size, protect)) {
             status = kStatusConflictingAddresses;
         } else {
             st(c, pbase, first);
-            st(c, psize, end - first);
+            st(c, psize, uint32_t(end - first));
         }
     }
     ret(c, status, 20);
@@ -179,7 +187,15 @@ void nt_free_virtual_memory(rt::Context& c) {
             st(c, psize, bytes);
         }
     } else if (type == kMemDecommit) {
-        if (!v.decommit(base, size)) status = kStatusMemoryNotAllocated;
+        if (!v.decommit(base, size)) {
+            status = kStatusMemoryNotAllocated;
+        } else {  // the range decommitted, in whole pages, back to the caller
+            const uint32_t first = base & ~(VirtualMemory::kPage - 1);
+            const uint64_t end = size ? (uint64_t(base) + size + VirtualMemory::kPage - 1) & ~uint64_t(VirtualMemory::kPage - 1)
+                                      : uint64_t(base) + v.region_size(base);
+            st(c, pbase, first);
+            st(c, psize, uint32_t(end - first));
+        }
     } else {
         status = kStatusInvalidParameter;
     }
@@ -736,15 +752,17 @@ void rtl_ansi_string_to_unicode_string(rt::Context& c) {
 // restarts, into the dashboard or the title XLaunchNewImage named (XAPI's
 // 0x95E57 passes HalQuickRebootRoutine, 2; XapiBootToDash after the game's
 // main returns, and the game's own 0x92E90 launching the dashboard). The
-// runtime has nothing to restart into, so the run ends here, cleanly.
+// runtime has nothing to restart into, so the run ends here, cleanly: the
+// player shut down in order (shutdown_player) and the process left as the
+// other ways out leave it, through std::exit.
 void hal_return_to_firmware(rt::Context& c) {
     static constexpr const char* kRoutines[] = {"halt", "reboot", "quick reboot", "debugger reboot", "fatal error reboot"};
     const uint32_t routine = arg(c, 0);
     std::printf("qilin_run: the game left (HalReturnToFirmware: %s); the console would restart now\n",
                 routine < std::size(kRoutines) ? kRoutines[routine] : "unknown routine");
     std::fflush(stdout);
-    shutdown_dsound();
-    std::_Exit(routine == 4 ? 1 : 0);
+    shutdown_player();
+    std::exit(routine == 4 ? 1 : 0);
 }
 
 constexpr KernelFn kKernel[] = {
