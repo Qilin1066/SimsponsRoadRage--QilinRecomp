@@ -287,18 +287,26 @@ private:
     // physical registers c.st[(fb + j) & 7]. fb is TOP at the base: entry,
     // then after each call (the callee may push a result), when it is read
     // again from c.ftop. rtag is the tag word rotated the same way (bit j:
-    // register fb + j). Only the registers the function touches are loaded,
-    // and only the ones it writes are stored, at its exits and calls.
+    // register fb + j). At a call or an exit only the registers written since
+    // the last one (on some path) are stored, and after a call only those
+    // read before being written again are loaded (sync_x87).
     void plan_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
-    std::string st(int k);   // ST(k), read
-    std::string stw(int k);  // ST(k), written (and perhaps read)
+    void sync_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
+    std::string st(int k);    // ST(k), read
+    std::string stw(int k);   // ST(k), read and written
+    std::string stdef(int k); // ST(k), written only
     int slot(int k) const { return (k - fd_now_) & 7; }
-    // Registers and x87 state to the Context before a call or an exit, and the x87 state back after a call.
-    std::string wb() const {
-        return fstatic_ ? std::format("writeback(); fwb({}u); ", unsigned(fd_now_) & 7u) : std::string("writeback(); ");
+    // Registers and x87 state to the Context before a call or an exit, and
+    // the x87 state back after a call. With the stack in locals the stores
+    // and loads are known only once every instruction is emitted: \x01k\x02
+    // and \x03k\x02 mark where instruction k's go (sync_x87).
+    std::string wb() {
+        if (!fstatic_) return "writeback(); ";
+        fsync_[cur_] = true;
+        return std::format("writeback(); \x01{}\x02" "fwb({}u); ", cur_, unsigned(fd_now_) & 7u);
     }
     std::string x87_reload() const {
-        return fstatic_ ? std::format("frl({}u); ", unsigned(fd_.at(cur_ + 1)) & 7u) : std::string();
+        return fstatic_ ? std::format("frl({}u);\x03{}\x02 ", unsigned(fd_.at(cur_ + 1)) & 7u, cur_) : std::string();
     }
 
     void line(std::string_view s) {
@@ -339,6 +347,9 @@ private:
     int fd_now_ = 0;        // the depth as the current instruction is emitted
     size_t cur_ = 0;        // the current instruction's index
     uint8_t fused_ = 0, fwritten_ = 0;  // locals fr0..fr7 referenced / written
+    uint8_t entry_live_ = 0;            // locals read before being written from entry
+    std::vector<uint8_t> fuse_, fdef_;  // per instruction: the locals it reads / writes
+    std::vector<bool> fsync_;           // per instruction: stores the stack (a call or an exit)
     std::string out_;
 };
 
@@ -1423,12 +1434,24 @@ std::string FnEmitter::st(int k) {
     if (!fstatic_) return std::format("ST({}u)", k);
     const int j = slot(k);
     fused_ |= uint8_t(1u << j);
+    fuse_[cur_] |= uint8_t(1u << j);
     return std::format("fr{}", j);
 }
 
 std::string FnEmitter::stw(int k) {
-    if (fstatic_) fwritten_ |= uint8_t(1u << slot(k));
+    if (!fstatic_) return st(k);
+    fdef_[cur_] |= uint8_t(1u << slot(k));
+    fwritten_ |= uint8_t(1u << slot(k));
     return st(k);
+}
+
+std::string FnEmitter::stdef(int k) {
+    if (!fstatic_) return st(k);
+    const int j = slot(k);
+    fused_ |= uint8_t(1u << j);
+    fwritten_ |= uint8_t(1u << j);
+    fdef_[cur_] |= uint8_t(1u << j);
+    return std::format("fr{}", j);
 }
 
 std::string FnEmitter::fsrc(const Insn& i, const Operand& o) {
@@ -1446,7 +1469,7 @@ std::string FnEmitter::fsrc(const Insn& i, const Operand& o) {
 void FnEmitter::fpush(const std::string& v) {
     if (fstatic_) {
         ++fd_now_;
-        const std::string r = stw(0);
+        const std::string r = stdef(0);
         line(std::format("{{ const double v_ = {}; {} = v_; rtag |= 0x{:X}u; }}", v, r, 1u << slot(0)));
         return;
     }
@@ -1549,7 +1572,7 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
                 const int k = st_index(i, d);
                 if (k != 0) {  // the destination holds a value now, even if it was empty
                     if (fstatic_) {
-                        const std::string dst = stw(k), src = st(0);
+                        const std::string dst = stdef(k), src = st(0);
                         line(std::format("{} = {}; rtag |= 0x{:X}u;", dst, src, 1u << slot(k)));
                     } else {
                         mark_fx(FTAG);
@@ -1815,6 +1838,57 @@ void FnEmitter::plan_x87(const std::vector<std::vector<size_t>>& succ, const std
         fd_[k] = w + off[k] - (r == er ? ew : 0);
     }
     fstatic_ = true;
+    fuse_.assign(n, 0);
+    fdef_.assign(n, 0);
+    fsync_.assign(n, false);
+}
+
+// Which locals each store (\x01k\x02) and load (\x03k\x02) takes, once
+// every instruction is emitted. Dirty, forward: written since the last call
+// on some path; stored at a call or an exit. Live, backward: read (or
+// stored) before being written; loaded at entry and after a call. A call's
+// edge to its return ends both: the stack is stored before and loaded after.
+void FnEmitter::sync_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls) {
+    const size_t n = ins_.size();
+    auto call_edge = [&](size_t k, size_t t) { return ins_[k]->is_call() && falls[k] && t == k + 1; };
+    std::vector<uint8_t> dirty(n, 0), live(n, 0);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t k = 0; k < n; ++k)
+            for (const size_t t : succ[k]) {
+                const uint8_t d = uint8_t(dirty[t] | dirty[k] | fdef_[k]);
+                if (!call_edge(k, t) && d != dirty[t]) dirty[t] = d, changed = true;
+            }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t k = n; k-- > 0;) {
+            uint8_t out = 0;
+            for (const size_t t : succ[k])
+                if (!call_edge(k, t)) out |= live[t];
+            const uint8_t in = uint8_t(fuse_[k] | (fsync_[k] ? dirty[k] : 0) | (out & ~fdef_[k]));
+            if (in != live[k]) live[k] = in, changed = true;
+        }
+    }
+    entry_live_ = live[idx_.at(f_.start)];
+    std::string done;
+    done.reserve(out_.size());
+    for (size_t p = 0; p < out_.size();) {
+        const char ch = out_[p];
+        if (ch != '\x01' && ch != '\x03') {
+            done += ch;
+            ++p;
+            continue;
+        }
+        const size_t e = out_.find('\x02', p);
+        const size_t k = std::stoul(out_.substr(p + 1, e - p - 1));
+        for (unsigned j = 0; j < 8; ++j) {
+            if (ch == '\x01' && (dirty[k] & (1u << j))) done += std::format("c.st[(fb + {0}u) & 7u] = fr{0}; ", j);
+            if (ch == '\x03' && (live[k + 1] & (1u << j))) done += std::format(" fr{0} = c.st[(fb + {0}u) & 7u];", j);
+        }
+        p = e + 1;
+    }
+    out_ = std::move(done);
 }
 
 // Forward analysis of esp (and ebp) as constant offsets from esp at entry.
@@ -2024,6 +2098,7 @@ std::string FnEmitter::run() {
                     unsupported(i, std::format("x87 depth {} after it, {} planned at {:08X}", fd_now_, fd_[t], ins_[t]->addr));
         if (falls[k] && !(k + 1 < n && ins_[k + 1]->addr == i.end())) out_ += std::format("    goto L_{:08X};\n", i.end());
     }
+    if (fstatic_) sync_x87(succ, falls);
 
     // Prologue: load the registers this function references. Epilogue (at
     // every ret): store back only the ones it can modify.
@@ -2053,23 +2128,19 @@ std::string FnEmitter::run() {
     if (x87_ && !fstatic_) fn += "    [[maybe_unused]] auto ST = [&](uint32_t k) -> double& { return c.st[(ftop + k) & 7u]; };\n";
     if (fstatic_) {
         // The x87 stack in locals (plan_x87): fr{j} is register fb + j, rtag's bit j its tag.
-        std::string ld, st_back, rl;
-        for (unsigned j = 0; j < 8; ++j) {
-            if (fused_ & (1u << j)) {
-                ld += std::format("{}fr{} = c.st[(fb + {}u) & 7u]", ld.empty() ? "" : ", ", j, j);
-                rl += std::format(" fr{0} = c.st[(fb + {0}u) & 7u];", j);
-            }
-            if (fwritten_ & (1u << j)) st_back += std::format(" c.st[(fb + {0}u) & 7u] = fr{0};", j);
-        }
+        // Those not read before being written start at 0, which no path reads.
+        std::string ld;
+        for (unsigned j = 0; j < 8; ++j)
+            if ((fused_ | fwritten_) & (1u << j))
+                ld += std::format("{}fr{} = {}", ld.empty() ? "" : ", ", j,
+                                  entry_live_ & (1u << j) ? std::format("c.st[(fb + {}u) & 7u]", j) : std::string("0.0"));
         fn += "    uint32_t fb = c.ftop, rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu;\n";
         if (!ld.empty()) fn += std::format("    double {};\n", ld);
-        fn += std::format("    [[maybe_unused]] auto fwb = [&](uint32_t d_) {{{} c.ftop = (fb - d_) & 7u; "
-                          "c.ftag = ((rtag << fb) | (rtag >> (8u - fb))) & 0xFFu; }};\n",
-                          st_back);
+        fn += "    [[maybe_unused]] auto fwb = [&](uint32_t d_) { c.ftop = (fb - d_) & 7u; "
+              "c.ftag = ((rtag << fb) | (rtag >> (8u - fb))) & 0xFFu; };\n";
         if (calls_)
-            fn += std::format("    [[maybe_unused]] auto frl = [&](uint32_t d_) {{ fb = (c.ftop + d_) & 7u;{} "
-                              "rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu; }};\n",
-                              rl);
+            fn += "    [[maybe_unused]] auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; "
+                  "rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu; };\n";
     }
     fn += "    [[maybe_unused]] bool cf = false, pf = false, af = false, zf = false, sf = false, of = false;\n";
     fn += std::format("    [[maybe_unused]] auto writeback = [&] {{{} }};\n", wb);

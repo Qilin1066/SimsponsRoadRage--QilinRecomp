@@ -889,7 +889,7 @@ int main(int argc, char** argv) {
         if (r) {
             // The stack in locals: ST(k) at depth d is fr{(k - d) & 7}, fr{j} register c.ftop + j.
             CHECK(r->contains("uint32_t fb = c.ftop, rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu;"));
-            CHECK(r->contains("double fr6 = c.st[(fb + 6u) & 7u], fr7 = c.st[(fb + 7u) & 7u];"));
+            CHECK(r->contains("double fr6 = 0.0, fr7 = 0.0;"));  // both written before they are read: not loaded
             CHECK(r->contains("{ const double v_ = rt::fld32(rt::ld32(m, uint32_t(esp + 0x4u), 0x11370u)); fr7 = v_; rtag |= 0x80u; }"));
             CHECK(r->contains("fr7 = rt::fmul(fpcw, fr7, rt::f32_raw(rt::ld32(m, uint32_t(esp + 0x8u), 0x11374u)));"));
             CHECK(r->contains("{ const double v_ = fr7; fr6 = v_; rtag |= 0x40u; }"));  // fld st0
@@ -897,8 +897,9 @@ int main(int argc, char** argv) {
             CHECK(r->contains("const double a_ = fr6, b_ = fr7;"));
             CHECK(r->contains("zf = un_ || a_ == b_;") && r->contains("cf = un_ || a_ < b_;"));
             CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
-            CHECK(r->contains("c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; c.ftop = (fb - d_) & 7u;"));
-            CHECK(r->contains("writeback(); fwb(1u); return;"));  // the return value stays on the x87 stack
+            CHECK(r->contains("auto fwb = [&](uint32_t d_) { c.ftop = (fb - d_) & 7u;"));
+            // The return value stays on the x87 stack.
+            CHECK(r->contains("writeback(); c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
             CHECK(!r->contains("ST(") && !r->contains("ftop = (ftop"));
         }
     }
@@ -985,10 +986,13 @@ int main(int argc, char** argv) {
         r = lifter.lift(over);
         CHECK(r.has_value());
         if (r) {
-            CHECK(r->contains("writeback(); fwb(1u); fn_00011370(c); reload(); frl(0u); rt::check_return(c, 0x12087u, 0x12082u);"));
-            CHECK(r->contains("auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u];"));
+            // Stored before the call: only what was written; loaded after it: only what is read.
+            CHECK(r->contains("writeback(); c.st[(fb + 7u) & 7u] = fr7; fwb(1u); fn_00011370(c); reload(); frl(0u); "
+                              "fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u]; rt::check_return(c, 0x12087u, 0x12082u);"));
+            CHECK(r->contains("auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; rtag ="));
+            CHECK(r->contains("double fr0 = 0.0, fr1 = 0.0, fr7 = 0.0;"));
             CHECK(r->contains("fr1 = rt::fadd(fpcw, fr1, fr0);"));
-            CHECK(r->contains("writeback(); fwb(7u); return;"));  // one below the base: the caller's TOP
+            CHECK(r->contains("writeback(); c.st[(fb + 1u) & 7u] = fr1; fwb(7u); return;"));  // one below the base: the caller's TOP
         }
     }
     {
