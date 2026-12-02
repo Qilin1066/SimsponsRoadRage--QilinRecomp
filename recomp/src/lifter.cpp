@@ -279,6 +279,7 @@ public:
         // With the stack in locals, TOP and the tags are read at entry and
         // written at each exit and call (fb, rtag), not through used_.
         if (x87_ || fstatic_) r.regs |= (1u << (16 + FTOP)) | (1u << (16 + FTAG));
+        if (r.regs & (1u << (16 + FTAG))) r.regs |= 1u << (16 + FTOP);  // the tags are relative to TOP (use_fx)
         r.callees.assign(callees_.begin(), callees_.end());
         r.opaque = opaque_;
         r.inlined = inlined_;
@@ -351,11 +352,10 @@ private:
     // instead: anything else touching them moves TOP at run time.
     // The Context's tags are relative to its TOP (rt::ftag_rel): moving TOP
     // rewrites them, so the tags are stored with it, and whatever can touch
-    // the tags is taken to touch TOP (Refs, the stores at a call).
+    // the tags is taken to touch TOP (refs(), so the stores at a call).
     void use_fx(int k) {
         if (fstatic_ && (k == FTOP || k == FTAG)) throw X87Dynamic{};
         use_bit(1u << (16 + k));
-        if (k == FTAG) use_bit(1u << (16 + FTOP));
     }
     void mark_fx(int k) {
         use_fx(k);
