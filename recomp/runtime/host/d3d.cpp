@@ -2302,7 +2302,7 @@ void lighting_program(gfx::vsh::Program& p, const Lighting& l) {
 // with no program: the engine's, 0x13F310) is fixed-function too, its
 // handle at +0x4FC; its vertices are what its attribute slots ({stream,
 // offset, format} at +0x14 + 16·n; format 2 unused) say, which make the
-// same FVF: the position (v0, three floats), the normal (v2), the diffuse
+// same FVF: the position (v0, three floats), the normal (v2, any of its formats), the diffuse
 // and specular colours (v3, v4) and texture coordinates (v9 on, one to four
 // floats each). Anything else in a declaration stops.
 uint32_t vertex_format(const rt::Context& c, const char* fn) {
@@ -2320,7 +2320,11 @@ uint32_t vertex_format(const rt::Context& c, const char* fn) {
     if (!want(0, {0x32})) unmodelled(fn, "a fixed-function declaration without a position");
     fvf |= 0x2;  // D3DFVF_XYZ
     want(1, {});  // vertex-blend weights: none
-    if (want(2, {0x32})) fvf |= 0x10;  // D3DFVF_NORMAL
+    // The normal: three floats, or packed (D3DVSDT_NORMPACKED3, 0x16, the
+    // GPU's 11:11:10, the front end's models) or three normalised shorts
+    // (0x31); the vertices are read by the slots' formats, so any of them
+    // makes D3DFVF_NORMAL.
+    if (want(2, {0x32, 0x16, 0x31})) fvf |= 0x10;  // D3DFVF_NORMAL
     if (want(3, {0x40})) fvf |= 0x40;  // D3DFVF_DIFFUSE
     if (want(4, {0x40})) fvf |= 0x80;  // D3DFVF_SPECULAR
     for (uint32_t n = 5; n < 9; ++n) want(n, {});

@@ -125,7 +125,7 @@ A draw reads D3D's state where the lifted setters left it:
 - **Programs:** a program comes from the program-memory shadow at the object's slot (`+0x500`), and its constants from the constant shadow.
 - **Pre-transformed vertices** take the original's own passthrough program (chosen as `0x15D690` chooses it), with c-96 and c-95 computed as it loads them.
 - **The fixed-function pipeline** is generated as an NV2A program (transform, lighting, texture transforms, fog, points), with D3D's texture-stage operations as register combiners.
-  - Its vertex format is the FVF at `+0x4FC`, or, for a shader made from a declaration alone (the engine's, `0x13F310`), the same FVF made from the object's attribute slots.
+  - Its vertex format is the FVF at `+0x4FC`, or, for a shader made from a declaration alone (the engine's, `0x13F310`), the same FVF made from the object's attribute slots. The vertices are read by the slots' own formats, so a declaration's normal may be three floats, packed (`NORMPACKED3`, `0x16`: the front end's models) or three normalised shorts.
 - **Absent colours:** an attribute the vertices lack reads the GPU's register for it. The game never writes those registers itself, so the ones `SetVertexShader` sets for a fixed-function shader are taken from its flags at the draw: diffuse and back diffuse white, specular and back specular black.
 - **Lighting:** this build's `0x1622B0` was read for it.
   - A directional light's half vector, without a local viewer, is the direction to the light plus (0, 0, −1) (`0x175580`), normalised.

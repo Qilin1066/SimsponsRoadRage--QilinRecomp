@@ -487,7 +487,7 @@ void transfer(rt::Context& c, bool write, const char* fn) {
     if (h && h->kind == Handle::Kind::Device) {
         if (apc) unmodelled(fn, "an APC routine on a raw device");
         raw_transfer(c, *h, write, fn);
-        if (event_object) sched::set_event(event_object);
+        if (event_object) sched::set_event(event_object, 1);  // the disc's and the hard disk's increment
         return;
     }
     if (!h || h->kind != Handle::Kind::File) {
@@ -527,7 +527,7 @@ void transfer(rt::Context& c, bool write, const char* fn) {
     }
     if (status == kSuccess) h->position = off + done;
     io_status(c, iosb, status, done);
-    if (event_object) sched::set_event(event_object);
+    if (event_object) sched::set_event(event_object, 1);  // the disc's and the hard disk's increment
     if (apc) sched::queue_apc_self(apc, arg(c, 3), iosb, 0);
     ret(c, status, 32);
 }
