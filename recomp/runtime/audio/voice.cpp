@@ -9,6 +9,14 @@
 #include "audio.hpp"
 #include "path.hpp"
 
+// The mix is the same sample for sample on every platform: no multiply-add
+// contraction (Clang contracts within a statement by default, and on AArch64
+// would fuse the resampler's and the filters' sums; MSVC doesn't contract
+// under /fp:precise; GCC takes -ffp-contract=off only on its command line).
+#if defined(__clang__)
+#pragma STDC FP_CONTRACT OFF
+#endif
+
 namespace qilin::audio {
 
 uint32_t Format::block_bytes() const {
@@ -301,11 +309,12 @@ bool Voice::process(const uint8_t* mem, size_t mem_size, uint32_t frames) {
     if (!frames) return true;  // zero-frame gain priming has no samples
     const uint32_t ch = format_.channels;
     // The source, resampled (a 3D voice's Doppler offset on its pitch).
-    std::vector<float> inter(size_t(frames) * ch, 0.0f);
+    inter_.assign(size_t(frames) * ch, 0.0f);  // (kept from block to block: no allocation for each)
+    const std::vector<float>& inter = inter_;
     const float identity[2][2] = {{1, 0}, {0, 1}};
     const int32_t own_pitch = pitch;
     if (three_d.active) pitch += three_d.pitch_offset;
-    render(mem, mem_size, inter.data(), ch, identity, frames);
+    render(mem, mem_size, inter_.data(), ch, identity, frames);
     pitch = own_pitch;
     scratch_.assign(size_t(frames) * ch, 0.0f);
     // The envelope.
@@ -373,7 +382,8 @@ bool Voice::process(const uint8_t* mem, size_t mem_size, uint32_t frames) {
         const uint32_t itd = uint32_t(std::min(std::abs(three_d.itd), 63));
         const size_t hist = 30 + 63;
         if (hrtf_history_.size() != hist) hrtf_history_.assign(hist, 0.0f);
-        std::vector<float> ext(hist + frames);
+        std::vector<float>& ext = hrtf_ext_;
+        ext.resize(hist + frames);
         std::copy(hrtf_history_.begin(), hrtf_history_.end(), ext.begin());
         std::copy(scratch_.begin(), scratch_.begin() + frames, ext.begin() + hist);
         float taps[2][31];
@@ -524,13 +534,27 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
         return;
     }
     if (stream_) return render_stream(mem, mem_size, out, dst, to, frames);
-    forget_recent();
     const double step = cursor_step(pitch);
     const uint64_t end = region_end();
     const uint64_t loop_start = looping_ ? std::max(loop_start_, play_start_) : 0;
     const uint64_t loop_end = looping_ ? (loop_len_ ? std::min(end, loop_start + loop_len_) : end) : end;
+    const uint64_t limit = looping_ ? loop_end : end;
+    // The frames around the cursor: past the end a loop wraps, else
+    // silence; before the play region's start, silence.
+    auto frame_at = [&](int64_t n, float* lr) {
+        if (n >= int64_t(limit) && looping_) n = int64_t(loop_start) + (n - int64_t(loop_start)) % int64_t(loop_end - loop_start);
+        if (n < int64_t(play_start_) || n >= int64_t(limit)) lr[0] = lr[1] = 0;
+        else decode_frame(mem, mem_size, uint64_t(n), lr);
+    };
+    // The block's source frames, left and right, each decoded once into a
+    // window that follows the cursor (window_[0] is frame wlo), so the
+    // interpolation is a plain sum over eight of them. Started again where
+    // the cursor wraps to the loop's start. (Until round 10 each output
+    // frame looked its eight up one by one in a small cache.)
+    int64_t wlo = 0, whi = 0;
+    bool started = false;
+    window_.clear();
     for (uint32_t i = 0; i < frames; ++i) {
-        const uint64_t limit = looping_ ? loop_end : end;
         if (pos_ >= double(limit)) {
             if (!looping_ || loop_end <= loop_start) {
                 playing_ = false;
@@ -539,16 +563,28 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
             }
             pos_ = double(loop_start) + std::fmod(pos_ - double(loop_start), double(loop_end - loop_start));
         }
-        // The frames around the cursor: past the end a loop wraps, else
-        // silence; before the play region's start, silence.
-        auto frame_at = [&](int64_t n, float* lr) {
-            if (n >= int64_t(limit) && looping_) n = int64_t(loop_start) + (n - int64_t(loop_start)) % int64_t(loop_end - loop_start);
-            if (n < int64_t(play_start_) || n >= int64_t(limit)) lr[0] = lr[1] = 0;
-            else recent_frame(mem, mem_size, uint64_t(n), lr);
-        };
         const uint64_t f0 = uint64_t(pos_);
+        const double t = pos_ - double(f0);
+        const int64_t from = int64_t(f0) - 3;
+        if (!started || from < wlo) wlo = whi = from, window_.clear(), started = true;
+        for (; whi < from + 8; ++whi) {
+            float lr[2];
+            frame_at(whi, lr);
+            window_.push_back(lr[0]), window_.push_back(lr[1]);
+        }
+        const float* x = &window_[size_t(from - wlo) * 2];  // frames f0 - 3 … f0 + 4
         float s[2];
-        resample(f0, pos_ - double(f0), frame_at, s);
+        if (t == 0.0) {
+            s[0] = x[6], s[1] = x[7];
+        } else {
+            // Every weight, a zero one too: a zero weight's term is ±0 and
+            // the sum (from +0, of finite samples) is never −0, so adding it
+            // changes nothing, and the loop has no branch.
+            float w[8];
+            lagrange8(t, w);
+            s[0] = s[1] = 0;
+            for (int j = 0; j < 8; ++j) s[0] += w[j] * x[2 * j], s[1] += w[j] * x[2 * j + 1];
+        }
         for (uint32_t c = 0; c < ch; ++c)
             for (uint32_t d = 0; d < dst; ++d) out[dst * i + d] += s[c] * to[c][d];
         pos_ += step;
