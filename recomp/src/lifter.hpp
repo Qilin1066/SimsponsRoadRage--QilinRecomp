@@ -103,6 +103,7 @@ public:
         uint32_t regs = 0;
         std::vector<uint32_t> callees;
         bool opaque = false;
+        std::vector<uint32_t> inlined;  // the small leaves its calls run inline (set_inline), once per call
     };
     static constexpr uint32_t kAllRegs = 0xFFFFFu;
     // Every lifted function's registers with its callees', transitively: a
@@ -114,12 +115,40 @@ public:
     // after (the map must outlive the Lifter's use of it).
     void set_touched(const std::unordered_map<uint32_t, uint32_t>* touched) { touched_ = touched; }
 
+    // Small leaf functions run in their callers (lift-time inlining). A leaf
+    // here makes no call or tail call, direct or not, runs no hook, touches
+    // no x87 state (Lifter::inlinable; lift_inline itself handles x87 code,
+    // which goes through the Context), and has none of the conventions' exceptions (flags passed in or out, stack
+    // glue, returning past its caller). Its body is lifted a second time as
+    // `il_XXXXXXXX`, an always-inlined static function the files that call
+    // it each get a copy of: the general and xmm registers and the x87
+    // control and status words it references are the caller's locals,
+    // passed by reference, so neither side stores or loads them; the return
+    // address is still pushed and popped through guest memory and handed
+    // back (`back_`) for the caller's check; the x87 stack, TOP and tags go
+    // through the Context as at any call. The out-of-line fn_XXXXXXXX stays,
+    // for indirect calls, tail calls and the table.
+    struct Inline {
+        std::string text;      // the definition of il_XXXXXXXX
+        uint32_t regs = 0;     // the Refs::regs bits it takes by reference
+        uint32_t written = 0;  // of those, the ones it may write
+    };
+    static constexpr size_t kInlineMaxInsns = 12;
+    // Whether f is a small leaf (refs: its first pass's).
+    static bool inlinable(const Function& f, const Refs& refs, const Conventions* conv, size_t max_insns = kInlineMaxInsns);
+    std::expected<Inline, LiftFailure> lift_inline(const Function& f);
+    // Given those, a direct call to one runs il_XXXXXXXX (the map must
+    // outlive the Lifter's use of it; set_touched must be set too).
+    void set_inline(const std::unordered_map<uint32_t, Inline>* inl) { inline_ = inl; }
+
     static std::string name(uint32_t addr);
+    static std::string inline_name(uint32_t addr);
 
 private:
     Decoder& dec_;
     const Conventions* conv_;
     const std::unordered_map<uint32_t, uint32_t>* touched_ = nullptr;
+    const std::unordered_map<uint32_t, Inline>* inline_ = nullptr;
 };
 
 }  // namespace qilin
