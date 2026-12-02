@@ -353,7 +353,23 @@ private:
         float blend[4] = {};
         bool bias_on = false;
         float bias = 0, slope = 0, line = 0;
+        VkBuffer index_buffer = VK_NULL_HANDLE;  // bound at 0: a draw's indices are its firstIndex on
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        uint32_t set_offsets[2] = {};
     } drawn_;
+    // The uniform blocks last put in the current slot's ring, and where: a
+    // draw whose block is the same bytes uses it where it is rather than
+    // another copy (the combiners' block, put_uniforms(1, ...); the vertex
+    // program's changes with nearly every draw, so comparing it cost more
+    // than it saved), and with the same set and offsets as the last draw the
+    // descriptor set needs no binding again. Forgotten when the ring
+    // starts over (use_slot).
+    struct UniformCopy {
+        std::vector<float> data;
+        uint32_t at = 0;
+        bool valid = false;
+    } last_uniforms_[2];
+    uint32_t put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);
     struct PendingClear {  // whole-buffer clears waiting to become the pass's load operations
         bool color = false, depth = false, stencil = false;
         VkClearColorValue color_value{};
@@ -464,6 +480,9 @@ private:
         VkSampler samplers[4] = {};
         auto operator<=>(const DescriptorKey&) const = default;
     };
+    // The last descriptor set's key, a quick look before the slot's map.
+    DescriptorKey last_key_{};
+    VkDescriptorSet last_set_ = VK_NULL_HANDLE;
     static constexpr uint32_t kSlots = 2;
     struct Slot {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
@@ -2286,6 +2305,8 @@ void VulkanRenderer::use_slot(uint32_t i) {
     ring_ = sl.ring, ring_memory_ = sl.ring_memory, ring_mapped_ = sl.ring_mapped;
     acquired_ = sl.acquired;
     ring_used_ = 0;
+    for (UniformCopy& u : last_uniforms_) u.valid = false;
+    last_set_ = VK_NULL_HANDLE;
 }
 
 void VulkanRenderer::retire(uint32_t i) {
@@ -2317,6 +2338,19 @@ void VulkanRenderer::wait_idle() {
 
 // Space in the ring for this submission; when it's full, the work so far is
 // submitted (and waited for) and the ring starts again.
+// A uniform block into the ring, or where the same bytes already are
+// (block 0 the vertex program's, 1 the combiners').
+uint32_t VulkanRenderer::put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes) {
+    UniformCopy& u = last_uniforms_[block];
+    const size_t n = size_t(bytes / sizeof(float));
+    if (u.valid && u.data.size() == n && std::memcmp(u.data.data(), data, size_t(bytes)) == 0) return u.at;
+    const uint32_t at = uint32_t(ring_alloc(bytes, uniform_align_, data));
+    // (ring_alloc may have started the ring over, forgetting both blocks: this one is valid from here.)
+    u.data.assign(data, data + n);
+    u.at = at, u.valid = true;
+    return at;
+}
+
 VkDeviceSize VulkanRenderer::ring_alloc(VkDeviceSize bytes, VkDeviceSize align, const void* data) {
     VkDeviceSize at = (ring_used_ + align - 1) / align * align;
     if (at + bytes > ring_size_) {
@@ -3211,7 +3245,9 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
     auto& cache = slots_[slot_].sets;
-    if (auto hit = cache.find(key); hit != cache.end()) {
+    if (last_set_ && key == last_key_) {
+        set = last_set_;
+    } else if (auto hit = cache.find(key); hit != cache.end()) {
         set = hit->second;
     } else {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -3249,6 +3285,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         vkUpdateDescriptorSets(device_, nw, writes, 0, nullptr);
         slots_[slot_].sets.emplace(key, set);
     }
+    last_key_ = key, last_set_ = set;
 
     // The vertices, indices and uniforms go into the ring only now, after
     // whatever submission the descriptor set started: into the ring of the
@@ -3272,8 +3309,9 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         }
     VkDeviceSize index_at = 0;
     if (c.indices) index_at = ring_alloc(VkDeviceSize(c.index_count) * 4, 4, c.indices);
-    const uint32_t uniform_offsets[2] = {uint32_t(ring_alloc(vs_bytes, uniform_align_, c.vs_uniforms)),
-                                         uint32_t(ring_alloc(fs_bytes, uniform_align_, c.fs_uniforms))};
+    // The vertex block (3 KB, its matrices new for nearly every draw) is copied each time;
+    // the combiners' (half a kilobyte, often the same as the last draw's) only when it changed.
+    const uint32_t uniform_offsets[2] = {uint32_t(ring_alloc(vs_bytes, uniform_align_, c.vs_uniforms)), put_uniforms(1, c.fs_uniforms, fs_bytes)};
     // (A ring flush above may have ended the pass: make sure it's open.)
     begin_pass();
 
@@ -3282,7 +3320,10 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     DrawState& was = drawn_;
     const bool all = !was.valid;
     if (all || was.pipeline != pl) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), was.pipeline = pl;
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 2, uniform_offsets);
+    if (all || was.set != set || was.set_offsets[0] != uniform_offsets[0] || was.set_offsets[1] != uniform_offsets[1]) {
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 2, uniform_offsets);
+        was.set = set, was.set_offsets[0] = uniform_offsets[0], was.set_offsets[1] = uniform_offsets[1];
+    }
     // The attributes' buffers in one call over the bindings they span (a
     // binding in a gap gets the ring at 0, unread).
     if (count) {
@@ -3349,8 +3390,9 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     if (all || was.line != line) vkCmdSetLineWidth(cmd_, line), was.line = line;
     was.valid = true;
     if (c.indices) {
-        vkCmdBindIndexBuffer(cmd_, ring_, index_at, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd_, c.index_count, 1, 0, 0, 0);
+        // The ring bound once as the index buffer (at 4-byte alignment, index_at is a whole index).
+        if (all || was.index_buffer != ring_) vkCmdBindIndexBuffer(cmd_, ring_, 0, VK_INDEX_TYPE_UINT32), was.index_buffer = ring_;
+        vkCmdDrawIndexed(cmd_, c.index_count, 1, uint32_t(index_at / 4), 0, 0);
     } else {
         vkCmdDraw(cmd_, c.vertex_count, 1, 0, 0);
     }

@@ -24,6 +24,12 @@ struct State {
     // A render target's draws and clears so far, and the count at its last write (plus one).
     std::unordered_map<uint32_t, uint32_t> version, dumped;
     uint32_t files = 0;
+    // At exit (std::exit included) with a capture unfinished: its trace closed, the folder named.
+    ~State() {
+        if (!log) return;
+        std::fclose(log);
+        std::fprintf(stderr, "qilin: unfinished capture files remain in %s\n", qilin::utf8_path(dir).c_str());
+    }
 };
 State& state() {
     static State s;

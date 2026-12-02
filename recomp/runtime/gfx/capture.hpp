@@ -45,7 +45,7 @@ bool want_target(uint32_t address);
 // the frames still being compressed are written, and the folder is packed
 // into <folder>.tar; the message for the player (also printed) is returned.
 std::optional<std::string> end_if_done(uint32_t swap);
-// At exit with a capture unfinished: its trace closed, its folder left (said on stderr).
+// A capture unfinished: its trace closed, its folder left (said on stderr). Done at exit by itself.
 void abandon();
 
 // The files of `folder` packed into `folder`.tar (ustar, nothing compressed)
