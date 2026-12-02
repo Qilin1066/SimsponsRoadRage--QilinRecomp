@@ -41,7 +41,7 @@ The other code sections: `D3D`, `DSOUND` and `XPP` are replaced natively (only p
 **Indirect jumps:** 285 in the lifted regions, all run-time targets, sent through the dispatcher: 276 through a pointer in an object (C++ virtual calls made as tail calls), 5 to a register (callbacks tail-called: libpng's error and I/O hooks at `0x0FA7DF`, `0x0FAA52`, `0x0FAA92`, `0x0E4BCF`), 4 through a global pointer (`0x0D3300`, `0x0D331C`, `0x11DFB0`, `0x13C7C9`).
 
 ## What is lifted
-`qilin lift`: **12,314 functions, all of them lift** (game 3,192, radical 4,276, pddi 556, eh-funclets 1,510, static-init 1,726; by reach XAPI 145, the C runtime 485, Bink 247, XGraphics 18; and 159 functions of Direct3D (134), DirectSound (24) and XPP (1) lifted one by one, `kLiftedLibraryFunctions`; the counts include the 12 secondary entries inside lifted functions). 69 call targets have no lifted body and get stubs that stop the runtime, named: DirectSound (37), Direct3D (21) and XPP (9), which their native replacements provide, and two of the natives below. Every address in `kStartupRoots` and `kLiftedLibraryFunctions` must be a function's entry, or `qilin lift` stops (`recompiler-core.md`): Direct3D's complex render-state setters are reached only through their table at `0x17459C`, in D3D's code, and are found because they are listed. Since then fmod's table into the C runtime is read too (`recompiler-core.md`, library tables): 12,315 functions with `_CIfmod` native, 12,319 when it is lifted again; the differential test (`recompiler-core.md`) ran before that change.
+`qilin lift`: **12,314 functions, all of them lift** (game 3,192, radical 4,276, pddi 556, eh-funclets 1,510, static-init 1,726; by reach XAPI 145, the C runtime 485, Bink 247, XGraphics 18; and 159 functions of Direct3D (134), DirectSound (24) and XPP (1) lifted one by one, `kLiftedLibraryFunctions`; the counts include the 12 secondary entries inside lifted functions). 69 call targets have no lifted body and get stubs that stop the runtime, named: DirectSound (37), Direct3D (21) and XPP (9), which their native replacements provide, and two of the natives below; "What lifted code can reach" (below) accounts for each of them. Every address in `kStartupRoots` and `kLiftedLibraryFunctions` must be a function's entry, or `qilin lift` stops (`recompiler-core.md`): Direct3D's complex render-state setters are reached only through their table at `0x17459C`, in D3D's code, and are found because they are listed. Since then fmod's table into the C runtime is read too (`recompiler-core.md`, library tables): 12,315 functions with `_CIfmod` native, 12,319 when it is lifted again; the differential test (`recompiler-core.md`) ran before that change.
 
 The lifter gained, for this game: `bt`, `bts`, `btr`, `btc` (register and immediate bit offsets; a register offset into memory addresses a bit string, its signed high bits choosing the dword). The C runtime's `strpbrk` and `strcspn` build a 256-bit table on the stack with `bts [esp], eax` and test it with `bt`.
 
@@ -72,3 +72,79 @@ XAPI 4034 has none of the start-up kernel patches the sisters' XAPI made nativel
 
 ## Static initializers
 The `static-init` region is lifted whole: the C runtime's start-up runs its initializer tables, whose entries are these functions, and they register their destructors with `atexit`. Which entries of those tables belong to the replaced libraries (Direct3D, DirectSound, XPP) and must be lifted as `kLiftedLibraryFunctions` is found at the first run: each stops by name.
+
+## What lifted code can reach (round 8's audit)
+Only start-up, the front end and one race on Evergreen Terrace have been run. So that the rest of the game (other levels, characters and modes, two players, the options, saves, the results, the credits) doesn't stop on something missing, everything lifted code can reach outside itself was listed from the executable, without running it: the call graph from `qilin cfg` (direct calls and tail calls), every pointer in `.rdata`, `.data`, `BINKDATA` and `DOLBY` to a function entry, every immediate in lifted code naming one, the kernel's thunks, and the values the game's own code passes where the runtime's behaviour depends on them. The scripts live outside the repository (game-derived); what they found is here. Status: **native** (a registered replacement), **lifted**, **implemented now** (added by this audit), **unreachable** (with the proof), **stops by design** (the console would fail there too).
+
+### The 69 stubs (`qilin lift`'s "call targets without a lifted body")
+| Item | Reached from | Status |
+|---|---|---|
+| Direct3D: `Direct3D_CreateDevice`, `SetGammaRamp`, `Release`, `BlockUntilIdle` (`0x15B530`), `Reset`, `CopyRects`, `SetTile`, `Clear`, `MakeSpace`, the reservation `0x15E2D0`, `D3D_BlockOnResource`, `Swap`, `D3DPalette_Lock`, `D3DVertexBuffer_Lock`, `DrawVertices`, `DrawIndexedVertices` (16) | PDDI (`0x137E30`–`0x1471A0`), the game's one call (`0x68585`), lifted D3D | native (`d3d.cpp`) |
+| Direct3D: `BeginVisibilityTest`, `EndVisibilityTest`, `GetVisibilityTestResult` (3) | PDDI's thunks `0x13A870`–`0x13A890`, slots 5-7 of the extension vtable `0x1D48AC` | unreachable: that extension (`0x500002`) is never asked for (graphics.md) |
+| Direct3D: `DrawRectPatch`, `DeletePatch` (2) | Pure3D's prim buffer, primitive type 5 only | unreachable: the disc's 1,381 prim groups are all types 0 and 1 (graphics.md) |
+| DirectSound: the 36 functions of `audio.md`'s table | Radical's sound layer (`0x121000`–`0x125700`), Bink's sound driver (`0x1A4270`–`0x1A4AF8`) | native (`dsound.cpp`) |
+| DirectSound `0x17D9C0` (a scalar deleting destructor) | the adjustor thunk `0x137E1E` (`sub ecx, 8; jmp`), lifted because the vtable at `0x1CF7D0` points at it | unreachable: that vtable is stored only by DirectSound's own code (`0x17D53F`, `0x17D6AA`), which is replaced; no lifted code stores it or any of DirectSound's vtables (below) |
+| XPP: `XInitDevices` (and its jump `0x1B0F7C`), `XGetDevices`, `XGetDeviceChanges`, `XInputOpen`, `XInputClose`, `XInputGetState`, `XInputSetState`, `XMountMUA`, `XUnmountMU` (9) | the game's input (`0x117530`, `0x117010`) and memory-unit code (`0x94EB0`) | native (`xinput.cpp`) |
+| `OutputDebugStringA` `0x137BD0`, Bink's MMX probe `0x1A5210` | the C runtime, Bink | native (`game_native.cpp`) |
+
+Totals: **63 native, 6 unreachable**, none missing.
+
+### Indirect calls and pointers
+| Item | Reached from | Status |
+|---|---|---|
+| Pointers in data to entries neither lifted nor native: 25, all DirectSound methods in its vtables `0x1CF77C`–`0x1CF878` (`DSound_CRefCount_AddRef`/`Release`, the buffer and voice classes) | the vtable stores at `0x17B31E`–`0x182699`, all in DirectSound's code | unreachable: the game reaches DirectSound only through the C functions (`IDirectSound_*`, `IDirectSoundBuffer_*`), all native; the objects it gets are the runtime's |
+| Immediates in lifted code naming such an entry | — | none |
+| Function pointers handed to lifted code (Bink's `DirectSoundCreate` at `0x307394`) | Bink | native: the dispatcher finds the registered replacement |
+| Pointers into Direct3D's and XPP's code from data | — | none outside their own sections; Direct3D's setter table `0x17459C` is in its code and its entries are lifted (`kStartupRoots`) |
+
+### The kernel (120 imports: 82 functions provided, 9 data exports, 29 functions not provided)
+| Item | Reached from | Status |
+|---|---|---|
+| `Av*` (4), `MmClaimGpuInstanceMemory`, `HalReadWritePCISpace`, `MmQueryAllocationSize`, `KeSynchronizeExecution`, `MmGetPhysicalAddress`, `MmLockUnlockBufferPages`, `HalGetInterruptVector`, `KeInitializeInterrupt`, `KeConnectInterrupt`, `KeDisconnectInterrupt`, XPP's USB stack (`IoCreateDevice`, `IoStartPacket`, `IoStartNextPacket`, `IofCompleteRequest`, `IoMarkIrpMustComplete`, `IoDismountVolumeByName`, `MmQueryAddressProtect`, `MmLockUnlockPhysicalPage`, `KeQueryInterruptTime`, `HalIsResetOrShutdownPending`, `ExAllocatePool`) (25) | every call site is in D3D's, DirectSound's or XPP's code, none in a lifted function | unreachable (the replaced libraries') |
+| `IoInvalidDeviceRequest` | XPP's initializer `0x1B142B` (lifted) reads the thunk's value into the memory-unit driver's dispatch table | read, never called: no memory unit is ever made |
+| `HalInitiateShutdown` | the auto power-down DPC `0x9C150` | unreachable: armed only when the misc-flags setting (`0x11`) asks; the runtime answers 0 |
+| `RtlUnwind` | the import stub `0x137E26`, from the C runtime's unwinder | after a C++ `throw` only, which stops first at `RtlRaiseException` (below) |
+| `DbgPrint` | the import stub `0x9C1EC` | unreachable: nothing lifted calls it |
+| `NtQueryInformationFile` classes 14, 34 | XAPI's file functions (`0x97505`, `0x97589`, `0x97782`, `CopyFileEx` `0x98725`, `0x98F8F`, `XapiMapLetterToDirectory`) | native |
+| `NtQueryInformationFile` class 6, `FileInternalInformation` | `GetFileInformationByHandle` (`0x97683`), from the file thread's cached open (`0x11B6BA`, `0x11B707`): a file kept in the cache on the utility drive (`Z:\radcache0R1G`, the open at vtable slot 8 of `0x1CC774` and `0x1CC7FC`) | **implemented now** (the runtime stopped here: "information class 6 isn't modelled yet") |
+| `NtSetInformationFile` classes 4, 13, 14, 20 | XAPI's file functions (`0x96979`, `0x97589`, `CopyFileEx`, `0x98A92`, `0x98B20`, `XapiMapLetterToDirectory`, the C runtime's `0x137C84`) | native |
+| `NtQueryVolumeInformationFile` classes 1, 3 | `GetVolumeInformation` (`0x97919`), `GetFileInformationByHandle` (`0x97683`), `0x97825`, `0x98F2C` (XAPI's start-up) | native |
+| `NtQueryVolumeInformationFile` class 5 | `GetVolumeInformation` with a file-system name buffer (`0x97A63`) | unreachable: the game's one call (`0x11B0DC`) passes none |
+| `NtQueryDirectoryFile` class 1, no event or APC | `FindFirstFile`/`FindNextFile` (`0x98B20`, `0x98DCE`, `0x98EDB`) | native |
+| `NtFsControlFile` `0x90020`; `NtDeviceIoControlFile` `0x70000`, `0x74004` | XAPI's cache partition (`0x9BA56`) | native |
+| `NtFsControlFile` `0x9411C` | `XMUNameFromDriveLetter` (`0x97EC9`), from `0x95011` | unreachable: only after `XMountMUA` succeeds, and no memory unit is ever plugged in |
+| `ExQueryNonVolatileSetting` `0x09`, `0x0A`, `0x11`, `0xFF` | XAPI (`0x98503`, `0x98526`, `0x9856A`; the power-down timer `0x9C162`; `GetTimeZoneInformation` through `0x96008`) | native |
+| `RtlAnsiStringToUnicodeString`, `RtlUnicodeStringToAnsiString` | `MultiByteToWideChar` (`0x981B9`), `WideCharToMultiByte` (`0x98257`), never allocating | native |
+| `RtlNtStatusToDosError` | XAPI's `XapiSetLastNTError` after any failed call | every status the runtime returns is mapped: **implemented now** for the four it lacked (`0xC0000004`, `0xC0000024`, `0xC0000046`, `0xC000004A`) |
+| `RtlRaiseException` | `RaiseException` (`0x9BEDB`), from `_CxxThrowException` (`0x128C55`) | stops by design. A `throw` comes only from the C++ library's `_Xlen`/`_Xran` (a string or vector past its limits, `0x128764`, `0x1287A4`) and `typeid` of a null pointer (`0x129873`, two sites): faults in the program. `operator new` (`0x128740`) returns null rather than throwing, and all 261 `dynamic_cast`s (`0x129CA6`) are pointer casts, which don't throw |
+
+### XDK libraries
+| Item | Reached from | Status |
+|---|---|---|
+| XAPI (145 functions: start-up, files, saves through `UDATA`, `XCalculateSignature*`, time, `XLaunchNewImage`) | the game, Radical's libraries, the C runtime | lifted; every kernel call they make is above. `XLaunchNewImage` (the dashboard, `0x92E90`) ends the run through `HalReturnToFirmware` |
+| Memory units: `XGetDevices(MU)`, `XMountMUA`, `XUnmountMU` | the save screens (`0x4D1E0`, `0x765C0`, `0x7D4C0`, `0x94EB0`) | native: none is ever present, so saves go to the hard disk and every path that needs a mounted unit is unreachable |
+| Controllers: four ports, opened when they appear | `0x117530` (each frame) | native: a port is opened only when `XGetDevices`' mask gains it, after the handle of its last removal was closed (`0x116FC0`), so "opened twice" can't arise from the game |
+| XGraphics `XGSwizzleRect`, `XGSwizzleBox` | Pure3D's texture loading | lifted |
+| Bink (`radlogo`, `roadrage`, `frontend`, `backend.bik`) | the front end; the results and credits loop (`backend.bik`, not yet played) | lifted; all four movies are 640×480 at 30 frames a second with one sound track, so `backend.bik` takes exactly the path the others do |
+| DirectSound formats | `0x124E84`: Xbox ADPCM (built at `0x1249A0`, 64 samples a block) or the clip's own PCM | native. `VAG ` and `PCMB` clips (the PlayStation 2's) have other paths, but the disc's 2,507 `.rsp` files are all `XADP` |
+| XACT, the network (XNet, Xbox Live), the hard disk's utility partition formatting beyond XAPI's | — | not in this executable (no section, import or symbol) |
+
+### Direct3D states, formats and paths
+PDDI builds every state from a shader named in the data, so what the game can set is what its shaders set. PDDI's shader factory (`0x13C9D0`) registers thirteen (error, simple, lightmap, bumpmap, reflection, refllightmap, reflectionaddlightmap, cubicenv, toon, demo, projtex, pointsprite, bumpenv), looked up by name (`0x13C770`, an unknown name falling back to "error"). The game's code names only "simple" (`0xCEF6D`, `0x115398`, and PDDI's own `0x139304`); and every one of the 7,784 shader chunks (`0x11000`) in the disc's archives, the compressed `P3DZ` files decompressed too, is "simple". The mesh data's primitive groups are lists and strips only, with one set of texture coordinates.
+
+| Item | Reached from | Status |
+|---|---|---|
+| Texture stages: stage 0 MODULATE (diffuse × texture, colour and alpha), stage 1 DISABLE, `TEXCOORDINDEX` 0, transform flags 0 | the simple shader (`0x13FF56`–`0x13FF9D`) | native (the six operations `d3d.cpp` implements cover it) |
+| Texture address (WRAP, CLAMP), filters (point, linear, linear with mipmaps), blend factors (0, 1, `0x300`–`0x308`), alpha function (`0x200`–`0x207`), material sources (0, with `COLORVERTEX` 1), fill mode (solid) | PDDI's tables (`0x2003F8`, `0x200444`, `0x201520`, `0x20154C`, `0x1FF00C`) | native: every value each table holds is implemented |
+| The other twelve shaders' states: DOTPRODUCT3 (22), ADDSIGNED (8), BUMPENVMAPLUMINANCE (26), generated texture coordinates (`0x10000`, `0x20000`, `0x30000`), projected and three-component texture transforms, a pixel shader, point sprites from PDDI's pointsprite shader | the bumpmap (`0x140950`), refl (`0x1419B0`…), cubicenv (`0x142010`), toon (`0x142640`), demo (`0x1434F0`), projtex (`0x143B90`), pointsprite (`0x143E70`) and bumpenv (`0x144430`) shaders | unreachable: no code or data names them. D3D's own translation of every operation into register combiners (its flush, `0x1642C4`, and argument mapping `0x164220`) was read and confirms XDK 4034's numbering (DOTPRODUCT3 22, MULTIPLYADD 23, LERP 24, BUMPENVMAP 25 and 26), so an operation can be added exactly if a shader is ever found in use |
+| `D3DRS_VERTEXBLEND`, `TWOSIDEDLIGHTING` | — | never set (no call to their setters, no store into their slots) |
+| Vertex formats | PDDI's declarations (`0x13F310`): position FLOAT3, normal FLOAT3 or NORMPACKED3, diffuse and specular, texture coordinates FLOAT2; with matrix indices (skinned meshes) the "skin" or "skin_onebone" vertex program (`0x13C3E0`), and the game's particles the "point_sprite" program (`0xD6DBC`) | native: the fixed-function path sees only what it implements; the three programs go through the vertex-program path |
+| `Clear` (whole target, depth and stencil), `Swap(0)`, the device (640×480, A8R8G8B8, D24S8, set up once at `0x6859E`) | PDDI `0x139629`, `0x1382A9`, `0x13824F` | native |
+| Render targets: a texture's top level or the back buffer; `CopyRects` back buffer ↔ a linear A8R8G8B8 image (one rectangle at 0,0) | PDDI `0x139B60`, display slots `0x38`/`0x3C` (`0x138641`, `0x1386D4`) | native (32-bit only, which is all PDDI asks for) |
+| Texture formats PDDI can create (its table, `0x138B07`–`0x138FD2`) | Pure3D's image loader | native for all but three: YUY2 (`0x24`), UYVY (`0x25`) and `0x33`, which no image on the disc is (its images are 4- and 8-bit palettized, 24- and 32-bit) and which only the unreachable bump shaders would sample; a texture of them would stop, named |
+| `DrawRectPatch`, the visibility tests | — | unreachable (above) |
+
+### What is left uncertain
+- **Two players with a picture wider than 4:3.** Each player's view is a half-height viewport (`SetViewport` from `0x1392B9`, `0x13991F`, `0x139F06`); nothing in `d3d.cpp` stops on a viewport, but the widescreen rule that tells a view's perspective from 2D laid out in 3D (graphics.md) stops on a perspective that is neither, and only a run reaching a split screen can show whether its cameras' aspects all come through `SetFOV`. At 4:3 nothing is placed and that check can't fire.
+- **The file cache on the utility drive.** Its open (vtable slot 8 of `0x1CC774`) is called virtually, and no scripted run has reached it (the race's data folder has no `radcache`); the call it would have stopped on is now provided, and its other calls (`CopyFile`, `CompareFileTime`, `FindFirstFile`) are the ones above.
+- **Skinned meshes and particles** draw through vertex programs; the race decodes and draws them, but a character or effect not in that race could use a program instruction not met yet, which stops, named.
