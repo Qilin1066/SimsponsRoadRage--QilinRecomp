@@ -5,10 +5,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Changed
+- Lifted code keeps registers in locals across calls: stored only if written since the last call, loaded only if read next; a direct call whose callee can't touch a register (or the x87 stack) no longer syncs it (`qilin lift` summarises what each function can touch). The code is 4% smaller on AArch64 and 10% smaller on x64; the race's speed is unchanged within measurement noise.
+- Branches on several flags (jbe/ja, jl/jge, jle/jg and their setcc/cmovcc) compute their condition where the flags are made.
+- Difftest: x87 arguments are counted through direct callees; all of its previously unexplained mismatches are explained (`docs/recompiler-core.md`).
 - Textures and vertex streams are compared with the game's memory only after the game locked, destroyed or copied into them, not every frame: the tracking is read from this game's own Direct3D use and works the same on every platform. The race's game thread uses about 10% fewer cycles; frames byte-identical. `QILIN_CHECK_TRACKING=1` checks it, `QILIN_TRACE_LOCKS=1` logs the locks.
 - Pipelines no draw has needed before are built on a thread of their own while the game runs on; the draws are recorded in order once they are ready, so pictures are unchanged (`QILIN_SYNC_PIPELINES=1` builds them on the draw).
 
 ### Fixed
+- fsincos and fptan on a NaN or an infinity push their NaN results as the hardware does (they left the x87 stack one short), and fsin/fcos return the NaN.
 - The Vulkan pipeline cache is also saved when the game exits, and a damaged cache file is replaced instead of leaving the run without a cache.
 - Render resolution (1x–4x) checked on this game: every target, clear, scissor, copy and line is drawn at the larger size, the HUD and map placed as at 1x.
 - Anisotropic filtering applies to the 3D world's textures only; the GUI, HUD and map keep the console's filtering.
