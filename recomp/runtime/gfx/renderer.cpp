@@ -3360,6 +3360,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     // A render target sampled here must be ready to read: its last pass
     // ended and the image made readable, outside any pass.
     for (uint32_t i = 0; i < kSamplers; ++i) {
+        if (!c.textures[i]) continue;
         auto rt = render_targets_.find(c.textures[i]);
         if (rt == render_targets_.end()) continue;
         if (c.textures[i] == current_rt_) {
@@ -3393,6 +3394,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     DescriptorKey key{};
     VkDescriptorImageInfo images[kSamplers]{};
     for (uint32_t i = 0; i < kSamplers; ++i) {
+        if (!c.textures[i]) continue;
         VkImageView view = VK_NULL_HANDLE;
         if (auto it = textures_.find(c.textures[i]); it != textures_.end()) view = it->second.view;
         else if (auto rt = render_targets_.find(c.textures[i]); rt != render_targets_.end()) view = rt->second.view;
@@ -3402,7 +3404,8 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     }
     // A new set when the pool is nearly spent starts a new submission first,
     // keeping eight sets for presentation and the picture's passes.
-    if (!slots_[slot_].sets.contains(key) && slots_[slot_].sets.size() >= std::max(16u, config_.descriptor_sets) - 8) {
+    const bool same_set = last_set_ && key == last_key_;  // (the slot's map has it)
+    if (!same_set && !slots_[slot_].sets.contains(key) && slots_[slot_].sets.size() >= std::max(16u, config_.descriptor_sets) - 8) {
         end_pass();
         submit();
         record();
@@ -3410,7 +3413,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
     auto& cache = slots_[slot_].sets;
-    if (last_set_ && key == last_key_) {
+    if (same_set) {
         set = last_set_;
     } else if (auto hit = cache.find(key); hit != cache.end()) {
         set = hit->second;
