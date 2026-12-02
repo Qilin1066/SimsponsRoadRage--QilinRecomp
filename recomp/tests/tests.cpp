@@ -324,6 +324,22 @@ std::vector<uint8_t> make_xbe() {
         0xC3,              // 12116 ret
     };
     std::memcpy(&d[0x1500], fused, sizeof fused);
+    // 12120: a small leaf, run inline where it is called and tail-called.
+    const uint8_t leafcalls[] = {
+        0x8B, 0x41, 0x04,              // 12120 mov eax, [ecx+4]   the leaf
+        0x40,                          // 12123 inc eax
+        0xC3,                          // 12124 ret
+        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+        0x85, 0xC9,                    // 12130 test ecx, ecx
+        0x74, 0xEC,                    // 12132 je 12120           a conditional tail call
+        0x8B, 0xCA,                    // 12134 mov ecx, edx
+        0xE9, 0xE5, 0xFF, 0xFF, 0xFF,  // 12136 jmp 12120          a tail call
+        0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+        0xE8, 0xDB, 0xFF, 0xFF, 0xFF,  // 12140 call 12120
+        0x03, 0xC2,                    // 12145 add eax, edx
+        0xC3,                          // 12147 ret
+    };
+    std::memcpy(&d[0x1520], leafcalls, sizeof leafcalls);
     return d;
 }
 
@@ -1029,6 +1045,39 @@ int main(int argc, char** argv) {
             CHECK(r->contains("fr0 = rt::fadd(fpcw, fr0, fr7);"));  // the depth carries over the call
             CHECK(r->contains("c.esp = esp; c.st[(fb + 0u) & 7u] = fr0; c.st[(fb + 7u) & 7u] = fr7; fwb(0u); return;"));
         }
+        // The callee as a small leaf run inline (Lifter::set_inline): its
+        // registers are the caller's, by reference, so esp is neither stored
+        // nor loaded; the x87 state still goes through the Context.
+        if (f.contains(0x11370)) {
+            const Function& leaf = f.at(0x11370);
+            Lifter::Refs lr;
+            // x87 leaves aren't chosen (Lifter::inlinable), but run inline all the same.
+            CHECK(lifter.lift(leaf, &lr).has_value() && !Lifter::inlinable(leaf, lr, nullptr));
+            const std::unordered_map<uint32_t, uint32_t> leaf_touches{{0x11370u, lr.regs}};
+            Lifter inliner(dec);
+            inliner.set_touched(&leaf_touches);
+            auto li = inliner.lift_inline(leaf);
+            CHECK(li.has_value());
+            if (li) {
+                CHECK(li->regs == ((1u << 4) | (1u << 18)) && li->written == (1u << 4));  // esp, and the control word read
+                CHECK(li->text.starts_with("QILIN_HOT static void il_00011370([[maybe_unused]] rt::Context& c, [[maybe_unused]] const rt::Mem& m, "
+                                           "uint32_t& back_, [[maybe_unused]] uint32_t& esp, uint32_t& fpcw) {\n    QILIN_FRAME(0x11370u, esp);\n"
+                                           "    uint32_t fb = c.ftop,"));
+                CHECK(!li->text.contains("c.esp") && !li->text.contains("c.ret_to") && !li->text.contains("c.fpcw"));
+                CHECK(li->text.contains("back_ = rt::ld32(m, esp, 0x11384u); esp += 4u; c.st[(fb + 6u) & 7u] = fr6; "
+                                        "c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
+                const std::unordered_map<uint32_t, Lifter::Inline> inl{{0x11370u, *li}};
+                inliner.set_inline(&inl);
+                Lifter::Refs used;
+                r = inliner.lift(over, &used);
+                CHECK(r.has_value() && used.inlined == std::vector<uint32_t>{0x11370u});
+                // esp and fpcw neither stored nor loaded; the x87 stack as at any call.
+                CHECK(r && r->contains("{ esp -= 4u; rt::st32(m, esp, 0x12087u, 0x12082u); c.st[(fb + 7u) & 7u] = fr7; fwb(1u); "
+                                       "uint32_t back_ = 0u; il_00011370(c, m, back_, esp, fpcw); frl(0u); fr0 = c.st[(fb + 0u) & 7u]; "
+                                       "fr1 = c.st[(fb + 1u) & 7u]; rt::check_return(back_, 0x12087u, 0x12082u); }"));
+                CHECK(r && r->contains("    uint32_t fpcw = c.fpcw;\n"));  // read by the leaf before anything writes it
+            }
+        }
     }
     {
         Function fu;
@@ -1157,9 +1206,57 @@ int main(int argc, char** argv) {
             CHECK(h->contains("c.esp = esp; rt::after_return(c, 0x11000u); return;"));
         }
     }
+    {
+        // A small leaf run inline (Lifter::set_inline) at a call, a tail
+        // call and a conditional tail call: its registers are the caller's.
+        Function leaf, tails, calls;
+        leaf.start = 0x12120;
+        leaf.insns = {0x12120, 0x12123, 0x12124};
+        tails.start = 0x12130;
+        tails.insns = {0x12130, 0x12132, 0x12134, 0x12136};
+        calls.start = 0x12140;
+        calls.insns = {0x12140, 0x12145, 0x12147};
+        Lifter::Refs lr;
+        CHECK(lifter.lift(leaf, &lr).has_value() && Lifter::inlinable(leaf, lr, nullptr));
+        Conventions hooks;
+        hooks.after_return = {0x12120u};
+        CHECK(!Lifter::inlinable(leaf, lr, &hooks) && !Lifter::inlinable(leaf, lr, nullptr, 2));
+        Conventions glue;
+        glue.stack_glue.insert(0x12120u);
+        CHECK(!Lifter::inlinable(leaf, lr, &glue));
+        const std::unordered_map<uint32_t, uint32_t> touches{{0x12120u, lr.regs}};
+        Lifter inliner(dec);
+        inliner.set_touched(&touches);
+        auto li = inliner.lift_inline(leaf);
+        CHECK(li.has_value() && li->regs == 0x13u && li->written == 0x11u);  // eax, ecx, esp; eax and esp written
+        if (li) {
+            CHECK(li->text.contains("back_ = rt::ld32(m, esp, 0x12124u); esp += 4u; return;\n"));
+            const std::unordered_map<uint32_t, Lifter::Inline> inl{{0x12120u, *li}};
+            inliner.set_inline(&inl);
+            auto r = inliner.lift(tails);
+            CHECK(r.has_value());
+            if (r) {
+                // Returning as the leaf's ret would: its return address, then
+                // the registers it and we wrote (ecx: only on the second path).
+                CHECK(r->contains("if (zf) { QILIN_TAIL(); uint32_t back_ = 0u; il_00012120(c, m, back_, eax, ecx, esp); "
+                                  "c.ret_to = back_; c.eax = eax; c.esp = esp; return; }  // conditional tail call"));
+                CHECK(r->contains("{ QILIN_TAIL(); uint32_t back_ = 0u; il_00012120(c, m, back_, eax, ecx, esp); "
+                                  "c.ret_to = back_; c.eax = eax; c.ecx = ecx; c.esp = esp; return; }  // tail call"));
+                CHECK(!r->contains("fn_00012120"));
+            }
+            r = inliner.lift(calls);
+            CHECK(r.has_value());
+            if (r) {
+                // Nothing stored or loaded around it: the return address is checked as it comes back.
+                CHECK(r->contains("{ esp -= 4u; rt::st32(m, esp, 0x12145u, 0x12140u); uint32_t back_ = 0u; "
+                                  "il_00012120(c, m, back_, eax, ecx, esp); rt::check_return(back_, 0x12145u, 0x12140u); }"));
+                CHECK(r->contains("c.ret_to = rt::ld32(m, esp, 0x12147u); esp += 4u; c.eax = eax; c.esp = esp; return;"));
+            }
+        }
+    }
     if (f.contains(0x112D0)) {
         auto r = lifter.lift(f.at(0x112D0));  // __ehhandler stub: mov eax, &FuncInfo; jmp __CxxFrameHandler
-        CHECK(r.has_value() && r->contains("eax = 0x12040u;") && r->contains("QILIN_TAIL(); c.eax = eax; fn_00011130(c); return;  // tail call"));
+        CHECK(r.has_value() && r->contains("eax = 0x12040u;") && r->contains("{ QILIN_TAIL(); c.eax = eax; fn_00011130(c); return; }  // tail call"));
     }
     if (f.contains(0x11130)) {
         auto r = lifter.lift(f.at(0x11130));

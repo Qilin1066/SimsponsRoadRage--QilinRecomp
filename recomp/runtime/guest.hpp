@@ -98,6 +98,12 @@ QILIN_HOT void check_return(const Context& c, uint32_t expect, uint32_t at) {
     if (c.ret_to != expect) [[unlikely]]
         trap(at, "callee returned somewhere other than its call site");
 }
+// The same after a small leaf run inline (il_XXXXXXXX), which hands back the
+// return address its `ret` popped instead of leaving it in c.ret_to.
+QILIN_HOT void check_return(uint32_t back, uint32_t expect, uint32_t at) {
+    if (back != expect) [[unlikely]]
+        trap(at, "callee returned somewhere other than its call site");
+}
 
 // Native code the runtime runs after a lifted function returns
 // (Conventions::after_return): the lifted code calls it at each `ret`.

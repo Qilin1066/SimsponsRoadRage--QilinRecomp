@@ -264,8 +264,9 @@ struct X87Dynamic {};
 class FnEmitter {
 public:
     FnEmitter(Decoder& d, const Function& f, const Conventions* conv, bool x87_locals,
-              const std::unordered_map<uint32_t, uint32_t>* touched)
-        : dec_(d), f_(f), conv_(conv), touched_(touched), x87_locals_(x87_locals) {}
+              const std::unordered_map<uint32_t, uint32_t>* touched,
+              const std::unordered_map<uint32_t, Lifter::Inline>* inl, bool inline_mode)
+        : dec_(d), f_(f), conv_(conv), touched_(touched), inl_(inl), x87_locals_(x87_locals), inline_mode_(inline_mode) {}
     std::string run();
     // What the generated code references (Lifter::Refs), once run.
     void refs(Lifter::Refs& r) const {
@@ -275,7 +276,16 @@ public:
         if (x87_ || fstatic_) r.regs |= (1u << (16 + FTOP)) | (1u << (16 + FTAG));
         r.callees.assign(callees_.begin(), callees_.end());
         r.opaque = opaque_;
+        r.inlined = inlined_;
     }
+    // Lifter::Inline's register masks, once run in inline mode.
+    uint32_t byref() const { return used_ & kByRef; }
+    uint32_t byref_written() const { return written_ & kByRef; }
+    // The Refs bits an inlined leaf takes by reference: the general and xmm
+    // registers, the x87 control and status words. TOP, the tags and the x87
+    // stack go through the Context (with the stack in locals they are fb,
+    // rtag and fr0-7, relative to each function's own base).
+    static constexpr uint32_t kByRef = 0xFFFFu | (1u << (16 + FPCW)) | (1u << (16 + FPSW));
 
 private:
     uint8_t flags_in(uint32_t a) const { return conv_ && conv_->flags_in.contains(a) ? conv_->flags_in.at(a) : 0; }
@@ -423,11 +433,44 @@ private:
         opaque_ = true;
         return s;
     }
+    // A small leaf's body run here (Lifter::set_inline), at instruction i:
+    // `il_XXXXXXXX(c, m, back_, <its registers>);`, which i then reads and
+    // writes as its own (the caller declares back_).
+    std::string run_inline(const Insn& i, uint32_t t) {
+        const Lifter::Inline& in = inl_->at(t);
+        if (!touched_ || !touched_->contains(t) || flags_in(t) || flags_out(t) || (conv_ && conv_->returns_past_caller.contains(t)))
+            unsupported(i, std::format("{:08X} can't run inline here", t));
+        use_bit(in.regs);
+        def_bit(in.written);
+        inlined_.push_back(t);
+        std::string args;
+        for (int g = 0; g < 8; ++g)
+            if (in.regs & (1u << g)) args += std::format(", {}", kGpr[size_t(g)]);
+        for (int x = 0; x < 8; ++x)
+            if (in.regs & (1u << (8 + x))) args += std::format(", xmm{}", x);
+        for (const int k : {FPCW, FPSW})
+            if (in.regs & (1u << (16 + k))) args += std::format(", {}", kX87[size_t(k)]);
+        return std::format("{}(c, m, back_{});", Lifter::inline_name(t), args);
+    }
+    // A direct tail call to t from instruction i, after QILIN_TAIL(). To a
+    // small leaf that touches no x87 stack, its body runs here and the
+    // function then returns as the leaf's ret would: its return address in
+    // c.ret_to, and the registers (the leaf's writes too) stored after it.
+    // Anything else gets its registers stored and is called.
+    std::string tail_call(const Insn& i, uint32_t t) {
+        if (inl_ && inl_->contains(t) && touched_ && touched_->contains(t) && (touched_->at(t) & (3u << (16 + FTOP))) == 0) {
+            const std::string run = run_inline(i, t);
+            return std::format("uint32_t back_ = 0u; {} c.ret_to = back_; {}return;", run, wb());
+        }
+        return std::format("{}{}{}(c); return;", wb(), flags_in(t) ? pack_flags(flags_in(t)) + " " : std::string(), callee(t));
+    }
 
     Decoder& dec_;
     const Function& f_;
     const Conventions* conv_;
     const std::unordered_map<uint32_t, uint32_t>* touched_;
+    const std::unordered_map<uint32_t, Lifter::Inline>* inl_;  // small leaves run inline (Lifter::set_inline)
+    std::vector<uint32_t> inlined_;  // those this function's calls run, once per call
     std::set<uint32_t> callees_;  // direct call and tail-call targets
     bool opaque_ = false;         // calls or jumps through dispatch, or runs a native hook
     std::vector<const Insn*> ins_;
@@ -438,6 +481,7 @@ private:
     bool calls_ = false;    // has a call that returns here (needs reload())
     bool esp0_ = false;     // needs its entry esp (a call that may return past it)
     bool x87_locals_;       // may keep the x87 stack in locals
+    bool inline_mode_;      // emitting il_XXXXXXXX (Lifter::lift_inline): byref() are the caller's locals
     bool fstatic_ = false;  // does: fd_ holds each instruction's depth
     std::vector<int> fd_;   // the x87 depth at each instruction, relative to fb
     int fd_now_ = 0;        // the depth as the current instruction is emitted
@@ -632,8 +676,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
         if (i.is_cond_branch()) {
             const uint32_t t = *i.rel_target();
             if (idx_.contains(t)) line(std::format("if ({}) {{ {}goto L_{:08X}; }}", cx, tick(i, t), t));
-            else line(std::format("if ({}) {{ QILIN_TAIL(); {}{}{}(c); return; }}  // conditional tail call", cx, wb(),
-                                  flags_in(t) ? pack_flags(flags_in(t)) + " " : std::string(), callee(t)));
+            else line(std::format("if ({}) {{ QILIN_TAIL(); {} }}  // conditional tail call", cx, tail_call(i, t)));
             return;
         }
         if (is_setcc(M)) {
@@ -930,6 +973,23 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             }
             mark(ESP);
             const uint32_t ret = i.end();
+            if (t && inl_ && inl_->contains(*t)) {
+                // A small leaf run here (Lifter::set_inline): the registers
+                // it references are ours, passed by reference, so the call
+                // reads and writes them as an instruction would and nothing
+                // of them is stored or loaded; only the x87 state it touches
+                // goes through the Context. The return address is pushed and
+                // popped in guest memory as ever, and checked here.
+                const std::string run = run_inline(i, *t);
+                cut_[cur_] = touched_->at(*t) & ~kByRef;
+                std::string code = std::format("{{ esp -= 4u; rt::st32(m, esp, 0x{:X}u, 0x{:X}u); {}uint32_t back_ = 0u; {} ",
+                                               ret, i.addr, wb(), run);
+                if (idx_.contains(ret)) code += std::format("{}rt::check_return(back_, 0x{:X}u, 0x{:X}u); }}", reload(), ret, i.addr);
+                else code += std::format("rt::trap(0x{:X}u, \"returned from a call the CFG took as no-return\"); }}", i.addr);
+                line(code);
+                calls_ = true;
+                return;
+            }
             // What the callee can't touch stays in our locals over the call
             // (Lifter::set_touched). One that may return past us returns
             // through our frame, our registers unstored: it touches all.
@@ -958,6 +1018,11 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             mark(ESP);
             if (const uint8_t o = flags_out(f_.start)) line(pack_flags(o));
             const bool hooked = conv_ && conv_->after_return.contains(f_.start);
+            if (inline_mode_) {  // the return address goes back to the caller's check (back_)
+                if (hooked) unsupported(i, "a hooked function can't run inline");
+                line(std::format("back_ = rt::ld32(m, esp, 0x{:X}u); esp += {}u; {}return;", i.addr, 4 + n, wb()));
+                return;
+            }
             line(std::format("c.ret_to = rt::ld32(m, esp, 0x{:X}u); esp += {}u; {}{}return;", i.addr, 4 + n, wb(),
                              hooked ? std::format("rt::after_return(c, 0x{:X}u); ", f_.start) : std::string()));
             return;
@@ -965,8 +1030,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
         case ZYDIS_MNEMONIC_JMP: {
             if (auto t = i.rel_target()) {
                 if (idx_.contains(*t)) line(std::format("{}goto L_{:08X};", tick(i, *t), *t));
-                else line(std::format("QILIN_TAIL(); {}{}{}(c); return;  // tail call", wb(),
-                                      flags_in(*t) ? pack_flags(flags_in(*t)) + " " : std::string(), callee(*t)));
+                else line(std::format("{{ QILIN_TAIL(); {} }}  // tail call", tail_call(i, *t)));
                 return;
             }
             if (const auto rj = std::ranges::find(f_.rjmps, i.addr, &RegisterJump::at); rj != f_.rjmps.end()) {
@@ -1070,7 +1134,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             use(ECX);
             const uint32_t t = *i.rel_target();
             if (idx_.contains(t)) line(std::format("if (ecx == 0u) {{ {}goto L_{:08X}; }}", tick(i, t), t));
-            else line(std::format("if (ecx == 0u) {{ QILIN_TAIL(); {}{}(c); return; }}  // conditional tail call", wb(), callee(t)));
+            else line(std::format("if (ecx == 0u) {{ QILIN_TAIL(); {} }}  // conditional tail call", tail_call(i, t)));
             return;
         }
         case ZYDIS_MNEMONIC_SHLD: case ZYDIS_MNEMONIC_SHRD: {
@@ -2013,7 +2077,8 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
         const size_t e = out_.find('\x02', p);
         const size_t k = std::stoul(out_.substr(p + 1, e - p - 1));
         if (ch == '\x01') {
-            const uint32_t stores = (r.dirty[k] | rdef_[k]) & cut_[k];
+            // Inline, the registers are the caller's own: nothing to store.
+            const uint32_t stores = (r.dirty[k] | rdef_[k]) & cut_[k] & (inline_mode_ ? ~kByRef : ~0u);
             for (int g = 0; g < 8; ++g)
                 if (stores & (1u << g)) done += std::format("c.{0} = {0}; ", kGpr[size_t(g)]);
             for (int j = 0; j < 8; ++j)
@@ -2244,6 +2309,7 @@ std::string FnEmitter::run() {
     cut_.assign(n, Lifter::kAllRegs);
     if (conv_ && (conv_->before_entry.contains(f_.start) || conv_->after_return.contains(f_.start))) opaque_ = true;
     sync_.assign(n, false);
+    if (inline_mode_) use(ESP);  // QILIN_FRAME's entry esp: the caller's local
     if (x87_locals_) plan_x87(succ, falls);
 
     // Backward flag liveness to a fixpoint.
@@ -2353,6 +2419,9 @@ std::string FnEmitter::run() {
                     unsupported(i, std::format("x87 depth {} after it, {} planned at {:08X}", fd_now_, fd_[t], ins_[t]->addr));
         if (falls[k] && !(k + 1 < n && ins_[k + 1]->addr == i.end())) out_ += std::format("    goto L_{:08X};\n", i.end());
     }
+    if (inline_mode_ && (!callees_.empty() || opaque_ || calls_ || esp0_ || flags_in(f_.start) || flags_out(f_.start) ||
+                         (conv_ && conv_->stack_glue.contains(f_.start))))
+        throw Abort{{LiftFailure::Kind::Unsupported, f_.start, {}, {}, "not a leaf: it can't run inline"}};
     sync(succ, falls);
 
     // Prologue: the registers this function references, loaded if they are
@@ -2362,23 +2431,40 @@ std::string FnEmitter::run() {
         return reg_entry_live_ & bit ? std::string(from) : std::string(zero);
     };
     std::string gprs, xmms;
+    const uint32_t own = inline_mode_ ? used_ & ~kByRef : used_;  // the locals declared here
     for (int g = 0; g < 8; ++g)
-        if (used_ & (1u << g))
+        if (own & (1u << g))
             gprs += std::format("{}{} = {}", gprs.empty() ? "" : ", ", kGpr[size_t(g)],
                                 init(1u << g, std::format("c.{}", kGpr[size_t(g)]), "0u"));
     for (int x = 0; x < 8; ++x)
-        if (used_ & (1u << (8 + x)))
+        if (own & (1u << (8 + x)))
             xmms += std::format("{}xmm{} = {}", xmms.empty() ? "" : ", ", x, init(1u << (8 + x), std::format("c.xmm[{}]", x), "rt::Xmm{}"));
     std::string fx;
     for (int k = 0; k < 4; ++k)
-        if (used_ & (1u << (16 + k)))
+        if (own & (1u << (16 + k)))
             fx += std::format("{}{} = {}", fx.empty() ? "" : ", ", kX87[size_t(k)],
                               init(1u << (16 + k), std::format("c.{}", kX87[size_t(k)]), "0u"));
 
-    std::string fn = std::format("void {}(rt::Context& c) {{\n", Lifter::name(f_.start));
-    fn += std::format("    QILIN_FRAME(0x{:X}u, c.esp);\n", f_.start);
-    if (conv_ && conv_->before_entry.contains(f_.start)) fn += std::format("    rt::before_entry(c, 0x{:X}u);\n", f_.start);
-    fn += "    [[maybe_unused]] const rt::Mem m{c.mem, c.mem_size};\n";
+    std::string fn;
+    if (inline_mode_) {
+        // il_XXXXXXXX (Lifter::lift_inline): the caller's guest memory view,
+        // the return address' slot for its check, its registers by reference.
+        fn = std::format("QILIN_HOT static void {}([[maybe_unused]] rt::Context& c, [[maybe_unused]] const rt::Mem& m, uint32_t& back_",
+                         Lifter::inline_name(f_.start));
+        for (int g = 0; g < 8; ++g)
+            if (used_ & (1u << g)) fn += std::format(", {}uint32_t& {}", g == ESP ? "[[maybe_unused]] " : "", kGpr[size_t(g)]);
+        for (int x = 0; x < 8; ++x)
+            if (used_ & (1u << (8 + x))) fn += std::format(", rt::Xmm& xmm{}", x);
+        for (const int k : {FPCW, FPSW})
+            if (used_ & (1u << (16 + k))) fn += std::format(", uint32_t& {}", kX87[size_t(k)]);
+        fn += ") {\n";
+        fn += std::format("    QILIN_FRAME(0x{:X}u, esp);\n", f_.start);
+    } else {
+        fn = std::format("void {}(rt::Context& c) {{\n", Lifter::name(f_.start));
+        fn += std::format("    QILIN_FRAME(0x{:X}u, c.esp);\n", f_.start);
+        if (conv_ && conv_->before_entry.contains(f_.start)) fn += std::format("    rt::before_entry(c, 0x{:X}u);\n", f_.start);
+        fn += "    [[maybe_unused]] const rt::Mem m{c.mem, c.mem_size};\n";
+    }
     if (esp0_) fn += "    const uint32_t esp0_ = c.esp;\n";
     if (!gprs.empty()) fn += std::format("    uint32_t {};\n", gprs);
     if (!xmms.empty()) fn += std::format("    rt::Xmm {};\n", xmms);
@@ -2454,18 +2540,51 @@ std::string FnEmitter::unpack_flags(uint8_t mask) {
     return e;
 }
 
+std::string Lifter::inline_name(uint32_t addr) { return std::format("il_{:08X}", addr); }
+
 std::expected<std::string, LiftFailure> Lifter::lift(const Function& f, Refs* refs) {
     try {
         try {
-            FnEmitter e(dec_, f, conv_, true, touched_);
+            FnEmitter e(dec_, f, conv_, true, touched_, inline_, false);
             std::string s = e.run();
             if (refs) e.refs(*refs);
             return s;
         } catch (const X87Dynamic&) {
-            FnEmitter e(dec_, f, conv_, false, touched_);  // the x87 stack in the Context
+            FnEmitter e(dec_, f, conv_, false, touched_, inline_, false);  // the x87 stack in the Context
             std::string s = e.run();
             if (refs) e.refs(*refs);
             return s;
+        }
+    } catch (const Abort& a) {
+        return std::unexpected(a.f);
+    }
+}
+
+bool Lifter::inlinable(const Function& f, const Refs& refs, const Conventions* conv, size_t max_insns) {
+    // No x87 either: measured, such a leaf's body (the stack synced through
+    // the Context on both sides, the arithmetic's inlined fast paths) grew
+    // the callers far more than the call cost, and the race ran no faster.
+    if (f.insns.size() > max_insns || !refs.callees.empty() || refs.opaque || (refs.regs & (0xFu << 16))) return false;
+    if (!conv) return true;
+    const uint32_t a = f.start;
+    return !conv->flags_in.contains(a) && !conv->flags_out.contains(a) && !conv->stack_glue.contains(a) &&
+           !conv->returns_past_caller.contains(a) && !conv->before_entry.contains(a) && !conv->after_return.contains(a);
+}
+
+std::expected<Lifter::Inline, LiftFailure> Lifter::lift_inline(const Function& f) {
+    auto once = [&](bool x87_locals) {
+        FnEmitter e(dec_, f, conv_, x87_locals, touched_, nullptr, true);
+        Inline in;
+        in.text = e.run();
+        in.regs = e.byref();
+        in.written = e.byref_written();
+        return in;
+    };
+    try {
+        try {
+            return once(true);
+        } catch (const X87Dynamic&) {
+            return once(false);
         }
     } catch (const Abort& a) {
         return std::unexpected(a.f);
