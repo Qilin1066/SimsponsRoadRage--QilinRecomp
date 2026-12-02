@@ -267,18 +267,33 @@ private:
     // Register bookkeeping: `use` = referenced (declared in the prologue),
     // `mark` = modified (also stored back at every exit). An unrecorded
     // reference is a compile error in the generated code, never a silent bug.
-    void use(int g) { used_ |= 1u << g; }
-    void use_xmm(int x) { used_ |= 1u << (8 + x); }
-    void mark(int g) { use(g); written_ |= 1u << g; }
-    void mark_xmm(int x) { use_xmm(x); written_ |= 1u << (8 + x); }
+    // Each is also recorded for the current instruction (ruse_, rdef_), for
+    // the stores and loads at calls and exits (sync). A mark counts as a use
+    // too: a partial or conditional write keeps the rest of the old value.
+    void use_bit(uint32_t b) {
+        used_ |= b;
+        if (cur_ < ruse_.size()) ruse_[cur_] |= b;
+    }
+    void def_bit(uint32_t b) {
+        use_bit(b);
+        written_ |= b;
+        if (cur_ < rdef_.size()) rdef_[cur_] |= b;
+    }
+    void use(int g) { use_bit(1u << g); }
+    void use_xmm(int x) { use_bit(1u << (8 + x)); }
+    void mark(int g) { def_bit(1u << g); }
+    void mark_xmm(int x) { def_bit(1u << (8 + x)); }
     // x87 control state held in locals: bit 16 + k of used_/written_ for kX87[k].
     // With the stack in locals (fstatic_), TOP and the tags are fb and rtag
     // instead: anything else touching them moves TOP at run time.
     void use_fx(int k) {
         if (fstatic_ && (k == FTOP || k == FTAG)) throw X87Dynamic{};
-        used_ |= 1u << (16 + k);
+        use_bit(1u << (16 + k));
     }
-    void mark_fx(int k) { use_fx(k); written_ |= 1u << (16 + k); }
+    void mark_fx(int k) {
+        use_fx(k);
+        def_bit(1u << (16 + k));
+    }
 
     // ---- The x87 stack in locals (fstatic_). Where the stack's depth at
     // every instruction is known at lift time relative to a base, ST(k) is a
@@ -289,24 +304,29 @@ private:
     // again from c.ftop. rtag is the tag word rotated the same way (bit j:
     // register fb + j). At a call or an exit only the registers written since
     // the last one (on some path) are stored, and after a call only those
-    // read before being written again are loaded (sync_x87).
+    // read before being written again are loaded (sync), as for the
+    // general registers.
     void plan_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
-    void sync_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
     std::string st(int k);    // ST(k), read
     std::string stw(int k);   // ST(k), read and written
     std::string stdef(int k); // ST(k), written only
     int slot(int k) const { return (k - fd_now_) & 7; }
-    // Registers and x87 state to the Context before a call or an exit, and
-    // the x87 state back after a call. With the stack in locals the stores
-    // and loads are known only once every instruction is emitted: \x01k\x02
-    // and \x03k\x02 mark where instruction k's go (sync_x87).
+    // ---- Registers and x87 state to the Context before a call or an exit,
+    // and back after a call. The Context holds the guest state exactly at
+    // each of those points and nowhere else. Which locals are stored and
+    // loaded is known only once every instruction is emitted (sync): \x01k\x02
+    // marks where instruction k's stores go, \x04k\x02 and \x03k\x02 where the
+    // registers' and the x87 stack's loads after its call go.
+    void sync(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
     std::string wb() {
-        if (!fstatic_) return "writeback(); ";
-        fsync_[cur_] = true;
-        return std::format("writeback(); \x01{}\x02" "fwb({}u); ", cur_, unsigned(fd_now_) & 7u);
+        sync_[cur_] = true;
+        if (!fstatic_) return std::format("\x01{}\x02", cur_);
+        return std::format("\x01{}\x02" "fwb({}u); ", cur_, unsigned(fd_now_) & 7u);
     }
-    std::string x87_reload() const {
-        return fstatic_ ? std::format("frl({}u);\x03{}\x02 ", unsigned(fd_.at(cur_ + 1)) & 7u, cur_) : std::string();
+    std::string reload() const {
+        std::string s = std::format("\x04{}\x02", cur_);
+        if (fstatic_) s += std::format("frl({}u);\x03{}\x02 ", unsigned(fd_.at(cur_ + 1)) & 7u, cur_);
+        return s;
     }
 
     void line(std::string_view s) {
@@ -348,8 +368,10 @@ private:
     size_t cur_ = 0;        // the current instruction's index
     uint8_t fused_ = 0, fwritten_ = 0;  // locals fr0..fr7 referenced / written
     uint8_t entry_live_ = 0;            // locals read before being written from entry
+    uint32_t reg_entry_live_ = 0;       // used_ bits read before being written from entry
     std::vector<uint8_t> fuse_, fdef_;  // per instruction: the locals it reads / writes
-    std::vector<bool> fsync_;           // per instruction: stores the stack (a call or an exit)
+    std::vector<bool> sync_;            // per instruction: stores to the Context (a call or an exit)
+    std::vector<uint32_t> ruse_, rdef_; // per instruction: the used_ / written_ bits it references / modifies
     std::string out_;
 };
 
@@ -840,7 +862,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
                 code += std::format("if (c.ret_to != 0x{:X}u && c.esp == esp0_ + 4u) {{ return; }} ", ret);
                 esp0_ = true;
             }
-            if (idx_.contains(ret)) code += std::format("reload(); {}rt::check_return(c, 0x{:X}u, 0x{:X}u); }}", x87_reload(), ret, i.addr);
+            if (idx_.contains(ret)) code += std::format("{}rt::check_return(c, 0x{:X}u, 0x{:X}u); }}", reload(), ret, i.addr);
             else code += std::format("rt::trap(0x{:X}u, \"returned from a call the CFG took as no-return\"); }}", i.addr);
             line(code);
             calls_ = true;
@@ -1840,51 +1862,86 @@ void FnEmitter::plan_x87(const std::vector<std::vector<size_t>>& succ, const std
     fstatic_ = true;
     fuse_.assign(n, 0);
     fdef_.assign(n, 0);
-    fsync_.assign(n, false);
 }
 
-// Which locals each store (\x01k\x02) and load (\x03k\x02) takes, once
-// every instruction is emitted. Dirty, forward: written since the last call
-// on some path; stored at a call or an exit. Live, backward: read (or
-// stored) before being written; loaded at entry and after a call. A call's
-// edge to its return ends both: the stack is stored before and loaded after.
-void FnEmitter::sync_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls) {
+// Which locals each store (\x01k\x02) and load (\x04k\x02, \x03k\x02) takes,
+// once every instruction is emitted: for the general, xmm and x87 control
+// registers (ruse_, rdef_) and for the x87 stack's locals (fuse_, fdef_).
+// Dirty, forward: written since the last call on some path; stored at a call
+// or an exit (with whatever that instruction itself writes before it: the
+// return address' push, a ret's pop). Live, backward: read (or stored)
+// before being written; loaded at entry and after a call. A call's edge to
+// its return ends both: everything dirty is stored before and whatever is
+// read next is loaded after, so the Context is the guest's state at every
+// call, return and tail call, and only there.
+void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls) {
     const size_t n = ins_.size();
     auto call_edge = [&](size_t k, size_t t) { return ins_[k]->is_call() && falls[k] && t == k + 1; };
-    std::vector<uint8_t> dirty(n, 0), live(n, 0);
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (size_t k = 0; k < n; ++k)
-            for (const size_t t : succ[k]) {
-                const uint8_t d = uint8_t(dirty[t] | dirty[k] | fdef_[k]);
-                if (!call_edge(k, t) && d != dirty[t]) dirty[t] = d, changed = true;
-            }
-    }
-    for (bool changed = true; changed;) {
-        changed = false;
-        for (size_t k = n; k-- > 0;) {
-            uint8_t out = 0;
-            for (const size_t t : succ[k])
-                if (!call_edge(k, t)) out |= live[t];
-            const uint8_t in = uint8_t(fuse_[k] | (fsync_[k] ? dirty[k] : 0) | (out & ~fdef_[k]));
-            if (in != live[k]) live[k] = in, changed = true;
+    struct Flow {
+        std::vector<uint32_t> dirty, live;
+    };
+    auto solve = [&](const std::vector<uint32_t>& uses, const std::vector<uint32_t>& defs) {
+        Flow f{std::vector<uint32_t>(n, 0), std::vector<uint32_t>(n, 0)};
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t k = 0; k < n; ++k)
+                for (const size_t t : succ[k]) {
+                    const uint32_t d = f.dirty[t] | f.dirty[k] | defs[k];
+                    if (!call_edge(k, t) && d != f.dirty[t]) f.dirty[t] = d, changed = true;
+                }
         }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t k = n; k-- > 0;) {
+                uint32_t out = 0;
+                for (const size_t t : succ[k])
+                    if (!call_edge(k, t)) out |= f.live[t];
+                const uint32_t in = uses[k] | (sync_[k] ? f.dirty[k] : 0) | (out & ~defs[k]);
+                if (in != f.live[k]) f.live[k] = in, changed = true;
+            }
+        }
+        return f;
+    };
+    const Flow r = solve(ruse_, rdef_);
+    reg_entry_live_ = r.live[idx_.at(f_.start)];
+    Flow x;
+    if (fstatic_) {
+        x = solve(std::vector<uint32_t>(fuse_.begin(), fuse_.end()), std::vector<uint32_t>(fdef_.begin(), fdef_.end()));
+        entry_live_ = uint8_t(x.live[idx_.at(f_.start)]);
     }
-    entry_live_ = live[idx_.at(f_.start)];
     std::string done;
     done.reserve(out_.size());
     for (size_t p = 0; p < out_.size();) {
         const char ch = out_[p];
-        if (ch != '\x01' && ch != '\x03') {
+        if (ch != '\x01' && ch != '\x03' && ch != '\x04') {
             done += ch;
             ++p;
             continue;
         }
         const size_t e = out_.find('\x02', p);
         const size_t k = std::stoul(out_.substr(p + 1, e - p - 1));
-        for (unsigned j = 0; j < 8; ++j) {
-            if (ch == '\x01' && (dirty[k] & (1u << j))) done += std::format("c.st[(fb + {0}u) & 7u] = fr{0}; ", j);
-            if (ch == '\x03' && (live[k + 1] & (1u << j))) done += std::format(" fr{0} = c.st[(fb + {0}u) & 7u];", j);
+        if (ch == '\x01') {
+            const uint32_t stores = r.dirty[k] | rdef_[k];
+            for (int g = 0; g < 8; ++g)
+                if (stores & (1u << g)) done += std::format("c.{0} = {0}; ", kGpr[size_t(g)]);
+            for (int j = 0; j < 8; ++j)
+                if (stores & (1u << (8 + j))) done += std::format("c.xmm[{0}] = xmm{0}; ", j);
+            for (int j = 0; j < 4; ++j)
+                if (stores & (1u << (16 + j))) done += std::format("c.{0} = {0}; ", kX87[size_t(j)]);
+            if (fstatic_)
+                for (unsigned j = 0; j < 8; ++j)
+                    if (x.dirty[k] & (1u << j)) done += std::format("c.st[(fb + {0}u) & 7u] = fr{0}; ", j);
+        } else if (ch == '\x04') {
+            const uint32_t loads = r.live[k + 1];
+            for (int g = 0; g < 8; ++g)
+                if (loads & (1u << g)) done += std::format("{0} = c.{0}; ", kGpr[size_t(g)]);
+            for (int j = 0; j < 8; ++j)
+                if (loads & (1u << (8 + j))) done += std::format("xmm{0} = c.xmm[{0}]; ", j);
+            for (int j = 0; j < 4; ++j)
+                if (loads & (1u << (16 + j))) done += std::format("{0} = c.{0}; ", kX87[size_t(j)]);
+        } else {
+            for (unsigned j = 0; j < 8; ++j)
+                if (x.live[k + 1] & (1u << j)) done += std::format(" fr{0} = c.st[(fb + {0}u) & 7u];", j);
         }
         p = e + 1;
     }
@@ -2013,6 +2070,9 @@ std::string FnEmitter::run() {
     }
 
     if (!(conv_ && conv_->stack_glue.contains(f_.start))) check_stack_balance(succ);
+    ruse_.assign(n, 0);
+    rdef_.assign(n, 0);
+    sync_.assign(n, false);
     if (x87_locals_) plan_x87(succ, falls);
 
     // Backward flag liveness to a fixpoint.
@@ -2098,24 +2158,27 @@ std::string FnEmitter::run() {
                     unsupported(i, std::format("x87 depth {} after it, {} planned at {:08X}", fd_now_, fd_[t], ins_[t]->addr));
         if (falls[k] && !(k + 1 < n && ins_[k + 1]->addr == i.end())) out_ += std::format("    goto L_{:08X};\n", i.end());
     }
-    if (fstatic_) sync_x87(succ, falls);
+    sync(succ, falls);
 
-    // Prologue: load the registers this function references. Epilogue (at
-    // every ret): store back only the ones it can modify.
-    std::string gprs, xmms, wb;
-    for (int g = 0; g < 8; ++g) {
-        if (used_ & (1u << g)) gprs += std::format("{}{} = c.{}", gprs.empty() ? "" : ", ", kGpr[size_t(g)], kGpr[size_t(g)]);
-        if (written_ & (1u << g)) wb += std::format(" c.{0} = {0};", kGpr[size_t(g)]);
-    }
-    for (int x = 0; x < 8; ++x) {
-        if (used_ & (1u << (8 + x))) xmms += std::format("{}xmm{} = c.xmm[{}]", xmms.empty() ? "" : ", ", x, x);
-        if (written_ & (1u << (8 + x))) wb += std::format(" c.xmm[{0}] = xmm{0};", x);
-    }
+    // Prologue: the registers this function references, loaded if they are
+    // read before being written (sync). The others start at 0, which no
+    // path reads.
+    auto init = [&](uint32_t bit, std::string_view from, std::string_view zero) {
+        return reg_entry_live_ & bit ? std::string(from) : std::string(zero);
+    };
+    std::string gprs, xmms;
+    for (int g = 0; g < 8; ++g)
+        if (used_ & (1u << g))
+            gprs += std::format("{}{} = {}", gprs.empty() ? "" : ", ", kGpr[size_t(g)],
+                                init(1u << g, std::format("c.{}", kGpr[size_t(g)]), "0u"));
+    for (int x = 0; x < 8; ++x)
+        if (used_ & (1u << (8 + x)))
+            xmms += std::format("{}xmm{} = {}", xmms.empty() ? "" : ", ", x, init(1u << (8 + x), std::format("c.xmm[{}]", x), "rt::Xmm{}"));
     std::string fx;
-    for (int k = 0; k < 4; ++k) {
-        if (used_ & (1u << (16 + k))) fx += std::format("{}{} = c.{}", fx.empty() ? "" : ", ", kX87[size_t(k)], kX87[size_t(k)]);
-        if (written_ & (1u << (16 + k))) wb += std::format(" c.{0} = {0};", kX87[size_t(k)]);
-    }
+    for (int k = 0; k < 4; ++k)
+        if (used_ & (1u << (16 + k)))
+            fx += std::format("{}{} = {}", fx.empty() ? "" : ", ", kX87[size_t(k)],
+                              init(1u << (16 + k), std::format("c.{}", kX87[size_t(k)]), "0u"));
 
     std::string fn = std::format("void {}(rt::Context& c) {{\n", Lifter::name(f_.start));
     fn += std::format("    QILIN_FRAME(0x{:X}u, c.esp);\n", f_.start);
@@ -2143,18 +2206,6 @@ std::string FnEmitter::run() {
                   "rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu; };\n";
     }
     fn += "    [[maybe_unused]] bool cf = false, pf = false, af = false, zf = false, sf = false, of = false;\n";
-    fn += std::format("    [[maybe_unused]] auto writeback = [&] {{{} }};\n", wb);
-    if (calls_) {
-        // After a call: the callee may have changed any register.
-        std::string rl;
-        for (int g = 0; g < 8; ++g)
-            if (used_ & (1u << g)) rl += std::format(" {0} = c.{0};", kGpr[size_t(g)]);
-        for (int x = 0; x < 8; ++x)
-            if (used_ & (1u << (8 + x))) rl += std::format(" xmm{0} = c.xmm[{0}];", x);
-        for (int k = 0; k < 4; ++k)
-            if (used_ & (1u << (16 + k))) rl += std::format(" {0} = c.{0};", kX87[size_t(k)]);
-        fn += std::format("    [[maybe_unused]] auto reload = [&] {{{} }};\n", rl);
-    }
     fn += out_;
     fn += "}\n";
     return fn;

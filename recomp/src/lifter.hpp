@@ -1,9 +1,10 @@
 // x86 -> C++ lifter.
 //
 // Each guest function becomes one C++ function `void fn_XXXXXXXX(Context&)`:
-//   - guest registers are host locals (loaded at entry; only the ones the
-//     function modifies are stored back at its exits), so the host compiler
-//     can register-allocate them;
+//   - guest registers are host locals, so the host compiler can
+//     register-allocate them: loaded at entry and after a call only where
+//     they are read next, stored at a call or exit only where written since
+//     the last one (the Context holds the guest state there, nowhere else);
 //   - EFLAGS are individual bools, and a flag is only computed where a later
 //     instruction can read it (backward liveness over the function's CFG);
 //   - basic blocks are labels, branches are gotos, jump tables are switches;
@@ -78,8 +79,8 @@ public:
     // Lifts one function to a C++ definition (no x87 yet: slice 3).
     //
     // Calls (slice 2): a direct `call T` pushes the guest return address,
-    // stores the modified registers to the Context, calls fn_T, reloads the
-    // registers and checks the callee returned to the call site. A jump out
+    // stores the registers written since the last call, calls fn_T, loads the
+    // ones read next and checks the callee returned to the call site. A jump out
     // of the function is a tail call. Indirect calls and jumps go through
     // gen::dispatch (table.cpp: a hash of the generated function table, then
     // rt::call_unlifted).
