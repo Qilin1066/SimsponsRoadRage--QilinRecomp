@@ -109,6 +109,18 @@ struct CfgConfig {
     // reported per section, as replaced libraries.
     using Region = TextRegion;
     std::vector<Region> text_regions;
+    // Entry points the analysis declares (game.hpp's start-up roots and the
+    // library functions lifted one by one): each is a function, kept by the
+    // validation, whatever the heuristics say. For code nothing else finds,
+    // such as a function reached only through a table inside a code section
+    // (Direct3D's complex render-state setters). One that turns out to be
+    // inside another function is left alone, for the caller to report.
+    std::vector<uint32_t> entries;
+    // Unaligned library code (the C runtime): a pointer in .rdata/.data into
+    // one of these ranges, beside another such pointer (a table: fmod's
+    // dispatch table), that starts right after another function's end and
+    // explores clean, is a function.
+    std::vector<std::pair<uint32_t, uint32_t>> library_tables;
 };
 
 struct Gap {
@@ -183,6 +195,11 @@ public:
     // there to the containing function's end. Empty if `a` isn't an
     // instruction of some function.
     std::optional<Function> entry_inside(uint32_t a);
+    // Pointers in a library table (CfgConfig::library_tables) to an
+    // instruction inside a function: entries that share their function's
+    // tail (fmod's special cases), for `qilin lift` to lift as secondary
+    // entries.
+    const std::set<uint32_t>& table_labels() const { return table_labels_; }
 
 private:
     struct Explored;
@@ -206,6 +223,10 @@ private:
     void validate();
     bool absorb_fragments();
     bool imm_round();
+    bool after_function_end(uint32_t v, bool any_jmp = false) const;
+    bool in_library_table(uint32_t d, uint32_t v) const;
+    void library_table_round();
+    std::set<uint32_t> table_labels_;
     bool reexplore_all();
     void scan_eh_tables();
     void scan_seh_tables();
@@ -231,6 +252,7 @@ private:
     std::map<uint32_t, std::vector<uint32_t>> dptr_at_;  // each data pointer's addresses in the data
     std::set<uint32_t> unprovable_;    // table jumps the range analysis can't bound (not retried)          // 16-aligned code pointers found in .rdata/.data
     std::set<uint32_t> evidence_;      // addresses with independent evidence of being a function entry
+    std::set<uint32_t> declared_;      // CfgConfig::entries
     size_t absorbed_ = 0;              // fragments merged back into their parent
     // MSVC C++ exception metadata (FuncInfo in .rdata): unwind funclets are
     // functions of their own; catch handlers and the continuations they return
