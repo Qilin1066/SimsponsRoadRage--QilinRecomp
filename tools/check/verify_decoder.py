@@ -21,7 +21,8 @@ fails.
 Exit status 1 on failure, so this can gate CI.
 
 Needs libLLVM (any version >= 15) with the X86 target; found automatically
-under /usr/lib/llvm-*/lib, or set LIBLLVM=/path/to/libLLVM.so.
+under /usr/lib/llvm-*/lib, or set LIBLLVM=/path/to/libLLVM.so (on Windows, a
+libLLVM-*.dll or LLVM-C.dll; the DLLs beside it are found too).
 """
 import ctypes as C
 import glob
@@ -49,6 +50,8 @@ def llvm():
     path = os.environ.get("LIBLLVM") or (sorted(glob.glob("/usr/lib/llvm-*/lib/libLLVM*.so*")) or [None])[-1]
     if not path:
         sys.exit("libLLVM not found; set LIBLLVM")
+    if os.name == "nt":  # the DLLs it links against (libc++, libunwind) sit beside it
+        os.add_dll_directory(os.path.dirname(os.path.abspath(path)))
     L = C.CDLL(path)
     for f in ("LLVMInitializeX86TargetInfo", "LLVMInitializeX86TargetMC", "LLVMInitializeX86Disassembler"):
         getattr(L, f)()
