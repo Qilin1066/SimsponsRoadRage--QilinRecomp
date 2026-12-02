@@ -662,6 +662,35 @@ void trace_line(const std::string& line) {
     if (trace_wanted(line)) std::fputs(line.c_str(), stderr), g_trace_matched = true;
 }
 
+// The race's map at a wide shape. The game draws it, flat and 3D, in a
+// viewport of its own (45, 315, 125×125) that the picture's shape would
+// stretch with the rest; any viewport inside a frame buffer less than half
+// the frame across and down is taken as such an inset (split screens' views
+// are a whole side long) and squeezed back to its shape, whole, about the
+// screen's edge it's nearest, as the HUD's flat parts are placed (draw: the
+// HUD setting), its clears with it. False where nothing is squeezed: 4:3,
+// the HUD stretched, a full viewport, a texture target.
+struct Squeeze {
+    float k = 1.0f, about = 0.0f;  // screen x becomes about + (x - about) * k
+    int32_t x(int32_t v, bool up) const {
+        const float s = about + (float(v) - about) * k;
+        return int32_t(up ? std::ceil(s) : std::floor(s));
+    }
+};
+bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
+    const platform::Settings* hs = d.config.settings;
+    if (!hs || hs->hud == platform::Settings::Hud::Stretched || !(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
+    const uint32_t vx = ld(c, kDeviceStorage + kDevViewport), vw = ld(c, kDeviceStorage + kDevViewport + 8);
+    const uint32_t vh = ld(c, kDeviceStorage + kDevViewport + 12);
+    if (!vw || !vh || 2 * vw >= target_w || 2 * vh >= target_h) return false;
+    const uint32_t target = ld(c, kDeviceStorage + kDevRenderTarget);
+    if (std::find(d.frame_buffers.begin(), d.frame_buffers.end(), target) == d.frame_buffers.end()) return false;
+    const float w = float(target_w), centre = float(vx) + float(vw) * 0.5f;
+    out->k = (4.0f / 3.0f) / d.aspect;
+    out->about = hs->hud == platform::Settings::Hud::Middle ? w * 0.5f : centre < w / 3 ? 0.0f : centre > w * 2 / 3 ? w : w * 0.5f;
+    return true;
+}
+
 // HRESULT D3DDevice_Clear(DWORD Count, CONST D3DRECT*, DWORD Flags, D3DCOLOR,
 //     float Z, DWORD Stencil): the render target and depth buffer within the
 //     viewport, as the original (0x15C9B0) clears them: each rectangle given
@@ -693,7 +722,12 @@ void clear_target(rt::Context& c, Device& d, uint32_t count, uint32_t rects, uin
     if (flags & kClearStencil) f |= gfx::kClearStencil;
     const float rgba[4] = {float((color >> 16) & 0xFF) / 255.0f, float((color >> 8) & 0xFF) / 255.0f, float(color & 0xFF) / 255.0f,
                            float(color >> 24) / 255.0f};
-    apply_target(c, d, fn);
+    const auto [target_w, target_h] = apply_target(c, d, fn);
+    if (Squeeze sq; inset_squeeze(c, d, target_w, target_h, &sq))
+        for (gfx::Rect& r : list) {
+            const int32_t x1 = sq.x(r.x, false), x2 = sq.x(r.x + int32_t(r.w), true);
+            r.x = x1, r.w = uint32_t(x2 - x1);
+        }
     if (trace_draws(d))
         trace_line(strf("clear %u rt=%08X flags=%x color=%08X z=%g s=%u rects=%zu first=%d,%d %ux%u\n", d.swaps,
                         ld(c, ld(c, kDeviceStorage + kDevRenderTarget) + 4), flags, color, double(z), stencil & 0xFF, list.size(), list[0].x,
@@ -2925,6 +2959,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     vsu[gfx::nv2a::kVsPixels * 4] = float(d.renderer->resolution_scale_y());
     vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;  // the HUD's squeeze across, and the x it's about (flat_overlay)
     vsu[gfx::nv2a::kVsPixels * 4 + 2] = 0.0f;
+    Squeeze inset;  // the race's map, whole (inset_squeeze)
+    const bool in_inset = inset_squeeze(c, d, target_w, target_h, &inset);
+    if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
 
     // Flat: placed by a position matrix with no perspective (the HUD, the
     // menus' and pages' pictures and text), and where on screen across. Or
@@ -3077,6 +3114,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     cmd.scissor.y = int32_t(ld(c, dev + kDevViewport + 4));
     cmd.scissor.w = ld(c, dev + kDevViewport + 8);
     cmd.scissor.h = ld(c, dev + kDevViewport + 12);
+    if (in_inset) {
+        const int32_t x1 = inset.x(cmd.scissor.x, false), x2 = inset.x(cmd.scissor.x + int32_t(cmd.scissor.w), true);
+        cmd.scissor.x = x1, cmd.scissor.w = uint32_t(x2 - x1);
+    }
 
     cmd.primitive = convert_primitive(fn, prim, seq, indexed);
     cmd.vs_key = vs_key, cmd.fs_key = fs_key, cmd.vs_code = &vs_code, cmd.fs_code = &fs_code;
