@@ -18,8 +18,7 @@ Unlike the sisters, which replaced many state setters natively, this port lifts 
   - `CDevice_InitializeFrameBuffers` `0x1593D0`: it allocates the frame buffers and the depth buffer as the original does.
   - `0x1591F0`: the default state.
 - **The complex render-state setters:** `SetRenderStateNotInline` calls them through the table at `0x17459C`, for states 117–145.
-  - They are start-up roots, because the closure doesn't scan D3D's code section for that table.
-  - The recompiler doesn't find `SetRenderState_EdgeAntiAlias` (`0x15A210`) as a function, so it is native for now. It is one store, into state 132.
+  - They are start-up roots, because the closure doesn't scan D3D's code section for that table (`SetRenderState_EdgeAntiAlias`, `0x15A210`, among them).
 - They keep D3D's state where D3D keeps it, and they write GPU methods through the device's push pointer into a 1 MB **sink** that nothing reads.
 
 **Native** (`d3d.cpp`):
@@ -40,11 +39,11 @@ Unlike the sisters, which replaced many state setters natively, this port lifts 
 | `D3DVertexBuffer_Lock` `0x165480`, `D3DPalette_Lock` `0x1653F0` | the data's cached-window address (plus the offset) |
 | `D3DDevice_SetTile` `0x15C6D0` | the memory controller's tiling: nothing here |
 
-**Left to stop:** these functions aren't replaced and stop when they are called:
-- the visibility tests, `BeginVisibilityTest` `0x15C640`, `EndVisibilityTest` `0x15C670` and `GetVisibilityTestResult` `0x15B5B0`, reached through the engine's thunks at `0x13A870`, `0x13A880` and `0x13A890`;
-- `DrawRectPatch` `0x166C30` (called at `0x13BDE2`) and `DeletePatch` `0x1673E0`.
+**Left to stop:** these functions aren't replaced, and nothing on this disc reaches them; each stops the runtime, named, if anything ever does:
+- the visibility tests, `BeginVisibilityTest` `0x15C640`, `EndVisibilityTest` `0x15C670` and `GetVisibilityTestResult` `0x15B5B0`, reached only through the engine's thunks at `0x13A870`, `0x13A880` and `0x13A890`. Those are slots 5-7 of the vtable at `0x1D48AC`, Pure3D's visibility-test extension, which only the display context's extension lookup (`0x13A920`, slot 3 of `0x1D4800`) makes, for extension `0x500002`; that number appears nowhere else in the executable, in code or data (the game asks only for `0x500003`, at `0xAFFFE`), so no visibility test is ever made.
+- `DrawRectPatch` `0x166C30` and `DeletePatch` `0x1673E0`: Pure3D's prim buffer (vtable `0x1D49E0`) draws (`0x13BD90`, the call at `0x13BDE2`) and frees (its destructor, `0x13B9F4`) rectangular patches only for its primitive type 5 (16 control points a patch; its set-up at `0x13BA66`). The disc's geometry has none: a scan of every file on it finds 1,381 Pure3D prim groups (chunk `0x00010002`), all of type 0 (triangles, 694) or 1 (strips, 687); no code site was found initialising a prim buffer with type 5.
 
-The renderer has no occlusion queries or patches yet.
+The renderer has no occlusion queries or patches.
 
 **Multisampling:** the game asks for `D3DMULTISAMPLE_2_SAMPLES_MULTISAMPLE_QUINCUNX` (`0x1121`).
 - On the console that frame is drawn twice as wide and filtered into a separate front buffer at Swap.
@@ -126,6 +125,7 @@ A draw reads D3D's state where the lifted setters left it:
 - **Pre-transformed vertices** take the original's own passthrough program (chosen as `0x15D690` chooses it), with c-96 and c-95 computed as it loads them.
 - **The fixed-function pipeline** is generated as an NV2A program (transform, lighting, texture transforms, fog, points), with D3D's texture-stage operations as register combiners.
   - Its vertex format is the FVF at `+0x4FC`, or, for a shader made from a declaration alone (the engine's, `0x13F310`), the same FVF made from the object's attribute slots. The vertices are read by the slots' own formats, so a declaration's normal may be three floats, packed (`NORMPACKED3`, `0x16`: the front end's models) or three normalised shorts.
+- **A stage without its texture:** a texture-stage operation that reads `D3DTA_TEXTURE` on a stage with no texture set passes the current colour (the diffuse at stage 0) through, its output kept, as the original's flush makes it (`0x164220` gives the argument register −1, and `0x16468E`, finding input A's byte `0xFF`, sets the inputs to current × 1). The texture unit itself would read (0, 0, 0, 1): until this was followed, the front end's sky (a blue gradient drawn with no texture) and a character standing by the race's road came out black.
 - **Absent colours:** an attribute the vertices lack reads the GPU's register for it. The game never writes those registers itself, so the ones `SetVertexShader` sets for a fixed-function shader are taken from its flags at the draw: diffuse and back diffuse white, specular and back specular black.
 - **Lighting:** this build's `0x1622B0` was read for it.
   - A directional light's half vector, without a local viewer, is the direction to the light plus (0, 0, −1) (`0x175580`), normalised.
@@ -171,9 +171,11 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 - So the HUD setting places them as the sisters' flat draws are placed (`d3d.cpp`).
 - Projection type 1 (normalised orthographic, `_22` = 2·aspect) also reads the camera's aspect; who uses it isn't known yet.
 
-**The race's HUD** (the timer, the money and their icons) is not flat: it is 3D, drawn in front of a camera of its own with a 90° view at 4:3 that the game never widens (it isn't a camera `SetFOV` reaches). Its composite's x and y rows are 1 and 4/3 long where the widened scene's are in the picture's shape, so `d3d.cpp` takes a perspective draw whose rows are still 4:3 at a wider picture as an overlay too, with every vertex in front of the eye, and places it as the flat draws (at 32:9 the timer and the money sit at the left edge at their own shape). At 4:3 nothing changes. The map in the bottom left corner draws in a viewport of its own (45, 315, 125×125) and is left as it is: at a wide shape it stays stretched.
+**The race's HUD** (the timer, the money and their icons) is not flat: it is 3D, drawn in front of a camera of its own with a 90° view at 4:3 that the game never widens (it isn't a camera `SetFOV` reaches). Its composite's x and y rows are 1 and 4/3 long where the widened scene's are in the picture's shape, so `d3d.cpp` takes a perspective draw whose rows are still 4:3 at a wider picture as an overlay too, with every vertex in front of the eye, and places it as the flat draws (at 32:9 the timer and the money sit at the left edge at their own shape). At 4:3 nothing changes. The map in the bottom left corner draws, flat and 3D, in a viewport of its own (45, 315, 125×125). A viewport in a frame buffer less than half the frame across and down is taken as such an inset (a split screen's views are a whole side long) and squeezed back to its shape whole, its draws, scissor and clears alike, about the screen's edge it's nearest, as the flat HUD is placed (`inset_squeeze`; about the middle with the HUD setting "middle", not at all with "stretched").
 
 **The front end** draws through the same 4:3 camera and flat, but as one composition: signs, portraits and text placed against each other and against widened 3D (the billboard, the cars). Re-anchoring its pieces at the edges took the text off its signs, so a frame with no map (a flat draw in a viewport of its own, this frame or the last) is the front end's, and there every 2D piece is squeezed about the middle, each alone (a sign lines up with the overhead wire's pieces, which would make a row across the frame), whatever the HUD setting; single draws across the whole frame (the wire, fades) stay across it.
+
+**The front end's edges:** its sky is a gradient quad in the type 1 projection whose corners the game puts at (−0.0023, 0.748) and (0.996, 0.155), a pixel or two short of the frame's top and right edges, so rows 0–1 and columns 638–639 keep the clear colour (`0xFF8FD7DE`, a light cyan) at 4:3. That is the game's own geometry, which the console draws the same (its quincunx frame covers no more), where the television's overscan hides it; it isn't changed.
 
 ### The movies
 The movie player (around `0x1282A0`) has Bink decode each frame (`BinkCopyToBuffer`, `0x196C70`, flags `0xB0080003`: 32-bit, the whole frame, `BINKCOPY2XW`) into a linear A8R8G8B8 image surface of twice the movie's width (1280×480 for the disc's 640×480 movies), made by the display object's `0x1387A0` and locked for the copy. The display object's blit (`0x138660`, slot 15 of the vtable at `0x1D4628`) then copies it with `CopyRects` from (0, 0) into the back buffer at the rectangle's corner.
@@ -181,10 +183,10 @@ The movie player (around `0x1282A0`) has Bink decode each frame (`BinkCopyToBuff
 The width is the game's multisample type's: with `0x1121` (two samples across) the console's back buffer holds 1280×480 samples, and the game addresses it so. Here the frame buffers are 640×480 (Multisampling, above), so a copy into one takes the mean of each pixel's samples, as the console's filter does at Swap; the movies' doubled pixels come out exact. A rectangle that splits a pixel's samples, or a copy out of a multisampled frame buffer, stops the runtime.
 
 ### The frame clock
-**The clock:** the game times its frames in whole milliseconds of `GetTickCount` (`0x15310`, which reads `KeTickCount`).
+**The clock:** the game times its frames in whole milliseconds of `GetTickCount` (`0x15310`, a jump to XAPI's `0x960B2`, which reads `KeTickCount`).
 
 **The main loop** (`GameLoopInfo::Tick` at `0x13C30`, its outer loop at `0x13FB0`) runs its updates until they have caught up with the time that passed, in one of three modes:
-- by default, steps of up to 16 ms (with up to 1 ms ahead);
+- by default, steps of up to 16 ms: a pass with *e* ms to catch up on (at most 16) steps *e* + 1, so the game's time ends each pass a millisecond ahead of the clock;
 - after eight slow passes, one variable step;
 - a fixed 16 ms step.
 
@@ -197,9 +199,12 @@ The width is the game's multisample type's: with `0x1121` (two samples across) t
 
 **Under the settings menu:** the game's clock stands still while the menu is open (`host::game_clock_pause`): the time-stamp counter and `KeTickCount` both leave the menu's time out, so when it closes the game carries on from where it stopped, with nothing to catch up on.
 
-**The frame-rate settings** (the console's, 60, the display's refresh rate, unlimited) are only the pacing in `frame_pacing`, and that is all this game needs: it steps by the time that passed, so above 60 frames a second its updates are shorter and it draws more often, and a pass with less than a millisecond to catch up on runs no update and draws nothing (the loop draws only after an update), so the frame rate tops out near 1000. Below 60 (a slow host) each frame runs several steps of up to 16 ms.
+**The frame-rate settings** (the console's, 60, the display's refresh rate, unlimited) are only the pacing in `frame_pacing`, and that is all this game needs: it steps by the time that passed, so above 60 frames a second its updates are shorter and it draws more often. Because each pass ends a millisecond ahead, the next pass's step is exactly the clock's milliseconds since the last (at 60: 16 and 17 in turn; at 144: 6 and 7; at 240: 4 and 5), with no drift and no catch-up stall; the only unevenness is the millisecond clock's own, under a millisecond a frame. A pass less than 2 ms after the last finds the game's time not behind and runs no update, and the loop draws only after an update, so the game draws at most about 500 frames a second; unlimited past that spins on `Tick`. Below 60 (a slow host) each frame runs several steps of up to 16 ms.
+
+**The clock read up to date:** the scheduler's clock thread moves `KeTickCount` on at most once a millisecond, and a host timer wakes it late, so the count the game read could be a millisecond or two old, which at high frame rates would make its steps uneven by as much (at 144 frames a second, where 6 and 7 ms are due). A `before_entry` hook on XAPI's `GetTickCount` (`0x960B2`, `host::sched::refresh_tick_count`) brings it up to the clock's millisecond as the game reads it, never backwards; with virtual time, where the clock's work keeps it exact, it does nothing. `QILIN_FPS=1` prints the frame rate and the spread of the game's clock between frames once a second: headless and unlimited on the development PC the radlogo loop ran at about 340 frames a second with 2–4 ms steps, the front end at about 88 (the PC's own limit there) with 10–15 ms.
+
+## The settings' picture
+SMAA 1x and FSR 1 run on the frame as the sisters' do, at presentation (`gfx/renderer.cpp`). Checked headless with `QILIN_DUMP_SHOWN` (`docs/runtime.md`) on the main menu (frame 1800 of the race script): SMAA changes 6.4% of the frame's pixels, all along edges (the sign's lettering, the wire); FSR at 1440×1080 gives clean upscaled edges, its colours in the right order.
 
 ## Still to do
-- **Occlusion queries:** the visibility tests, for what the engine uses them for.
-- **Patches:** `DrawRectPatch`, if the game draws any.
-- **The HUD:** the race's map at a wide shape (stretched, in its own viewport); the type 1 projection.
+- **The HUD:** the type 1 projection.

@@ -122,7 +122,6 @@ inline const std::vector<Replaced> kNative = {
     {0x137BD0, "OutputDebugStringA: int 0x2D, the kernel debugger's print service; the runtime prints the string"},
     {0x0D3F10, "Pure3D's debug break (int3; ret), its debug hooks' (0x1F8E5C: print 0xD3F00, break, enabled) after a failed check: the runtime stops, naming it"},
     // boot:
-    {0x12B16A, "the C runtime's _CIfmod (x87 operands): its dispatcher (0x130C18) jumps to the computation and special cases through fmod's table (0x1FE128, jmp [ebx] at 0x12F4D9), entries the CFG doesn't find (not 16-byte aligned); the runtime computes it exactly"},
     {0x1A5210, "Bink's MMX probe (pushfd/popfd on the ID flag, then cpuid; push ds/es around it): the runtime answers as the Xbox's Pentium III, which has MMX"},
 };
 // A library's own data section holding tables of its functions, and the
@@ -167,7 +166,10 @@ inline Conventions conventions() {
     // Native code before the cameras' SetFOV (0xD39D0, thiscall, ret 8; the
     // d3d agent's finding, docs/graphics.md): its field of view and aspect
     // are widened there for pictures wider than 4:3 (host/aspect.cpp).
-    c.before_entry = {0xD39D0};
+    // polish: and before XAPI's GetTickCount (0x960B2: the game's frame
+    // clock, through its jump at 0x15310, and Bink's), which reads
+    // KeTickCount: brought up to the millisecond first (host/sched.cpp).
+    c.before_entry = {0xD39D0, 0x960B2};
     return c;
 }
 
