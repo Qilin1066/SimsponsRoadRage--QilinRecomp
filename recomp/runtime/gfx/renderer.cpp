@@ -2396,13 +2396,15 @@ constexpr uint8_t topology_class(Primitive p) {
 }
 constexpr VkDeviceSize kRingBytes = 32ull << 20;  // a slot's (kSlots of them)
 // The vertex planes' indices: the arena's, then each slot's own. A plane
-// is (kArenaVertices + kSlots * kSlotVertices) vec4s, 18 MB, made only for
-// the attributes drawn with (six in the race: 108 MB, where the arena was
-// 64 MB of attributes packed run by run). The race keeps at most about
-// 700,000 vertices in the arena; a run that finds no room is converted
-// for its draw alone. Every index stays far below the 2^24 that some GPUs'
-// vertex fetch is limited to.
-constexpr uint32_t kArenaVertices = 1u << 20, kSlotVertices = 1u << 16;
+// is (kArenaVertices + kSlots * kSlotVertices) vec4s, 10 MB, made only for
+// the attributes drawn with (six in the race: 60 MB, where the arena was
+// 64 MB of attributes packed run by run and, until round 7, planes of
+// 18 MB were 108 MB). The race would keep about 700,000 vertices in the
+// arena; past its 524,288 a run that finds no room is converted for its
+// draw alone, which draws the same pixels (the race's frames are
+// byte-identical with either size). Every index stays far below the 2^24
+// that some GPUs' vertex fetch is limited to.
+constexpr uint32_t kArenaVertices = 1u << 19, kSlotVertices = 1u << 16;
 
 void VulkanRenderer::create_draw_objects() {
     // Set 0: the uniforms, each block for its own stage only (V3DV writes a
