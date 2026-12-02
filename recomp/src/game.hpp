@@ -89,8 +89,8 @@ inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
     0x15D000, 0x15D1A0, 0x15D2A0, 0x15D3E0, 0x15D470, 0x15D4D0, 0x15D550, 0x15D690,
     0x15D780, 0x15D8E0, 0x15D980, 0x15D9D0, 0x15DA60, 0x15DA70, 0x15DB50, 0x15DB90,
     0x15DBD0, 0x15DC20, 0x15DCE0, 0x15E3F0, 0x15E410, 0x15E430, 0x15E490, 0x15E4C0,
-    0x15E560, 0x15E570, 0x15E680, 0x15E6C0, 0x15E7E0, 0x15E850, 0x15E9A0, 0x15E9ED,
-    0x15EA14, 0x15EA60, 0x15EAD0, 0x15ED00, 0x15EDA0, 0x15EE40, 0x160760, 0x160860,
+    0x15E560, 0x15E570, 0x15E680, 0x15E6C0, 0x15E7E0, 0x15E850, 0x15E9A0,
+    0x15EA60, 0x15EAD0, 0x15ED00, 0x15EDA0, 0x15EE40, 0x160760, 0x160860,
     0x160940, 0x1609B0, 0x1609F0, 0x160FA0, 0x160FB0, 0x160FC0, 0x161020, 0x161100,
     0x161110, 0x161160, 0x161190, 0x1611F0, 0x161200, 0x161210, 0x161220, 0x164850,
     0x164860, 0x164890, 0x1653B0, 0x165420, 0x1654E0, 0x167420, 0x167470,
@@ -191,6 +191,14 @@ inline CfgConfig cfg_config(const Xbe& xbe, bool supported) {
     c.lib_data_section = kLibDataSection;
     c.lib_dataptr_lo = kLibDataPointers.lo;
     c.lib_dataptr_hi = kLibDataPointers.hi;
+    // What the runtime calls and the replaced libraries' functions lifted one
+    // by one are functions however the code reaches them (some only through
+    // a table in their library's code section). `qilin lift` stops if one
+    // isn't a function's entry.
+    c.entries = kStartupRoots;
+    c.entries.insert(c.entries.end(), kLiftedLibraryFunctions.begin(), kLiftedLibraryFunctions.end());
+    // Pointer tables into the unaligned library code (the C runtime's fmod).
+    for (const Range& r : kLibraries) c.library_tables.emplace_back(r.lo, r.hi);
     return c;
 }
 

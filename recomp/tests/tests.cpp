@@ -280,6 +280,18 @@ std::vector<uint8_t> make_xbe() {
         0xC3,                                // 120D7 ret
     };
     std::memcpy(&d[0x14C0], bitops, sizeof bitops);
+    // 120E0: x87 operands in .rdata, a read-only section: constants the
+    // lifter reads at lift time, but for the kernel thunk table (12000),
+    // which the loader fills in.
+    const uint8_t rodata[] = {
+        0xD9, 0x05, 0xF8, 0x20, 0x01, 0x00,  // 120E0 fld dword ptr [0x120F8]     1.0f
+        0xDC, 0x0D, 0xF8, 0x20, 0x01, 0x00,  // 120E6 fmul qword ptr [0x120F8]
+        0xD9, 0x05, 0x00, 0x20, 0x01, 0x00,  // 120EC fld dword ptr [0x12000]     a kernel thunk
+        0xC3,                                // 120F2 ret
+    };
+    std::memcpy(&d[0x14E0], rodata, sizeof rodata);
+    put32(d, 0x14F8, 0x3F800000);  // 1.0f
+    put32(d, 0x14FC, 0x40000000);  // with 1.0f, the double 2.000000473111868
     return d;
 }
 
@@ -616,6 +628,66 @@ int main(int argc, char** argv) {
             CHECK(cov[0].code > 0 && cov[0].table > 0 && cov[0].padding > 0);
         }
     }
+    {
+        // Declared entries (game.hpp's start-up roots and lifted library
+        // functions): a function right after another's ret, with no padding
+        // and no pointer to it outside its code section (Direct3D's complex
+        // render-state setters, reached only through a table in D3D's own
+        // code), is found only when declared; a declared address that is a
+        // label of another function doesn't split that function.
+        auto bytes = make_xbe();
+        const uint8_t after_ret[] = {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};  // 11132 mov eax, 7; ret
+        std::memcpy(&bytes[0x1132], after_ret, sizeof after_ret);
+        put32(bytes, 0x1138, 0x11132);  // the table holding it, in .text
+        auto x3 = Xbe::parse(bytes);
+        CHECK(x3.has_value());
+        if (x3) {
+            Decoder d3(*x3);
+            Cfg plain(*x3, d3, cc);
+            plain.run();
+            CHECK(!plain.functions().contains(0x11132));
+            CfgConfig declared = cc;
+            declared.entries = {0x11132, 0x112B0};
+            Cfg withd(*x3, d3, declared);
+            withd.run();
+            const auto& g = withd.functions();
+            CHECK(g.contains(0x11132) && g.at(0x11132).insns == (std::vector<uint32_t>{0x11132, 0x11137}));
+            CHECK(!g.contains(0x112B0));
+            if (g.contains(0x112A0)) CHECK(std::ranges::binary_search(g.at(0x112A0).insns, 0x112B0u));
+            else CHECK(false);
+            CHECK(g.size() == plain.functions().size() + 1);
+        }
+    }
+    {
+        // A table of pointers into unaligned library code (fmod's dispatch
+        // table): an entry right after a jmp nothing owns is found only so
+        // (one right after a ret already was, by the data-pointer sweep).
+        auto bytes = make_xbe();
+        const uint8_t lib[] = {
+            0xEB, 0x0E,                          // 11140 jmp 11150 (only reached through the table, if at all)
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // 11142 mov eax, 1; ret
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // 11148 mov eax, 2; ret
+        };
+        std::memcpy(&bytes[0x1140], lib, sizeof lib);
+        put32(bytes, 0x1430, 0x11142);  // .rdata 12030: the table
+        put32(bytes, 0x1434, 0x11148);
+        auto x4 = Xbe::parse(bytes);
+        CHECK(x4.has_value());
+        if (x4) {
+            Decoder d4(*x4);
+            CfgConfig lc = cc;
+            lc.aligned_regions = {{0x11000, 0x11140}, {0x11160, 0x11400}};
+            Cfg plain(*x4, d4, lc);
+            plain.run();
+            CHECK(!plain.functions().contains(0x11142) && plain.functions().contains(0x11148));
+            lc.library_tables = {{0x11140, 0x11160}};
+            Cfg tables(*x4, d4, lc);
+            tables.run();
+            const auto& g = tables.functions();
+            CHECK(g.contains(0x11142) && g.contains(0x11148));
+            CHECK(g.size() == plain.functions().size() + 1);
+        }
+    }
     if (f.contains(0x11010)) {
         auto& fn = f.at(0x11010);
         CHECK(fn.jtabs.size() == 1);
@@ -867,6 +939,18 @@ int main(int argc, char** argv) {
             CHECK(r->contains("rt::st64(m, uint32_t(edi), c.mm[0], 0x120AFu);"));
             CHECK(r->contains("rt::st128(m, uint32_t(edi), xmm0, true, 0x120B4u);"));  // movntps: aligned, as movaps
             CHECK(r->contains("eax = rt::mmio_read32(0xFE80200Cu, 0x120B7u);"));
+        }
+    }
+    {
+        Function ro;
+        ro.start = 0x120E0;
+        ro.insns = {0x120E0, 0x120E6, 0x120EC, 0x120F2};
+        auto r = lifter.lift(ro);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("rt::fld32(0x3F800000u)"));
+            CHECK(r->contains("rt::f64_raw(0x400000003F800000ull)"));
+            CHECK(r->contains("rt::fld32(rt::ld32(m, uint32_t(0x12000u), 0x120ECu))"));  // the thunk table is loaded
         }
     }
     {

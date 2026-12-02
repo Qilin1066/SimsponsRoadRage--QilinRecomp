@@ -53,6 +53,7 @@
 #include "game.hpp"
 #include "game_file.hpp"
 #include "identify.hpp"
+#include "json.hpp"
 #include "lifter.hpp"
 #include "sha256.hpp"
 #include "xbe.hpp"
@@ -202,6 +203,72 @@ std::vector<std::string> check_replaced(const Xbe& xbe, Decoder& dec, const Cfg&
     return out;
 }
 
+// Indirect calls (9,531 sites in the game, most of them C++ virtual calls,
+// and 276 virtual tail calls) look their target up at run time. A binary
+// search of the sorted table takes about 14 dependent, badly predicted
+// steps; this is an open-addressed hash of the same entries (Fibonacci
+// hashing, linear probing, at most half full), so a lookup is usually one
+// probe. Written into table.cpp with the lookup itself.
+std::string dispatch_table(std::span<const uint32_t> fns) {
+    int bits = 1;
+    while ((size_t(1) << bits) < 2 * fns.size()) ++bits;
+    const uint32_t slots = uint32_t(1) << bits, mask = slots - 1;
+    auto home = [&](uint32_t a) { return uint32_t(a * 0x9E3779B1u) >> (32 - bits); };
+    std::vector<uint32_t> slot(slots, 0);
+    uint32_t longest = 0;
+    for (uint32_t a : fns) {
+        uint32_t h = home(a), probes = 1;
+        while (slot[h]) h = (h + 1) & mask, ++probes;
+        slot[h] = a;
+        longest = std::max(longest, probes);
+    }
+    std::string out = std::format(
+        "\n// Indirect calls: an open-addressed hash of the same entries ({} slots, Fibonacci\n"
+        "// hashing, linear probing; the longest lookup of a lifted function takes {} probes).\n"
+        "namespace {{\nconst Entry kSlots[] = {{\n",
+        slots, longest);
+    for (uint32_t h = 0; h < slots; ++h) {
+        if (slot[h]) out += std::format("    {{0x{:08X}u, {}}},\n", slot[h], Lifter::name(slot[h]));
+        else out += "    {},\n";
+    }
+    out += std::format(
+        "}};\n}}  // namespace\n"
+        "const Entry* lookup(uint32_t addr) {{\n"
+        "    for (uint32_t h = (addr * 0x9E3779B1u) >> {}u;; h = (h + 1u) & 0x{:X}u) {{\n"
+        "        const Entry& e = kSlots[h];\n"
+        "        if (!e.fn) return nullptr;  // an empty slot: not lifted\n"
+        "        if (e.addr == addr) return &e;\n"
+        "    }}\n"
+        "}}\n"
+        "void dispatch(qilin::rt::Context& c, uint32_t target) {{\n"
+        "    if (const Entry* e = lookup(target)) e->fn(c);\n"
+        "    else qilin::rt::call_unlifted(c, target);\n"
+        "}}\n",
+        32 - bits, mask);
+    return out;
+}
+
+// game.hpp's start-up roots and lifted library functions must each be a
+// function's entry (the CFG seeds them: CfgConfig::entries). One that isn't
+// would be left out of the lift without a word, so each is named: an address
+// inside another function (a label of it, not an entry), or not code.
+std::vector<std::string> check_declared_entries(const Cfg& cfg) {
+    std::vector<std::string> out;
+    std::set<uint32_t> declared(startup_roots().begin(), startup_roots().end());
+    declared.insert(lifted_library_functions().begin(), lifted_library_functions().end());
+    for (uint32_t a : declared) {
+        if (cfg.functions().contains(a) || is_native(a)) continue;
+        std::string where = "no function's code";
+        for (auto& [s0, fn] : cfg.functions())
+            if (a >= fn.lo && a < fn.hi && std::ranges::binary_search(fn.insns, a)) {
+                where = std::format("an instruction of the function at {:08X}", s0);
+                break;
+            }
+        out.push_back(std::format("{:08X} (game.hpp's start-up roots or lifted library functions) isn't a function's entry: it is {}", a, where));
+    }
+    return out;
+}
+
 // Library (CRT, XAPI) functions reachable from `from` and the start-up
 // roots: direct calls and tail calls, and function addresses as immediates or
 // displacements (pointers for indirect calls), followed transitively; plus
@@ -273,6 +340,10 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
 
     Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
     cfg.run();
+    if (auto bad = check_declared_entries(cfg); !bad.empty()) {
+        for (auto& b : bad) std::println(stderr, "qilin: error: {}", b);
+        return 3;
+    }
     const Conventions conv = g_supported ? game::conventions() : Conventions{};
     Lifter lifter(dec, &conv);
     const std::filesystem::path dir = native_path(*outdir);
@@ -326,6 +397,20 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         lib_n = lib.size();
         for (uint32_t a : lib)
             if (!lift_one(a, cfg.functions().at(a))) ++lib_failed;
+        // Entries a library's table holds inside a function it lifts
+        // (Cfg::table_labels: fmod's special cases sharing a tail).
+        for (uint32_t t : cfg.table_labels()) {
+            if (is_native(t) || std::ranges::find(done, t) != done.end()) continue;
+            bool inside_lifted = false;
+            for (auto& [s0, f0] : cfg.functions())
+                if (t > f0.lo && t < f0.hi && std::ranges::find(done, s0) != done.end() && std::ranges::binary_search(f0.insns, t))
+                    inside_lifted = true;
+            if (!inside_lifted) continue;
+            auto fn = cfg.entry_inside(t);
+            if (!fn) continue;
+            if (!lift_one(t, *fn)) ++lib_failed;
+            secondary += std::format("{:08x}\n", t);
+        }
         // Jumps into the middle of a lifted function (the C runtime's shared
         // exits: `call __SEH_epilog; ret` after a __finally block that the
         // CFG split off) get a function of their own from there.
@@ -372,6 +457,9 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     std::ranges::set_difference(called, done, std::back_inserter(stubs));
     std::string decls = "// Generated by qilin lift.\n#pragma once\n#include \"guest.hpp\"\n\nnamespace qilin::gen {\n";
     for (uint32_t a : done) decls += std::format("void {}(qilin::rt::Context&);\n", Lifter::name(a));
+    decls += "// Indirect calls and jumps (table.cpp): the lifted function at target, else rt::call_unlifted.\n"
+             "const Entry* lookup(uint32_t addr);\n"
+             "void dispatch(qilin::rt::Context& c, uint32_t target);\n";
     decls += "// Stubs: no lifted body.\n";
     for (uint32_t a : stubs) decls += std::format("void {}(qilin::rt::Context&);\n", Lifter::name(a));
     decls += "}  // namespace qilin::gen\n";
@@ -386,7 +474,9 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     std::string table = "// Generated by qilin lift.\n#include \"functions.hpp\"\n\nnamespace qilin::gen {\n";
     table += "extern const Entry kFunctions[] = {\n";
     for (uint32_t a : done) table += std::format("    {{0x{:08X}u, {}}},\n", a, Lifter::name(a));
-    table += std::format("    {{0u, nullptr}}}};\nextern const size_t kFunctionCount = {};\n}}  // namespace qilin::gen\n", done.size());
+    table += std::format("    {{0u, nullptr}}}};\nextern const size_t kFunctionCount = {};\n", done.size());
+    table += dispatch_table(done);
+    table += "}  // namespace qilin::gen\n";
     write_file(dir / "table.cpp", table);
     write_file(dir / "failures.txt", failures);
     write_file(dir / "secondary.txt", secondary);
@@ -394,6 +484,34 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     for (uint32_t t : tail_targets)
         if (!direct_calls.contains(t) && std::ranges::binary_search(done, t)) tail_only += std::format("{:08x}\n", t);
     write_file(dir / "tail_only.txt", tail_only);
+    // The build's facts the difftest needs (tools/difftest/settings.py), so
+    // that it never keeps a copy of game.hpp's: the code sections, the
+    // library ranges, the C runtime's hand-written conventions.
+    {
+        JsonWriter j(true);
+        j.begin_object().key("code").begin_array();
+        for (const XbeSection& sec : xbe.sections)
+            if (sec.code) j.begin_object().kv("name", sec.name).kv("lo", sec.va).kv("hi", sec.end()).end_object();
+        j.end_array().key("libraries").begin_array();
+        for (const Range& lib : libraries()) j.begin_array().value(lib.lo).value(lib.hi).end_array();
+        j.end_array();
+        auto addrs = [&](std::string_view name, const std::set<uint32_t>& set) {
+            j.key(name).begin_array();
+            for (uint32_t addr : set) j.value(addr);
+            j.end_array();
+        };
+        auto masks = [&](std::string_view name, const std::map<uint32_t, uint8_t>& map) {
+            j.key(name).begin_array();
+            for (auto [addr, mask] : map) j.begin_array().value(addr).value(mask).end_array();
+            j.end_array();
+        };
+        addrs("stack_glue", conv.stack_glue);
+        addrs("returns_past_caller", conv.returns_past_caller);
+        masks("flags_in", conv.flags_in);
+        masks("flags_out", conv.flags_out);
+        j.end_object();
+        write_file(dir / "conventions.json", j.str() + '\n');
+    }
 
     std::println("lifted {} of {} functions ({} call targets without a lifted body get stubs)", done.size(), total, stubs.size());
     if (lib_n) std::println("  {} of them are library functions that lifted code can reach", lib_n);

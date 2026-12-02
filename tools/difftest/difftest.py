@@ -23,6 +23,14 @@ lifted function in a call tree is compared, whatever its callees are.
 Usage:
   difftest.py --qilin build/qilin --xbe default.xbe [--work /tmp/qd]
               [--trials 24] [--only ADDR] [--cxx g++-14] [--sanitize]
+              [--jobs N] [--build-jobs N]
+
+The build's settings (code pages, the C runtime's shared epilogues and x87
+helpers) come from what `qilin lift` writes and the code itself
+(settings.py), and are printed before the trials.
+
+Written for Linux (GCC or Clang); it also runs on Windows with a Clang that
+makes DLLs (`python -m ziglang c++` behind a .bat wrapper as --cxx).
 
 Exit status 1 if any function mismatches. Needs: pip install unicorn mpmath
 """
@@ -34,13 +42,17 @@ import math
 import mmap
 import os
 import random
-import resource
 import struct
 import subprocess
 import sys
 import threading
 import time
 from collections import Counter
+
+try:
+    import resource  # POSIX: the workers' peak memory in the log
+except ImportError:
+    resource = None
 
 import mpmath  # pip install mpmath: the reference for x87 transcendentals (EmuFixups)
 
@@ -55,7 +67,10 @@ from unicorn.x86_const import (UC_X86_REG_CR0, UC_X86_REG_CR4, UC_X86_REG_CS, UC
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import settings  # noqa: E402  (this build's settings, derived from what qilin writes)
 
+LIB_NAME = "difftest.dll" if os.name == "nt" else "libdifftest.so"
 MEM_SIZE = 64 << 20
 SCRATCH = 0x01000000
 SCRATCH_SIZE = 4 << 20
@@ -70,7 +85,19 @@ GDT = 0x03F11000
 SENTINEL = 0x03FFFFF0
 MAX_INSNS = 200_000
 UC_TIMEOUT_US = 1_000_000  # rep-prefixed instructions count once; cap wall time too
-CODE_LO, CODE_HI = 0x11000, 0x20C000  # .text .. XPP (page-rounded)
+# The build's settings (settings.py, from gen/conventions.json and the
+# reachable listing): set by apply_settings in the driver and in every worker.
+CODE_LO, CODE_HI = 0, 0  # the code pages: read and execute, everything else read and write
+CRT_RANGES = []          # the C runtime and XAPI in .text (EmuFixups' x87 range check)
+GLUE_POPS = {}           # shared epilogues: words of the caller's frame popped before ret
+RETURNS_PAST = set()     # helpers that can return to their caller's caller
+X87_ARGS = {}            # helpers taking that many operands on the x87 stack
+
+
+def apply_settings(s):
+    global CODE_LO, CODE_HI, CRT_RANGES, GLUE_POPS, RETURNS_PAST, X87_ARGS
+    (CODE_LO, CODE_HI), CRT_RANGES = s["code"], s["crt"]
+    GLUE_POPS, RETURNS_PAST, X87_ARGS = s["glue_pops"], s["returns_past"], s["x87_args"]
 
 GPRS = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
 UC_GPR = [UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EBX, UC_X86_REG_ESP,
@@ -237,7 +264,7 @@ def build(args, work):
     srcs.append(os.path.join(ROOT, "recomp", "runtime", "dispatch.cpp"))
     # Production optimisation level and FP rules; warnings are errors, so a
     # generator regression that produces sloppy C++ fails here too.
-    flags = ["-std=c++23", "-O2", "-fPIC", "-ffp-contract=off", "-Wall", "-Wextra", "-Werror",
+    flags = ["-std=c++23", "-O2", *([] if os.name == "nt" else ["-fPIC"]), "-ffp-contract=off", "-Wall", "-Wextra", "-Werror",
              "-DQILIN_CHECKED_MEMORY", "-DQILIN_TRACE_WRITES", "-DQILIN_TEST_HOOKS",
              "-I", os.path.join(ROOT, "recomp", "runtime")]
     if args.sanitize:
@@ -250,30 +277,17 @@ def build(args, work):
         subprocess.run([args.cxx, *flags, "-c", src, "-o", obj], check=True)
         return obj
 
-    with cf.ThreadPoolExecutor(os.cpu_count() or 2) as ex:
+    with cf.ThreadPoolExecutor(args.build_jobs) as ex:
         objs = list(ex.map(cc, srcs))
-    lib = os.path.join(work, "libdifftest.so")
+    lib = os.path.join(work, LIB_NAME)
     link = ["-fsanitize=undefined"] if args.sanitize else []
     subprocess.run([args.cxx, "-shared", *link, "-o", lib, *objs], check=True)
     return img, lib
 
 
-# C runtime assembly with irregular contracts (recomp/src/main.cpp,
-# crt_conventions): shared epilogues that pop one word of their caller's frame
-# before returning, and helpers that take their operands on the x87 stack.
-# This build's (recomp/src/game.hpp, conventions): _NLG_Notify's shared body
-# (entered after its two pushes), strchr's shared exit and the x87 maths
-# epilogues.
-GLUE_POPS = {0x146C24: 2, 0x146D50: 1, 0x14906E: 1, 0x14907B: 1, 0x1490B9: 1}
-# The C runtime's helpers that take their operands on the x87 stack: each one
-# reads that many registers it didn't load (found by walking each function's
-# fall-through path from its entry, then checked by reading the code).
-# Helpers that can return to their caller's caller (game.hpp, conventions:
-# returns_past_caller).
-RETURNS_PAST = {0x148D06}
-X87_ARGS = {0x14657C: 1, 0x146741: 1, 0x146C34: 1, 0x147830: 2, 0x148CB8: 1, 0x148CE9: 1, 0x148D06: 1, 0x148D49: 1, 0x148EA8: 2,
-            0x148EB6: 1, 0x148EBD: 1, 0x148EED: 2, 0x148F56: 2, 0x148FD0: 1, 0x152278: 1, 0x1522BB: 1, 0x15DD63: 1}
-CRT_LO, CRT_HI = 0x146506, 0x160130  # the C runtime and the rest of XAPI (game.hpp, kLibraries)
+# The C runtime's assembly with irregular contracts (game.hpp's conventions)
+# isn't listed here: settings.py derives GLUE_POPS, RETURNS_PAST and X87_ARGS
+# from what `qilin lift` writes and the code itself, and prints them.
 
 
 class EmuFixups:
@@ -321,7 +335,7 @@ class EmuFixups:
             if m == "fyl2x":
                 self.fyl2x.append(a)
             if m.startswith("f") and m not in ("fwait", "fnstcw", "fldcw", "fnstsw"):
-                (self.crt_x87 if CRT_LO <= a < CRT_HI else self.other_x87).append(a + n)
+                (self.crt_x87 if any(lo <= a < hi for lo, hi in CRT_RANGES) else self.other_x87).append(a + n)
             text = parts[3].split("\t")[1] if "\t" in parts[3] else ""
             if "xmmword ptr [" in text and m not in ("movups", "movupd", "movdqu", "lddqu"):
                 self.sse_aligned.append((a, text[text.index("xmmword ptr [") + 13:text.index("]", text.index("xmmword ptr ["))]))
@@ -951,7 +965,7 @@ def worker(job):
     """Run all trials for a slice of functions in this process, on a thread
     with a large stack: lifted code recurses on the host stack as deeply as
     the guest does, and the harness stops runaway recursion at a fixed depth."""
-    threading.stack_size(512 << 20)
+    threading.stack_size((255 if os.name == "nt" else 512) << 20)  # Python on Windows: under 256 MB
     out = []
     t = threading.Thread(target=lambda: out.append(worker_body(job)))
     t.start()
@@ -960,7 +974,8 @@ def worker(job):
 
 
 def worker_body(job):
-    img, lib, funcs, args, wid, secondary, nexts = job
+    img, lib, funcs, args, wid, secondary, nexts, build_settings = job
+    apply_settings(build_settings)
     R = Runner(img, lib)
     per = {f: Counter() for f in funcs}
     first_fail = {}
@@ -991,7 +1006,7 @@ def worker_body(job):
                 if time.time() - t0 > args.fn_seconds:
                     per[f]["timeout"] += 1
                     break
-            log.write(f"{f:08X} v{v} {dict(per[f])} rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 10}MB\n")
+            log.write(f"{f:08X} v{v} {dict(per[f])} rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss >> 10 if resource else '?'}MB\n")
             log.flush()
     return per, first_fail
 
@@ -1010,14 +1025,19 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0, help="test only the first N functions")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    ap.add_argument("--build-jobs", type=int, default=os.cpu_count() or 1,
+                    help="parallel compiles of the lifted code (each can take a gigabyte or more)")
     ap.add_argument("--fn-seconds", type=float, default=3.0, help="time cap per function per variant")
     ap.add_argument("--sanitize", action="store_true", help="build the lifted code with UBSan (use GCC)")
     args = ap.parse_args()
     os.makedirs(args.work, exist_ok=True)
-    lib = os.path.join(args.work, "libdifftest.so")
+    lib = os.path.join(args.work, LIB_NAME)
     img = os.path.join(args.work, "image.bin")
     if not (args.reuse and os.path.exists(lib) and os.path.exists(img)):
         img, lib = build(args, args.work)
+    build_settings = settings.derive(os.path.join(args.work, "gen"), os.path.join(args.work, "insns.txt"))
+    print(settings.describe(build_settings))
+    apply_settings(build_settings)
     probe = C.CDLL(lib)
     probe.qd_function_addr.restype = C.c_uint32
     funcs = [probe.qd_function_addr(i) for i in range(probe.qd_function_count())]
@@ -1033,7 +1053,8 @@ def main():
     secondary = borrowed_frames(os.path.join(args.work, "gen"), os.path.join(args.work, "insns.txt"))
     allf = sorted(set(funcs) | set(range_bounds))
     nexts = {f: n for f, n in zip(allf, allf[1:])}  # each function's span: up to the next lifted entry
-    jobs = [(img, lib, funcs[k:k + chunk], args, k // chunk, secondary, {f: nexts.get(f, f + 0x1000) for f in funcs[k:k + chunk]})
+    jobs = [(img, lib, funcs[k:k + chunk], args, k // chunk, secondary, {f: nexts.get(f, f + 0x1000) for f in funcs[k:k + chunk]},
+             build_settings)
             for k in range(0, len(funcs), chunk)]
     per, first_fail = {}, {}
     with cf.ProcessPoolExecutor(args.jobs, max_tasks_per_child=1) as ex:
