@@ -98,6 +98,12 @@ QILIN_HOT void check_return(const Context& c, uint32_t expect, uint32_t at) {
     if (c.ret_to != expect) [[unlikely]]
         trap(at, "callee returned somewhere other than its call site");
 }
+// The same after a small leaf run inline (il_XXXXXXXX), which hands back the
+// return address its `ret` popped instead of leaving it in c.ret_to.
+QILIN_HOT void check_return(uint32_t back, uint32_t expect, uint32_t at) {
+    if (back != expect) [[unlikely]]
+        trap(at, "callee returned somewhere other than its call site");
+}
 
 // Native code the runtime runs after a lifted function returns
 // (Conventions::after_return): the lifted code calls it at each `ret`.
@@ -712,8 +718,13 @@ inline double fyl2x(double y, double x) {  // y * log2(x)
     const double r = y * l;
     return r == r ? r : x87_nan(y, x);
 }
-// fsin, fcos, fptan leave operands of magnitude 2^63 or more unchanged (C2 = 1).
-inline bool x87_trig_in_range(double a) { return std::fabs(a) < 9223372036854775808.0; }
+// fsin, fcos, fsincos and fptan leave a finite operand of magnitude 2^63 or
+// more unchanged (C2 = 1). A NaN or an infinity is in range: an invalid
+// operation, whose NaN results are written (and pushed) like any others.
+QILIN_HOT bool x87_trig_in_range(double a) {
+    const double m = std::fabs(a);
+    return !(m >= 0x1p63) || m == std::numeric_limits<double>::infinity();
+}
 
 // Round to an integer by the control word's rounding mode (fist, frndint).
 inline double x87_round(uint32_t cw, double a) {
