@@ -246,8 +246,7 @@ struct Device {
         uint32_t at = 0, stride = 0, count = 0;
         uint64_t layout = 0;
         std::vector<uint8_t> src;
-        uint64_t offset = 0, bytes = 0;  // in the arena; bytes 0 for none
-        uint32_t attr_offset[16] = {};
+        uint32_t first = 0, vertices = 0;  // in the arena (each attribute in its plane); vertices 0 for none
         uint32_t used = 0;               // the swap it was last drawn in
         uint32_t changes = 0;            // its bytes changed this many draws in a row
         uint32_t unstable_until = 0;     // a stream that keeps changing goes the old way until this swap
@@ -258,6 +257,7 @@ struct Device {
         uint32_t seen = 0;               // track.gen when they were last found the same (0: compare)
     };
     std::unordered_map<uint64_t, VertexRun, KeyHash> vertex_runs;
+    uint32_t arena_full = 0;  // runs converted for their draw only, for want of room in the arena
     FrontCache<VertexRun> vertex_runs_front;  // cleared when a run is erased
     // Textures the game renders into: the renderer's image for each, by the
     // guest address of its texels. Their texels live on the GPU; guest
@@ -1249,6 +1249,20 @@ void swap(rt::Context& c) {
             since = now, from = d.swaps, step_min = UINT32_MAX, step_max = 0;
         }
     }
+    // QILIN_DRAW_STATS=1: what the draws have bound so far, every 300 frames
+    // (gfx::Renderer::Counts; docs/graphics.md, "Binding").
+    static const bool draw_stats = std::getenv("QILIN_DRAW_STATS") != nullptr;
+    if (draw_stats && d.swaps % 300 == 0) {
+        const gfx::Renderer::Counts k = d.renderer->counts();
+        const double per = k.draws ? 100.0 / double(k.draws) : 0.0;
+        std::fprintf(stderr,
+                     "qilin: frame %u: %llu draws; pipeline binds %.1f%%, descriptor-set binds %.1f%%, vertex-buffer binds in %.1f%% (%llu calls); "
+                     "arena at most %u vertices (full %u times), %u attribute planes; draws' own vertices in the arena %u times; "
+                     "submissions for room %u\n",
+                     d.swaps, static_cast<unsigned long long>(k.draws), double(k.pipeline_binds) * per, double(k.set_binds) * per,
+                     double(k.vertex_bind_draws) * per, static_cast<unsigned long long>(k.vertex_binds), k.arena_peak, d.arena_full, k.planes,
+                     k.own_in_arena, k.room_submissions);
+    }
     deliver_frame(d);
     pump_audio(c);
     pump_window(d);
@@ -1519,7 +1533,7 @@ void notice_once(Device& d, const std::string& what) {
 struct Vertices {
     uint32_t count = 0, mask = 0;
     std::vector<float> attr[16];
-    uint64_t arena[16];  // an attribute in the vertex arena instead of `attr` (gfx::DrawCmd::arena)
+    uint32_t arena[16];  // an attribute in the vertex arena instead of `attr`: its first vertex (gfx::DrawCmd::arena)
     uint32_t constant = 0;  // bit n: attr[n] is one vec4 for every vertex (gfx::DrawCmd::constant_inputs)
     Vertices() { std::fill_n(arena, 16, gfx::DrawCmd::kNoArena); }
 };
@@ -1653,8 +1667,8 @@ constexpr uint32_t kArenaMinVertices = 16;
 // way (converted into the ring each time, no comparison) for a while.
 constexpr uint32_t kUnstableChanges = 3, kUnstableSwaps = 300;
 void forget_vertex_run(Device& d, Device::VertexRun& r) {
-    if (r.bytes) d.renderer->arena_free(r.offset, r.bytes);
-    r.bytes = 0;
+    if (r.vertices) d.renderer->arena_free(r.first, r.vertices);
+    r.vertices = 0;
 }
 
 // Runs not drawn lately leave the arena (once a swap).
@@ -1681,12 +1695,11 @@ bool stream_from_arena(rt::Context& c, Device& d, const std::array<Slot, 16>& sl
     if (off || count < kArenaMinVertices) return false;
     // The attributes it feeds, and the bytes they read.
     uint64_t layout = 0x9E3779B97F4A7C15ull;
-    uint32_t lo = UINT32_MAX, hi = 0, n_attrs = 0;
+    uint32_t lo = UINT32_MAX, hi = 0;
     for (uint32_t n = 0; n < 16; ++n) {
         if (!sl[n].bytes || sl[n].stream != stream) continue;
         layout = (layout ^ (uint64_t(n) << 56 | uint64_t(sl[n].offset) << 24 | sl[n].format)) * 0xFF51AFD7ED558CCDull;
         lo = std::min(lo, sl[n].offset), hi = std::max(hi, sl[n].offset + sl[n].bytes);
-        ++n_attrs;
     }
     const uint32_t src_at = stream_at + lo;
     const uint64_t span = uint64_t(stride) * (count - 1) + (hi - lo);
@@ -1710,18 +1723,18 @@ bool stream_from_arena(rt::Context& c, Device& d, const std::array<Slot, 16>& sl
     // again only after a lock (memory_epoch): the game draws the same floor
     // once more for each character's shadow, and comparing every draw was
     // 30 MB a frame in a fight.
-    const Since since = buffer_since(d, *r.buffer, r.bytes ? r.seen : 0);
-    const bool settled = r.bytes && d.swaps - r.changed >= kSettledSwaps && r.checked_swap == d.swaps && r.checked_epoch == d.memory_epoch;
+    const Since since = buffer_since(d, *r.buffer, r.vertices ? r.seen : 0);
+    const bool settled = r.vertices && d.swaps - r.changed >= kSettledSwaps && r.checked_swap == d.swaps && r.checked_epoch == d.memory_epoch;
     if (since == Since::Same && check_tracking() && std::memcmp(r.src.data(), src, size_t(span)) != 0)
         tracking_missed(d, "a vertex run", stream_at);
     if (since == Since::Same || (since == Since::EachFrame && settled) ||
-        (r.bytes && r.src.size() == span && std::memcmp(r.src.data(), src, size_t(span)) == 0)) {
+        (r.vertices && r.src.size() == span && std::memcmp(r.src.data(), src, size_t(span)) == 0)) {
         r.changes = 0;
         r.checked_swap = d.swaps, r.checked_epoch = d.memory_epoch;
         r.seen = seen_now(d, since);
     } else {
         r.changed = d.swaps;
-        if (r.bytes && ++r.changes >= kUnstableChanges) {  // changes every time: not worth keeping
+        if (r.vertices && ++r.changes >= kUnstableChanges) {  // changes every time: not worth keeping
             forget_vertex_run(d, r);
             r.src.clear();
             r.src.shrink_to_fit();
@@ -1729,22 +1742,17 @@ bool stream_from_arena(rt::Context& c, Device& d, const std::array<Slot, 16>& sl
             r.unstable_until = d.swaps + kUnstableSwaps;
             return false;
         }
-        // Converted afresh into new space (the old may still be read by draws in flight).
+        // Converted afresh into new vertices (the old may still be read by
+        // draws in flight), each attribute into its plane at the same index.
         forget_vertex_run(d, r);
-        const uint64_t bytes = uint64_t(n_attrs) * count * 16;
-        void* write = nullptr;
-        if (!d.renderer->arena_alloc(bytes, &r.offset, &write)) {
+        if (!d.renderer->arena_alloc(count, &r.first)) {
             sweep_vertex_runs(d, 2);
-            if (!d.renderer->arena_alloc(bytes, &r.offset, &write)) return false;
+            if (!d.renderer->arena_alloc(count, &r.first)) return ++d.arena_full, false;
         }
-        r.bytes = bytes;
-        float* out = static_cast<float*>(write);
-        uint32_t k = 0;
+        r.vertices = count;
         for (uint32_t n = 0; n < 16; ++n) {
             if (!sl[n].bytes || sl[n].stream != stream) continue;
-            r.attr_offset[n] = k * count * 16;
-            convert_attribute_run(mem(c).base + stream_at + sl[n].offset, stride, count, sl[n].format, out + size_t(k) * count * 4);
-            ++k;
+            convert_attribute_run(mem(c).base + stream_at + sl[n].offset, stride, count, sl[n].format, d.renderer->arena_attribute(n, r.first));
         }
         r.src.assign(src, src + span);
         r.seen = seen_now(d, since);
@@ -1752,7 +1760,7 @@ bool stream_from_arena(rt::Context& c, Device& d, const std::array<Slot, 16>& sl
     for (uint32_t n = 0; n < 16; ++n) {
         if (!sl[n].bytes || sl[n].stream != stream) continue;
         v.mask |= 1u << n;
-        v.arena[n] = r.offset + r.attr_offset[n];
+        v.arena[n] = r.first;
     }
     return true;
 }

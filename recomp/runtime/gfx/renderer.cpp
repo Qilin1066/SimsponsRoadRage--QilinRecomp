@@ -165,8 +165,10 @@ public:
     }
     uint32_t create_texture(const TextureData& data) override;
     void destroy_texture(uint32_t id) override;
-    bool arena_alloc(uint64_t bytes, uint64_t* offset, void** write) override;
-    void arena_free(uint64_t offset, uint64_t bytes) override;
+    bool arena_alloc(uint32_t vertices, uint32_t* first) override;
+    float* arena_attribute(uint32_t attribute, uint32_t first) override;
+    void arena_free(uint32_t first, uint32_t vertices) override;
+    Counts counts() const override { return counts_; }
     void draw(const DrawCmd& cmd) override;
     uint32_t create_render_target(uint32_t width, uint32_t height) override;
     void copy_frame_to_target(uint32_t frame_index, uint32_t target_id, const std::vector<CopyRegion>& regions) override;
@@ -277,6 +279,8 @@ private:
     bool make_swapchain(uint32_t width, uint32_t height);
     void create_draw_objects();
     VkDeviceSize ring_alloc(VkDeviceSize bytes, VkDeviceSize align, const void* data);  // into this submission's ring
+    void next_submission();                 // what's recorded submitted, the recording carried on in the next slot
+    uint32_t own_vertices(uint32_t count);  // vertex indices for a draw's own vertices
     VkShaderModule shader(uint64_t key, const std::vector<uint32_t>* code);
     struct Build;
     VkPipeline pipeline(const DrawCmd& cmd, std::shared_ptr<Build>* pending);
@@ -413,8 +417,9 @@ private:
     } pending_;
     uint64_t frames_ = 0;
 
-    // Drawing: two descriptor sets, a ring buffer for each submission's
-    // vertices, indices and uniforms, and caches.
+    // Drawing: two descriptor sets, the vertex planes (below) for the
+    // vertices, a ring buffer for each submission's indices, uniforms and
+    // constant attributes, and caches.
     //  - set 0, the uniforms (set_layout_): the vertex and fragment blocks
     //    as dynamic uniform buffers in the ring. One set a slot, written once
     //    (its ring never changes), bound again only for new offsets.
@@ -476,7 +481,7 @@ private:
         std::shared_ptr<Build> build;  // the pipeline, while it's being made
         VkDescriptorSet uniform_set = VK_NULL_HANDLE, texture_set = VK_NULL_HANDLE;
         uint32_t set_offsets[2] = {};
-        uint32_t first = 0, bindings = 0;  // vertex buffer bindings first..first+bindings-1
+        uint32_t inputs = 0;  // the vertex buffer bindings: binding n for bit n
         VkBuffer buffers[16] = {};
         VkDeviceSize offsets[16] = {};
         VkViewport viewport{};
@@ -484,7 +489,7 @@ private:
         VkCullModeFlags cull = 0;
         VkFrontFace front = VK_FRONT_FACE_CLOCKWISE;
         bool depth_test = false, depth_write = false, stencil_test = false, bias_on = false, indexed = false, index_u16 = false;
-        int32_t base_vertex = 0;
+        int32_t first_vertex = 0;  // vkCmdDraw's firstVertex, vkCmdDrawIndexed's vertexOffset
         VkCompareOp depth_compare = VK_COMPARE_OP_NEVER, stencil_compare = VK_COMPARE_OP_NEVER;
         VkStencilOp stencil_fail = VK_STENCIL_OP_KEEP, stencil_pass = VK_STENCIL_OP_KEEP, stencil_depth_fail = VK_STENCIL_OP_KEEP;
         uint32_t stencil_read = 0, stencil_write = 0, stencil_ref = 0;
@@ -634,7 +639,7 @@ private:
         std::vector<Texture> dead;
         std::vector<std::pair<VkBuffer, VkDeviceMemory>> staging;
         std::vector<VkDescriptorSet> released;  // texture sets this submission may read, written again once it's done
-        std::vector<std::pair<uint64_t, uint64_t>> arena_freed;  // arena ranges given back while this submission was recorded
+        std::vector<std::pair<uint32_t, uint32_t>> arena_freed;  // arena vertices given back while this submission was recorded
         bool pending = false;
         // Acquire semaphores this submission waits on: free again once it's done.
         std::vector<VkSemaphore> acquire_waited;
@@ -648,12 +653,29 @@ private:
     // VUID-vkAcquireNextImageKHR-semaphore-01779.)
     std::vector<VkSemaphore> acquire_free_;
     VkSemaphore take_acquire_semaphore();
-    // The vertex arena: one buffer, first-fit over its free ranges.
-    VkBuffer arena_ = VK_NULL_HANDLE;
-    VkDeviceMemory arena_memory_ = VK_NULL_HANDLE;
-    uint8_t* arena_mapped_ = nullptr;
-    std::map<uint64_t, uint64_t> arena_free_;  // offset → bytes, merged with neighbours
-    void arena_release(uint64_t offset, uint64_t bytes);
+    // The vertex planes (docs/graphics.md, "Vertex planes"): a buffer for
+    // each attribute, made when one is first written, holding a vec4 for
+    // every vertex index. Indices below kArenaVertices are the arena's, kept
+    // from frame to frame (first-fit over the free ranges); each slot has
+    // kSlotVertices after them for the draws' own vertices, taken in order
+    // as the ring is (slot_vertices_ of them so far). A draw's attributes
+    // all at one index are bound at their planes' starts, the index its
+    // first vertex: the bindings stay as they are from draw to draw.
+    struct Plane {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        uint8_t* mapped = nullptr;
+    } planes_[16];
+    Plane& plane(uint32_t attribute);
+    std::map<uint32_t, uint32_t> arena_free_;  // first vertex → vertices, merged with neighbours
+    // Vertices given back while this submission is recorded: its slot's at
+    // the submission (as dead_textures_), so that a wait_idle while
+    // recording, which retires the recording slot too, keeps them.
+    std::vector<std::pair<uint32_t, uint32_t>> arena_freed_;
+    uint32_t arena_used_ = 0;
+    uint32_t slot_vertices_ = 0;
+    void arena_release(uint32_t first, uint32_t vertices);
+    Counts counts_;
     uint32_t slot_ = 0;
     void use_slot(uint32_t i);
     void retire(uint32_t i);  // waits for the slot's submission and frees what it used
@@ -1090,8 +1112,10 @@ void VulkanRenderer::destroy() {
         for (VkSemaphore sem : acquire_free_) vkDestroySemaphore(device_, sem, nullptr);
         acquire_free_.clear();
         if (early_signal_) vkDestroySemaphore(device_, early_signal_, nullptr), early_signal_ = VK_NULL_HANDLE;
-        if (arena_) vkDestroyBuffer(device_, arena_, nullptr);
-        if (arena_memory_) vkFreeMemory(device_, arena_memory_, nullptr);
+        for (Plane& p : planes_) {
+            if (p.buffer) vkDestroyBuffer(device_, p.buffer, nullptr);
+            if (p.memory) vkFreeMemory(device_, p.memory, nullptr);
+        }
         if (pipeline_layout_) vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr);
         if (set_layout_) vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
         if (texture_set_layout_) vkDestroyDescriptorSetLayout(device_, texture_set_layout_, nullptr);
@@ -1264,6 +1288,8 @@ void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
     forget_texture_sets();
     for (Texture& t : dead_textures_) done.dead.push_back(t);
     dead_textures_.clear();
+    done.arena_freed.insert(done.arena_freed.end(), arena_freed_.begin(), arena_freed_.end());
+    arena_freed_.clear();
     done.released.insert(done.released.end(), released_sets_.begin(), released_sets_.end());
     released_sets_.clear();
     for (auto& st : staging_) done.staging.push_back(st);
@@ -2358,7 +2384,14 @@ constexpr uint8_t topology_class(Primitive p) {
     return p == Primitive::LineStrip ? uint8_t(Primitive::Lines) : p == Primitive::TriangleStrip ? uint8_t(Primitive::Triangles) : uint8_t(p);
 }
 constexpr VkDeviceSize kRingBytes = 32ull << 20;  // a slot's (kSlots of them)
-constexpr VkDeviceSize kArenaBytes = 64ull << 20;  // the vertex arena
+// The vertex planes' indices: the arena's, then each slot's own. A plane
+// is (kArenaVertices + kSlots * kSlotVertices) vec4s, 18 MB, made only for
+// the attributes drawn with (six in the race: 108 MB, where the arena was
+// 64 MB of attributes packed run by run). The race keeps at most about
+// 700,000 vertices in the arena; a run that finds no room is converted
+// for its draw alone. Every index stays far below the 2^24 that some GPUs'
+// vertex fetch is limited to.
+constexpr uint32_t kArenaVertices = 1u << 20, kSlotVertices = 1u << 16;
 
 void VulkanRenderer::create_draw_objects() {
     // Set 0: the uniforms, each block for its own stage only (V3DV writes a
@@ -2459,79 +2492,96 @@ void VulkanRenderer::create_draw_objects() {
         }
         vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
     }
-    // The vertex arena: device-local memory the CPU can write where the GPU
-    // has it (integrated GPUs, Apple's, the Raspberry Pi's, resizable BAR),
-    // else host memory, which the GPU reads as it reads the ring.
-    {
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = kArenaBytes;
-        bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateBuffer(device_, &bi, nullptr, &arena_), "vkCreateBuffer");
-        VkMemoryRequirements req{};
-        vkGetBufferMemoryRequirements(device_, arena_, &req);
-        const VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        uint32_t type = UINT32_MAX;
-        for (uint32_t i = 0; i < memory_.memoryTypeCount && type == UINT32_MAX; ++i) {
-            const VkMemoryPropertyFlags f = memory_.memoryTypes[i].propertyFlags;
-            const VkDeviceSize heap = memory_.memoryHeaps[memory_.memoryTypes[i].heapIndex].size;
-            if ((req.memoryTypeBits & (1u << i)) && (f & (visible | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) == (visible | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
-                heap >= 4 * kArenaBytes)  // not the small 256 MB window a GPU without resizable BAR has
-                type = i;
-        }
-        if (type == UINT32_MAX) type = memory_type(req.memoryTypeBits, visible);
-        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        alloc.allocationSize = req.size;
-        alloc.memoryTypeIndex = type;
-        check(vkAllocateMemory(device_, &alloc, nullptr, &arena_memory_), "vkAllocateMemory");
-        check(vkBindBufferMemory(device_, arena_, arena_memory_, 0), "vkBindBufferMemory");
-        void* mapped = nullptr;
-        check(vkMapMemory(device_, arena_memory_, 0, kArenaBytes, 0, &mapped), "vkMapMemory");
-        arena_mapped_ = static_cast<uint8_t*>(mapped);
-        arena_free_ = {{0, kArenaBytes}};
-        // Its pages touched now, not as the first scene's vertices go in (a
-        // fault for each page then, mid-frame).
-        std::memset(arena_mapped_, 0, kArenaBytes);
-    }
+    arena_free_ = {{0u, kArenaVertices}};
     use_slot(0);
 }
 
-bool VulkanRenderer::arena_alloc(uint64_t bytes, uint64_t* offset, void** write) {
-    bytes = (bytes + 15) & ~uint64_t(15);
-    if (!bytes) return false;
+// An attribute's plane, made when first wanted: device-local memory the
+// CPU can write where the GPU has it (integrated GPUs, Apple's, the
+// Raspberry Pi's, resizable BAR), else host memory, which the GPU reads as
+// it reads the ring.
+VulkanRenderer::Plane& VulkanRenderer::plane(uint32_t attribute) {
+    Plane& p = planes_[attribute];
+    if (p.buffer) return p;
+    constexpr VkDeviceSize bytes = VkDeviceSize(kArenaVertices + kSlots * kSlotVertices) * 16;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = bytes;
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    check(vkCreateBuffer(device_, &bi, nullptr, &p.buffer), "vkCreateBuffer");
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device_, p.buffer, &req);
+    const VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t type = UINT32_MAX;
+    for (uint32_t i = 0; i < memory_.memoryTypeCount && type == UINT32_MAX; ++i) {
+        const VkMemoryPropertyFlags f = memory_.memoryTypes[i].propertyFlags;
+        const VkDeviceSize heap = memory_.memoryHeaps[memory_.memoryTypes[i].heapIndex].size;
+        if ((req.memoryTypeBits & (1u << i)) && (f & (visible | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) == (visible | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+            heap >= (VkDeviceSize(256) << 20))  // at least 256 MB of it, not a small window
+            type = i;
+    }
+    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    alloc.allocationSize = req.size;
+    // (Device-local memory the CPU writes can be a small window that runs
+    // out: then host memory.)
+    VkResult made = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    if (type != UINT32_MAX) alloc.memoryTypeIndex = type, made = vkAllocateMemory(device_, &alloc, nullptr, &p.memory);
+    if (made != VK_SUCCESS) {
+        alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, visible);
+        check(vkAllocateMemory(device_, &alloc, nullptr, &p.memory), "vkAllocateMemory");
+    }
+    check(vkBindBufferMemory(device_, p.buffer, p.memory, 0), "vkBindBufferMemory");
+    void* mapped = nullptr;
+    check(vkMapMemory(device_, p.memory, 0, bytes, 0, &mapped), "vkMapMemory");
+    p.mapped = static_cast<uint8_t*>(mapped);
+    // Its pages touched now, not as the vertices go in (a fault for each
+    // page then, mid-frame).
+    std::memset(p.mapped, 0, size_t(bytes));
+    ++counts_.planes;
+    return p;
+}
+
+bool VulkanRenderer::arena_alloc(uint32_t vertices, uint32_t* first) {
+    if (!vertices) return false;
     for (auto it = arena_free_.begin(); it != arena_free_.end(); ++it) {
-        if (it->second < bytes) continue;
-        const uint64_t at = it->first, left = it->second - bytes;
+        if (it->second < vertices) continue;
+        const uint32_t at = it->first, left = it->second - vertices;
         arena_free_.erase(it);
-        if (left) arena_free_[at + bytes] = left;
-        *offset = at;
-        *write = arena_mapped_ + at;
+        if (left) arena_free_[at + vertices] = left;
+        *first = at;
+        arena_used_ += vertices;
+        counts_.arena_peak = std::max(counts_.arena_peak, arena_used_);
         return true;
     }
     return false;
 }
 
-// Given back now, but usable only once what was recorded so far has run:
-// with this submission's slot, after its fence (retire).
-void VulkanRenderer::arena_free(uint64_t offset, uint64_t bytes) {
-    bytes = (bytes + 15) & ~uint64_t(15);
-    if (bytes) slots_[slot_].arena_freed.push_back({offset, bytes});
+float* VulkanRenderer::arena_attribute(uint32_t attribute, uint32_t first) {
+    if (attribute >= 16 || first >= kArenaVertices) fatal("a vertex attribute outside the arena", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    return reinterpret_cast<float*>(plane(attribute).mapped + size_t(first) * 16);
 }
 
-void VulkanRenderer::arena_release(uint64_t offset, uint64_t bytes) {
-    auto next = arena_free_.lower_bound(offset);
+// Given back now, but usable only once what was recorded so far has run:
+// with this submission, after its fence (retire).
+void VulkanRenderer::arena_free(uint32_t first, uint32_t vertices) {
+    if (vertices) arena_freed_.push_back({first, vertices});
+}
+
+void VulkanRenderer::arena_release(uint32_t first, uint32_t vertices) {
+    arena_used_ -= vertices;
+    auto next = arena_free_.lower_bound(first);
     if (next != arena_free_.begin()) {
         auto prev = std::prev(next);
-        if (prev->first + prev->second == offset) {
-            offset = prev->first, bytes += prev->second;
+        if (prev->first + prev->second == first) {
+            first = prev->first, vertices += prev->second;
             arena_free_.erase(prev);
         }
     }
-    if (next != arena_free_.end() && offset + bytes == next->first) {
-        bytes += next->second;
+    if (next != arena_free_.end() && first + vertices == next->first) {
+        vertices += next->second;
         arena_free_.erase(next);
     }
-    arena_free_[offset] = bytes;
+    arena_free_[first] = vertices;
 }
 
 void VulkanRenderer::use_slot(uint32_t i) {
@@ -2541,6 +2591,7 @@ void VulkanRenderer::use_slot(uint32_t i) {
     ring_ = sl.ring, ring_memory_ = sl.ring_memory, ring_mapped_ = sl.ring_mapped;
     acquired_ = sl.acquired;
     ring_used_ = 0;
+    slot_vertices_ = 0;
     for (UniformCopy& u : last_uniforms_) u.valid = false;
     for (ConstantCopy& k : last_constants_) k.valid = false;
 }
@@ -2730,17 +2781,46 @@ uint32_t VulkanRenderer::store_uniforms(uint32_t block, const float* data, VkDev
     return at;
 }
 
+// The work recorded so far submitted, and the recording (and the pass, if
+// one was open) carried on in the next slot, which waits for its last
+// submission first.
+void VulkanRenderer::next_submission() {
+    const bool was_open = pass_open_;
+    end_pass();
+    submit();
+    record();
+    if (was_open) begin_pass();
+}
+
+// Vertex indices for a draw's own vertices: the next of this slot's, else
+// arena vertices given back with this submission (a draw of more than the
+// slot has, or a slot's run out), else the next submission's slot.
+uint32_t VulkanRenderer::own_vertices(uint32_t count) {
+    if (slot_vertices_ + count <= kSlotVertices) {
+        const uint32_t at = kArenaVertices + slot_ * kSlotVertices + slot_vertices_;
+        slot_vertices_ += count;
+        return at;
+    }
+    if (uint32_t at = 0; arena_alloc(count, &at)) {
+        arena_free(at, count);
+        ++counts_.own_in_arena;
+        return at;
+    }
+    if (count > kSlotVertices) fatal("a draw with more vertices than the vertex planes have room for", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    ++counts_.room_submissions;
+    next_submission();
+    slot_vertices_ = count;
+    return kArenaVertices + slot_ * kSlotVertices;
+}
+
 // Space in the ring for this submission; when it's full, the work so far is
 // submitted (and waited for) and the ring starts again.
 VkDeviceSize VulkanRenderer::ring_alloc(VkDeviceSize bytes, VkDeviceSize align, const void* data) {
     VkDeviceSize at = (ring_used_ + align - 1) / align * align;
     if (at + bytes > ring_size_) {
         if (bytes > ring_size_) fatal("a draw larger than the vertex ring", VK_ERROR_OUT_OF_DEVICE_MEMORY);
-        const bool was_open = pass_open_;
-        end_pass();
-        submit();
-        record();
-        if (was_open) begin_pass();
+        ++counts_.room_submissions;
+        next_submission();
         at = 0;
     }
     if (data) std::memcpy(ring_mapped_ + at, data, size_t(bytes));
@@ -3704,12 +3784,17 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     // Room for the whole draw in the ring first, so nothing below starts a
     // new submission halfway through its data.
     {
-        uint32_t from_ring = 0;
-        for (uint32_t n = 0; n < 16; ++n) from_ring += (c.inputs >> n & 1) && c.arena[n] == DrawCmd::kNoArena && !(c.constant_inputs >> n & 1);
-        VkDeviceSize need = VkDeviceSize(from_ring) * (VkDeviceSize(c.vertex_count) * 16 + 16) + VkDeviceSize(std::popcount(c.constant_inputs)) * 32 +
-                            (indexed ? VkDeviceSize(c.index_count) * 4 + 4 : 0) + 2 * (nv2a::kVsUniformVec4s * 16 + uniform_align_);
+        const VkDeviceSize need = VkDeviceSize(std::popcount(c.constant_inputs)) * 32 + (indexed ? VkDeviceSize(c.index_count) * 4 + 4 : 0) +
+                                  2 * (nv2a::kVsUniformVec4s * 16 + uniform_align_);
         if (ring_used_ + need > ring_size_) ring_alloc(need, 16, nullptr), ring_used_ = 0;
     }
+    // The vertices the draw brings (attributes neither in the arena nor
+    // constant) get vertex indices of their own, before anything goes into
+    // the ring (the last resort starts a new submission).
+    uint32_t in_arena = 0;
+    for (uint32_t n = 0; n < 16; ++n) in_arena |= uint32_t(c.arena[n] != DrawCmd::kNoArena) << n;
+    const uint32_t brought = c.inputs & ~c.constant_inputs & ~in_arena;
+    const uint32_t own = brought ? own_vertices(c.vertex_count) : 0;
     begin_pass();
 
     const VkDeviceSize fs_bytes = nv2a::kFsUniformVec4s * 16;
@@ -3724,32 +3809,38 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     const VkDescriptorSet set = last_set_ && key == last_key_ ? last_set_ : texture_set(key);
     last_key_ = key, last_set_ = set;
 
-    // Data into the ring (room for all of it was made above, so no
-    // submission starts halfway): each attribute, the indices, the two
-    // uniform blocks.
-    VkBuffer buffers[16];
-    VkDeviceSize offsets[16];
-    uint32_t first = 0, count = 0;
-    for (uint32_t n = 0; n < 16; ++n)
-        if (c.inputs & (1u << n)) {
-            if (!count) first = n;
-            if (c.arena[n] != DrawCmd::kNoArena) {
-                buffers[count] = arena_;
-                offsets[count++] = c.arena[n];
-            } else if (c.constant_inputs >> n & 1) {  // one vec4, where it is if the last draw's was the same
-                ConstantCopy& k = last_constants_[n];
-                if (!k.valid || !same_vec4s(k.value, c.attributes[n], 1)) {
-                    k.at = ring_alloc(16, 16, c.attributes[n]);
-                    std::memcpy(k.value, c.attributes[n], sizeof k.value);
-                    k.valid = true;
-                }
-                buffers[count] = ring_;
-                offsets[count++] = k.at;
-            } else {
-                buffers[count] = ring_;
-                offsets[count++] = ring_alloc(VkDeviceSize(c.vertex_count) * 16, 16, c.attributes[n]);
+    // What the draw records: now, or after the draws kept before it.
+    DrawRecord r;
+    // Each attribute's binding: its plane, offset by how far its index is
+    // past the draw's lowest, which is the draw's first vertex (vkCmdDraw's
+    // firstVertex, vkCmdDrawIndexed's vertexOffset). A draw whose
+    // attributes all start at one index, as nearly all do, binds each at
+    // its plane's start, as the draw before did. A constant attribute is
+    // one vec4 in the ring, where it is if the last draw's was the same.
+    uint32_t lowest = UINT32_MAX;
+    for (uint32_t m = c.inputs & ~c.constant_inputs; m; m &= m - 1) {
+        const uint32_t n = uint32_t(std::countr_zero(m));
+        lowest = std::min(lowest, (brought >> n & 1) ? own : c.arena[n]);
+    }
+    if (lowest == UINT32_MAX) lowest = 0;
+    r.inputs = c.inputs;
+    for (uint32_t m = c.inputs; m; m &= m - 1) {
+        const uint32_t n = uint32_t(std::countr_zero(m));
+        if (c.constant_inputs >> n & 1) {
+            ConstantCopy& k = last_constants_[n];
+            if (!k.valid || !same_vec4s(k.value, c.attributes[n], 1)) {
+                k.at = ring_alloc(16, 16, c.attributes[n]);
+                std::memcpy(k.value, c.attributes[n], sizeof k.value);
+                k.valid = true;
             }
+            r.buffers[n] = ring_, r.offsets[n] = k.at;
+            continue;
         }
+        const Plane& to = plane(n);
+        const uint32_t at = (brought >> n & 1) ? own : c.arena[n];
+        if (brought >> n & 1) std::memcpy(to.mapped + size_t(at) * 16, c.attributes[n], size_t(c.vertex_count) * 16);
+        r.buffers[n] = to.buffer, r.offsets[n] = VkDeviceSize(at - lowest) * 16;
+    }
     VkDeviceSize index_at = 0;
     if (c.indices) index_at = ring_alloc(VkDeviceSize(c.index_count) * 4, 4, c.indices);
     else if (c.indices_u16) index_at = ring_alloc(VkDeviceSize(c.index_count) * 2, 2, c.indices_u16);
@@ -3760,24 +3851,9 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     // (A ring flush above may have ended the pass: make sure it's open.)
     begin_pass();
 
-
-    // What the draw records: now, or after the draws kept before it.
-    DrawRecord r;
     r.pipeline = pl, r.build = std::move(pending);
     r.uniform_set = slots_[slot_].uniform_set, r.texture_set = set;
     r.set_offsets[0] = uniform_offsets[0], r.set_offsets[1] = uniform_offsets[1];
-    // The attributes' buffers in one call over the bindings they span (a
-    // binding in a gap gets the ring at 0, unread).
-    if (count) {
-        const uint32_t last = 31 - uint32_t(std::countl_zero(c.inputs));
-        for (uint32_t n = first, k = 0; n <= last; ++n) {
-            const bool used = c.inputs & (1u << n);
-            r.buffers[n - first] = used ? buffers[k] : ring_;
-            r.offsets[n - first] = used ? offsets[k] : 0;
-            k += used;
-        }
-        r.first = first, r.bindings = last - first + 1;
-    }
     const int32_t tw = int32_t(target().width), th = int32_t(target().height);
     r.viewport = {0, 0, float(tw), float(th), 0, 1};
     const int64_t ssx = target().sx, ssy = target().sy;  // the scissor is in the game's pixels
@@ -3809,7 +3885,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     r.line = wide_lines_ ? std::clamp(c.line_width * float(ssy), 1.0f, line_width_max_) : 1.0f;
     r.topology = kTopology[uint8_t(c.primitive)];
     r.indexed = indexed, r.index_u16 = !c.indices && c.indices_u16;
-    r.base_vertex = r.index_u16 ? c.base_vertex : 0;
+    r.first_vertex = int32_t(lowest) + (r.index_u16 ? c.base_vertex : 0);
     r.count = indexed ? c.index_count : c.vertex_count;
     r.first_index = uint32_t(index_at / (r.index_u16 ? 2 : 4));  // the ring is the index buffer: index_at is a whole index
     if (r.build || !deferred_.empty()) deferred_.push_back(std::move(r));
@@ -3821,7 +3897,9 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     DrawState& was = drawn_;
     const bool all = !was.valid;
     if (all) std::fill(std::begin(was.buffers), std::end(was.buffers), VkBuffer(VK_NULL_HANDLE));  // nothing bound in this command buffer yet
-    if (all || was.pipeline != r.pipeline) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeline), was.pipeline = r.pipeline;
+    ++counts_.draws;
+    if (all || was.pipeline != r.pipeline)
+        vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeline), was.pipeline = r.pipeline, ++counts_.pipeline_binds;
     // The sets that differ, in one call: set 0 (the uniforms, for new
     // offsets), set 1 (the textures) or both.
     const bool uniforms = all || was.uniform_set != r.uniform_set || was.set_offsets[0] != r.set_offsets[0] || was.set_offsets[1] != r.set_offsets[1];
@@ -3833,18 +3911,23 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
                                 uniforms ? r.set_offsets : nullptr);
         was.uniform_set = r.uniform_set, was.texture_set = r.texture_set;
         was.set_offsets[0] = r.set_offsets[0], was.set_offsets[1] = r.set_offsets[1];
+        ++counts_.set_binds;
     }
-    if (r.bindings) {  // only the span of bindings that differ from what's bound (a mesh drawn again: none)
-        uint32_t lo = 0, hi = r.bindings;
-        if (!all) {
-            while (lo < hi && was.buffers[r.first + lo] == r.buffers[lo] && was.offsets[r.first + lo] == r.offsets[lo]) ++lo;
-            while (hi > lo && was.buffers[r.first + hi - 1] == r.buffers[hi - 1] && was.offsets[r.first + hi - 1] == r.offsets[hi - 1]) --hi;
-        }
-        if (lo < hi) {
-            vkCmdBindVertexBuffers(cmd_, r.first + lo, hi - lo, r.buffers + lo, r.offsets + lo);
-            std::copy(r.buffers + lo, r.buffers + hi, was.buffers + r.first + lo);
-            std::copy(r.offsets + lo, r.offsets + hi, was.offsets + r.first + lo);
-        }
+    // The vertex buffers that differ from what's bound, a call for each run
+    // of them: none for a mesh drawn again or another run of the arena.
+    uint32_t bind = 0;
+    for (uint32_t m = r.inputs; m; m &= m - 1) {
+        const uint32_t n = uint32_t(std::countr_zero(m));
+        if (was.buffers[n] != r.buffers[n] || was.offsets[n] != r.offsets[n]) bind |= 1u << n;
+    }
+    if (bind) ++counts_.vertex_bind_draws;
+    while (bind) {
+        const uint32_t lo = uint32_t(std::countr_zero(bind)), n = uint32_t(std::countr_one(bind >> lo));
+        vkCmdBindVertexBuffers(cmd_, lo, n, r.buffers + lo, r.offsets + lo);
+        std::copy(r.buffers + lo, r.buffers + lo + n, was.buffers + lo);
+        std::copy(r.offsets + lo, r.offsets + lo + n, was.offsets + lo);
+        bind &= ~(((1u << n) - 1) << lo);
+        ++counts_.vertex_binds;
     }
     if (all || std::memcmp(&was.viewport, &r.viewport, sizeof r.viewport) != 0) vkCmdSetViewport(cmd_, 0, 1, &r.viewport), was.viewport = r.viewport;
     if (all || std::memcmp(&was.scissor, &r.scissor, sizeof r.scissor) != 0) vkCmdSetScissor(cmd_, 0, 1, &r.scissor), was.scissor = r.scissor;
@@ -3878,9 +3961,9 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
         const VkIndexType type = r.index_u16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
         if (all || was.index_buffer != ring_ || was.index_type != type)
             vkCmdBindIndexBuffer(cmd_, ring_, 0, type), was.index_buffer = ring_, was.index_type = type;
-        vkCmdDrawIndexed(cmd_, r.count, 1, r.first_index, r.base_vertex, 0);
+        vkCmdDrawIndexed(cmd_, r.count, 1, r.first_index, r.first_vertex, 0);
     } else {
-        vkCmdDraw(cmd_, r.count, 1, 0, 0);
+        vkCmdDraw(cmd_, r.count, 1, uint32_t(r.first_vertex), 0);
     }
 }
 
