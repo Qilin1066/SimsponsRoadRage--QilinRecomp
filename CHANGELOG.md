@@ -5,6 +5,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Added
+- **The game plays**: it boots through the Bink movies, the title screen and the front end's menus into a race, with pictures and sound (`docs/runtime.md` has a press script that reaches a race headless).
+- **Direct3D** ported to this game's D3D8 (XDK 4034): state setters, resources and the device's set-up lifted from the game's own library; the device, draws, clears, copies, Swap and the GPU waits native. CopyRects into the game's multisampled (quincunx) frame buffers, packed normals, lights on vertices without normals.
+- **Widescreen**: Hor+ by widening the cameras' field of view at SetFOV (projection and culling together); the race HUD and the front end keep their composition at wide shapes.
+- Kernel: FileFsVolumeInformation; MmFreeContiguousMemory through the kernel windows; the scheduler gives the Xbox's priority boost when a wait is satisfied (loading had run one read per quantum).
+- The game's clock (time-stamp counter and tick count) stands still under the settings menu; `--dump-every N` writes every Nth frame.
 - **The analysis of this game's executable** (`docs/xbe-analysis.md`, `docs/code-analysis.md`): `.text` mapped into eight regions with evidence (the game, XAPI, Radical's libraries, the C runtime, Pure3D's Direct3D layer, the exception-handling funclets, the static initializers); Bink and XGraphics lifted by reach. The C runtime's hand-written assembly is recorded as conventions; OutputDebugStringA, Bink's MMX probe and Pure3D's debug break are native. Every function lifts (12,181), with no unknown byte in a lifted region and every jump table in lifted code proven.
 - The lifter handles `bt`/`bts`/`btr`/`btc` (the C runtime's `strpbrk`); function discovery finds one- and two-instruction functions in vtables and treats `int3; ret` debug breaks as function entries.
 - `qilin identify` recognises EA-019, built 27 October 2001, and asks for the `art`, `movies` and `sound` folders.
