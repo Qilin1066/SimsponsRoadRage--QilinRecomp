@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <expected>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -141,6 +142,23 @@ public:
     // outlive the Lifter's use of it; set_touched must be set too).
     void set_inline(const std::unordered_map<uint32_t, Inline>* inl) { inline_ = inl; }
 
+    // What a direct call to f adds to esp once it returns (4, its return
+    // address, plus a `ret n`'s n), where every way out of f is proven to
+    // leave esp so: a walk of esp (and ebp, which `mov esp, ebp` and `leave`
+    // read) as offsets from entry, through push, pop, constant adjustments
+    // and direct calls to callees in `known` (ebp kept over a callee that
+    // can't touch it: set_touched first). Tail calls return as their target.
+    // Not proven (nullopt): an esp unknown at a way out or two ways out that
+    // differ, a call that may return past f, a jump through dispatch, and
+    // the conventions' stack glue, returns_past_caller and hooked functions.
+    std::optional<uint32_t> stack_pops(const Function& f, const std::unordered_map<uint32_t, uint32_t>& known);
+    // stack_pops for every function, each round with the last's results,
+    // until a round proves no more (set_touched first).
+    std::unordered_map<uint32_t, uint32_t> stack_effects(const std::vector<Function>& fns);
+    // Given those, esp after a direct call to one is computed, not read
+    // back from the Context (the map must outlive the Lifter's use of it).
+    void set_stack(const std::unordered_map<uint32_t, uint32_t>* pops) { pops_ = pops; }
+
     static std::string name(uint32_t addr);
     static std::string inline_name(uint32_t addr);
 
@@ -149,6 +167,7 @@ private:
     const Conventions* conv_;
     const std::unordered_map<uint32_t, uint32_t>* touched_ = nullptr;
     const std::unordered_map<uint32_t, Inline>* inline_ = nullptr;
+    const std::unordered_map<uint32_t, uint32_t>* pops_ = nullptr;
 };
 
 }  // namespace qilin
