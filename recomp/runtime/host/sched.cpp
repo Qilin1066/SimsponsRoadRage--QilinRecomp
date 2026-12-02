@@ -380,6 +380,17 @@ void fire_timer(uint32_t t, State::Timer tm) {
     }
 }
 
+// KeTickCount at `now`: milliseconds since the runtime started, less the
+// time the game stood still under the settings menu. Only forward: the
+// clock thread and refresh_tick_count both write it, and a `now` read just
+// before the other's mustn't take it back (the game's frame loop compares
+// it unsigned).
+void write_tick_count(Clock::time_point now) {
+    if (!s().tick_count) return;
+    const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - s().start - game_clock_stopped(now)).count());
+    if (int32_t(ms - ld(mc(), s().tick_count)) > 0) st(mc(), s().tick_count, ms);
+}
+
 // The clock's work at `now`: KeTickCount (milliseconds since the runtime
 // started), waits whose time is up, timers that are due, the quantum, and
 // on an idle processor the DPCs, then whoever is ready.
@@ -388,9 +399,7 @@ void process_time(std::unique_lock<std::mutex>& lk, Clock::time_point now) {
     // game stood still under the settings menu (it stays put meanwhile).
     if (now >= s().next_ms + std::chrono::milliseconds(1)) {
         s().next_ms = now;
-        if (s().tick_count)
-            st(mc(), s().tick_count,
-               uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - s().start - game_clock_stopped(now)).count()));
+        write_tick_count(now);
     }
     // Waits whose time is up.
     for (auto it = s().waiting.begin(); it != s().waiting.end();) {
@@ -1074,6 +1083,14 @@ void init_main(rt::Context& c, uint32_t kthread, GuestCall call) {
 
 bool started() { return s().main != nullptr; }
 bool on_main_thread() { return !started() || std::this_thread::get_id() == s().main_host; }
+
+void refresh_tick_count() {
+    if (clock::is_virtual() || !started()) return;
+    std::lock_guard lk(s().mu);
+    write_tick_count(clock::now());
+}
+
+uint32_t tick_count() { return s().tick_count ? ld(mc(), s().tick_count) : 0; }
 
 void sleep_until(Clock::time_point t) {
     if (!t_self || !started()) {

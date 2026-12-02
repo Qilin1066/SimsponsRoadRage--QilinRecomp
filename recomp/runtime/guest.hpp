@@ -880,4 +880,7 @@ struct Entry {
 };
 extern const Entry kFunctions[];  // terminated by {0, nullptr}
 extern const size_t kFunctionCount;
+// The lifted function at addr, or nullptr: the hash table beside kFunctions
+// (table.cpp; also declared in the generated functions.hpp).
+const Entry* lookup(uint32_t addr);
 }  // namespace qilin::gen

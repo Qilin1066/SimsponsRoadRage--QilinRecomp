@@ -56,7 +56,11 @@ The effects image isn't run: the DSP isn't emulated. The game's image has no rev
 
 ## Output
 
-The mixer, its thread and clock, the 5.1 and stereo output, the 24-bit saturation, the stereo fold's limiter, the device's queue and `--audio-channels`, `--mute`, `--dump-audio` are the sisters' (Ghoulies' `docs/audio.md`, Output). The WAV capture reports a failure and stops capturing, keeping its header current. `QILIN_AUDIO_STATS=1` logs the buffers playing once a second; the run log has the sound's state every 10 s for the first two minutes.
+The mixer, its thread and clock, the 5.1 and stereo output, the 24-bit saturation, the stereo fold's limiter, the device's queue and `--audio-channels`, `--mute`, `--dump-audio` are the sisters' (Ghoulies' `docs/audio.md`, Output). The WAV capture reports a failure and stops capturing, keeping its header current. The playback device is the settings' (`[sound] device`, the menu's "Sound device": a device by its name, or the system's default, which is followed when it changes); one that fails to open or goes away is tried again each second, the mix dropped meanwhile, as in Ghoulies. `QILIN_AUDIO_STATS=1` logs the buffers playing once a second; the run log has the sound's state every 10 s for the first two minutes.
+
+## The movies' clipped samples
+
+The intro movie's sound reaches full scale: in a run from start-up the mix holds 16-bit full scale for 80 frames at 12.87 s and in short runs between 15.4 and 17 s, on both sides (−32768 and +32767), flat. It is in the source, not the mixer: only one buffer plays then (Bink's, stereo 48 kHz, volume 0 and headroom 0, so the voice is at unity gain into the front bins), and a single voice at unity can't pass full scale in the mix; the limiter after the fold only lowers what is above it. The flat runs are Bink's decoded samples themselves, the movie's own audio decoded (lifted, as on the console) to the 16-bit limit.
 
 ## Not modelled
 

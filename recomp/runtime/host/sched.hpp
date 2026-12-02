@@ -45,6 +45,16 @@ void queue_apc_self(uint32_t routine, uint32_t context, uint32_t arg1, uint32_t 
 // The interrupt clock: 100 ns since the runtime started.
 uint64_t interrupt_time();
 
+// KeTickCount brought up to the clock's millisecond now, as XAPI's
+// GetTickCount is about to read it (game_hooks.cpp): the clock thread's
+// updates come a millisecond apart at best, and a host's timer wakes it
+// late, so the count read could be a millisecond or two behind. Never
+// moves it back. Nothing with virtual time, where the clock's work keeps
+// it exact.
+void refresh_tick_count();
+// KeTickCount as the game would read it now (0 before it's known).
+uint32_t tick_count();
+
 // The objects behind data exports the scheduler keeps (by ordinal).
 void set_data_export(uint32_t ordinal, uint32_t addr);
 

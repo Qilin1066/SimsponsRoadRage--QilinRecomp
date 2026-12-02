@@ -10,6 +10,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 struct SDL_AudioStream;
 
@@ -17,12 +19,21 @@ namespace qilin::platform {
 
 class AudioOut {
 public:
+    AudioOut() = default;
+    AudioOut(const AudioOut&) = delete;
+    AudioOut& operator=(const AudioOut&) = delete;
     // Opens the default playback device for `channels` channels at `rate`:
     // 2 (stereo) or 6 (5.1: front left, right, centre, LFE, back left,
     // right), or 0 for the device's own (6 where it has that many). False
     // (with a message printed) where there's no sound device; the game then
-    // runs silent.
-    bool start(uint32_t rate, uint32_t channels);
+    // runs silent and retries during mixing.
+    // `device` names a playback device (as playback_devices lists them) to
+    // use whatever the system's default is; empty, or a name not found (a
+    // message says so), is the default device, which SDL follows when the
+    // system's changes.
+    bool start(uint32_t rate, uint32_t channels, const std::string& device = {});
+    // The playback devices' names, for the settings menu.
+    static std::vector<std::string> playback_devices();
     ~AudioOut();
 
     // Interleaved float frames, in the channel order given to start().
@@ -33,12 +44,21 @@ public:
     // the playback-rate trim.
     int queued_frames() const;
     float trim() const { return ratio_; }
+    // Frames given to the device's queue so far, and frames dropped because
+    // the queue was full (the device not taking them).
+    uint64_t pushed() const { return pushed_; }
+    uint64_t dropped() const { return dropped_; }
 
 private:
+    void stop();
+    void failed();
+    uint64_t retry_at_ = 0, full_since_ = 0;
+    std::string device_;
     ::SDL_AudioStream* stream_ = nullptr;
     uint32_t rate_ = 0, channels_ = 0;
     uint32_t target_frames_ = 0;  // the cushion held queued
     float ratio_ = 1.0f;
+    uint64_t pushed_ = 0, dropped_ = 0;
 };
 
 }  // namespace qilin::platform

@@ -222,6 +222,10 @@ public:
     // or the back buffer as drawn so far.
     virtual Image read_front_buffer() = 0;
     virtual Image read_back_buffer() = 0;
+    // The front buffer as it would be shown at width × height pixels, with
+    // the picture's SMAA and FSR (no window needed): the frame dumps' check
+    // of them (QILIN_DUMP_SHOWN).
+    virtual Image read_shown(uint32_t width, uint32_t height) = 0;
     // Frame buffer `index` (0 … back_buffers, as back_index and front_index
     // number them), read back or written from the CPU: on the Xbox they're
     // memory the title can lock and write. show_front shows the front

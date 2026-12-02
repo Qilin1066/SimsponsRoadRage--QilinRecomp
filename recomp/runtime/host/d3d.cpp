@@ -355,7 +355,21 @@ void deliver_frame(Device& d) {
     frame_shown();
     static const char* trace_dir = std::getenv("QILIN_TRACE_DUMP");
     if ((!d.config.dump_dir.empty() && n % d.config.dump_every == 0) || (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false))) {
-        gfx::Image im = d.renderer->read_front_buffer();
+        // QILIN_DUMP_SHOWN=WxH: the picture as it would be shown at that
+        // size, through the settings' SMAA and FSR (which only a window's
+        // presentation runs otherwise); else the frame as the game drew it.
+        static const std::pair<uint32_t, uint32_t> shown = [] {
+            const char* e = std::getenv("QILIN_DUMP_SHOWN");
+            uint32_t w = 0, h = 0;
+            if (e && *e) {
+                char* end = nullptr;
+                w = uint32_t(std::strtoul(e, &end, 10));
+                h = *end == 'x' ? uint32_t(std::strtoul(end + 1, nullptr, 10)) : 0;
+                if (!w || !h || w > 8192 || h > 8192) std::fprintf(stderr, "qilin: QILIN_DUMP_SHOWN=%s isn't WIDTHxHEIGHT; ignored\n", e), w = h = 0;
+            }
+            return std::pair<uint32_t, uint32_t>{w, h};
+        }();
+        gfx::Image im = shown.first ? d.renderer->read_shown(shown.first, shown.second) : d.renderer->read_front_buffer();
         for (size_t i = 0; i < im.rgba.size(); i += 4) {  // as the TV gets it: through the gamma ramp, alpha unused
             for (int k = 0; k < 3; ++k) im.rgba[i + k] = d.gamma[k][im.rgba[i + k]];
             im.rgba[i + 3] = 255;
@@ -578,16 +592,6 @@ void block_until_idle(rt::Context& c) { ret(c, c.eax, 0); }
 // Only the device's set-up calls it here.
 void set_tile(rt::Context& c) { ret(c, 0, 8); }
 
-// VOID D3DDevice_SetRenderState_EdgeAntiAlias(DWORD): as the original
-// (0x15A210), the state into D3D_g_RenderState (132), its method into the
-// push-buffer sink left out. Native only because the recompiler doesn't
-// find it as a function: D3D reaches it only through its table of complex
-// setters (0x17459C), in its code section.
-void set_edge_antialias(rt::Context& c) {
-    st(c, kRenderStateTable + 4 * 132, arg(c, 0));
-    ret(c, c.eax, 4);
-}
-
 // HRESULT D3DVertexBuffer_Lock(D3DVertexBuffer*, UINT OffsetToLock, UINT
 //     SizeToLock, BYTE** ppbData, DWORD Flags): the data's address in the
 // contiguous-memory window plus the offset, as the original (0x165480)
@@ -672,6 +676,35 @@ void trace_line(const std::string& line) {
     if (trace_wanted(line)) std::fputs(line.c_str(), stderr), g_trace_matched = true;
 }
 
+// The race's map at a wide shape. The game draws it, flat and 3D, in a
+// viewport of its own (45, 315, 125×125) that the picture's shape would
+// stretch with the rest; any viewport inside a frame buffer less than half
+// the frame across and down is taken as such an inset (split screens' views
+// are a whole side long) and squeezed back to its shape, whole, about the
+// screen's edge it's nearest, as the HUD's flat parts are placed (draw: the
+// HUD setting), its clears with it. False where nothing is squeezed: 4:3,
+// the HUD stretched, a full viewport, a texture target.
+struct Squeeze {
+    float k = 1.0f, about = 0.0f;  // screen x becomes about + (x - about) * k
+    int32_t x(int32_t v, bool up) const {
+        const float s = about + (float(v) - about) * k;
+        return int32_t(up ? std::ceil(s) : std::floor(s));
+    }
+};
+bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
+    const platform::Settings* hs = d.config.settings;
+    if (!hs || hs->hud == platform::Settings::Hud::Stretched || !(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
+    const uint32_t vx = ld(c, kDeviceStorage + kDevViewport), vw = ld(c, kDeviceStorage + kDevViewport + 8);
+    const uint32_t vh = ld(c, kDeviceStorage + kDevViewport + 12);
+    if (!vw || !vh || 2 * vw >= target_w || 2 * vh >= target_h) return false;
+    const uint32_t target = ld(c, kDeviceStorage + kDevRenderTarget);
+    if (std::find(d.frame_buffers.begin(), d.frame_buffers.end(), target) == d.frame_buffers.end()) return false;
+    const float w = float(target_w), centre = float(vx) + float(vw) * 0.5f;
+    out->k = (4.0f / 3.0f) / d.aspect;
+    out->about = hs->hud == platform::Settings::Hud::Middle ? w * 0.5f : centre < w / 3 ? 0.0f : centre > w * 2 / 3 ? w : w * 0.5f;
+    return true;
+}
+
 // HRESULT D3DDevice_Clear(DWORD Count, CONST D3DRECT*, DWORD Flags, D3DCOLOR,
 //     float Z, DWORD Stencil): the render target and depth buffer within the
 //     viewport, as the original (0x15C9B0) clears them: each rectangle given
@@ -703,7 +736,12 @@ void clear_target(rt::Context& c, Device& d, uint32_t count, uint32_t rects, uin
     if (flags & kClearStencil) f |= gfx::kClearStencil;
     const float rgba[4] = {float((color >> 16) & 0xFF) / 255.0f, float((color >> 8) & 0xFF) / 255.0f, float(color & 0xFF) / 255.0f,
                            float(color >> 24) / 255.0f};
-    apply_target(c, d, fn);
+    const auto [target_w, target_h] = apply_target(c, d, fn);
+    if (Squeeze sq; inset_squeeze(c, d, target_w, target_h, &sq))
+        for (gfx::Rect& r : list) {
+            const int32_t x1 = sq.x(r.x, false), x2 = sq.x(r.x + int32_t(r.w), true);
+            r.x = x1, r.w = uint32_t(x2 - x1);
+        }
     if (trace_draws(d))
         trace_line(strf("clear %u rt=%08X flags=%x color=%08X z=%g s=%u rects=%zu first=%d,%d %ux%u\n", d.swaps,
                         ld(c, ld(c, kDeviceStorage + kDevRenderTarget) + 4), flags, color, double(z), stencil & 0xFF, list.size(), list[0].x,
@@ -911,16 +949,22 @@ void swap(rt::Context& c) {
     // (The render target stays: the back buffer's object is still the back buffer.)
     frame_pacing(c, d);
     long_frames(d, present_from);
-    // QILIN_FPS=1: frames per second, and the game's time step, once a second.
+    // QILIN_FPS=1: frames per second, and the game's clock between frames
+    // (GetTickCount's milliseconds from one Swap to the next, what its frame
+    // loop steps by: docs/graphics.md), once a second.
     static const bool fps = std::getenv("QILIN_FPS") != nullptr;
     if (fps) {
         static auto since = std::chrono::steady_clock::now();
-        static uint32_t from = d.swaps;
+        static uint32_t from = d.swaps, last_tick = 0, step_min = UINT32_MAX, step_max = 0;
+        const uint32_t tick = sched::tick_count(), step = tick - last_tick;
+        if (last_tick) step_min = std::min(step_min, step), step_max = std::max(step_max, step);
+        last_tick = tick;
         const auto now = std::chrono::steady_clock::now();
         if (now - since >= std::chrono::seconds(1)) {
             const double s = std::chrono::duration<double>(now - since).count();
-            std::fprintf(stderr, "qilin: %.1f frames a second\n", (d.swaps - from) / s);
-            since = now, from = d.swaps;
+            std::fprintf(stderr, "qilin: %.1f frames a second, the game's clock %u-%u ms a frame\n", (d.swaps - from) / s,
+                         step_min == UINT32_MAX ? 0u : step_min, step_max);
+            since = now, from = d.swaps, step_min = UINT32_MAX, step_max = 0;
         }
     }
     deliver_frame(d);
@@ -2644,6 +2688,7 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
     for (uint32_t stage = 0; stage < 4; ++stage) {
         if (ts(stage, kTsColorOp) == 1) break;  // D3DTOP_DISABLE: this stage and all after it
         const uint32_t tex = ld(c, kDeviceStorage + kDevTextures + 4 * stage);
+        bool missing = false;  // an argument is the stage's texture, and it has none
         // An argument as a combiner input: the register, alpha replicated
         // (D3DTA_ALPHAREPLICATE, or the alpha portion), complemented.
         auto arg = [&](uint32_t a, bool alpha) -> uint32_t {
@@ -2651,8 +2696,9 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
             switch (a & 0xF) {
                 case 0: reg = 4; break;                    // D3DTA_DIFFUSE
                 case 1: reg = stage ? 12 : 4; break;      // D3DTA_CURRENT: the diffuse colour at stage 0
-                case 2:  // D3DTA_TEXTURE: with none set, the stage's texture mode is none, which reads (0, 0, 0, 1)
+                case 2:  // D3DTA_TEXTURE (with none set: below)
                     reg = 8 + stage;
+                    missing |= !tex;
                     break;
                 case 3: reg = 1; break;                    // D3DTA_TFACTOR: C0
                 case 4: reg = 5; break;                    // D3DTA_SPECULAR
@@ -2663,6 +2709,7 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
             return reg | ((alpha || (a & 0x20)) ? 0x10u : 0u) | ((a & 0x10) ? 0x20u : 0u);
         };
         auto operation = [&](bool alpha, uint32_t& inputs, uint32_t& outputs) {
+            missing = false;
             const uint32_t base = alpha ? kTsAlphaOp : kTsColorOp;
             uint32_t op = ts(stage, base);
             const uint32_t a1 = ts(stage, base + 2), a2 = ts(stage, base + 3);
@@ -2680,6 +2727,14 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
                 case 7: inputs = ab(arg(a1, alpha), kOne) | arg(a2, alpha) << 8 | kOne; outputs = result << 8; break;  // ADD
                 default: unmodelled(fn, strf("stage %u's %s operation %u", stage, alpha ? "alpha" : "colour", op));
             }
+            // A stage that reads a texture it hasn't got passes the current
+            // colour (the diffuse at stage 0) through, its operation's
+            // output kept, as the original's flush makes it (0x164220 gives
+            // such an argument register -1, and 0x16468E, seeing A's byte
+            // 0xFF, sets the inputs to current × 1). The texture unit itself
+            // would read (0, 0, 0, 1): the front end's sky, a gradient drawn
+            // with no texture, came out black.
+            if (missing) inputs = ab((stage ? 12u : 4u) | (alpha ? 0x10u : 0u), kOne);
         };
         operation(false, cs.rgb_inputs[stage], cs.rgb_outputs[stage]);
         operation(true, cs.alpha_inputs[stage], cs.alpha_outputs[stage]);
@@ -2935,6 +2990,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     vsu[gfx::nv2a::kVsPixels * 4] = float(d.renderer->resolution_scale_y());
     vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;  // the HUD's squeeze across, and the x it's about (flat_overlay)
     vsu[gfx::nv2a::kVsPixels * 4 + 2] = 0.0f;
+    Squeeze inset;  // the race's map, whole (inset_squeeze)
+    const bool in_inset = inset_squeeze(c, d, target_w, target_h, &inset);
+    if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
 
     // Flat: placed by a position matrix with no perspective (the HUD, the
     // menus' and pages' pictures and text), and where on screen across. Or
@@ -3087,6 +3145,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     cmd.scissor.y = int32_t(ld(c, dev + kDevViewport + 4));
     cmd.scissor.w = ld(c, dev + kDevViewport + 8);
     cmd.scissor.h = ld(c, dev + kDevViewport + 12);
+    if (in_inset) {
+        const int32_t x1 = inset.x(cmd.scissor.x, false), x2 = inset.x(cmd.scissor.x + int32_t(cmd.scissor.w), true);
+        cmd.scissor.x = x1, cmd.scissor.w = uint32_t(x2 - x1);
+    }
 
     cmd.primitive = convert_primitive(fn, prim, seq, indexed);
     cmd.vs_key = vs_key, cmd.fs_key = fs_key, cmd.vs_code = &vs_code, cmd.fs_code = &fs_code;
@@ -3260,7 +3322,6 @@ constexpr D3dFn kD3d[] = {
     {"D3D_BlockOnResource", 4, block_on_resource},
     {"D3DVertexBuffer_Lock", 20, vertex_buffer_lock},
     {"D3DPalette_Lock", 12, palette_lock},
-    {"D3DDevice_SetRenderState_EdgeAntiAlias", 4, set_edge_antialias},
 };
 // And by address, the ones XbSymbolDatabase doesn't name in this build.
 struct D3dAt {
