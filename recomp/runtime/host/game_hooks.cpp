@@ -3,6 +3,7 @@
 // enhancement adjusts what the game's code passes or computed. Each is added
 // from a reading of this game's code (docs/runtime.md).
 #include "host.hpp"
+#include "sched.hpp"
 
 namespace qilin::host {
 namespace {
@@ -49,6 +50,7 @@ void after_return(Context& c, uint32_t fn) {
 void before_entry(Context& c, uint32_t fn) {
     switch (fn) {
         case 0xD39D0: return host::projection_built(c);  // the cameras' SetFOV
+        case 0x960B2: return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock
         default: break;
     }
     trap(fn, "a function marked before_entry that has no hook (host/game_hooks.cpp)");

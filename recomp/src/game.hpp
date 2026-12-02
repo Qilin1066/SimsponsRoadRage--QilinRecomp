@@ -166,7 +166,10 @@ inline Conventions conventions() {
     // Native code before the cameras' SetFOV (0xD39D0, thiscall, ret 8; the
     // d3d agent's finding, docs/graphics.md): its field of view and aspect
     // are widened there for pictures wider than 4:3 (host/aspect.cpp).
-    c.before_entry = {0xD39D0};
+    // polish: and before XAPI's GetTickCount (0x960B2: the game's frame
+    // clock, through its jump at 0x15310, and Bink's), which reads
+    // KeTickCount: brought up to the millisecond first (host/sched.cpp).
+    c.before_entry = {0xD39D0, 0x960B2};
     return c;
 }
 
