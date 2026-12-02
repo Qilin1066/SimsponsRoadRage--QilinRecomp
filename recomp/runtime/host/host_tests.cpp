@@ -365,14 +365,14 @@ int main() {
         // the same as another file's.
         CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 8, 6}) == 0 && g.u32(iosb + 4) == 8);
         CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 4, 6}) == 0xC0000004);  // STATUS_INFO_LENGTH_MISMATCH
-        const uint64_t index = uint64_t(g.u32(buf + 4)) << 32 | g.u32(buf);
+        const uint64_t file_index = uint64_t(g.u32(buf + 4)) << 32 | g.u32(buf);
         CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("D:\\bundles\\COMMON.dat", kDos), iosb, 1, 0x60}) == 0);
         const uint32_t again = g.u32(handle);
-        CHECK(g.call("NtQueryInformationFile", {again, iosb, buf, 8, 6}) == 0 && (uint64_t(g.u32(buf + 4)) << 32 | g.u32(buf)) == index);
+        CHECK(g.call("NtQueryInformationFile", {again, iosb, buf, 8, 6}) == 0 && (uint64_t(g.u32(buf + 4)) << 32 | g.u32(buf)) == file_index);
         CHECK(g.call("NtClose", {again}) == 0);
         CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("D:\\bundles\\notes.txt", kDos), iosb, 1, 0x60}) == 0);
         const uint32_t other = g.u32(handle);
-        CHECK(g.call("NtQueryInformationFile", {other, iosb, buf, 8, 6}) == 0 && (uint64_t(g.u32(buf + 4)) << 32 | g.u32(buf)) != index);
+        CHECK(g.call("NtQueryInformationFile", {other, iosb, buf, 8, 6}) == 0 && (uint64_t(g.u32(buf + 4)) << 32 | g.u32(buf)) != file_index);
         CHECK(g.call("NtClose", {other}) == 0);
         CHECK(g.call("NtClose", {h}) == 0 && g.call("NtClose", {h}) == 0xC0000008);
 
