@@ -31,7 +31,10 @@ struct Config {
     // Where compiled pipelines are kept between runs (Vulkan's pipeline
     // cache, saved as the driver gives it); empty for none.
     std::string pipeline_cache;
-    uint32_t descriptor_sets = 8192;  // per-submission pool capacity, at least 16; small for rollover tests
+    // The texture descriptor sets: kept for up to half this many combinations
+    // of textures and samplers, made in pools of an eighth of it (16 to
+    // 1024); small for the tests, so the map is emptied and its sets reused.
+    uint32_t descriptor_sets = 8192;
 
     // A window to show frames in; without one (create empty) frames are
     // only kept, to read back. The renderer stays free of any windowing

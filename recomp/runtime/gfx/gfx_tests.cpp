@@ -148,8 +148,9 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
     CHECK(std::abs(int(combined.rgba[(5 * combined.width + 5) * 4]) - 128) <= 1);
     d.blend = false; r.destroy_texture(scratch);
 
-    // Texture sets exceed the deliberately small test pool. Uniforms and
-    // indexed vertex data must all live in the new slot after a rollover.
+    // More texture combinations than the deliberately small test map keeps
+    // (Config::descriptor_sets): it is emptied, more pools are made, and the
+    // uniforms alternate, each draw's block used where it is in the ring.
     cs = {}; cs.combiner_count = 1; cs.rgb_inputs[0] = 0x01040000; cs.rgb_outputs[0] = 0xC00;
     cs.final_abcd = 0xC; cs.final_efgh = 0x1C00;
     const auto fs = gfx::nv2a::combiners(cs); d.fs_code = &fs; d.fs_key = key++;
@@ -187,8 +188,46 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
         check(cs, minimum == 0 ? 255 : 0, minimum == 1 ? 255 : 0, minimum >= 2 ? 255 : 0, 255);
     }
     smp.mipmaps = false; check(cs, 255, 0, 0, 255); r.destroy_texture(id);
+
+    // Texture sets are kept from frame to frame: one whose view is gone must
+    // never be found for a new texture (a driver may give the new view the
+    // old one's handle), and a set written again must hold the new texture.
+    for (uint32_t round = 0; round < 6; ++round) {
+        gfx::TextureData one; one.width = one.height = 1;
+        one.rgba = {uint8_t(round & 1 ? 255 : 0), uint8_t(round & 2 ? 255 : 0), uint8_t(round & 4 ? 255 : 0), 255};
+        const auto t = r.create_texture(one); d.textures[0] = t;
+        check(cs, one.rgba[0], one.rgba[1], one.rgba[2], 255);
+        check(cs, one.rgba[0], one.rgba[1], one.rgba[2], 255);  // the same set again
+        r.destroy_texture(t);
+    }
+    d.textures[0] = 0;
+
+    // The vertex block is put in the ring again only when a constant the
+    // program reads changes: the colour comes from c4 (vec4 100); c0 (96),
+    // which it doesn't read, changes between the draws too.
+    {
+        gfx::vsh::Program cp;
+        gfx::vsh::Instruction pos{}, col{};
+        pos.mac = gfx::vsh::Mac::Mov; pos.a.kind = gfx::vsh::Src::Input; pos.a.index = 0;
+        pos.out_mask = 0xF; pos.out_address = gfx::vsh::kPos;
+        col.mac = gfx::vsh::Mac::Mov; col.a.kind = gfx::vsh::Src::Const; col.constant = 100;
+        col.out_mask = 0xF; col.out_address = gfx::vsh::kD0; col.final = true;
+        cp.code = {pos, col};
+        const auto cvs = gfx::nv2a::vertex_program(cp, inputs);
+        const gfx::DrawCmd saved = d;
+        d.vs_key = 10000 - 1; d.vs_code = &cvs; d.vs_program = &cp;
+        cs = {}; cs.final_abcd = 4; cs.final_efgh = 0x1400;  // the diffuse colour, out
+        const float colours[4][4] = {{1, 0, 0, 1}, {1, 0, 0, 1}, {0, 0, 1, 1}, {0, 0, 1, 1}};
+        for (uint32_t i = 0; i < 4; ++i) {
+            std::copy_n(colours[i], 4, &vsu[100 * 4]);
+            vsu[96 * 4] = float(i);  // unread
+            check(cs, int(colours[i][0] * 255), 0, int(colours[i][2] * 255), 255);
+        }
+        std::fill_n(&vsu[96 * 4], 8, 0.0f);
+        d = saved;
+    }
     CHECK(r.validation_errors() == 0);
-    std::puts("graphics regressions: combiners, back faces, depth/stencil, pass ordering, descriptor rollover and mip limits passed");
+    std::puts("graphics regressions: combiners, back faces, depth/stencil, pass ordering, texture sets and mip limits passed");
 }
 }  // namespace
 

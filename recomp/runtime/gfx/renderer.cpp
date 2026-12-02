@@ -364,26 +364,47 @@ private:
         float blend[4] = {};
         bool bias_on = false;
         float bias = 0, slope = 0, line = 0;
+        VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
         VkBuffer index_buffer = VK_NULL_HANDLE;  // bound at 0: a draw's indices are its firstIndex on
         VkIndexType index_type = VK_INDEX_TYPE_UINT32;
-        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDescriptorSet uniform_set = VK_NULL_HANDLE, texture_set = VK_NULL_HANDLE;
         uint32_t set_offsets[2] = {};
         VkBuffer buffers[16] = {};  // the vertex buffer bindings
         VkDeviceSize offsets[16] = {};
     } drawn_;
     // The uniform blocks last put in the current slot's ring, and where: a
-    // draw whose block is the same bytes uses it where it is rather than
-    // another copy (the combiners' block, put_uniforms(1, ...); the vertex
-    // program's changes with nearly every draw, so comparing it cost more
-    // than it saved), and with the same set and offsets as the last draw the
-    // descriptor set needs no binding again. Forgotten when the ring
-    // starts over (use_slot).
+    // draw whose block is the same uses it where it is rather than another
+    // copy (block 0 the vertex program's, the same in every vec4 the program
+    // reads for about two draws in three in the race, put_vertex_uniforms;
+    // block 1 the combiners', the same bytes, put_uniforms), and with the
+    // same offsets as the last draw the uniform set needs no binding again.
+    // Forgotten when the ring starts over (use_slot).
     struct UniformCopy {
         std::vector<float> data;
         uint32_t at = 0;
         bool valid = false;
     } last_uniforms_[2];
     uint32_t put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);
+    uint32_t store_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);  // copied in, whatever was there
+    // Which of the vertex block's vec4s a vertex program reads (bit n: vec4
+    // n): the constants its instructions name (all of them if it indexes by
+    // a0.x, or isn't known) and the renderer's own two. Only those are
+    // compared with the last draw's block, as only they can change what it
+    // draws; comparing all 3 KB took as long as copying it. By vs_key.
+    using ConstantsRead = std::array<uint64_t, 4>;
+    std::unordered_map<uint64_t, ConstantsRead> constants_read_;
+    uint64_t last_read_key_ = 0;
+    const ConstantsRead* last_read_ = nullptr;
+    const ConstantsRead& constants_read(const DrawCmd& c);
+    uint32_t put_vertex_uniforms(const DrawCmd& c);
+    // Likewise each binding's constant attribute (a vec4 for every vertex,
+    // DrawCmd::constant_inputs): put in the ring again only when it changes,
+    // so a mesh drawn again binds no vertex buffer.
+    struct ConstantCopy {
+        float value[4] = {};
+        VkDeviceSize at = 0;
+        bool valid = false;
+    } last_constants_[16];
     struct PendingClear {  // whole-buffer clears waiting to become the pass's load operations
         bool color = false, depth = false, stencil = false;
         VkClearColorValue color_value{};
@@ -392,11 +413,22 @@ private:
     } pending_;
     uint64_t frames_ = 0;
 
-    // Drawing: one descriptor set layout (vertex and fragment uniforms as
-    // dynamic uniform buffers, four combined image samplers), a ring buffer
-    // for each submission's vertices, indices and uniforms, and caches.
+    // Drawing: two descriptor sets, a ring buffer for each submission's
+    // vertices, indices and uniforms, and caches.
+    //  - set 0, the uniforms (set_layout_): the vertex and fragment blocks
+    //    as dynamic uniform buffers in the ring. One set a slot, written once
+    //    (its ring never changes), bound again only for new offsets.
+    //  - set 1, the textures (texture_set_layout_): four combined image
+    //    samplers, one set for each combination of views and samplers drawn
+    //    with, kept from frame to frame (texture_sets_).
+    // Only what Vulkan 1.0 guarantees everywhere (two bound sets of the
+    // minimum four, four samplers a stage of the minimum sixteen, two
+    // dynamic uniform buffers of the minimum eight), so every device takes
+    // the same path: docs/graphics.md, "Binding".
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout texture_set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool uniform_pool_ = VK_NULL_HANDLE;  // the slots' uniform sets
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
     VkBuffer ring_ = VK_NULL_HANDLE;
     VkDeviceMemory ring_memory_ = VK_NULL_HANDLE;
@@ -442,7 +474,7 @@ private:
     struct DrawRecord {
         VkPipeline pipeline = VK_NULL_HANDLE;
         std::shared_ptr<Build> build;  // the pipeline, while it's being made
-        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDescriptorSet uniform_set = VK_NULL_HANDLE, texture_set = VK_NULL_HANDLE;
         uint32_t set_offsets[2] = {};
         uint32_t first = 0, bindings = 0;  // vertex buffer bindings first..first+bindings-1
         VkBuffer buffers[16] = {};
@@ -458,6 +490,7 @@ private:
         uint32_t stencil_read = 0, stencil_write = 0, stencil_ref = 0;
         float blend[4] = {};
         float bias = 0, slope = 0, line = 1;
+        VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         uint32_t count = 0, first_index = 0;  // vertices, or indices from first_index
     };
     std::vector<DrawRecord> deferred_;
@@ -561,21 +594,46 @@ private:
             return size_t(h);
         }
     };
-    // The last descriptor set's key, a quick look before the slot's map.
+    // The texture sets (set 1), by the views and samplers they hold, kept
+    // from frame to frame: a draw looks its combination up and binds the set
+    // it finds, with no allocation or descriptor writes (until round 7 each
+    // submission allocated and wrote its own sets, emptied with its pool).
+    //  - A set holding a view that is going (dead_textures_) leaves the map
+    //    when its submission is made (forget_texture_sets), so a new view
+    //    given the same handle never finds it.
+    //  - Past texture_set_cap_ combinations the map is emptied whole (a
+    //    long session's, far more than one scene draws with).
+    //  - A set leaving the map may still be read by submissions in flight:
+    //    it waits with the submission being recorded (released_sets_, then
+    //    its slot's `released`) and is written again only once that is
+    //    done (retire), then from free_texture_sets_.
+    //  - New sets come from pools of texture_pool_sets_ each, made as needed.
+    //  - A stage with no texture holds blank_view_ (a 1×1 black, opaque texture's), so
+    //    every descriptor in a set is valid, even in a set written again.
+    std::unordered_map<DescriptorKey, VkDescriptorSet, DescriptorKeyHash> texture_sets_;
+    std::vector<VkDescriptorSet> free_texture_sets_, released_sets_;
+    std::vector<VkDescriptorPool> texture_pools_;
+    uint32_t texture_pool_left_ = 0, texture_pool_sets_ = 0, texture_set_cap_ = 0;
+    VkImageView blank_view_ = VK_NULL_HANDLE;
+    VkDescriptorSet texture_set(const DescriptorKey& key);
+    void forget_texture_sets();  // those holding a view in dead_textures_
+    void release_texture_sets();  // the whole map
+    // The last texture set's key, a quick look before the map.
     DescriptorKey last_key_{};
     VkDescriptorSet last_set_ = VK_NULL_HANDLE;
     static constexpr uint32_t kSlots = 2;
     struct Slot {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
-        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;  // the presentation passes' sets, this submission
+        VkDescriptorSet uniform_set = VK_NULL_HANDLE;  // set 0 over this slot's ring
         VkBuffer ring = VK_NULL_HANDLE;
         VkDeviceMemory ring_memory = VK_NULL_HANDLE;
         uint8_t* ring_mapped = nullptr;
         VkSemaphore acquired = VK_NULL_HANDLE;
         std::vector<Texture> dead;
         std::vector<std::pair<VkBuffer, VkDeviceMemory>> staging;
-        std::unordered_map<DescriptorKey, VkDescriptorSet, DescriptorKeyHash> sets;  // allocated from `pool` this submission
+        std::vector<VkDescriptorSet> released;  // texture sets this submission may read, written again once it's done
         std::vector<std::pair<uint64_t, uint64_t>> arena_freed;  // arena ranges given back while this submission was recorded
         bool pending = false;
         // Acquire semaphores this submission waits on: free again once it's done.
@@ -960,6 +1018,12 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
         const VkImageSubresourceRange range{depth_.aspect, 0, 1, 0, 1};
         vkCmdClearDepthStencilImage(cmd_, depth_.image, depth_.layout, &zero_depth, 1, &range);
     }
+    {  // what a texture set holds for a stage with no texture
+        TextureData blank;
+        blank.width = blank.height = 1;
+        blank.rgba = {0, 0, 0, 255};
+        blank_view_ = textures_.at(create_texture(blank)).view;
+    }
     submit();
     start_library();
     start_builder();
@@ -1030,6 +1094,10 @@ void VulkanRenderer::destroy() {
         if (arena_memory_) vkFreeMemory(device_, arena_memory_, nullptr);
         if (pipeline_layout_) vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr);
         if (set_layout_) vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
+        if (texture_set_layout_) vkDestroyDescriptorSetLayout(device_, texture_set_layout_, nullptr);
+        if (uniform_pool_) vkDestroyDescriptorPool(device_, uniform_pool_, nullptr);
+        for (VkDescriptorPool p : texture_pools_) vkDestroyDescriptorPool(device_, p, nullptr);
+        texture_pools_.clear();
         if (readback_) vkDestroyBuffer(device_, readback_, nullptr);
         if (readback_memory_) vkFreeMemory(device_, readback_memory_, nullptr);
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
@@ -1193,8 +1261,11 @@ void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
     Slot& done = slots_[slot_];
     done.pending = true;
     if (wait) done.acquire_waited.push_back(wait);
+    forget_texture_sets();
     for (Texture& t : dead_textures_) done.dead.push_back(t);
     dead_textures_.clear();
+    done.released.insert(done.released.end(), released_sets_.begin(), released_sets_.end());
+    released_sets_.clear();
     for (auto& st : staging_) done.staging.push_back(st);
     staging_.clear();
     const uint32_t next = (slot_ + 1) % kSlots;
@@ -2276,41 +2347,78 @@ Image VulkanRenderer::read(Target& t, bool full) {
 
 // ---------------------------------------------------------------- drawing
 constexpr uint32_t kSamplers = 4;
+// A primitive's topology, and the class a pipeline is made for: the list of
+// its kind (points, lines or triangles). Vulkan 1.3 sets the topology itself
+// at the draw (VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY) within the pipeline's
+// class, so a strip and a list share a pipeline and switch with no pipeline
+// bound again (16% of the race's pipeline changes differed only so).
+constexpr VkPrimitiveTopology kTopology[] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+                                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
+constexpr uint8_t topology_class(Primitive p) {
+    return p == Primitive::LineStrip ? uint8_t(Primitive::Lines) : p == Primitive::TriangleStrip ? uint8_t(Primitive::Triangles) : uint8_t(p);
+}
 constexpr VkDeviceSize kRingBytes = 32ull << 20;  // a slot's (kSlots of them)
 constexpr VkDeviceSize kArenaBytes = 64ull << 20;  // the vertex arena
 
 void VulkanRenderer::create_draw_objects() {
-    VkDescriptorSetLayoutBinding b[2 + kSamplers]{};
-    for (uint32_t i = 0; i < 2; ++i) {
-        b[i].binding = i;
-        b[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-        b[i].descriptorCount = 1;
-        b[i].stageFlags = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+    // Set 0: the uniforms, each block for its own stage only (V3DV writes a
+    // stage's uniform stream again at the next draw for each stage a newly
+    // bound set's layout names). Set 1: the textures, the fragment stage's.
+    {
+        VkDescriptorSetLayoutBinding b[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            b[i].binding = i;
+            b[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = i == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        sl.bindingCount = 2;
+        sl.pBindings = b;
+        check(vkCreateDescriptorSetLayout(device_, &sl, nullptr, &set_layout_), "vkCreateDescriptorSetLayout");
     }
-    for (uint32_t i = 0; i < kSamplers; ++i) {
-        b[2 + i].binding = 2 + i;
-        b[2 + i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        b[2 + i].descriptorCount = 1;
-        b[2 + i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    {
+        VkDescriptorSetLayoutBinding b[kSamplers]{};
+        for (uint32_t i = 0; i < kSamplers; ++i) {
+            b[i].binding = i;
+            b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        sl.bindingCount = kSamplers;
+        sl.pBindings = b;
+        check(vkCreateDescriptorSetLayout(device_, &sl, nullptr, &texture_set_layout_), "vkCreateDescriptorSetLayout");
     }
-    VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    sl.bindingCount = 2 + kSamplers;
-    sl.pBindings = b;
-    check(vkCreateDescriptorSetLayout(device_, &sl, nullptr, &set_layout_), "vkCreateDescriptorSetLayout");
+    const VkDescriptorSetLayout layouts[2] = {set_layout_, texture_set_layout_};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pl.setLayoutCount = 1;
-    pl.pSetLayouts = &set_layout_;
+    pl.setLayoutCount = 2;
+    pl.pSetLayouts = layouts;
     check(vkCreatePipelineLayout(device_, &pl, nullptr, &pipeline_layout_), "vkCreatePipelineLayout");
 
-    const uint32_t sets = std::max(16u, config_.descriptor_sets);
-    const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * sets},
-                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSamplers * sets},
-                                           {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8}};  // FSR's, two a frame
-    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = sets;
-    dp.poolSizeCount = 3;
-    dp.pPoolSizes = sizes;
-    for (Slot& slot : slots_) check(vkCreateDescriptorPool(device_, &dp, nullptr, &slot.pool), "vkCreateDescriptorPool");
+    // Each slot's pool now holds only the presentation passes' sets (the
+    // gamma pass, SMAA's three, FSR's two) and the depth-packing passes'.
+    {
+        constexpr uint32_t sets = 256;
+        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * sets},
+                                               {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8}};  // FSR's, two a frame
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets = sets;
+        dp.poolSizeCount = 2;
+        dp.pPoolSizes = sizes;
+        for (Slot& slot : slots_) check(vkCreateDescriptorPool(device_, &dp, nullptr, &slot.pool), "vkCreateDescriptorPool");
+    }
+    {
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * kSlots};
+        VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dp.maxSets = kSlots;
+        dp.poolSizeCount = 1;
+        dp.pPoolSizes = &size;
+        check(vkCreateDescriptorPool(device_, &dp, nullptr, &uniform_pool_), "vkCreateDescriptorPool");
+    }
+    // The texture sets' pools and how many the map keeps (Config::descriptor_sets).
+    texture_pool_sets_ = std::clamp(config_.descriptor_sets / 8, 16u, 1024u);
+    texture_set_cap_ = std::max(32u, config_.descriptor_sets / 2);
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(gpu_, &props);
@@ -2333,6 +2441,23 @@ void VulkanRenderer::create_draw_objects() {
         void* mapped = nullptr;
         check(vkMapMemory(device_, slot.ring_memory, 0, ring_size_, 0, &mapped), "vkMapMemory");
         slot.ring_mapped = static_cast<uint8_t*>(mapped);
+
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = uniform_pool_;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &set_layout_;
+        check(vkAllocateDescriptorSets(device_, &ai, &slot.uniform_set), "vkAllocateDescriptorSets");
+        const VkDescriptorBufferInfo ub[2] = {{slot.ring, 0, nv2a::kVsUniformVec4s * 16}, {slot.ring, 0, nv2a::kFsUniformVec4s * 16}};
+        VkWriteDescriptorSet writes[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = slot.uniform_set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            writes[i].pBufferInfo = &ub[i];
+        }
+        vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
     }
     // The vertex arena: device-local memory the CPU can write where the GPU
     // has it (integrated GPUs, Apple's, the Raspberry Pi's, resizable BAR),
@@ -2417,6 +2542,78 @@ void VulkanRenderer::use_slot(uint32_t i) {
     acquired_ = sl.acquired;
     ring_used_ = 0;
     for (UniformCopy& u : last_uniforms_) u.valid = false;
+    for (ConstantCopy& k : last_constants_) k.valid = false;
+}
+
+// A texture set (set 1) for these views and samplers: the one made before,
+// or one written now.
+VkDescriptorSet VulkanRenderer::texture_set(const DescriptorKey& key) {
+    if (auto hit = texture_sets_.find(key); hit != texture_sets_.end()) return hit->second;
+    if (texture_sets_.size() >= texture_set_cap_) release_texture_sets();
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (!free_texture_sets_.empty()) {
+        set = free_texture_sets_.back();
+        free_texture_sets_.pop_back();
+    } else {
+        if (!texture_pool_left_) {
+            const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSamplers * texture_pool_sets_};
+            VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            dp.maxSets = texture_pool_sets_;
+            dp.poolSizeCount = 1;
+            dp.pPoolSizes = &size;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            check(vkCreateDescriptorPool(device_, &dp, nullptr, &pool), "vkCreateDescriptorPool");
+            texture_pools_.push_back(pool);
+            texture_pool_left_ = texture_pool_sets_;
+        }
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = texture_pools_.back();
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &texture_set_layout_;
+        check(vkAllocateDescriptorSets(device_, &ai, &set), "vkAllocateDescriptorSets");  // (within the pool's counts: never fragmented, nothing is freed)
+        --texture_pool_left_;
+    }
+    VkDescriptorImageInfo images[kSamplers]{};
+    VkWriteDescriptorSet writes[kSamplers]{};
+    for (uint32_t i = 0; i < kSamplers; ++i) {
+        images[i] = key.views[i] ? VkDescriptorImageInfo{key.samplers[i], key.views[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+                                 : VkDescriptorImageInfo{sampler(SamplerDesc{}), blank_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].pImageInfo = &images[i];
+    }
+    vkUpdateDescriptorSets(device_, kSamplers, writes, 0, nullptr);
+    texture_sets_.emplace(key, set);
+    return set;
+}
+
+// The texture sets holding a view that is going, out of the map, once the
+// draws that used them are recorded (from submit).
+void VulkanRenderer::forget_texture_sets() {
+    if (dead_textures_.empty() || texture_sets_.empty()) return;
+    std::vector<VkImageView> dead;
+    for (const Texture& t : dead_textures_)
+        if (t.view) dead.push_back(t.view);
+    std::ranges::sort(dead);
+    for (auto it = texture_sets_.begin(); it != texture_sets_.end();) {
+        bool going = false;
+        for (VkImageView v : it->first.views) going = going || (v && std::ranges::binary_search(dead, v));
+        if (!going) {
+            ++it;
+            continue;
+        }
+        if (it->second == last_set_) last_set_ = VK_NULL_HANDLE;
+        released_sets_.push_back(it->second);
+        it = texture_sets_.erase(it);
+    }
+}
+
+void VulkanRenderer::release_texture_sets() {
+    for (const auto& [key, set] : texture_sets_) released_sets_.push_back(set);
+    texture_sets_.clear();
     last_set_ = VK_NULL_HANDLE;
 }
 
@@ -2427,8 +2624,9 @@ void VulkanRenderer::retire(uint32_t i) {
         check(vkResetFences(device_, 1, &sl.fence), "vkResetFences");
         sl.pending = false;
         vkResetDescriptorPool(device_, sl.pool, 0);
-        sl.sets.clear();
     }
+    free_texture_sets_.insert(free_texture_sets_.end(), sl.released.begin(), sl.released.end());
+    sl.released.clear();
     acquire_free_.insert(acquire_free_.end(), sl.acquire_waited.begin(), sl.acquire_waited.end());
     sl.acquire_waited.clear();
     for (Texture& t : sl.dead) {
@@ -2447,21 +2645,93 @@ void VulkanRenderer::wait_idle() {
     for (uint32_t i = 0; i < kSlots; ++i) retire(i);
 }
 
-// Space in the ring for this submission; when it's full, the work so far is
-// submitted (and waited for) and the ring starts again.
-// A uniform block into the ring, or where the same bytes already are
-// (block 0 the vertex program's, 1 the combiners').
+// Whether two runs of vec4s hold the same bytes: 64-bit words, four vec4s
+// at a time (which the compilers vectorise), stopping at the first group
+// that differs. MSVC's memcmp over the 3 KB vertex block cost more than
+// the copy it saved.
+bool same_vec4s(const float* a, const float* b, size_t vec4s) {
+    const auto* x = reinterpret_cast<const unsigned char*>(a);
+    const auto* y = reinterpret_cast<const unsigned char*>(b);
+    auto differ = [&](size_t from, size_t words) {
+        uint64_t d = 0;
+        for (size_t k = 0; k < words; ++k) {
+            uint64_t p = 0, q = 0;
+            std::memcpy(&p, x + from + 8 * k, 8), std::memcpy(&q, y + from + 8 * k, 8);
+            d |= p ^ q;
+        }
+        return d != 0;
+    };
+    size_t i = 0;
+    for (; i + 4 <= vec4s; i += 4)
+        if (differ(i * 16, 8)) return false;
+    for (; i < vec4s; ++i)
+        if (differ(i * 16, 2)) return false;
+    return true;
+}
+
+const VulkanRenderer::ConstantsRead& VulkanRenderer::constants_read(const DrawCmd& c) {
+    if (last_read_ && last_read_key_ == c.vs_key) return *last_read_;
+    auto [it, fresh] = constants_read_.try_emplace(c.vs_key);
+    ConstantsRead& read = it->second;
+    if (fresh) {
+        bool all = !c.vs_program;
+        if (c.vs_program)
+            for (const vsh::Instruction& in : c.vs_program->code) {
+                const bool reads = in.a.kind == vsh::Src::Const || in.b.kind == vsh::Src::Const || in.c.kind == vsh::Src::Const;
+                if (!reads) continue;
+                if (in.relative || in.constant >= nv2a::kVsConstants) all = true;
+                else read[in.constant / 64] |= uint64_t(1) << (in.constant % 64);
+            }
+        if (all) read = {~0ull, ~0ull, ~0ull, ~0ull};
+        for (const uint32_t own : {nv2a::kVsScreen, nv2a::kVsPixels}) read[own / 64] |= uint64_t(1) << (own % 64);
+    }
+    last_read_key_ = c.vs_key, last_read_ = &read;
+    return read;
+}
+
+// The vertex block (block 0): where the last draw's is, if every vec4 this
+// draw's program reads is the same there, else copied into the ring.
+uint32_t VulkanRenderer::put_vertex_uniforms(const DrawCmd& c) {
+    static_assert(nv2a::kVsUniformVec4s <= 256);
+    UniformCopy& u = last_uniforms_[0];
+    constexpr size_t n = size_t(nv2a::kVsUniformVec4s) * 4;
+    if (u.valid && u.data.size() == n) {
+        const ConstantsRead& read = constants_read(c);
+        bool same = true;
+        for (uint32_t w = 0; w < 4 && same; ++w)
+            for (uint64_t bits = read[w]; bits && same;) {  // each run of vec4s read
+                const uint32_t from = uint32_t(std::countr_zero(bits)), count = uint32_t(std::countr_one(bits >> from));
+                const size_t at = size_t(w) * 64 + from;
+                if (at < nv2a::kVsUniformVec4s)
+                    same = same_vec4s(u.data.data() + at * 4, c.vs_uniforms + at * 4, std::min<size_t>(count, nv2a::kVsUniformVec4s - at));
+                bits = count + from >= 64 ? 0 : bits & ~((uint64_t(1) << (from + count)) - 1);
+            }
+        if (same) return u.at;
+    }
+    return store_uniforms(0, c.vs_uniforms, VkDeviceSize(n) * sizeof(float));
+}
+
+// A uniform block into the ring, or where the same bytes already are.
 uint32_t VulkanRenderer::put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes) {
     UniformCopy& u = last_uniforms_[block];
     const size_t n = size_t(bytes / sizeof(float));
-    if (u.valid && u.data.size() == n && std::memcmp(u.data.data(), data, size_t(bytes)) == 0) return u.at;
+    if (u.valid && u.data.size() == n && same_vec4s(u.data.data(), data, n / 4)) return u.at;
+    return store_uniforms(block, data, bytes);
+}
+
+uint32_t VulkanRenderer::store_uniforms(uint32_t block, const float* data, VkDeviceSize bytes) {
+    UniformCopy& u = last_uniforms_[block];
+    const size_t n = size_t(bytes / sizeof(float));
     const uint32_t at = uint32_t(ring_alloc(bytes, uniform_align_, data));
     // (ring_alloc may have started the ring over, forgetting both blocks: this one is valid from here.)
-    u.data.assign(data, data + n);
+    u.data.resize(n);
+    std::memcpy(u.data.data(), data, size_t(bytes));
     u.at = at, u.valid = true;
     return at;
 }
 
+// Space in the ring for this submission; when it's full, the work so far is
+// submitted (and waited for) and the ring starts again.
 VkDeviceSize VulkanRenderer::ring_alloc(VkDeviceSize bytes, VkDeviceSize align, const void* data) {
     VkDeviceSize at = (ring_used_ + align - 1) / align * align;
     if (at + bytes > ring_size_) {
@@ -2545,7 +2815,7 @@ bool library_read(std::string_view& in, vsh::Program& p, nv2a::CombinerSetup& cs
 
 VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pending) {
     PipelineKey k;
-    k.vs = c.vs_key, k.fs = c.fs_key, k.inputs = c.inputs, k.constant_inputs = c.constant_inputs & c.inputs, k.primitive = uint8_t(c.primitive);
+    k.vs = c.vs_key, k.fs = c.fs_key, k.inputs = c.inputs, k.constant_inputs = c.constant_inputs & c.inputs, k.primitive = topology_class(c.primitive);
     k.blend = c.blend, k.write_mask = c.write_mask, k.depth = target_has_depth();
     if (c.blend) {
         k.factors[0] = uint8_t(c.src_color), k.factors[1] = uint8_t(c.dst_color), k.factors[2] = uint8_t(c.src_alpha), k.factors[3] = uint8_t(c.dst_alpha);
@@ -2696,11 +2966,8 @@ VkPipeline VulkanRenderer::make_pipeline(const PipelineKey& k, VkShaderModule vs
     vi.pVertexBindingDescriptions = bindings.data();
     vi.vertexAttributeDescriptionCount = uint32_t(attributes.size());
     vi.pVertexAttributeDescriptions = attributes.data();
-    static constexpr VkPrimitiveTopology kTopology[] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
-                                                       VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                                                       VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = kTopology[k.primitive];
+    ia.topology = kTopology[k.primitive];  // its class's list: the draw sets its own (vkCmdSetPrimitiveTopology)
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -2727,7 +2994,8 @@ VkPipeline VulkanRenderer::make_pipeline(const PipelineKey& k, VkShaderModule vs
                                       VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
                                       VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
                                       VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                                      VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH};
+                                      VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH,
+                                      VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY};
     VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dyn.dynamicStateCount = uint32_t(std::size(dynamic));
     dyn.pDynamicStates = dynamic;
@@ -2778,6 +3046,7 @@ void VulkanRenderer::start_library() {
         nv2a::CombinerSetup setup;
     };
     std::vector<Entry> entries;
+    bool older = false;  // entries to write again
     bool whole = data.size() >= 16 && std::memcmp(data.data(), kLibraryMagic, 8) == 0 && std::memcmp(data.data() + 8, layout, 8) == 0;
     if (whole) {
         std::string_view in(data);
@@ -2795,6 +3064,10 @@ void VulkanRenderer::start_library() {
             k.primitive = b[0], k.blend = b[1], k.write_mask = b[2], k.factors[0] = b[3], k.factors[1] = b[4], k.factors[2] = b[5];
             k.factors[3] = b[6], k.ops[0] = b[7], k.ops[1] = b[8], k.depth = b[9];
             if (in.size() < n || k.primitive > 4) break;
+            if (k.primitive != topology_class(Primitive(k.primitive))) {  // written before topology was dynamic (round 7)
+                k.primitive = topology_class(Primitive(k.primitive));
+                older = true;
+            }
             std::string_view src = in.substr(0, n);
             in.remove_prefix(n);
             if (!library_read(src, e.program, e.setup) || !src.empty() || library_.sources.count(k)) continue;
@@ -2804,7 +3077,7 @@ void VulkanRenderer::start_library() {
         }
         whole = in.empty();  // else what's after a damaged entry is dropped, and the file written again
     }
-    if (!whole) {
+    if (!whole || older) {
         std::ofstream out(library_.path, std::ios::binary | std::ios::trunc);
         out.write(kLibraryMagic, 8).write(reinterpret_cast<const char*>(layout), 8);
         for (const PipelineKey& k : library_.order) write_library_entry(out, k, library_.sources[k]);
@@ -3190,8 +3463,11 @@ void VulkanRenderer::set_resolution_scale(uint32_t x, uint32_t y) {
         vkDestroyImage(device_, t.image, nullptr);
         vkFreeMemory(device_, t.memory, nullptr);
     }
-    for (Slot& s : slots_) s.sets.clear();  // they named the old images' views
-    last_set_ = VK_NULL_HANDLE;
+    // The texture sets named the old images' views; nothing is in flight.
+    release_texture_sets();
+    for (Slot& s : slots_) free_texture_sets_.insert(free_texture_sets_.end(), s.released.begin(), s.released.end()), s.released.clear();
+    free_texture_sets_.insert(free_texture_sets_.end(), released_sets_.begin(), released_sets_.end());
+    released_sets_.clear();
     drawn_.valid = false;
 }
 
@@ -3436,75 +3712,21 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     }
     begin_pass();
 
-    const VkDeviceSize vs_bytes = nv2a::kVsUniformVec4s * 16, fs_bytes = nv2a::kFsUniformVec4s * 16;
+    const VkDeviceSize fs_bytes = nv2a::kFsUniformVec4s * 16;
 
-    // The descriptor set: the ring's two uniform blocks (dynamic offsets per
-    // draw) and the four textures. Draws with the same textures and samplers
-    // in a submission share one set (the slot's cache, emptied with its pool).
+    // The texture set: the four views and samplers (set 1, texture_set),
+    // the same set for the same ones from frame to frame.
     DescriptorKey key{};
-    VkDescriptorImageInfo images[kSamplers]{};
     for (uint32_t i = 0; i < kSamplers; ++i) {
-        const VkImageView view = views[i];
-        if (!view) continue;
-        images[i] = {sampler(c.samplers[i]), view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        key.views[i] = view, key.samplers[i] = images[i].sampler;
+        if (!views[i]) continue;
+        key.views[i] = views[i], key.samplers[i] = sampler(c.samplers[i]);
     }
-    // A new set when the pool is nearly spent starts a new submission first,
-    // keeping eight sets for presentation and the picture's passes.
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    if (last_set_ && key == last_key_) {  // (the slot's map has it)
-        set = last_set_;
-    } else if (auto hit = slots_[slot_].sets.find(key); hit != slots_[slot_].sets.end()) {
-        set = hit->second;
-    } else {
-        if (slots_[slot_].sets.size() >= std::max(16u, config_.descriptor_sets) - 8) {
-            end_pass();
-            submit();
-            record();
-            begin_pass();
-        }
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = descriptor_pool_;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &set_layout_;
-        if (vkAllocateDescriptorSets(device_, &ai, &set) != VK_SUCCESS) {  // the pool is spent: start a new submission
-            end_pass();
-            submit();
-            record();
-            begin_pass();
-            ai.descriptorPool = descriptor_pool_;
-            check(vkAllocateDescriptorSets(device_, &ai, &set), "vkAllocateDescriptorSets");
-        }
-        VkDescriptorBufferInfo ub[2] = {{ring_, 0, vs_bytes}, {ring_, 0, fs_bytes}};
-        VkWriteDescriptorSet writes[2 + kSamplers]{};
-        uint32_t nw = 0;
-        for (uint32_t i = 0; i < 2; ++i) {
-            writes[nw].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[nw].dstSet = set;
-            writes[nw].dstBinding = i;
-            writes[nw].descriptorCount = 1;
-            writes[nw].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-            writes[nw++].pBufferInfo = &ub[i];
-        }
-        for (uint32_t i = 0; i < kSamplers; ++i) {
-            if (!images[i].imageView) continue;
-            writes[nw].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[nw].dstSet = set;
-            writes[nw].dstBinding = 2 + i;
-            writes[nw].descriptorCount = 1;
-            writes[nw].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            writes[nw++].pImageInfo = &images[i];
-        }
-        vkUpdateDescriptorSets(device_, nw, writes, 0, nullptr);
-        slots_[slot_].sets.emplace(key, set);
-    }
+    const VkDescriptorSet set = last_set_ && key == last_key_ ? last_set_ : texture_set(key);
     last_key_ = key, last_set_ = set;
 
-    // The vertices, indices and uniforms go into the ring only now, after
-    // whatever submission the descriptor set started: into the ring of the
-    // slot that draws them (uploaded first, a rollover left them in the
-    // other slot's ring at offsets read from this one's).
-    // Data into the ring: each attribute, the indices, the two uniform blocks.
+    // Data into the ring (room for all of it was made above, so no
+    // submission starts halfway): each attribute, the indices, the two
+    // uniform blocks.
     VkBuffer buffers[16];
     VkDeviceSize offsets[16];
     uint32_t first = 0, count = 0;
@@ -3514,18 +3736,27 @@ void VulkanRenderer::draw(const DrawCmd& c) {
             if (c.arena[n] != DrawCmd::kNoArena) {
                 buffers[count] = arena_;
                 offsets[count++] = c.arena[n];
+            } else if (c.constant_inputs >> n & 1) {  // one vec4, where it is if the last draw's was the same
+                ConstantCopy& k = last_constants_[n];
+                if (!k.valid || !same_vec4s(k.value, c.attributes[n], 1)) {
+                    k.at = ring_alloc(16, 16, c.attributes[n]);
+                    std::memcpy(k.value, c.attributes[n], sizeof k.value);
+                    k.valid = true;
+                }
+                buffers[count] = ring_;
+                offsets[count++] = k.at;
             } else {
                 buffers[count] = ring_;
-                const VkDeviceSize elements = (c.constant_inputs >> n & 1) ? 1 : c.vertex_count;
-                offsets[count++] = ring_alloc(elements * 16, 16, c.attributes[n]);
+                offsets[count++] = ring_alloc(VkDeviceSize(c.vertex_count) * 16, 16, c.attributes[n]);
             }
         }
     VkDeviceSize index_at = 0;
     if (c.indices) index_at = ring_alloc(VkDeviceSize(c.index_count) * 4, 4, c.indices);
     else if (c.indices_u16) index_at = ring_alloc(VkDeviceSize(c.index_count) * 2, 2, c.indices_u16);
-    // The vertex block (3 KB, its matrices new for nearly every draw) is copied each time;
-    // the combiners' (half a kilobyte, often the same as the last draw's) only when it changed.
-    const uint32_t uniform_offsets[2] = {uint32_t(ring_alloc(vs_bytes, uniform_align_, c.vs_uniforms)), put_uniforms(1, c.fs_uniforms, fs_bytes)};
+    // The two uniform blocks (set 0), each copied only when it differs from
+    // the last draw's where it matters: the vertex block (3 KB) in a vec4
+    // its program reads, the combiners' (half a kilobyte) in any byte.
+    const uint32_t uniform_offsets[2] = {put_vertex_uniforms(c), put_uniforms(1, c.fs_uniforms, fs_bytes)};
     // (A ring flush above may have ended the pass: make sure it's open.)
     begin_pass();
 
@@ -3533,7 +3764,8 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     // What the draw records: now, or after the draws kept before it.
     DrawRecord r;
     r.pipeline = pl, r.build = std::move(pending);
-    r.set = set, r.set_offsets[0] = uniform_offsets[0], r.set_offsets[1] = uniform_offsets[1];
+    r.uniform_set = slots_[slot_].uniform_set, r.texture_set = set;
+    r.set_offsets[0] = uniform_offsets[0], r.set_offsets[1] = uniform_offsets[1];
     // The attributes' buffers in one call over the bindings they span (a
     // binding in a gap gets the ring at 0, unread).
     if (count) {
@@ -3575,6 +3807,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     r.bias = c.depth_bias;
     r.bias_on = c.depth_bias != 0 || r.slope != 0;
     r.line = wide_lines_ ? std::clamp(c.line_width * float(ssy), 1.0f, line_width_max_) : 1.0f;
+    r.topology = kTopology[uint8_t(c.primitive)];
     r.indexed = indexed, r.index_u16 = !c.indices && c.indices_u16;
     r.base_vertex = r.index_u16 ? c.base_vertex : 0;
     r.count = indexed ? c.index_count : c.vertex_count;
@@ -3589,9 +3822,17 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     const bool all = !was.valid;
     if (all) std::fill(std::begin(was.buffers), std::end(was.buffers), VkBuffer(VK_NULL_HANDLE));  // nothing bound in this command buffer yet
     if (all || was.pipeline != r.pipeline) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeline), was.pipeline = r.pipeline;
-    if (all || was.set != r.set || was.set_offsets[0] != r.set_offsets[0] || was.set_offsets[1] != r.set_offsets[1]) {
-        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &r.set, 2, r.set_offsets);
-        was.set = r.set, was.set_offsets[0] = r.set_offsets[0], was.set_offsets[1] = r.set_offsets[1];
+    // The sets that differ, in one call: set 0 (the uniforms, for new
+    // offsets), set 1 (the textures) or both.
+    const bool uniforms = all || was.uniform_set != r.uniform_set || was.set_offsets[0] != r.set_offsets[0] || was.set_offsets[1] != r.set_offsets[1];
+    const bool textures = all || was.texture_set != r.texture_set;
+    if (uniforms || textures) {
+        const VkDescriptorSet sets[2] = {r.uniform_set, r.texture_set};
+        const uint32_t from = uniforms ? 0 : 1, to = textures ? 2 : 1;
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, from, to - from, sets + from, uniforms ? 2 : 0,
+                                uniforms ? r.set_offsets : nullptr);
+        was.uniform_set = r.uniform_set, was.texture_set = r.texture_set;
+        was.set_offsets[0] = r.set_offsets[0], was.set_offsets[1] = r.set_offsets[1];
     }
     if (r.bindings) {  // only the span of bindings that differ from what's bound (a mesh drawn again: none)
         uint32_t lo = 0, hi = r.bindings;
@@ -3630,6 +3871,7 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     if (r.bias_on && (all || was.bias != r.bias || was.slope != r.slope))
         vkCmdSetDepthBias(cmd_, r.bias, 0.0f, r.slope), was.bias = r.bias, was.slope = r.slope;
     if (all || was.line != r.line) vkCmdSetLineWidth(cmd_, r.line), was.line = r.line;
+    if (all || was.topology != r.topology) vkCmdSetPrimitiveTopology(cmd_, r.topology), was.topology = r.topology;
     was.valid = true;
     if (r.indexed) {
         // The ring bound once as the index buffer.
