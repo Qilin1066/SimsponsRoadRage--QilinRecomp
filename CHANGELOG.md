@@ -5,6 +5,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Changed
+- Lift: small leaf functions (12 instructions or fewer, no calls, no x87) run inline in their callers, at 4,071 call sites, with the return address still checked; `qilin lift --inline n` sets the size. No measurable speed change in the race.
+- Difftest: fnstsw is compared without the sticky exception bits, an infinity in fsin/fcos/fsincos is modelled as the hardware does, and worker errors are reported: 8 mismatches in 2 known-harmless functions (was 17 in 7).
 - Faster drawing: indexed draws use the game's 16-bit indices as they are, and per-draw work that repeats the previous draw's is skipped (combiner hashing, map lookups, buffer moves). The race's drawing costs about 17% less CPU time; frames identical.
 - Audio mixing: saturation and the limiter are cheaper (no look-ahead work when nothing is near full scale), output identical sample for sample.
 - Lifted code keeps registers in locals across calls: stored only if written since the last call, loaded only if read next; a direct call whose callee can't touch a register (or the x87 stack) no longer syncs it (`qilin lift` summarises what each function can touch). The code is 4% smaller on AArch64 and 10% smaller on x64; the race's speed is unchanged within measurement noise.
@@ -14,6 +16,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Pipelines no draw has needed before are built on a thread of their own while the game runs on; the draws are recorded in order once they are ready, so pictures are unchanged (`QILIN_SYNC_PIPELINES=1` builds them on the draw).
 
 ### Fixed
+- x87: fsin/fcos/fsincos/fptan treat a NaN or an infinity as in range (an invalid operation that pushes NaN results); only a finite |x| of 2^63 or more sets C2.
 - Render resolution: a CopyRects into part of the frame writes only its rectangle, so the rest keeps its full-resolution detail (it was re-written at the game's size).
 - fsincos and fptan on a NaN or an infinity push their NaN results as the hardware does (they left the x87 stack one short), and fsin/fcos return the NaN.
 - The Vulkan pipeline cache is also saved when the game exits, and a damaged cache file is replaced instead of leaving the run without a cache.
