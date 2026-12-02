@@ -415,6 +415,8 @@ void Menu::display_page() {
                     s_.anisotropy = level, changed();
             ImGui::EndCombo();
         }
+        ImGui::SameLine();
+        ImGui::TextDisabled("(the 3D world's textures)");
     } else {
         ImGui::TextDisabled("Anisotropic filtering: this GPU doesn't have it.");
     }
