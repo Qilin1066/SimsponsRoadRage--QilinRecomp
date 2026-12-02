@@ -26,8 +26,10 @@ fill() {
 # recomp/src/identify.hpp's supported build, which `qilin identify --build`
 # checks); how it is recompiled (one step: qilin lift of the folder, which
 # finds its default.xbe whatever its case); what one compile needs at its
-# peak (1300 MB is the sister project's figure, kept until this game's
-# biggest lifted file is measured with zig's Clang at -O2); how the game
+# peak (800 MB: the largest lifted file, lifted_060.cpp, took 573 MB with
+# zig 0.17.1's Clang at the kit's flags on x86-64 and 169 MB with
+# LLVM-MinGW's; the rest allows for ARM64's code generator, not yet
+# measured); how the game
 # starts (the disc's folder, as qilin_run takes it); and where releases are
 # published (tags vX.Y.Z). This project had no downloads before the
 # launcher, so there is no old_files or old_input_file.
@@ -40,7 +42,7 @@ write_game_txt() {
         printf 'input_hint=Choose the folder you extracted your disc into (with extract-xiso or xdvdfs, for example): the one holding default.xbe, the .rcf files and the art, movies and sound folders.\n'
         printf 'identify={qilin} identify {input} --json --build {game:build}\n'
         printf 'step.1={qilin} lift {input} --out {gen}\n'
-        printf 'compile_memory_mb=1300\nbuild_space_mb=2048\ncache_mb=2048\n'
+        printf 'compile_memory_mb=800\nbuild_space_mb=2048\ncache_mb=2048\n'
         printf 'run_args={input}\n'
         printf 'compiler=%s\n' "$3"
         if [ -n "${4:-}" ]; then printf 'compiler_args=%s\n' "$4"; fi

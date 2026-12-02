@@ -8,27 +8,32 @@ It has the same requirements and scope as its sister projects, down to the same 
 
 ## Status
 
-**Early: it doesn't run the game yet.** v0.1.0 is the recompiler and runtime brought over from BarbieWildHorseRescue--QilinRecomp, with everything that described that game taken out. The tools read this game's executable and lift almost all of it; the runtime has not yet been brought up on it.
+**It plays from start-up into a race; nothing has been played through yet.** The game runs without a stop from power-on through the Bink movies, the title screen, the front end's menus (driver, starting location) and the loading screen into a race, which plays with pictures and sound. Widescreen reaches every camera, the F1 settings menu acts on this game, and F9 writes a capture of the next frames for bug reports. All of this was checked in scripted runs without a window; one player's first race is as far as any run has gone. Not checked yet: a session played in a window with a controller, two players, the game's other modes and later levels, saving and loading over a session, and the downloads on a player's computer.
 
 | Part | State |
 |---|---|
-| Disc image reader (full-disc dump or game partition) | ✅ carried over; tested on synthetic images, malformed ones included |
+| Disc image reader (full-disc dump or game partition) | ✅ tested on synthetic images, malformed ones included |
 | XBE loader, the supported build recognised by SHA-256 | ✅ reads the game; the USA release's hash is recorded |
-| x86 decoder (Zydis, vendored) | ✅ carried over; its cross-check against LLVM on this game is to do |
-| Function discovery, control flow and byte coverage | 🔨 13,074 functions found; the game's regions and libraries still to be mapped |
-| Lifter, x86 → C++ | 🔨 11,929 of 11,961 functions lift; the rest are the C runtime's hand-written assembly |
+| x86 decoder (Zydis, vendored) | ✅ agrees with LLVM on all 494,978 reachable instructions |
+| Function discovery, control flow and byte coverage | ✅ `.text` mapped into regions with evidence; no unknown byte in lifted code, every jump table in it proven ([`docs/code-analysis.md`](docs/code-analysis.md)) |
+| Lifter, x86 → C++ | ✅ every function lifts (12,319) and compiles, Bink's included |
 | XDK functions named (XbSymbolDatabase) | ✅ 315 (Direct3D 8, DirectSound, XAPI, XGraphics) |
-| Differential test against the original x86 | to do, on this game |
-| Runtime: kernel, scheduler, file system; `qilin_run` | ✅ carried over and tested on test programs; not yet run on the game |
-| Renderer (Vulkan 1.3), audio engine, window, controllers, sound output (SDL3) | ✅ carried over, with their tests; nothing drives them from this game yet |
-| Direct3D, DirectSound | to do: the inherited code describes another XDK build; this game's are XDK 4034 and DirectSound 3936 |
-| Bink movie player | to do: lifted, as GBTGhoulies does |
-| Settings menu and settings file | ✅ carried over; the entries that need the game act on nothing yet |
-| Downloads for Windows, Linux (x86-64, ARM64) and macOS, with the shared launcher | ✅ built and checked by CI; none released until the game runs |
+| Differential test against the original x86 | 🔨 73,914 trials, 17 mismatched in 7 known functions, none traced to the lifter ([`docs/recompiler-core.md`](docs/recompiler-core.md)) |
+| Runtime: kernel, scheduler, file system; `qilin_run` | ✅ the game starts at its lifted entry point and runs into a race |
+| Renderer (Vulkan 1.3), audio engine, window, controllers, sound output (SDL3) | ✅ driven by the game |
+| Direct3D (XDK 4034) | ✅ native over the renderer, ported to this build ([`docs/graphics.md`](docs/graphics.md)) |
+| DirectSound (3936) | ✅ native over the mixer, with 3D positioning ([`docs/audio.md`](docs/audio.md)) |
+| Controller library | ✅ native, checked against XDK 4034 |
+| Bink movie player | ✅ lifted, as GBTGhoulies does |
+| Settings menu and settings file | ✅ widescreen (Hor+ on every camera, the HUD placed by the HUD setting), frame rate, SMAA and FSR, sound device, the game's language; render resolution and anisotropic filtering are the sisters' and not yet looked at on this game |
+| F9 captures | ✅ the next 12 frames, their draws and the render targets they sample, in `captures/` in the data folder |
+| Downloads for Windows, Linux (x86-64, ARM64) and macOS, with the shared launcher | ✅ built and checked by CI on every push; the Windows one built the game from a disc on the development PC and that build ran into a race headless; none yet run by a player |
 
 ## Playing
 
-Not yet: there is nothing to play until the game boots. When it does, each release on the [Releases page](https://github.com/Qilin1066/SimsponsRoadRage--QilinRecomp/releases) will have a download for each system:
+### Downloads
+
+Each release on the [Releases page](https://github.com/Qilin1066/SimsponsRoadRage--QilinRecomp/releases) has a download for each system:
 
 | System | Download | Then |
 |---|---|---|
@@ -37,7 +42,7 @@ Not yet: there is nothing to play until the game boots. When it does, each relea
 | Linux ARM64: Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS) | `SimsponsRoadRage--QilinRecomp-<version>-linux-arm64.tar.gz` | the same |
 | macOS 14.5 or later, Apple silicon or Intel | `SimsponsRoadRage--QilinRecomp-<version>-macos.dmg` | drag the app onto Applications and open it; the first time, Privacy & Security's **Open Anyway** |
 
-Then you choose the folder you extracted your disc into (the one holding `default.xbe`, the `.rcf` files and the `art`, `movies` and `sound` folders), or drag it onto the window: it says straight away if it's another game, another release, or a disc image still to be extracted (with extract-xiso or xdvdfs). The first start builds the game from it on your computer; after that, **Play** starts it. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere. The game's code is built from your copy and never distributed. [`docs/platforms.md`](docs/platforms.md) describes the downloads.
+Then you choose the folder you extracted your disc into (the one holding `default.xbe`, the `.rcf` files and the `art`, `movies` and `sound` folders), or drag it onto the window: it says straight away if it's another game, another release, or a disc image still to be extracted (with extract-xiso or xdvdfs). The first start builds the game from it on your computer, in a few minutes (longer on a Raspberry Pi); after that, **Play** starts it. Each download's `README.txt` has the details, the controls and where saves go. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere. The game's code is built from your copy and never distributed. [`docs/platforms.md`](docs/platforms.md) describes the downloads.
 
 ### From the source
 
@@ -47,7 +52,7 @@ On Windows with Visual Studio 2022, **`Play Road Rage.bat`** in a clone builds a
 tools/build-roadrage.sh <disc folder> --run
 ```
 
-This builds the recompiler, lifts your `default.xbe` into `build-game/gen`, builds the game and starts it. Today it stops where the lift or the runtime does: that is the work in progress.
+This builds the recompiler, lifts your `default.xbe` into `build-game/gen`, builds the game and starts it. After a `git pull`, run it again (with no folder it reuses the last); only what changed is rebuilt.
 
 ## Building
 
@@ -107,7 +112,7 @@ Code that compiles lifted C++ must link the `qilin_runtime` target (or pass `-ff
 ### Checks
 
 - **`ctest`**: unit tests on a synthetic XBE and disc image, and three hand-assembled programs lifted, built and run. No game files needed.
-- **Decoder check** (`tools/check/verify_decoder.py`): Zydis against LLVM on the game's `qilin insns` listings (not yet run on this game).
+- **Decoder check** (`tools/check/verify_decoder.py`): Zydis against LLVM on the game's `qilin insns` listings (all 494,978 reachable instructions agree).
 - **x87 checks** (`tools/check/x87/`): x87 arithmetic against exact results and mpmath. No game needed.
 - **Differential test** (`tools/difftest/`): every lifted function against the original x86 under Unicorn on random states, registers and written memory compared bit for bit ([`docs/recompiler-core.md`](docs/recompiler-core.md)).
 
