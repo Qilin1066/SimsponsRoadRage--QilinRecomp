@@ -661,6 +661,17 @@ uint64_t cluster_bytes(const Device& d) {
     }
     return uint64_t(spc) * 512;
 }
+// A partition's serial number: the volume ID (+4) of the FATX header the last
+// format wrote; 0 for the disc or a partition never formatted.
+uint32_t volume_id(const Device& d) {
+    uint32_t v = 0;
+    if (d.partition < 0) return v;
+    if (std::ifstream f{d.header, std::ios::binary}) {
+        char hdr[8] = {};
+        if (f.read(hdr, sizeof hdr) && std::memcmp(hdr, "FATX", 4) == 0) std::memcpy(&v, hdr + 4, 4);
+    }
+    return v;
+}
 // The bytes a directory tree takes, each file rounded up to whole clusters
 // and each directory taking one, as FATX allocates them.
 uint64_t tree_bytes(const fs::path& root, uint64_t cluster) {
@@ -683,6 +694,23 @@ void nt_query_volume_information_file(rt::Context& c) {
         return;
     }
     const Device& d = *h->device;
+    if (cls == 1) {  // FileFsVolumeInformation: VolumeCreationTime, VolumeSerialNumber, VolumeLabelLength,
+                     // SupportsObjects, then the label in ANSI (+0x11). XAPI's GetVolumeInformation (0x97919)
+                     // asks it for the label (the game's file thread, 0x11B070, for its drive's root) and
+                     // GetFileInformationByHandle (0x97683) for the serial number. Neither the disc nor a
+                     // FATX volume has a label; a partition's serial number is its FATX header's volume ID.
+        if (len < 0x18) {
+            ret(c, kInfoLengthMismatch, 20);
+            return;
+        }
+        st64(c, out, 0);
+        st(c, out + 8, volume_id(d));
+        st(c, out + 12, 0u);
+        rt::st8(mem(c), out + 16, 0, 0);
+        io_status(c, iosb, kSuccess, 0x11);
+        ret(c, kSuccess, 20);
+        return;
+    }
     const uint64_t cluster = cluster_bytes(d), sector = d.partition < 0 ? 2048 : 512;
     uint64_t total, avail = 0;
     if (d.partition < 0) {  // the disc: its files, in 2 KB sectors
