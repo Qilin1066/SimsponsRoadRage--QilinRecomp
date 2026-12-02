@@ -148,8 +148,9 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
     CHECK(std::abs(int(combined.rgba[(5 * combined.width + 5) * 4]) - 128) <= 1);
     d.blend = false; r.destroy_texture(scratch);
 
-    // Texture sets exceed the deliberately small test pool. Uniforms and
-    // indexed vertex data must all live in the new slot after a rollover.
+    // More texture combinations than the deliberately small test map keeps
+    // (Config::descriptor_sets): it is emptied, more pools are made, and the
+    // uniforms alternate, each draw's block used where it is in the ring.
     cs = {}; cs.combiner_count = 1; cs.rgb_inputs[0] = 0x01040000; cs.rgb_outputs[0] = 0xC00;
     cs.final_abcd = 0xC; cs.final_efgh = 0x1C00;
     const auto fs = gfx::nv2a::combiners(cs); d.fs_code = &fs; d.fs_key = key++;
@@ -187,8 +188,21 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
         check(cs, minimum == 0 ? 255 : 0, minimum == 1 ? 255 : 0, minimum >= 2 ? 255 : 0, 255);
     }
     smp.mipmaps = false; check(cs, 255, 0, 0, 255); r.destroy_texture(id);
+
+    // Texture sets are kept from frame to frame: one whose view is gone must
+    // never be found for a new texture (a driver may give the new view the
+    // old one's handle), and a set written again must hold the new texture.
+    for (uint32_t round = 0; round < 6; ++round) {
+        gfx::TextureData one; one.width = one.height = 1;
+        one.rgba = {uint8_t(round & 1 ? 255 : 0), uint8_t(round & 2 ? 255 : 0), uint8_t(round & 4 ? 255 : 0), 255};
+        const auto t = r.create_texture(one); d.textures[0] = t;
+        check(cs, one.rgba[0], one.rgba[1], one.rgba[2], 255);
+        check(cs, one.rgba[0], one.rgba[1], one.rgba[2], 255);  // the same set again
+        r.destroy_texture(t);
+    }
+    d.textures[0] = 0;
     CHECK(r.validation_errors() == 0);
-    std::puts("graphics regressions: combiners, back faces, depth/stencil, pass ordering, descriptor rollover and mip limits passed");
+    std::puts("graphics regressions: combiners, back faces, depth/stencil, pass ordering, texture sets and mip limits passed");
 }
 }  // namespace
 
