@@ -863,6 +863,111 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         }
     }
 
+    // Textures of grey, grey with alpha, alpha alone, and red and green
+    // alone are kept packed (R8, R8G8, R8, R8G8, spread back by the view):
+    // drawn exactly as the same texels as RGBA8, nearest and bilinear, and
+    // with a border (where the renderer samples them as RGBA8). The RGBA8
+    // one is the same texels with a coloured second level, never sampled,
+    // which keeps it RGBA8.
+    if (r) {
+        gfx::vsh::Program prog;
+        gfx::vsh::Instruction pos{};
+        pos.mac = gfx::vsh::Mac::Mov;
+        pos.a.kind = gfx::vsh::Src::Input;
+        pos.a.index = 0;
+        pos.out_mask = 0xF;
+        pos.out_address = gfx::vsh::kPos;
+        gfx::vsh::Instruction uv = pos;
+        uv.a.index = 9;
+        uv.out_address = gfx::vsh::kT0;
+        uv.final = true;
+        prog.code = {pos, uv};
+        const auto vs = gfx::nv2a::vertex_program(prog, 1u | 1u << 9);
+        gfx::nv2a::CombinerSetup cs{};
+        cs.texture_modes = 1;          // stage 0 PROJECT2D
+        cs.texture_dims[0] = 2;
+        cs.final_abcd = 0x00000008u;   // D = t0
+        cs.final_efgh = 0x00001800u;   // G = t0.a
+        const auto fs = gfx::nv2a::combiners(cs);
+        const float pos_v[4][4] = {{0, 0, 0.5f, 1}, {8, 0, 0.5f, 1}, {0, 8, 0.5f, 1}, {8, 8, 0.5f, 1}};
+        std::vector<float> vsu(gfx::nv2a::kVsUniformVec4s * 4, 0.0f), fsu(gfx::nv2a::kFsUniformVec4s * 4, 0.0f);
+        vsu[gfx::nv2a::kVsPixels * 4] = vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;
+        vsu[gfx::nv2a::kVsScreen * 4 + 0] = 2.0f / float(cfg.width);
+        vsu[gfx::nv2a::kVsScreen * 4 + 1] = 2.0f / float(cfg.height);
+        vsu[gfx::nv2a::kVsScreen * 4 + 2] = 1.0f;
+        for (uint32_t k = 0; k < 4; ++k) fsu[(gfx::nv2a::kFsTexScale) * 4 + k] = 1;
+        // The 8×8 square's pixels: texel centres (nearest), a quarter texel
+        // across (bilinear), or half the square past each edge (a border).
+        auto drawn = [&](uint32_t tex, int how) {
+            const float lo = how == 2 ? -0.5f : how == 1 ? 0.25f / 8 : 0, hi = how == 2 ? 1.5f : how == 1 ? 8.25f / 8 : 1;
+            const float uv_v[4][4] = {{lo, lo, 0, 1}, {hi, lo, 0, 1}, {lo, hi, 0, 1}, {hi, hi, 0, 1}};
+            gfx::DrawCmd d;
+            d.vs_key = 910, d.fs_key = 911, d.vs_code = &vs, d.fs_code = &fs;
+            d.inputs = 1u | 1u << 9;
+            d.vertex_count = 4;
+            d.primitive = gfx::Primitive::TriangleStrip;
+            d.attributes[0] = &pos_v[0][0];
+            d.attributes[9] = &uv_v[0][0];
+            d.vs_uniforms = vsu.data();
+            d.fs_uniforms = fsu.data();
+            d.scissor = {0, 0, cfg.width, cfg.height};
+            d.textures[0] = tex;
+            d.samplers[0].mag = d.samplers[0].min = how == 0 ? gfx::Filter::Nearest : gfx::Filter::Linear;
+            d.samplers[0].anisotropy = 0;
+            if (how == 2) d.samplers[0].u = d.samplers[0].v = gfx::Address::Border;
+            const float clear[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+            r->clear(nullptr, 0, gfx::kClearColor, clear, 1, 0);
+            r->draw(d);
+            const gfx::Image im = r->read_back_buffer();
+            std::vector<uint8_t> out;
+            for (uint32_t y = 0; y < 8; ++y) out.insert(out.end(), &im.rgba[size_t(y) * im.width * 4], &im.rgba[(size_t(y) * im.width + 8) * 4]);
+            return out;
+        };
+        uint32_t seed = 777;
+        auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return uint8_t(seed >> 24); };
+        for (int kind = 0; kind < 4; ++kind) {  // grey, grey with alpha, alpha alone, red and green
+            auto texels = [&] {
+                gfx::TextureData t;
+                t.width = t.height = 8;
+                for (int i = 0; i < 64; ++i) {
+                    const uint8_t v = kind == 2 ? 0 : rnd(), a = kind == 0 ? 255 : kind == 3 ? 0 : rnd();
+                    t.rgba.insert(t.rgba.end(), {v, kind == 3 ? rnd() : v, kind == 3 ? uint8_t(0) : v, a});
+                }
+                return t;
+            };
+            const gfx::TextureData packed_texels = texels();
+            gfx::TextureData rgba_texels = packed_texels;
+            rgba_texels.levels = 2;
+            for (int i = 0; i < 16; ++i) rgba_texels.rgba.insert(rgba_texels.rgba.end(), {255, 0, 0, 255});
+            const uint32_t packed = r->create_texture(packed_texels), rgba = r->create_texture(rgba_texels);
+            for (int how = 0; how < 3; ++how) {
+                const std::vector<uint8_t> a = drawn(packed, how), b = drawn(rgba, how);
+                CHECK(a == b);
+                if (how == 0) {  // and the texels themselves
+                    std::vector<uint8_t> want;
+                    for (uint32_t y = 0; y < 8; ++y)
+                        want.insert(want.end(), &packed_texels.rgba[y * 32], &packed_texels.rgba[y * 32 + 32]);
+                    CHECK(a == want);
+                }
+            }
+            // New texels of the same kind into it; colour ones are refused
+            // (the caller makes a texture of them).
+            const gfx::TextureData next = texels();
+            CHECK(r->update_texture(packed, next));
+            gfx::TextureData next_rgba = next;
+            next_rgba.levels = 2;
+            for (int i = 0; i < 16; ++i) next_rgba.rgba.insert(next_rgba.rgba.end(), {255, 0, 0, 255});
+            CHECK(r->update_texture(rgba, next_rgba));
+            for (int how = 0; how < 3; ++how) CHECK(drawn(packed, how) == drawn(rgba, how));
+            gfx::TextureData colour = next;
+            colour.rgba[kind == 3 ? 2 : 1] ^= 1;
+            CHECK(!r->update_texture(packed, colour));
+            r->destroy_texture(packed);
+            r->destroy_texture(rgba);
+        }
+        std::puts("grey, grey and alpha, alpha, and red and green textures kept packed: drawn exactly as RGBA8");
+    }
+
     // A depth target packed as the console's D24S8 words (pack_depth): depth
     // 0.25 and stencil 0x5A over it all, then 1.0 and 3 over its left half.
     // 0.25 is 0x400000 in 24 bits: alpha 0x40, red and green 0, blue the
