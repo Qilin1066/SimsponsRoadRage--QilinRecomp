@@ -2668,6 +2668,7 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
     for (uint32_t stage = 0; stage < 4; ++stage) {
         if (ts(stage, kTsColorOp) == 1) break;  // D3DTOP_DISABLE: this stage and all after it
         const uint32_t tex = ld(c, kDeviceStorage + kDevTextures + 4 * stage);
+        bool missing = false;  // an argument is the stage's texture, and it has none
         // An argument as a combiner input: the register, alpha replicated
         // (D3DTA_ALPHAREPLICATE, or the alpha portion), complemented.
         auto arg = [&](uint32_t a, bool alpha) -> uint32_t {
@@ -2675,8 +2676,9 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
             switch (a & 0xF) {
                 case 0: reg = 4; break;                    // D3DTA_DIFFUSE
                 case 1: reg = stage ? 12 : 4; break;      // D3DTA_CURRENT: the diffuse colour at stage 0
-                case 2:  // D3DTA_TEXTURE: with none set, the stage's texture mode is none, which reads (0, 0, 0, 1)
+                case 2:  // D3DTA_TEXTURE (with none set: below)
                     reg = 8 + stage;
+                    missing |= !tex;
                     break;
                 case 3: reg = 1; break;                    // D3DTA_TFACTOR: C0
                 case 4: reg = 5; break;                    // D3DTA_SPECULAR
@@ -2687,6 +2689,7 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
             return reg | ((alpha || (a & 0x20)) ? 0x10u : 0u) | ((a & 0x10) ? 0x20u : 0u);
         };
         auto operation = [&](bool alpha, uint32_t& inputs, uint32_t& outputs) {
+            missing = false;
             const uint32_t base = alpha ? kTsAlphaOp : kTsColorOp;
             uint32_t op = ts(stage, base);
             const uint32_t a1 = ts(stage, base + 2), a2 = ts(stage, base + 3);
@@ -2704,6 +2707,14 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
                 case 7: inputs = ab(arg(a1, alpha), kOne) | arg(a2, alpha) << 8 | kOne; outputs = result << 8; break;  // ADD
                 default: unmodelled(fn, strf("stage %u's %s operation %u", stage, alpha ? "alpha" : "colour", op));
             }
+            // A stage that reads a texture it hasn't got passes the current
+            // colour (the diffuse at stage 0) through, its operation's
+            // output kept, as the original's flush makes it (0x164220 gives
+            // such an argument register -1, and 0x16468E, seeing A's byte
+            // 0xFF, sets the inputs to current × 1). The texture unit itself
+            // would read (0, 0, 0, 1): the front end's sky, a gradient drawn
+            // with no texture, came out black.
+            if (missing) inputs = ab((stage ? 12u : 4u) | (alpha ? 0x10u : 0u), kOne);
         };
         operation(false, cs.rgb_inputs[stage], cs.rgb_outputs[stage]);
         operation(true, cs.alpha_inputs[stage], cs.alpha_outputs[stage]);
