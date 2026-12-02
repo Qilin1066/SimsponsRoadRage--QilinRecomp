@@ -228,6 +228,9 @@ private:
     std::vector<float> scratch_;     // process(): channel rows
     std::vector<float> hrtf_history_;  // the last 30 + itd frames of a 3D voice's signal, for its filter
     std::vector<float> hrtf_out_;      // process(): the left and right ears' rows
+    std::vector<float> hrtf_ext_;      // process(): the history and the block, in a row
+    std::vector<float> inter_;         // process(): the resampled source, interleaved
+    std::vector<float> window_;        // render(): the source frames around the cursor, left and right
 
     void decode_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, float* lr);
     // The last frames decoded, by index (direct-mapped): the resampler

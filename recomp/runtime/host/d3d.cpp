@@ -210,10 +210,16 @@ struct Device {
     // before, and the last few combiner set-ups (draws alternate between a
     // handful): looked up, and the combiners hashed, only when they're new.
     // The maps' entries are never erased, so the pointers hold.
+    // The runs of the program's constants (vec4s 0-191) its instructions
+    // read, {first, count} (constant_runs): only those are copied from
+    // D3D's shadow for a draw. By the program's key, never erased.
+    using ConstantRuns = std::vector<std::array<uint8_t, 2>>;
+    std::unordered_map<uint64_t, ConstantRuns, KeyHash> constant_runs;
     struct LastVs {
         uint64_t key = 0;
         const std::vector<uint32_t>* code = nullptr;  // null: none yet
         const gfx::vsh::Program* program = nullptr;
+        const ConstantRuns* runs = nullptr;
     } last_vs;
     struct RecentFs {
         gfx::nv2a::CombinerSetup setup{};
@@ -1561,6 +1567,34 @@ int position_matrix_of(const gfx::vsh::Program& p) {
     return n;
 }
 
+// The runs of a program's constants (vec4s 0-191) its instructions read, as
+// the renderer works out what a draw's vertex block must hold
+// (VulkanRenderer::constants_read): all of them for a program indexing by
+// a0.x, naming one past them, or not known.
+std::vector<std::array<uint8_t, 2>> constant_runs(const gfx::vsh::Program* p) {
+    std::array<bool, gfx::nv2a::kVsConstants> read{};
+    bool all = !p;
+    if (p)
+        for (const gfx::vsh::Instruction& in : p->code) {
+            if (in.a.kind != gfx::vsh::Src::Const && in.b.kind != gfx::vsh::Src::Const && in.c.kind != gfx::vsh::Src::Const) continue;
+            if (in.relative || in.constant >= gfx::nv2a::kVsConstants) all = true;
+            else read[in.constant] = true;
+        }
+    if (all) read.fill(true);
+    std::vector<std::array<uint8_t, 2>> runs;
+    for (uint32_t n = 0; n < gfx::nv2a::kVsConstants;) {
+        if (!read[n]) {
+            ++n;
+            continue;
+        }
+        uint32_t end = n;
+        while (end < gfx::nv2a::kVsConstants && read[end]) ++end;
+        runs.push_back({uint8_t(n), uint8_t(end - n)});
+        n = end;
+    }
+    return runs;
+}
+
 void convert_attribute(const uint8_t* p, uint32_t format, float* out) {
     const uint32_t type = format & 0xF, size = (format >> 4) & 0xF;
     out[0] = out[1] = out[2] = 0, out[3] = 1;
@@ -1607,12 +1641,24 @@ void convert_attribute(const uint8_t* p, uint32_t format, float* out) {
 
 // A run of `count` attributes `stride` bytes apart, as convert_attribute
 // converts each, with the format chosen once for the run.
+// F with `size` floats: each vertex's copied with the size known at compile
+// time (a copy of a run-time size was a call to memcpy for each vertex).
+template <uint32_t size>
+void copy_float_run(const uint8_t* p, uint32_t stride, uint32_t count, float* out) {
+    for (uint32_t i = 0; i < count; ++i, p += stride, out += 4) {
+        float v[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        std::memcpy(v, p, 4 * size);
+        std::memcpy(out, v, sizeof v);
+    }
+}
 void convert_attribute_run(const uint8_t* p, uint32_t stride, uint32_t count, uint32_t format, float* out) {
     const uint32_t type = format & 0xF, size = (format >> 4) & 0xF;
     if (type == 2 && size >= 1 && size <= 4) {  // F: the common case, floats copied
-        for (uint32_t i = 0; i < count; ++i, p += stride, out += 4) {
-            out[0] = out[1] = out[2] = 0, out[3] = 1;
-            std::memcpy(out, p, 4 * size);
+        switch (size) {
+            case 1: copy_float_run<1>(p, stride, count, out); break;
+            case 2: copy_float_run<2>(p, stride, count, out); break;
+            case 3: copy_float_run<3>(p, stride, count, out); break;
+            default: copy_float_run<4>(p, stride, count, out); break;
         }
     } else if (type == 0 && size == 4) {  // UB_D3D colour
         for (uint32_t i = 0; i < count; ++i, p += stride, out += 4)
@@ -1959,6 +2005,8 @@ enum Rs : uint32_t {
     kRsZEnable = 124, kRsStencilEnable = 125, kRsStencilFail = 126, kRsFrontFace = 127, kRsCullMode = 128, kRsTextureFactor = 129,
     kRsZBias = 130, kRsLineWidth = 138,
 };
+// The table's states, the complex ones last (117-145).
+constexpr uint32_t kRsCount = 146;
 constexpr uint32_t rs_slot(uint32_t state) { return kRenderStateTable + 4 * state; }
 
 // A texture stage's texture, decoded and uploaded once (and again when its
@@ -3284,7 +3332,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         v.constant |= 1u << n;
     }
     const uint32_t dev = kDeviceStorage;
-    auto rs = [&](uint32_t i) { return ld(c, kRenderStateTable + 4 * i); };
+    // The render states, read once for the draw (each a load from guest
+    // memory through a call before: about 100 a draw).
+    uint32_t rsv[kRsCount];
+    std::memcpy(rsv, mem(c).base + kRenderStateTable, sizeof rsv);
 
     // The back buffer, or a texture the game renders into.
     const auto [target_w, target_h] = apply_target(c, d, fn);
@@ -3307,7 +3358,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         // The original's own program for these (0x15D690, in its state
         // flush): one of three in its image by the fog table mode, scaling by
         // c-96 and offsetting by c-95, which it loads with it (passthrough_constants).
-        const uint32_t start = rs(kRsFogTableMode) == 0 ? 0x1749D8u : (ld(c, dev + kDevFlags) & 0x2) ? 0x174928u : 0x174868u;
+        const uint32_t start = rsv[kRsFogTableMode] == 0 ? 0x1749D8u : (ld(c, dev + kDevFlags) & 0x2) ? 0x174928u : 0x174868u;
         const uint32_t dwords = start == 0x174928u ? 0x2Cu : 0x30u;
         std::vector<uint32_t> words{0x2078u | (dwords / 4) << 16};
         for (uint32_t i = 0; i < dwords; ++i) words.push_back(ld(c, start + 4 * i));
@@ -3354,34 +3405,37 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             d.vs_programs[vs_key] = *prog;
         }
         const auto it = d.vs_programs.find(vs_key);
-        d.last_vs = {vs_key, &code, it != d.vs_programs.end() ? &it->second : nullptr};
+        const gfx::vsh::Program* program = it != d.vs_programs.end() ? &it->second : nullptr;
+        const auto runs = d.constant_runs.try_emplace(vs_key);
+        if (runs.second) runs.first->second = constant_runs(program);
+        d.last_vs = {vs_key, &code, program, &runs.first->second};
     }
     const std::vector<uint32_t>& vs_code = *d.last_vs.code;
 
     // The register combiners as the render states hold them.
     gfx::nv2a::CombinerSetup cs{};
     for (uint32_t i = 0; i < 8; ++i) {
-        cs.alpha_inputs[i] = rs(i);
-        cs.alpha_outputs[i] = rs(kRsPsAlphaOutputs + i);
-        cs.rgb_inputs[i] = rs(kRsPsRgbInputs + i);
-        cs.rgb_outputs[i] = rs(kRsPsRgbOutputs + i);
+        cs.alpha_inputs[i] = rsv[i];
+        cs.alpha_outputs[i] = rsv[kRsPsAlphaOutputs + i];
+        cs.rgb_inputs[i] = rsv[kRsPsRgbInputs + i];
+        cs.rgb_outputs[i] = rsv[kRsPsRgbOutputs + i];
     }
-    cs.final_abcd = rs(8), cs.final_efgh = rs(9);
-    cs.combiner_count = rs(kRsPsCombinerCount);
-    cs.texture_modes = rs(kRsPsTextureModes);
-    cs.input_texture = rs(kRsPsInputTexture), cs.dot_mapping = rs(kRsPsDotMapping), cs.compare_mode = rs(kRsPsCompareMode);
-    cs.alpha_func = rs(kRsAlphaTestEnable) ? rs(kRsAlphaFunc) : 0;
+    cs.final_abcd = rsv[8], cs.final_efgh = rsv[9];
+    cs.combiner_count = rsv[kRsPsCombinerCount];
+    cs.texture_modes = rsv[kRsPsTextureModes];
+    cs.input_texture = rsv[kRsPsInputTexture], cs.dot_mapping = rsv[kRsPsDotMapping], cs.compare_mode = rsv[kRsPsCompareMode];
+    cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
 
     thread_local std::vector<float> fsu;
     fsu.assign(gfx::nv2a::kFsUniformVec4s * 4, 0.0f);
     const bool fixed_pixels = !ld(c, dev + kDevPixelShader);  // no pixel shader: the texture-stage operations
     if (fixed_pixels) {
         fixed_function_combiners(c, fn, cs, fsu);
-        cs.alpha_func = rs(kRsAlphaTestEnable) ? rs(kRsAlphaFunc) : 0;
+        cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
     }
     const FogUnit fog = fog_unit(c);
     cs.fog_mode = fog.mode;
-    cs.point_sprite = prim == 1 && rs(kRsPointSpriteEnable);
+    cs.point_sprite = prim == 1 && rsv[kRsPointSpriteEnable];
     // D3DTSS_ALPHAKILL (state 0xB, as the stage states' numbering above): a
     // texel of alpha 0 in such a stage isn't drawn (gfx/nv2a_ps.cpp).
     for (uint32_t stage = 0; stage < 4; ++stage)
@@ -3393,12 +3447,12 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // Only programs that write the back colours are modelled: the fixed-
     // function one does (lighting_program); what the GPU shows on the back
     // of a program that leaves them unwritten isn't known.
-    if (rs(kRsTwoSidedLighting)) {
+    if (rsv[kRsTwoSidedLighting]) {
         static const gfx::vsh::Program kNone;
         const auto& vp = d.last_vs.program ? *d.last_vs.program : kNone;
         if (!std::ranges::any_of(vp.code, [](const gfx::vsh::Instruction& in) { return in.out_mask && !in.out_is_const && in.out_address == gfx::vsh::kB0; }))
             unmodelled(fn, "two-sided lighting (D3DRS_TWOSIDEDLIGHTING) with a vertex program that doesn't write the back colours");
-        const bool pipeline_front_cw = rs(kRsCullMode) != 0x900, game_front_cw = rs(kRsFrontFace) != 0x901;
+        const bool pipeline_front_cw = rsv[kRsCullMode] != 0x900, game_front_cw = rsv[kRsFrontFace] != 0x901;
         cs.two_sided = pipeline_front_cw == game_front_cw ? 1 : 2;
     }
     fsu[gfx::nv2a::kFsFogParams * 4 + 0] = fog.p0;
@@ -3460,22 +3514,31 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const std::vector<uint32_t>& fs_code = *fs->code;
     if (!fixed_pixels) {
         for (uint32_t i = 0; i < 8; ++i) {
-            color_to_float(rs(kRsPsConstant0 + i), &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
-            color_to_float(rs(kRsPsConstant1 + i), &fsu[(gfx::nv2a::kFsC1 + i) * 4]);
+            color_to_float(rsv[kRsPsConstant0 + i], &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
+            color_to_float(rsv[kRsPsConstant1 + i], &fsu[(gfx::nv2a::kFsC1 + i) * 4]);
         }
-        color_to_float(rs(kRsPsFinalC0), &fsu[gfx::nv2a::kFsFinalC0 * 4]);
-        color_to_float(rs(kRsPsFinalC1), &fsu[gfx::nv2a::kFsFinalC1 * 4]);
+        color_to_float(rsv[kRsPsFinalC0], &fsu[gfx::nv2a::kFsFinalC0 * 4]);
+        color_to_float(rsv[kRsPsFinalC1], &fsu[gfx::nv2a::kFsFinalC1 * 4]);
     }
-    color_to_float(rs(kRsFogColor), &fsu[gfx::nv2a::kFsFogColor * 4]);
-    fsu[gfx::nv2a::kFsAlphaRef * 4] = float(rs(kRsAlphaRef) & 0xFF);
+    color_to_float(rsv[kRsFogColor], &fsu[gfx::nv2a::kFsFogColor * 4]);
+    fsu[gfx::nv2a::kFsAlphaRef * 4] = float(rsv[kRsAlphaRef] & 0xFF);
 
     // Vertex constants, with the viewport's and the renderer's own.
     thread_local std::vector<float> vsu;
     vsu.resize(gfx::nv2a::kVsUniformVec4s * 4);
     // The program's: D3D's shadow of the constant registers (written by
     // SetVertexShaderConstant, lifted, as it gives them to the GPU); the
-    // renderer's own after them start at zero.
-    std::memcpy(vsu.data(), c.mem + dev + kDevVsConstants, size_t(gfx::nv2a::kVsConstants) * 16);
+    // renderer's own after them start at zero. Only the vec4s the program
+    // reads are copied (the renderer compares and draws with no others, and
+    // the 3 KB a draw were a fifth of issue_draw's time); the rest keep
+    // whatever an earlier draw left. Tracing copies them all (it logs some).
+    const uint8_t* shadow = c.mem + dev + kDevVsConstants;
+    if (trace_draws(d)) {
+        std::memcpy(vsu.data(), shadow, size_t(gfx::nv2a::kVsConstants) * 16);
+    } else {
+        for (const auto& [from, count] : *d.last_vs.runs)
+            std::memcpy(&vsu[size_t(from) * 4], shadow + size_t(from) * 16, size_t(count) * 16);
+    }
     std::fill(vsu.begin() + gfx::nv2a::kVsConstants * 4, vsu.end(), 0.0f);
     if (passthrough) passthrough_constants(c, vsu.data());  // c-96, c-95
     viewport_constants(c, &vsu[58 * 4], &vsu[59 * 4]);  // c-38, c-37
@@ -3491,9 +3554,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         // attenuation (C, B, 0, A), c9 (viewport height × size, or the size,
         // minimum, maximum, 0); the screen uniform's w the size for programs
         // that don't write oPts.
-        auto rf = [&](uint32_t i) { return std::bit_cast<float>(rs(i)); };
+        auto rf = [&](uint32_t i) { return std::bit_cast<float>(rsv[i]); };
         const float vh = float(ld(c, dev + kDevViewport + 12));
-        const float scale = rs(kRsPointScaleEnable) ? vh : 1.0f;
+        const float scale = rsv[kRsPointScaleEnable] ? vh : 1.0f;
         const float c8[4] = {rf(kRsPointScaleC), rf(kRsPointScaleB), 0.0f, rf(kRsPointScaleA)};
         const float c9[4] = {scale * rf(kRsPointSize), rf(kRsPointSizeMin), std::min(rf(kRsPointSizeMax), 63.875f), 0.0f};
         if (fixed_function) std::copy_n(c8, 4, &vsu[8 * 4]), std::copy_n(c9, 4, &vsu[9 * 4]);
@@ -3575,31 +3638,31 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     }
 
     // Fixed-function state.
-    cmd.blend = rs(kRsAlphaBlendEnable);
+    cmd.blend = rsv[kRsAlphaBlendEnable];
     if (cmd.blend) {
-        cmd.src_color = cmd.src_alpha = blend_factor(fn, rs(kRsSrcBlend));
-        cmd.dst_color = cmd.dst_alpha = blend_factor(fn, rs(kRsDestBlend));
-        cmd.color_op = cmd.alpha_op = blend_op(fn, rs(kRsBlendOp));
+        cmd.src_color = cmd.src_alpha = blend_factor(fn, rsv[kRsSrcBlend]);
+        cmd.dst_color = cmd.dst_alpha = blend_factor(fn, rsv[kRsDestBlend]);
+        cmd.color_op = cmd.alpha_op = blend_op(fn, rsv[kRsBlendOp]);
     }
-    color_to_float(rs(kRsBlendColor), cmd.blend_constant);
-    const uint32_t cw = rs(kRsColorWriteEnable);
+    color_to_float(rsv[kRsBlendColor], cmd.blend_constant);
+    const uint32_t cw = rsv[kRsColorWriteEnable];
     cmd.write_mask = uint8_t((cw >> 16 & 1) | (cw >> 8 & 1) << 1 | (cw & 1) << 2 | (cw >> 24 & 1) << 3);
-    const uint32_t zenable = rs(kRsZEnable);
+    const uint32_t zenable = rsv[kRsZEnable];
     if (zenable == 2) notice_once(d, "w-buffering (D3DZB_USEW, drawn as z)");
     cmd.depth_test = zenable != 0;
-    cmd.depth_write = zenable != 0 && rs(kRsZWriteEnable);
-    cmd.depth_compare = compare(fn, rs(kRsZFunc));
-    cmd.stencil_test = rs(kRsStencilEnable);
+    cmd.depth_write = zenable != 0 && rsv[kRsZWriteEnable];
+    cmd.depth_compare = compare(fn, rsv[kRsZFunc]);
+    cmd.stencil_test = rsv[kRsStencilEnable];
     if (cmd.stencil_test) {
-        cmd.stencil_compare = compare(fn, rs(kRsStencilFunc));
-        cmd.stencil_fail = stencil_op(fn, rs(kRsStencilFail));
-        cmd.stencil_depth_fail = stencil_op(fn, rs(kRsStencilZFail));
-        cmd.stencil_pass = stencil_op(fn, rs(kRsStencilPass));
-        cmd.stencil_ref = uint8_t(rs(kRsStencilRef));
-        cmd.stencil_read_mask = uint8_t(rs(kRsStencilMask));
-        cmd.stencil_write_mask = uint8_t(rs(kRsStencilWriteMask));
+        cmd.stencil_compare = compare(fn, rsv[kRsStencilFunc]);
+        cmd.stencil_fail = stencil_op(fn, rsv[kRsStencilFail]);
+        cmd.stencil_depth_fail = stencil_op(fn, rsv[kRsStencilZFail]);
+        cmd.stencil_pass = stencil_op(fn, rsv[kRsStencilPass]);
+        cmd.stencil_ref = uint8_t(rsv[kRsStencilRef]);
+        cmd.stencil_read_mask = uint8_t(rsv[kRsStencilMask]);
+        cmd.stencil_write_mask = uint8_t(rsv[kRsStencilWriteMask]);
     }
-    const uint32_t cull = rs(kRsCullMode);
+    const uint32_t cull = rsv[kRsCullMode];
     // D3D's cull modes name the winding culled as it appears on screen:
     // D3DCULL_CW culls clockwise triangles, D3DCULL_CCW counter-clockwise
     // ones (as the sister recomps found it).
@@ -3656,9 +3719,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                  "cull=%x modes=%x c0=%08X/%08X vs=%08X%s\n",
                  d.swaps, fn, ld(c, target + 4), depth ? ld(c, depth + 4) : 0u, target_w, target_h, cmd.scissor.x, cmd.scissor.y,
                  cmd.scissor.w, cmd.scissor.h, prim, v.count, passthrough ? "xyzrhw" : fixed_function ? "ff" : "prog", t.c_str(),
-                 rs(kRsAlphaBlendEnable), rs(kRsSrcBlend), rs(kRsDestBlend), rs(kRsBlendOp), zenable, rs(kRsZWriteEnable), rs(kRsZFunc),
-                 rs(kRsStencilEnable), ld(c, rs_slot(kRsZBias)), cw, rs(kRsAlphaTestEnable), rs(kRsAlphaRef), cull, cs.texture_modes,
-                 rs(kRsPsRgbInputs), rs(kRsPsRgbOutputs), ld(c, dev + kDevVertexShader),
+                 rsv[kRsAlphaBlendEnable], rsv[kRsSrcBlend], rsv[kRsDestBlend], rsv[kRsBlendOp], zenable, rsv[kRsZWriteEnable], rsv[kRsZFunc],
+                 rsv[kRsStencilEnable], ld(c, rs_slot(kRsZBias)), cw, rsv[kRsAlphaTestEnable], rsv[kRsAlphaRef], cull, cs.texture_modes,
+                 rsv[kRsPsRgbInputs], rsv[kRsPsRgbOutputs], ld(c, dev + kDevVertexShader),
                  flat ? strf(" flat=%.0f..%.0f", double(flat_x0), double(flat_x1)).c_str() : "");  // (the extent where it's placed)
         // A capture (F9) has every draw of its first frame, and of the others
         // those that draw into a texture, sample one the game draws into, or
@@ -3677,21 +3740,21 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         static const bool detail = std::getenv("QILIN_TRACE_DETAIL") != nullptr;
         if (capturing ? noteworthy : (detail && trace_wanted(line))) {
             std::string x = strf("  stencil f=%u ref=%u mask=%x/%x ops=%u/%u/%u alpha f=%u ref=%u combiners=%u final=%08X/%08X modes=%x in=%x dot=%x\n",
-                                 rs(kRsStencilFunc), rs(kRsStencilRef), rs(kRsStencilMask), rs(kRsStencilWriteMask), rs(kRsStencilFail),
-                                 rs(kRsStencilZFail), rs(kRsStencilPass), rs(kRsAlphaFunc), rs(kRsAlphaRef), cs.combiner_count, cs.final_abcd,
+                                 rsv[kRsStencilFunc], rsv[kRsStencilRef], rsv[kRsStencilMask], rsv[kRsStencilWriteMask], rsv[kRsStencilFail],
+                                 rsv[kRsStencilZFail], rsv[kRsStencilPass], rsv[kRsAlphaFunc], rsv[kRsAlphaRef], cs.combiner_count, cs.final_abcd,
                                  cs.final_efgh, cs.texture_modes, cs.input_texture, cs.dot_mapping);
             {
                 auto fl = [&](uint32_t a) { return double(std::bit_cast<float>(ld(c, a))); };
                 const uint32_t m = kDeviceStorage + kDevMaterial;
                 x += strf("  lighting=%u colourvertex=%u sources=%u/%u/%u ambient=%08X material d=(%.3g %.3g %.3g) a=(%.3g %.3g %.3g) e=(%.3g %.3g %.3g)\n",
-                          rs(kRsLighting), rs(kRsColorVertex), rs(kRsDiffuseMaterialSource), rs(kRsAmbientMaterialSource),
-                          rs(kRsEmissiveMaterialSource), rs(kRsAmbient), fl(m), fl(m + 4), fl(m + 8), fl(m + 16), fl(m + 20), fl(m + 24),
+                          rsv[kRsLighting], rsv[kRsColorVertex], rsv[kRsDiffuseMaterialSource], rsv[kRsAmbientMaterialSource],
+                          rsv[kRsEmissiveMaterialSource], rsv[kRsAmbient], fl(m), fl(m + 4), fl(m + 8), fl(m + 16), fl(m + 20), fl(m + 24),
                           fl(m + 48), fl(m + 52), fl(m + 56));
                 {
                     std::vector<float> k(4 * 192, 0.0f);
-                    if (fixed_function && rs(kRsLighting)) lighting_constants(c, lighting_of(c, "trace", vertex_format(c, "trace")), k.data());
+                    if (fixed_function && rsv[kRsLighting]) lighting_constants(c, lighting_of(c, "trace", vertex_format(c, "trace")), k.data());
                     auto len = [&](int reg) { return std::sqrt(double(k[4 * reg]) * k[4 * reg] + double(k[4 * reg + 1]) * k[4 * reg + 1] + double(k[4 * reg + 2]) * k[4 * reg + 2]); };
-                    x += strf("  normalize=%u normal matrix rows' lengths %.4g %.4g %.4g\n", rs(kRsNormalizeNormals), len(kCNormal), len(kCNormal + 1), len(kCNormal + 2));
+                    x += strf("  normalize=%u normal matrix rows' lengths %.4g %.4g %.4g\n", rsv[kRsNormalizeNormals], len(kCNormal), len(kCNormal + 1), len(kCNormal + 2));
                 }
                 {
                     const uint32_t ttf = ld(c, kTextureStateTable + 4 * kTsTextureTransformFlags);
@@ -3701,9 +3764,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                             x += strf(k % 4 ? " %.3g" : " | %.3g", fl(kDeviceStorage + kDevTransforms + 64 * kTsTexture0 + 4 * uint32_t(k)));
                     x += strf(" fvf %#x\n", ld(c, kDeviceStorage + kDevVertexShader + 4));
                 }
-                x += strf("  fog=%u table=%u range=%u start=%g end=%g density=%g colour=%08X\n", rs(kRsFogEnable), rs(kRsFogTableMode),
-                          rs(kRsRangeFogEnable), fl(kRenderStateTable + 4 * kRsFogStart), fl(kRenderStateTable + 4 * kRsFogEnd),
-                          fl(kRenderStateTable + 4 * kRsFogDensity), rs(kRsFogColor));
+                x += strf("  fog=%u table=%u range=%u start=%g end=%g density=%g colour=%08X\n", rsv[kRsFogEnable], rsv[kRsFogTableMode],
+                          rsv[kRsRangeFogEnable], fl(kRenderStateTable + 4 * kRsFogStart), fl(kRenderStateTable + 4 * kRsFogEnd),
+                          fl(kRenderStateTable + 4 * kRsFogDensity), rsv[kRsFogColor]);
                 x += "  projection";  // D3DTS_PROJECTION as the game set it (rows)
                 for (uint32_t r = 0; r < 16; ++r) x += strf(r % 4 ? " %.4g" : " | %.4g", fl(kDeviceStorage + kDevTransforms + 64 * kTsProjection + 4 * r));
                 x += "\n";
@@ -3719,7 +3782,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             }
             for (uint32_t i = 0; i < 8 && i < (cs.combiner_count & 0xFF); ++i)
                 x += strf("  stage %u rgb %08X>%08X alpha %08X>%08X c0=%08X c1=%08X\n", i, cs.rgb_inputs[i], cs.rgb_outputs[i], cs.alpha_inputs[i],
-                          cs.alpha_outputs[i], rs(kRsPsConstant0 + i), rs(kRsPsConstant1 + i));
+                          cs.alpha_outputs[i], rsv[kRsPsConstant0 + i], rsv[kRsPsConstant1 + i]);
             for (uint32_t i = 0; i < v.count && i < 4; ++i) {
                 x += strf("  v%u", i);
                 for (uint32_t n = 0; n < 16; ++n)
@@ -3793,16 +3856,18 @@ void draw_indexed_vertices(rt::Context& c) {
     const uint32_t base = ld(c, kDeviceStorage + kDevIndexBase);
     consume_dirty_state(c, base);
     // The whole list checked once, then read in place for its bounds (a
-    // plain loop the compiler vectorises).
+    // plain loop the compiler vectorises: 16-bit lanes, eight to a 128-bit
+    // register, on AArch64 and with GCC and Clang on x86-64).
     rt::check(mem(c), index_data, uint64_t(count) * 2, 0);
     const uint8_t* src = mem(c).base + index_data;
-    uint32_t lo = 0xFFFF, hi = 0;
+    uint16_t lo16 = 0xFFFF, hi16 = 0;
     for (uint32_t k = 0; k < count; ++k) {
         uint16_t i;
         std::memcpy(&i, src + 2 * k, 2);
-        lo = std::min<uint32_t>(lo, i);
-        hi = std::max<uint32_t>(hi, i);
+        lo16 = std::min(lo16, i);
+        hi16 = std::max(hi16, i);
     }
+    uint32_t lo = lo16, hi = hi16;
     if (!count) lo = hi = 0;
     // The vertices from the lowest index on. Points, lines, line strips,
     // triangle lists and strips take the game's indices as they are, the
