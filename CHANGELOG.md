@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+- Guest file names can no longer reach outside the disc or the data folder (`..`, separators, drive specs, NUL and Windows device names refused); a mask that matches nothing gives STATUS_NO_SUCH_FILE, as XAPI's FindFirstFile expects.
+- Saves are safer: writes, closes and offsets are checked, and the last five versions of each saved file are kept in `save-history`. Settings, the pipeline cache and copies are replaced whole through a synced temporary, and settings that can't be read are no longer overwritten with the defaults.
+- Virtual memory: fixed-base reservations cover the whole range, failed commits are rolled back, decommits report what they freed.
+- Timers: absolute due times on the right clock, saturating timeouts, missed periodic expirations merged into one.
+- Orderly shutdown on every exit: rumble stopped, the mixer joined, the Direct3D device destroyed (workers joined, GPU idle, pipeline cache saved once), frame writes finished and an F9 capture closed. The settings menu stops rumble.
+- Debugging environment paths are read as UTF-8 on Windows.
+
+(From GBTGhoulies--QilinRecomp 0.48–0.49.)
+
 ## [0.2.2] - 2026-12-02
 
 Cheaper binding on every Vulkan 1.3 device (texture sets kept across frames, vertex planes, topology at the draw) and two renderer fixes: indexed draws that could run with no index buffer bound, and a 2D draw's extent read from the previous draw.
