@@ -355,7 +355,21 @@ void deliver_frame(Device& d) {
     frame_shown();
     static const char* trace_dir = std::getenv("QILIN_TRACE_DUMP");
     if ((!d.config.dump_dir.empty() && n % d.config.dump_every == 0) || (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false))) {
-        gfx::Image im = d.renderer->read_front_buffer();
+        // QILIN_DUMP_SHOWN=WxH: the picture as it would be shown at that
+        // size, through the settings' SMAA and FSR (which only a window's
+        // presentation runs otherwise); else the frame as the game drew it.
+        static const std::pair<uint32_t, uint32_t> shown = [] {
+            const char* e = std::getenv("QILIN_DUMP_SHOWN");
+            uint32_t w = 0, h = 0;
+            if (e && *e) {
+                char* end = nullptr;
+                w = uint32_t(std::strtoul(e, &end, 10));
+                h = *end == 'x' ? uint32_t(std::strtoul(end + 1, nullptr, 10)) : 0;
+                if (!w || !h || w > 8192 || h > 8192) std::fprintf(stderr, "qilin: QILIN_DUMP_SHOWN=%s isn't WIDTHxHEIGHT; ignored\n", e), w = h = 0;
+            }
+            return std::pair<uint32_t, uint32_t>{w, h};
+        }();
+        gfx::Image im = shown.first ? d.renderer->read_shown(shown.first, shown.second) : d.renderer->read_front_buffer();
         for (size_t i = 0; i < im.rgba.size(); i += 4) {  // as the TV gets it: through the gamma ramp, alpha unused
             for (int k = 0; k < 3; ++k) im.rgba[i + k] = d.gamma[k][im.rgba[i + k]];
             im.rgba[i + 3] = 255;

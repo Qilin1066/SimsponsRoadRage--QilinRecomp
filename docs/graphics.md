@@ -201,6 +201,9 @@ The width is the game's multisample type's: with `0x1121` (two samples across) t
 
 **The frame-rate settings** (the console's, 60, the display's refresh rate, unlimited) are only the pacing in `frame_pacing`, and that is all this game needs: it steps by the time that passed, so above 60 frames a second its updates are shorter and it draws more often, and a pass with less than a millisecond to catch up on runs no update and draws nothing (the loop draws only after an update), so the frame rate tops out near 1000. Below 60 (a slow host) each frame runs several steps of up to 16 ms.
 
+## The settings' picture
+SMAA 1x and FSR 1 run on the frame as the sisters' do, at presentation (`gfx/renderer.cpp`). Checked headless with `QILIN_DUMP_SHOWN` (`docs/runtime.md`) on the main menu (frame 1800 of the race script): SMAA changes 6.4% of the frame's pixels, all along edges (the sign's lettering, the wire); FSR at 1440×1080 gives clean upscaled edges, its colours in the right order.
+
 ## Still to do
 - **Occlusion queries:** the visibility tests, for what the engine uses them for.
 - **Patches:** `DrawRectPatch`, if the game draws any.
