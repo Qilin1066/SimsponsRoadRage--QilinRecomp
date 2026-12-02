@@ -25,7 +25,7 @@ It has the same requirements and scope as its sister projects, down to the same 
 | DirectSound (3936) | ✅ native over the mixer, with 3D positioning ([`docs/audio.md`](docs/audio.md)) |
 | Controller library | ✅ native, checked against XDK 4034 |
 | Bink movie player | ✅ lifted, as GBTGhoulies does |
-| Settings menu and settings file | ✅ widescreen (Hor+ on every camera, the HUD placed by the HUD setting), frame rate, SMAA and FSR, sound device, the game's language; render resolution and anisotropic filtering are the sisters' and not yet looked at on this game |
+| Settings menu and settings file | ✅ widescreen (Hor+ on every camera, the HUD placed by the HUD setting), frame rate, SMAA and FSR, sound device, the game's language; render resolution (1x–4x) and anisotropic filtering (the 3D world's textures only) checked on this game |
 | F9 captures | ✅ the next 12 frames, their draws and the render targets they sample, in `captures/` in the data folder |
 | Downloads for Windows, Linux (x86-64, ARM64) and macOS, with the shared launcher | ✅ built and checked by CI on every push; the Windows one built the game from a disc on the development PC and that build ran into a race headless; none yet run by a player |
 

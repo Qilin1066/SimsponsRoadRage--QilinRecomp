@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+- Render resolution (1x–4x) checked on this game: every target, clear, scissor, copy and line is drawn at the larger size, the HUD and map placed as at 1x.
+- Anisotropic filtering applies to the 3D world's textures only; the GUI, HUD and map keep the console's filtering.
+- 2D and 3D are told apart from the transform each draw is placed by (orthographic, pre-transformed, or a perspective built for the 4:3 screen that no camera has), and an unclassifiable projection stops the run. 2D drawn from a stable vertex buffer is now placed too.
+
 ## [0.2.0] - 2026-12-02
 
 The first release with downloads: the game plays from start-up through the menus into a race, with pictures and sound.
