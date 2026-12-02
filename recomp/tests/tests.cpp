@@ -65,7 +65,7 @@ std::vector<uint8_t> make_xbe() {
         put32(d, o + 20, kBase + name);
     };
     sect(0, 6, 0x11000, 0x400, 0x1000, 0x300);
-    sect(1, 2, 0x12000, 0x100, 0x1400, 0x308);
+    sect(1, 2, 0x12000, 0x200, 0x1400, 0x308);
     std::memcpy(&d[0x300], ".text", 6);
     std::memcpy(&d[0x308], ".rdata", 7);
     put32(d, 0x408, 0x4D530053);
@@ -308,6 +308,22 @@ std::vector<uint8_t> make_xbe() {
     std::memcpy(&d[0x14E0], rodata, sizeof rodata);
     put32(d, 0x14F8, 0x3F800000);  // 1.0f
     put32(d, 0x14FC, 0x40000000);  // with 1.0f, the double 2.000000473111868
+    // 12100: conditions computed by their flags' producers (plan_fusion).
+    const uint8_t fused[] = {
+        0x38, 0xC8,        // 12100 cmp al, cl
+        0x7C, 0x04,        // 12102 jl 12108
+        0x85, 0xC0,        // 12104 test eax, eax
+        0x7E, 0x05,        // 12106 jle 1210D
+        0x0F, 0x9F, 0xC2,  // 12108 setg dl          from the cmp or the test
+        0x3B, 0xC1,        // 1210B cmp eax, ecx
+        0x76, 0x01,        // 1210D jbe 12110        from the test or this cmp
+        0x40,              // 1210F inc eax
+        0x83, 0xD0, 0x01,  // 12110 adc eax, 1       CF as a bool, from the test or the cmp
+        0x7C, 0x01,        // 12113 jl 12116         from adc: flags as bools
+        0x42,              // 12115 inc edx
+        0xC3,              // 12116 ret
+    };
+    std::memcpy(&d[0x1500], fused, sizeof fused);
     return d;
 }
 
@@ -1009,6 +1025,24 @@ int main(int argc, char** argv) {
         }
     }
     {
+        Function fu;
+        fu.start = 0x12100;
+        fu.insns = {0x12100, 0x12102, 0x12104, 0x12106, 0x12108, 0x1210B, 0x1210D, 0x1210F, 0x12110, 0x12113, 0x12115, 0x12116};
+        auto r = lifter.lift(fu);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("bool k_be = false, k_l = false, k_le = false, k_nle = false;"));
+            CHECK(r->contains("k_l = int8_t(a) < int8_t(b);") && r->contains("k_nle = int8_t(a) > int8_t(b);"));  // cmp al, cl
+            CHECK(r->contains("if (k_l) { goto L_00012108; }"));
+            CHECK(r->contains("k_be = r == 0u;") && r->contains("k_nle = int32_t(r) > 0;"));  // test eax, eax
+            CHECK(r->contains("k_le = int32_t(r) <= 0;") && r->contains("if (k_le) { goto L_0001210D; }"));
+            CHECK(r->contains("rt::set_lo8(edx, uint32_t(k_nle));"));
+            CHECK(r->contains("k_be = a <= b;") && r->contains("if (k_be) { goto L_00012110; }"));  // cmp eax, ecx; jbe
+            CHECK(r->contains("cf = a < b;") && r->contains("cf = false;"));  // adc's carry in, from either
+            CHECK(r->contains("if (sf != of) {"));  // after adc: not fused
+        }
+    }
+    {
         // Lifter::close: a function's registers with its callees', transitively;
         // a callee with no lifted body, or one calling through dispatch: all.
         std::unordered_map<uint32_t, Lifter::Refs> refs;
@@ -1068,9 +1102,11 @@ int main(int argc, char** argv) {
         if (r) {
             CHECK(r->contains("switch (eax)"));
             CHECK(r->contains("case 2u: goto L_00011026;"));
-            // cmp eax, 2 feeds only ja: CF and ZF are computed, OF/SF/AF are not.
-            CHECK(r->contains("cf = a < b;"));
-            CHECK(!r->contains("of = (("));
+            // cmp eax, 2 feeds only ja: the condition is computed from the
+            // operands (plan_fusion), and none of the flags.
+            CHECK(r->contains("k_nbe = a > b;") && r->contains("if (k_nbe) {"));
+            CHECK(r->contains("bool k_nbe = false;"));
+            CHECK(!r->contains("cf = a < b;") && !r->contains("zf = r == 0;") && !r->contains("of = (("));
             // Only the registers it modifies are stored back.
             CHECK(r->contains("c.eax = eax;") && r->contains("c.esp = esp;"));
             CHECK(!r->contains("c.ebx = ebx;") && !r->contains("c.xmm[0] = xmm0;"));

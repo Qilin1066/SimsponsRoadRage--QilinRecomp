@@ -83,6 +83,44 @@ bool is_shift(ZydisMnemonic m) {
     return m == ZYDIS_MNEMONIC_SHL || m == ZYDIS_MNEMONIC_SHR || m == ZYDIS_MNEMONIC_SAR;
 }
 
+// ---- Conditions computed where their flags are made (FnEmitter::plan_fusion).
+// The conditions on more than one flag: unsigned below-or-equal and the
+// signed comparisons. A jcc, setcc or cmovcc whose flags come, on every path,
+// from a cmp, sub, test, and, or or xor reads a bool its producers compute
+// from their operands (`int32_t(a) < int32_t(b)` for cmp then jl) instead of
+// sf, of and zf, which the host compiler doesn't put back together.
+constexpr std::array<const char*, 6> kFused = {"be", "nbe", "l", "nl", "le", "nle"};
+
+int fused_kind(ZydisMnemonic m) {
+    const auto c = cond_of(m);
+    if (!c) return -1;
+    const std::string_view e = c->expr;
+    for (const auto& [k, x] : {std::pair{0, "(cf || zf)"}, std::pair{1, "(!cf && !zf)"}, std::pair{2, "sf != of"},
+                               std::pair{3, "sf == of"}, std::pair{4, "(zf || sf != of)"}, std::pair{5, "(!zf && sf == of)"}})
+        if (e == x) return k;
+    return -1;
+}
+
+// The condition `kind` after producer p, from the a, b and r (width w,
+// masked) that the arithmetic emitter declares; nullopt: p doesn't make one.
+std::optional<std::string> fused_expr(const Insn& p, int kind) {
+    const int w = p.nops >= 1 ? p.op[0].size : 0;
+    if (w != 8 && w != 16 && w != 32) return std::nullopt;
+    auto sx = [&](const char* v) { return std::format("int{}_t({})", w, v); };
+    static constexpr std::array<const char*, 6> kOp = {"<=", ">", "<", ">=", "<=", ">"};
+    switch (p.mnem) {
+        case ZYDIS_MNEMONIC_CMP: case ZYDIS_MNEMONIC_SUB:  // r = a - b: CF a < b, ZF a == b, SF ^ OF a < b signed
+            if (kind <= 1) return std::format("a {} b", kOp[size_t(kind)]);
+            return std::format("{} {} {}", sx("a"), kOp[size_t(kind)], sx("b"));
+        case ZYDIS_MNEMONIC_TEST: case ZYDIS_MNEMONIC_AND: case ZYDIS_MNEMONIC_OR: case ZYDIS_MNEMONIC_XOR:
+            // CF = OF = 0: below-or-equal is ZF, the signed ones compare r with 0.
+            if (kind <= 1) return kind == 0 ? "r == 0u" : "r != 0u";
+            return std::format("{} {} 0", sx("r"), kOp[size_t(kind)]);
+        default:
+            return std::nullopt;
+    }
+}
+
 // Flag effects: `use` = read, `kill` = definitely overwritten (for liveness),
 // `defined` = overwritten with an architecturally defined value. Reading a
 // flag that was killed but not defined (an "undefined" flag) is an error.
@@ -354,7 +392,13 @@ private:
         out_ += s;
         out_ += '\n';
     }
-    void emit(const Insn& i, uint8_t live_out);
+    // live_out: the flags later instructions read as bools; check_out: as
+    // any reader (fused conditions included), for the undefined-flag check.
+    void emit(const Insn& i, uint8_t live_out, uint8_t check_out);
+    void plan_fusion(const std::vector<std::vector<size_t>>& succ);
+    std::vector<uint8_t> pfuse_;   // per producer: the fused conditions (bit kind) it computes
+    std::vector<int8_t> cfuse_;    // per consumer: the fused condition it reads, or -1
+    uint8_t fused_any_ = 0;        // the fused conditions declared
     bool emit_x87(const Insn& i, uint8_t need);
     int st_index(const Insn& i, const Operand& o);
     std::string fsrc(const Insn& i, const Operand& o);  // x87 source operand as a double
@@ -566,16 +610,16 @@ void FnEmitter::emit_szp(uint8_t need, int w) {
     if (need & PF) line("pf = rt::parity8(r);");
 }
 
-void FnEmitter::emit(const Insn& i, uint8_t live_out) {
+void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
     const FlagFx fx = fx_of(i);
     uint8_t need = live_out & fx.kill;
-    if (need & ~fx.defined)
+    if (check_out & fx.kill & ~fx.defined)
         fail(i, LiftFailure::Kind::UndefinedFlag,
              i.is_call() ? "a flag is read after this call before being written (the callee's flags aren't modelled)"
                          : "a later instruction reads a flag this one leaves undefined");
     if ((is_shift(i.mnem) && shift_by_cl(i)) || (is_double_shift(i.mnem) && dshift_by_cl(i))) {
         // Count in cl may be 0 (flags unchanged) or > 1 (OF undefined): only CF/ZF/SF/PF are safe to model.
-        if (live_out & (OF | AF)) fail(i, LiftFailure::Kind::UndefinedFlag, "OF/AF read after a shift by cl");
+        if (check_out & (OF | AF)) fail(i, LiftFailure::Kind::UndefinedFlag, "OF/AF read after a shift by cl");
         need = live_out & (CF | ZF | SF | PF);
     }
 
@@ -584,21 +628,22 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
     const ZydisMnemonic M = i.mnem;
 
     if (auto c = cond_of(M)) {
+        const std::string cx = cfuse_[cur_] >= 0 ? std::format("k_{}", kFused[size_t(cfuse_[cur_])]) : std::string(c->expr);
         if (i.is_cond_branch()) {
             const uint32_t t = *i.rel_target();
-            if (idx_.contains(t)) line(std::format("if ({}) {{ {}goto L_{:08X}; }}", c->expr, tick(i, t), t));
-            else line(std::format("if ({}) {{ QILIN_TAIL(); {}{}{}(c); return; }}  // conditional tail call", c->expr, wb(),
+            if (idx_.contains(t)) line(std::format("if ({}) {{ {}goto L_{:08X}; }}", cx, tick(i, t), t));
+            else line(std::format("if ({}) {{ QILIN_TAIL(); {}{}{}(c); return; }}  // conditional tail call", cx, wb(),
                                   flags_in(t) ? pack_flags(flags_in(t)) + " " : std::string(), callee(t)));
             return;
         }
         if (is_setcc(M)) {
-            line(write(i, d, 8, std::format("uint32_t({})", c->expr)));
+            line(write(i, d, 8, std::format("uint32_t({})", cx)));
             return;
         }
         // cmovcc: the source is read (and can fault) even when the condition is false.
         const int w = width(i, d);
         if (w != 32) unsupported(i, "16-bit cmov");
-        line(std::format("{{ uint32_t v = {}; if ({}) {{ {} }} }}", read(i, s, w), c->expr, write(i, d, w, "v")));
+        line(std::format("{{ uint32_t v = {}; if ({}) {{ {} }} }}", read(i, s, w), cx, write(i, d, w, "v")));
         return;
     }
 
@@ -694,6 +739,8 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
                 if (need & OF) line("of = false;");
             }
             emit_szp(need, w);
+            for (int k = 0; k < int(kFused.size()); ++k)
+                if (pfuse_[cur_] & (1u << k)) line(std::format("k_{} = {};", kFused[size_t(k)], *fused_expr(i, k)));
             if (M != ZYDIS_MNEMONIC_CMP && M != ZYDIS_MNEMONIC_TEST) line(write(i, d, w, "r"));
             line("}");
             return;
@@ -1990,6 +2037,83 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
     out_ = std::move(done);
 }
 
+// Which conditions are fused (kFused): reaching definitions of each flag, a
+// forward pass. A flag's sources at an instruction are the producers whose
+// value can reach it, or unknown (-1: entry, a call, anything else that may
+// write the flag, including an instruction that writes it only sometimes,
+// such as a rep scas or a shift by cl). A condition is fused when every
+// source of each of its flags is a producer that writes all of them and
+// makes the condition (fused_expr); each such producer then computes it into
+// k_<cond>. No other instruction writes k_<cond>, and any producer between
+// one and the reader would be a source itself, so the reader sees its own.
+void FnEmitter::plan_fusion(const std::vector<std::vector<size_t>>& succ) {
+    const size_t n = ins_.size();
+    pfuse_.assign(n, 0);
+    cfuse_.assign(n, -1);
+    if (std::ranges::none_of(ins_, [](const Insn* i) { return fused_kind(i->mnem) >= 0; })) return;
+    using Sources = std::array<std::vector<int>, 6>;  // per flag (CF PF AF ZF SF OF), sorted
+    constexpr size_t kMaxSources = 16;
+    auto add = [](std::vector<int>& v, int p) {
+        const auto it = std::ranges::lower_bound(v, p);
+        if (it == v.end() || *it != p) v.insert(it, p);
+    };
+    auto producer = [&](const Insn& i) { return fused_expr(i, 0).has_value(); };
+    std::vector<Sources> in(n);
+    std::vector<bool> seen(n, false), has_pred(n, false);
+    for (size_t k = 0; k < n; ++k)
+        for (const size_t t : succ[k]) has_pred[t] = true;
+    std::vector<size_t> work;
+    for (size_t k = 0; k < n; ++k)
+        if (!has_pred[k] || ins_[k]->addr == f_.start) {
+            for (auto& v : in[k]) v = {-1};
+            seen[k] = true;
+            work.push_back(k);
+        }
+    while (!work.empty()) {
+        const size_t k = work.back();
+        work.pop_back();
+        const Insn& i = *ins_[k];
+        const FlagFx fx = fx_of(i);
+        const uint8_t may = uint8_t(fx.kill | fx.defined | i.flags_written | (i.is_call() ? ALLF : 0));
+        Sources out = in[k];
+        for (size_t f = 0; f < 6; ++f) {
+            const uint8_t bit = uint8_t(1u << f);
+            if (fx.kill & bit) out[f] = {producer(i) ? int(k) : -1};
+            else if (may & bit) add(out[f], -1);
+        }
+        for (const size_t t : succ[k]) {
+            bool changed = !seen[t];
+            seen[t] = true;
+            for (size_t f = 0; f < 6; ++f)
+                for (const int p : out[f]) {
+                    if (in[t][f].size() == 1 && in[t][f][0] == -1) break;
+                    const size_t before = in[t][f].size();
+                    add(in[t][f], p);
+                    if (in[t][f].size() > kMaxSources) in[t][f] = {-1};
+                    if (in[t][f].size() != before) changed = true;
+                }
+            if (changed) work.push_back(t);
+        }
+    }
+    for (size_t k = 0; k < n; ++k) {
+        const int kind = fused_kind(ins_[k]->mnem);
+        if (kind < 0 || !seen[k]) continue;
+        const uint8_t uses = cond_of(ins_[k]->mnem)->use;
+        std::vector<int> from;
+        bool ok = true;
+        for (size_t f = 0; f < 6 && ok; ++f)
+            if (uses & (1u << f))
+                for (const int p : in[k][f]) {
+                    if (p < 0 || (fx_of(*ins_[size_t(p)]).kill & uses) != uses || !fused_expr(*ins_[size_t(p)], kind)) ok = false;
+                    else add(from, p);
+                }
+        if (!ok || from.empty()) continue;
+        cfuse_[k] = int8_t(kind);
+        fused_any_ |= uint8_t(1u << kind);
+        for (const int p : from) pfuse_[size_t(p)] |= uint8_t(1u << kind);
+    }
+}
+
 // Forward analysis of esp (and ebp) as constant offsets from esp at entry.
 // Every `ret` must find esp back at offset 0, and nothing may pop the return
 // address; otherwise this "function" is a fragment of another one (or not
@@ -2140,6 +2264,30 @@ std::string FnEmitter::run() {
     }
     if (live_in[idx_.at(f_.start)] & ~flags_in(f_.start))
         throw Abort{{LiftFailure::Kind::Fragment, f_.start, {}, {}, "flags are read before being written"}};
+    // The flags read as bools: a fused condition's aren't (a conditional
+    // tail call still passes its target's flags_in).
+    plan_fusion(succ);
+    std::vector<uint8_t> blive_in(n, 0), blive_out(n, 0);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (size_t k = n; k-- > 0;) {
+            uint8_t out = 0;
+            for (const size_t s : succ[k]) out |= blive_in[s];
+            const Insn& i = *ins_[k];
+            const FlagFx fx = fx_of(i);
+            uint8_t use = fx.use;
+            if (cfuse_[k] >= 0) {
+                const auto t = i.rel_target();
+                use = i.is_cond_branch() && t && !idx_.contains(*t) ? flags_in(*t) : 0;
+            }
+            const uint8_t in = uint8_t(use | (out & ~fx.kill));
+            if (out != blive_out[k] || in != blive_in[k]) {
+                blive_out[k] = out;
+                blive_in[k] = in;
+                changed = true;
+            }
+        }
+    }
 
     // Direction flag, forward: clear on entry and after a call (MSVC ABI), set
     // by std, cleared by cld; 2 = differs between paths. It must be clear at
@@ -2195,7 +2343,7 @@ std::string FnEmitter::run() {
         df_now_ = df[k] == 0xFF ? 0 : df[k];
         cur_ = k;
         if (fstatic_) fd_now_ = fd_[k];
-        emit(i, live_out[k]);
+        emit(i, blive_out[k], live_out[k]);
         if (fstatic_)  // the depth the emitter reached is the plan's at every successor (a call starts a base of its own)
             for (const size_t t : succ[k])
                 if (!(i.is_call() && t == k + 1 && !x87_passes(i)) && fd_[t] != fd_now_)
@@ -2250,6 +2398,12 @@ std::string FnEmitter::run() {
                   "rtag = ((c.ftag >> fb) | (c.ftag << (8u - fb))) & 0xFFu; };\n";
     }
     fn += "    [[maybe_unused]] bool cf = false, pf = false, af = false, zf = false, sf = false, of = false;\n";
+    if (fused_any_) {
+        std::string k;
+        for (size_t j = 0; j < kFused.size(); ++j)
+            if (fused_any_ & (1u << j)) k += std::format("{}k_{} = false", k.empty() ? "" : ", ", kFused[j]);
+        fn += std::format("    bool {};\n", k);
+    }
     fn += out_;
     fn += "}\n";
     return fn;
