@@ -15,37 +15,58 @@
 // culling and everything that reads them back alike. projection_built does
 // that, before_entry at 0xD39D0 (game.hpp's conventions).
 //
-// Only the shapes the game itself passes are widened: 4/3 (one player),
-// 8/3 (two players, side by side) and 0.97 (two players, one above the
-// other). A camera set again from its own (already widened) values is left
-// as it is. The cameras widened are remembered, so a change of shape in the
-// settings menu sets them again (rewiden_cameras, from Swap).
+// Every aspect the game gives a camera is widened, whatever it is: the
+// code's own (4/3 for one player at 0x45DE8 and in the camera's constructor
+// 0xD3E44; 1.33333 for the start-up screens' camera, 0x91B81; 8/3 for two
+// players one above the other, 0x45DCD and 0x69C05; 0.97 and 16/15 for two
+// side by side, 0x45DBB and 0x69C7E) and the art's: Pure3D's camera chunk
+// (read at 0xCEE40, a tVectorCamera) carries its own fov and aspect, which
+// SetFOV is given from the file (the title screen's has 1.49995). The
+// only aspects not widened are those widened here already: a camera set
+// again from its own values is left as it is, and one given a new fov with
+// the aspect read back from it (the camera animations', 0xC8B5C) has the
+// fov widened against its own aspect. Another camera's widened aspect stops
+// the runtime, named, rather than widen twice or not at all. The cameras widened are remembered, so a
+// change of shape in the settings menu sets them again (rewiden_cameras,
+// from Swap).
 //
-// The 2D (the HUD and menus) is drawn in 640×480 through an orthographic
-// projection and placed for the wider picture by the HUD setting (d3d.cpp,
-// flat draws). The console's own widescreen setting stays off: the game is
-// given the 4:3 it was built for.
+// SetFOV's cameras are the only 3D views: everything else the Pure3D
+// context projects is 2D laid out for the 4:3 screen (docs/graphics.md,
+// "The projections"). Projection type 2 is 640×480 pixels; type 1 (0x13A096)
+// is the same screen normalised (x across 1, y across 1/aspect), which the
+// game's GUI classes give an aspect of their own: its sprites (CGuiSprite),
+// the race HUD's icons (CGuiHudIcon), the race map (CNavMap, 1 in its square
+// viewport) and the start-up screens. Widening type 1 would move and cut
+// their layout; it is left as the game builds it, and its draws, orthographic,
+// are placed for the wider picture by the HUD setting with the rest of the
+// 2D (d3d.cpp, flat draws). So is the 90° 4:3 perspective the GUI's text
+// and signs are drawn through (0x102390, set on the context directly, not
+// a camera). The console's own widescreen setting stays off:
+// the game is given the 4:3 it was built for.
 #include <algorithm>
 #include <bit>
 #include <cmath>
 #include <map>
+#include <set>
+#include <string>
 #include <utility>
 
 #include "host.hpp"
+#include "strf.hpp"
 
 namespace qilin::host {
 namespace {
 
 constexpr uint32_t kSetFov = 0xD39D0;
 constexpr uint32_t kCameraFov = 0x50, kCameraAspect = 0x54;
-// The camera classes' vtables (each has SetFOV as slot 1).
-constexpr uint32_t kCameraVtables[] = {0x1C456C, 0x1C2534, 0x1C51E8};
-// The shapes the game passes (0x45DE8 and the camera's constructor, 0xD3E44).
-constexpr uint32_t kGameAspects[] = {0x3FAAAAABu /* 4/3 */, 0x402AAAABu /* 8/3 */, 0x3F7851ECu /* 0.97 */};
+// The camera classes' vtables, every one with SetFOV as slot 1: tCamera,
+// tPointCamera, tVectorCamera.
+constexpr uint32_t kCameraVtables[] = {0x1C456C, 0x1C2534, 0x1C51E4};
 constexpr float k43 = 4.0f / 3.0f;
 
 float g_aspect = k43;     // the shape being drawn for
 bool g_setting = false;   // rewiden_cameras is calling SetFOV
+std::set<uint32_t> g_given;  // the aspects this file has given a camera (widened ones)
 // The cameras widened: the game's own fov and aspect, and what they were
 // given (to tell a camera still in use from memory reused).
 struct Camera {
@@ -60,6 +81,13 @@ std::pair<uint32_t, uint32_t> widened(uint32_t fov, uint32_t aspect) {
     const double k = double(g_aspect) / double(k43);
     const double f = 2.0 * std::atan(std::tan(0.5 * double(std::bit_cast<float>(fov))) * k);
     return {std::bit_cast<uint32_t>(float(f)), std::bit_cast<uint32_t>(float(double(std::bit_cast<float>(aspect)) * k))};
+}
+
+[[noreturn]] void stop(const rt::Context& c, uint32_t camera, uint32_t fov, uint32_t aspect, const char* what) {
+    static std::string why;
+    why = strf("SetFOV (from %08X): the camera %08X is given fov %g and aspect %g (%08X), %s", rt::ld32(rt::Mem{c.mem, c.mem_size}, c.esp, 0),
+               camera, double(std::bit_cast<float>(fov)), double(std::bit_cast<float>(aspect)), aspect, what);
+    rt::trap(kSetFov, why.c_str());
 }
 
 }  // namespace
@@ -79,11 +107,18 @@ void projection_built(rt::Context& c) {
     if (g_setting) return;
     const rt::Mem m{c.mem, c.mem_size};
     const uint32_t camera = c.ecx, fov = rt::ld32(m, c.esp + 4, 0), aspect = rt::ld32(m, c.esp + 8, 0);
-    if (!std::ranges::contains(kGameAspects, aspect)) return;
-    const auto [f, a] = widened(fov, aspect);
+    uint32_t own = aspect;  // the game's aspect for this camera
+    if (const auto it = g_cameras.find(camera); it != g_cameras.end() && aspect == it->second.set_aspect && aspect != it->second.aspect) {
+        if (fov == it->second.set_fov) return;  // set again from its own widened values
+        own = it->second.aspect;  // a new fov with the aspect read back (a camera animation's, 0xC8B5C)
+    } else if (g_given.contains(aspect)) {
+        stop(c, camera, fov, aspect, "an aspect widened here for another camera");
+    }
+    const auto [f, a] = widened(fov, own);
+    if (a != aspect) g_given.insert(a);
     rt::st32(m, c.esp + 4, f, 0);
     rt::st32(m, c.esp + 8, a, 0);
-    g_cameras[camera] = {fov, aspect, f, a};
+    g_cameras[camera] = {fov, own, f, a};
 }
 
 // After a change of shape: each camera widened before, still holding what it
@@ -100,6 +135,7 @@ void rewiden_cameras(rt::Context& c) {
         }
         const auto [f, a] = widened(cam.fov, cam.aspect);
         if (f != cam.set_fov || a != cam.set_aspect) {
+            if (a != cam.aspect) g_given.insert(a);
             const uint32_t ecx = c.ecx;
             g_setting = true;
             c.ecx = camera;
