@@ -364,6 +364,7 @@ private:
         float blend[4] = {};
         bool bias_on = false;
         float bias = 0, slope = 0, line = 0;
+        VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
         VkBuffer index_buffer = VK_NULL_HANDLE;  // bound at 0: a draw's indices are its firstIndex on
         VkIndexType index_type = VK_INDEX_TYPE_UINT32;
         VkDescriptorSet uniform_set = VK_NULL_HANDLE, texture_set = VK_NULL_HANDLE;
@@ -384,6 +385,14 @@ private:
         bool valid = false;
     } last_uniforms_[2];
     uint32_t put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);
+    // Likewise each binding's constant attribute (a vec4 for every vertex,
+    // DrawCmd::constant_inputs): put in the ring again only when it changes,
+    // so a mesh drawn again binds no vertex buffer.
+    struct ConstantCopy {
+        float value[4] = {};
+        VkDeviceSize at = 0;
+        bool valid = false;
+    } last_constants_[16];
     struct PendingClear {  // whole-buffer clears waiting to become the pass's load operations
         bool color = false, depth = false, stencil = false;
         VkClearColorValue color_value{};
@@ -469,6 +478,7 @@ private:
         uint32_t stencil_read = 0, stencil_write = 0, stencil_ref = 0;
         float blend[4] = {};
         float bias = 0, slope = 0, line = 1;
+        VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         uint32_t count = 0, first_index = 0;  // vertices, or indices from first_index
     };
     std::vector<DrawRecord> deferred_;
@@ -2325,6 +2335,16 @@ Image VulkanRenderer::read(Target& t, bool full) {
 
 // ---------------------------------------------------------------- drawing
 constexpr uint32_t kSamplers = 4;
+// A primitive's topology, and the class a pipeline is made for: the list of
+// its kind (points, lines or triangles). Vulkan 1.3 sets the topology itself
+// at the draw (VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY) within the pipeline's
+// class, so a strip and a list share a pipeline and switch with no pipeline
+// bound again (16% of the race's pipeline changes differed only so).
+constexpr VkPrimitiveTopology kTopology[] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+                                             VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
+constexpr uint8_t topology_class(Primitive p) {
+    return p == Primitive::LineStrip ? uint8_t(Primitive::Lines) : p == Primitive::TriangleStrip ? uint8_t(Primitive::Triangles) : uint8_t(p);
+}
 constexpr VkDeviceSize kRingBytes = 32ull << 20;  // a slot's (kSlots of them)
 constexpr VkDeviceSize kArenaBytes = 64ull << 20;  // the vertex arena
 
@@ -2510,6 +2530,7 @@ void VulkanRenderer::use_slot(uint32_t i) {
     acquired_ = sl.acquired;
     ring_used_ = 0;
     for (UniformCopy& u : last_uniforms_) u.valid = false;
+    for (ConstantCopy& k : last_constants_) k.valid = false;
 }
 
 // A texture set (set 1) for these views and samplers: the one made before,
@@ -2710,7 +2731,7 @@ bool library_read(std::string_view& in, vsh::Program& p, nv2a::CombinerSetup& cs
 
 VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pending) {
     PipelineKey k;
-    k.vs = c.vs_key, k.fs = c.fs_key, k.inputs = c.inputs, k.constant_inputs = c.constant_inputs & c.inputs, k.primitive = uint8_t(c.primitive);
+    k.vs = c.vs_key, k.fs = c.fs_key, k.inputs = c.inputs, k.constant_inputs = c.constant_inputs & c.inputs, k.primitive = topology_class(c.primitive);
     k.blend = c.blend, k.write_mask = c.write_mask, k.depth = target_has_depth();
     if (c.blend) {
         k.factors[0] = uint8_t(c.src_color), k.factors[1] = uint8_t(c.dst_color), k.factors[2] = uint8_t(c.src_alpha), k.factors[3] = uint8_t(c.dst_alpha);
@@ -2861,11 +2882,8 @@ VkPipeline VulkanRenderer::make_pipeline(const PipelineKey& k, VkShaderModule vs
     vi.pVertexBindingDescriptions = bindings.data();
     vi.vertexAttributeDescriptionCount = uint32_t(attributes.size());
     vi.pVertexAttributeDescriptions = attributes.data();
-    static constexpr VkPrimitiveTopology kTopology[] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
-                                                       VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                                                       VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = kTopology[k.primitive];
+    ia.topology = kTopology[k.primitive];  // its class's list: the draw sets its own (vkCmdSetPrimitiveTopology)
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -2892,7 +2910,8 @@ VkPipeline VulkanRenderer::make_pipeline(const PipelineKey& k, VkShaderModule vs
                                       VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
                                       VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
                                       VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                                      VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH};
+                                      VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH,
+                                      VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY};
     VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dyn.dynamicStateCount = uint32_t(std::size(dynamic));
     dyn.pDynamicStates = dynamic;
@@ -2943,6 +2962,7 @@ void VulkanRenderer::start_library() {
         nv2a::CombinerSetup setup;
     };
     std::vector<Entry> entries;
+    bool older = false;  // entries to write again
     bool whole = data.size() >= 16 && std::memcmp(data.data(), kLibraryMagic, 8) == 0 && std::memcmp(data.data() + 8, layout, 8) == 0;
     if (whole) {
         std::string_view in(data);
@@ -2960,6 +2980,10 @@ void VulkanRenderer::start_library() {
             k.primitive = b[0], k.blend = b[1], k.write_mask = b[2], k.factors[0] = b[3], k.factors[1] = b[4], k.factors[2] = b[5];
             k.factors[3] = b[6], k.ops[0] = b[7], k.ops[1] = b[8], k.depth = b[9];
             if (in.size() < n || k.primitive > 4) break;
+            if (k.primitive != topology_class(Primitive(k.primitive))) {  // written before topology was dynamic (round 7)
+                k.primitive = topology_class(Primitive(k.primitive));
+                older = true;
+            }
             std::string_view src = in.substr(0, n);
             in.remove_prefix(n);
             if (!library_read(src, e.program, e.setup) || !src.empty() || library_.sources.count(k)) continue;
@@ -2969,7 +2993,7 @@ void VulkanRenderer::start_library() {
         }
         whole = in.empty();  // else what's after a damaged entry is dropped, and the file written again
     }
-    if (!whole) {
+    if (!whole || older) {
         std::ofstream out(library_.path, std::ios::binary | std::ios::trunc);
         out.write(kLibraryMagic, 8).write(reinterpret_cast<const char*>(layout), 8);
         for (const PipelineKey& k : library_.order) write_library_entry(out, k, library_.sources[k]);
@@ -3628,10 +3652,18 @@ void VulkanRenderer::draw(const DrawCmd& c) {
             if (c.arena[n] != DrawCmd::kNoArena) {
                 buffers[count] = arena_;
                 offsets[count++] = c.arena[n];
+            } else if (c.constant_inputs >> n & 1) {  // one vec4, where it is if the last draw's was the same
+                ConstantCopy& k = last_constants_[n];
+                if (!k.valid || std::memcmp(k.value, c.attributes[n], sizeof k.value) != 0) {
+                    k.at = ring_alloc(16, 16, c.attributes[n]);
+                    std::memcpy(k.value, c.attributes[n], sizeof k.value);
+                    k.valid = true;
+                }
+                buffers[count] = ring_;
+                offsets[count++] = k.at;
             } else {
                 buffers[count] = ring_;
-                const VkDeviceSize elements = (c.constant_inputs >> n & 1) ? 1 : c.vertex_count;
-                offsets[count++] = ring_alloc(elements * 16, 16, c.attributes[n]);
+                offsets[count++] = ring_alloc(VkDeviceSize(c.vertex_count) * 16, 16, c.attributes[n]);
             }
         }
     VkDeviceSize index_at = 0;
@@ -3691,6 +3723,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     r.bias = c.depth_bias;
     r.bias_on = c.depth_bias != 0 || r.slope != 0;
     r.line = wide_lines_ ? std::clamp(c.line_width * float(ssy), 1.0f, line_width_max_) : 1.0f;
+    r.topology = kTopology[uint8_t(c.primitive)];
     r.indexed = indexed, r.index_u16 = !c.indices && c.indices_u16;
     r.base_vertex = r.index_u16 ? c.base_vertex : 0;
     r.count = indexed ? c.index_count : c.vertex_count;
@@ -3754,6 +3787,7 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     if (r.bias_on && (all || was.bias != r.bias || was.slope != r.slope))
         vkCmdSetDepthBias(cmd_, r.bias, 0.0f, r.slope), was.bias = r.bias, was.slope = r.slope;
     if (all || was.line != r.line) vkCmdSetLineWidth(cmd_, r.line), was.line = r.line;
+    if (all || was.topology != r.topology) vkCmdSetPrimitiveTopology(cmd_, r.topology), was.topology = r.topology;
     was.valid = true;
     if (r.indexed) {
         // The ring bound once as the index buffer.
