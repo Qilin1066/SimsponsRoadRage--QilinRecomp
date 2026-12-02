@@ -1190,9 +1190,11 @@ void register_kernel_sched() {
 namespace qilin::rt {
 using namespace qilin::host::sched;
 void preempt() {
-    auto& S = s();
+    // (A thread of the scheduler's means it has started: init_main sets
+    // main before the first; the state is looked at only past the quick
+    // return, which with virtual time is nearly every call.)
     Thread* me = t_self;
-    if (!me || !S.main) return;
+    if (!me) return;
     const bool virt = host::clock::is_virtual();
     if (virt) {  // a little work done; on only when something is due
         host::clock::spend(host::clock::kPollCost);
@@ -1200,6 +1202,8 @@ void preempt() {
             host::clock::now().time_since_epoch().count() < g_due.load(std::memory_order_relaxed))
             return;
     }
+    auto& S = s();
+    if (!S.main) return;
     std::unique_lock lk(S.mu);
     if (irql() >= kDispatchLevel) return;
     if (virt) {

@@ -322,6 +322,7 @@ private:
     static constexpr uint32_t kLookahead = 72;  // 1.5 ms
     std::vector<float> delay_ = std::vector<float>(2 * kLookahead, 0.0f);
     std::vector<float> need_ = std::vector<float>(kLookahead, 1.0f);  // the gain each delayed frame needs
+    uint32_t below_ = 0;  // how many of need_ are under 1: none, at unity gain, and the frame passes as it is
     uint32_t pos_ = 0;
     double gain_ = 1.0;  // double: the release's last steps are smaller than a float's near 1
 };
