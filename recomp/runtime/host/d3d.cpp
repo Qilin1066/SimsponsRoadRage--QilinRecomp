@@ -118,6 +118,10 @@ struct Device {
     float aspect = 0;                // the shape the game draws for and frames are shown at (0: not yet set)
     D3dConfig config;
     uint32_t width = 0, height = 0, interval = 1;
+    // The game's multisample type's sample grid (across, down): the console's
+    // frame buffers hold that many samples a pixel, and the game addresses
+    // their memory in samples (CopyRects into the back buffer). 1, 1 without.
+    uint32_t samples_x = 1, samples_y = 1;
     // The frame rate (the settings'): original (the game's interval) and 60
     // keep the console's vblank clock; display and unlimited pace frames by
     // the display (frame_pacing).
@@ -129,6 +133,9 @@ struct Device {
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
     std::vector<std::array<float, 4>> flat_now, flat_before;
+    // A flat draw in a viewport of its own (the race's map) this frame, and
+    // the last: without one, the frame is the front end's (flat placement).
+    bool race_now = false, race_before = false;
     std::vector<uint32_t> frame_buffers;  // guest surfaces; frame_buffers[i] is the renderer's buffer i
     // Frame buffers the CPU locked (cpu_frames below): the renderer's
     // buffer index and the hash of guest memory as the image was copied there.
@@ -347,7 +354,7 @@ void deliver_frame(Device& d) {
     const uint64_t n = ++d.frames_shown;
     frame_shown();
     static const char* trace_dir = std::getenv("QILIN_TRACE_DUMP");
-    if (!d.config.dump_dir.empty() || (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false))) {
+    if ((!d.config.dump_dir.empty() && n % d.config.dump_every == 0) || (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false))) {
         gfx::Image im = d.renderer->read_front_buffer();
         for (size_t i = 0; i < im.rgba.size(); i += 4) {  // as the TV gets it: through the gamma ramp, alpha unused
             for (int k = 0; k < 3; ++k) im.rgba[i + k] = d.gamma[k][im.rgba[i + k]];
@@ -425,6 +432,7 @@ void create_device(rt::Context& c) {
     d->config = d3d_config();
     d->width = width;
     d->height = height;
+    d->samples_x = std::max(1u, (multisample >> 4) & 0xF), d->samples_y = std::max(1u, multisample & 0xF);  // 0x1121: 2 across, 1 down
     d->interval = interval == 0 ? 1 : interval == 4 ? 3 : interval == 8 ? 4 : interval;  // ONE, TWO, THREE (4), FOUR (8)
     gfx::Config gc;
     gc.width = width;
@@ -880,6 +888,7 @@ void swap(rt::Context& c) {
     // the game's clock (its vblanks) and the sound's, so nothing jumps.
     if (d.menu && d.menu->open()) {
         const auto paused = host::clock::now();
+        host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
         while (d.menu->open()) {
             pump_window(d);
@@ -889,7 +898,7 @@ void swap(rt::Context& c) {
         }
         pause_audio(false);
         d.epoch += host::clock::now() - paused;  // (no time passes in virtual time)
-        host::tsc_skip(std::chrono::duration_cast<std::chrono::nanoseconds>(host::clock::now() - paused));  // the time-stamp counter's readers
+        host::game_clock_pause(false);
         d.last_shown = {};
         d.menu->restart_frame_times();
         d.frame_began = {};
@@ -897,6 +906,7 @@ void swap(rt::Context& c) {
     update_aspect(c, d, std::exchange(d.settings_changed, false));
     d.flat_before.swap(d.flat_now);
     d.flat_now.clear();
+    d.race_before = std::exchange(d.race_now, false);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
     // (The render target stays: the back buffer's object is still the back buffer.)
     frame_pacing(c, d);
@@ -968,7 +978,8 @@ uint32_t pixel_offset(const SurfacePixels& p, uint32_t x, uint32_t y) {
 // and a texture the GPU drew into is handed back to guest memory first;
 // the destination is written in guest memory, where the texture is decoded
 // from when it's next drawn (or a render target's image starts from when
-// it's next drawn into). A frame buffer as the destination stops the runtime.
+// it's next drawn into). A frame buffer as the destination is written into
+// the renderer's image.
 void copy_rects(rt::Context& c) {
     static constexpr const char* fn = "D3DDevice_CopyRects";
     Device& d = device(fn);
@@ -977,8 +988,16 @@ void copy_rects(rt::Context& c) {
     if (trace_draws(d))
         trace_line(strf("copy %u from=%08X %ux%u fb=%d to=%08X %ux%u count=%u\n", d.swaps, from.data, from.width, from.height, from.frame_buffer, to.data,
                         to.width, to.height, count));
-    if (to.frame_buffer >= 0) unmodelled(fn, "a copy into a frame buffer");
+    if (to.frame_buffer >= 0 && from.frame_buffer >= 0) unmodelled(fn, "a copy from a frame buffer into a frame buffer");
     if (count == 0 && rects) unmodelled(fn, "a rectangle list with no rectangles");
+    // A frame buffer's memory on the console holds the game's multisample
+    // type's samples (twice as wide for its 0x1121), and that is how the game
+    // addresses it: its movies are copied out twice as wide (Bink's
+    // BINKCOPY2XW) and into the back buffer whole.
+    const uint32_t to_w = to.frame_buffer >= 0 ? to.width * d.samples_x : to.width;
+    const uint32_t to_h = to.frame_buffer >= 0 ? to.height * d.samples_y : to.height;
+    if (from.frame_buffer >= 0 && (d.samples_x != 1 || d.samples_y != 1))
+        unmodelled(fn, "a copy out of a multisampled frame buffer");
     // The rectangles: source (left, top, right, bottom) and where each goes.
     struct Move {
         int32_t l, t, r, b, x, y;
@@ -993,9 +1012,9 @@ void copy_rects(rt::Context& c) {
         mv.x = mv.l, mv.y = mv.t;
         if (points) mv.x = int32_t(ld(c, points + 8 * k)), mv.y = int32_t(ld(c, points + 8 * k + 4));
         if (mv.l < 0 || mv.t < 0 || mv.r > int32_t(from.width) || mv.b > int32_t(from.height) || mv.l > mv.r || mv.t > mv.b || mv.x < 0 ||
-            mv.y < 0 || mv.x + (mv.r - mv.l) > int32_t(to.width) || mv.y + (mv.b - mv.t) > int32_t(to.height))
+            mv.y < 0 || mv.x + (mv.r - mv.l) > int32_t(to_w) || mv.y + (mv.b - mv.t) > int32_t(to_h))
             unmodelled(fn, strf("a rectangle (%d,%d)-(%d,%d) to (%d,%d) outside a surface (%ux%u to %ux%u)", mv.l, mv.t, mv.r, mv.b, mv.x, mv.y,
-                                from.width, from.height, to.width, to.height));
+                                from.width, from.height, to_w, to_h));
         moves.push_back(mv);
     }
     // The frame into a texture (the page turns and the pause screen, every
@@ -1015,6 +1034,44 @@ void copy_rects(rt::Context& c) {
         for (const Move& mv : moves)
             regions.push_back({uint32_t(mv.l), uint32_t(mv.t), uint32_t(mv.r - mv.l), uint32_t(mv.b - mv.t), uint32_t(mv.x), uint32_t(mv.y)});
         d.renderer->copy_frame_to_target(frame, t.texture.id, regions);
+        ret(c, 0, 20);
+        return;
+    }
+    // A surface into a frame buffer (the game's blit to the screen,
+    // 0x138660, which the movie player uses for each frame): the pixels go
+    // into the renderer's image, read back first unless one rectangle covers
+    // all of it. With multisampling each pixel is the mean of its samples, as
+    // the console's filter at Swap makes it (a box over the sample grid; the
+    // movies' doubled pixels come out exactly). Rectangles must then cover
+    // whole pixels.
+    if (to.frame_buffer >= 0) {
+        if (!d.cpu_frames.empty()) flush_cpu_frames(c, d);
+        hand_back_target(c, d, from.data);
+        const uint32_t i = uint32_t(to.frame_buffer), sx = d.samples_x, sy = d.samples_y;
+        for (const Move& mv : moves)
+            if (mv.x % int32_t(sx) || mv.y % int32_t(sy) || (mv.r - mv.l) % int32_t(sx) || (mv.b - mv.t) % int32_t(sy))
+                unmodelled(fn, "a copy into part of a multisampled pixel");
+        const bool whole = moves.size() == 1 && moves[0].x == 0 && moves[0].y == 0 && uint32_t(moves[0].r - moves[0].l) == to_w &&
+                           uint32_t(moves[0].b - moves[0].t) == to_h;
+        gfx::Image im = whole ? gfx::Image{to.width, to.height, std::vector<uint8_t>(size_t(to.width) * to.height * 4)}
+                              : d.renderer->read_frame_buffer(i);
+        if (im.width != to.width || im.height != to.height) unmodelled(fn, "a frame buffer whose image isn't the surface's size");
+        const rt::Mem m = mem(c);
+        for (const Move& mv : moves)
+            for (int32_t y = mv.t; y < mv.b; y += int32_t(sy))
+                for (int32_t x = mv.l; x < mv.r; x += int32_t(sx)) {
+                    uint32_t sum[4] = {};
+                    for (uint32_t v = 0; v < sy; ++v)
+                        for (uint32_t u = 0; u < sx; ++u) {
+                            const uint32_t w = rt::ld32(m, from.data + pixel_offset(from, uint32_t(x) + u, uint32_t(y) + v), 0);
+                            sum[0] += w >> 16 & 0xFF, sum[1] += w >> 8 & 0xFF, sum[2] += w & 0xFF, sum[3] += w >> 24;
+                        }
+                    const uint32_t n = sx * sy;
+                    uint8_t* o = &im.rgba[(size_t(mv.y + y - mv.t) / sy * im.width + size_t(mv.x + x - mv.l) / sx) * 4];
+                    for (int k = 0; k < 4; ++k) o[k] = uint8_t((sum[k] + n / 2) / n);
+                }
+        d.renderer->write_frame_buffer(i, im);
+        if (i == d.renderer->front_index()) d.renderer->show_front();
         ret(c, 0, 20);
         return;
     }
@@ -2014,7 +2071,13 @@ Lighting lighting_of(const rt::Context& c, const char* fn, uint32_t fvf) {
     }
     // The runtime sets the local viewer only with lights enabled (0x162308).
     l.local_viewer = rs(kRsLocalViewer) != 0 && !l.lights.empty();
-    if (!l.lights.empty() && !(fvf & 0x10u)) unmodelled(fn, strf("lights on vertices without normals (FVF %#x)", fvf));
+    // Lights on vertices without normals (the race's FVF 0x142: position,
+    // diffuse, one texture): the program reads the normal's register, which
+    // nothing writes (D3D 4034 has no vertex-data methods in its set-up and
+    // the game calls no SetVertexData), so it holds the GPU's reset value,
+    // zero: no diffuse or specular term, the ambient and emissive alone.
+    // That is what issue_draw gives an attribute neither the vertices nor a
+    // register write supply.
     return l;
 }
 
@@ -2249,7 +2312,7 @@ void lighting_program(gfx::vsh::Program& p, const Lighting& l) {
 // with no program: the engine's, 0x13F310) is fixed-function too, its
 // handle at +0x4FC; its vertices are what its attribute slots ({stream,
 // offset, format} at +0x14 + 16·n; format 2 unused) say, which make the
-// same FVF: the position (v0, three floats), the normal (v2), the diffuse
+// same FVF: the position (v0, three floats), the normal (v2, any of its formats), the diffuse
 // and specular colours (v3, v4) and texture coordinates (v9 on, one to four
 // floats each). Anything else in a declaration stops.
 uint32_t vertex_format(const rt::Context& c, const char* fn) {
@@ -2267,7 +2330,11 @@ uint32_t vertex_format(const rt::Context& c, const char* fn) {
     if (!want(0, {0x32})) unmodelled(fn, "a fixed-function declaration without a position");
     fvf |= 0x2;  // D3DFVF_XYZ
     want(1, {});  // vertex-blend weights: none
-    if (want(2, {0x32})) fvf |= 0x10;  // D3DFVF_NORMAL
+    // The normal: three floats, or packed (D3DVSDT_NORMPACKED3, 0x16, the
+    // GPU's 11:11:10, the front end's models) or three normalised shorts
+    // (0x31); the vertices are read by the slots' formats, so any of them
+    // makes D3DFVF_NORMAL.
+    if (want(2, {0x32, 0x16, 0x31})) fvf |= 0x10;  // D3DFVF_NORMAL
     if (want(3, {0x40})) fvf |= 0x40;  // D3DFVF_DIFFUSE
     if (want(4, {0x40})) fvf |= 0x80;  // D3DFVF_SPECULAR
     for (uint32_t n = 5; n < 9; ++n) want(n, {});
@@ -2870,22 +2937,36 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     vsu[gfx::nv2a::kVsPixels * 4 + 2] = 0.0f;
 
     // Flat: placed by a position matrix with no perspective (the HUD, the
-    // menus' and pages' pictures and text), and where on screen across.
+    // menus' and pages' pictures and text), and where on screen across. Or
+    // by a perspective still 4:3 when the picture is wider: this game draws
+    // its race HUD (the timer, the money) as 3D in front of a camera of its
+    // own (90°, 4:3) that SetFOV never widens (aspect.cpp), so its rows'
+    // lengths, down over across, are 4/3 where the widened scene's are the
+    // picture's shape; such a draw is an overlay, placed as the flat ones.
     bool flat = false;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
     if (const auto it = d.position_matrix.find(vs_key); !passthrough && it != d.position_matrix.end() && it->second >= 0 && !v.attr[0].empty()) {
         const float* m = &vsu[size_t(it->second) * 4];  // the x row at m[0], the w row at m[12]
-        if (m[12] == 0 && m[13] == 0 && m[14] == 0 && m[15] != 0) {
+        const bool ortho = m[12] == 0 && m[13] == 0 && m[14] == 0 && m[15] != 0;
+        auto len3 = [](const float* r) { return std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); };
+        const float across = len3(m), down = len3(m + 4);
+        const bool square = !ortho && d.aspect > 4.0f / 3.0f + 1e-3f && across > 0 && std::fabs(down / across - 4.0f / 3.0f) < 1e-3f;
+        if (ortho || square) {
             const float sx = vsu[(96 - 38) * 4], ox = vsu[(96 - 37) * 4], sy = vsu[(96 - 38) * 4 + 1], oy = vsu[(96 - 37) * 4 + 1];
             flat_x0 = flat_y0 = INFINITY, flat_x1 = flat_y1 = -INFINITY;
+            flat = v.count > 0;
             for (uint32_t i = 0; i < v.count; ++i) {
                 const float* p = &v.attr[0][(v.constant & 1) ? 0 : size_t(i) * 4];
-                const float x = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2] + p[3] * m[3]) * sx / (p[3] * m[15]) + ox;
-                const float y = (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * sy / (p[3] * m[15]) + oy;
+                const float w = p[0] * m[12] + p[1] * m[13] + p[2] * m[14] + p[3] * m[15];
+                if (!(w > 0)) {  // behind the eye: not an overlay
+                    flat = false;
+                    break;
+                }
+                const float x = (p[0] * m[0] + p[1] * m[1] + p[2] * m[2] + p[3] * m[3]) * sx / w + ox;
+                const float y = (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * sy / w + oy;
                 flat_x0 = std::min(flat_x0, x), flat_x1 = std::max(flat_x1, x);
                 flat_y0 = std::min(flat_y0, y), flat_y1 = std::max(flat_y1, y);
             }
-            flat = v.count > 0;
         }
     } else if (passthrough && !v.attr[0].empty()) {
         // Pre-transformed vertices (this game's menus, buttons and text):
@@ -2911,16 +2992,26 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // height and sit within 3% of the frame's width of it, as the game draws
     // a line of text in pieces (the pause menu's "Chapter 1, Scene 9:
     // Basement" in three), which would otherwise each go their own way.
+    // The front end is one composition, its pictures, signs and text (some
+    // drawn flat, some through the 4:3 camera) placed against each other and
+    // against the 3D behind them, which the widened cameras keep about the
+    // middle: all of it is squeezed about the middle, whatever the setting,
+    // so nothing comes apart. A race frame is told by its map, a flat draw
+    // in a viewport of its own (45, 315, 125×125), in this frame or the last;
+    // the front end draws all its 2D across the whole frame. Its pieces
+    // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
     if (flat && hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f) {
         const uint32_t target = ld(c, dev + kDevRenderTarget);
         const bool frame_buffer = std::find(d.frame_buffers.begin(), d.frame_buffers.end(), target) != d.frame_buffers.end();
         const float w = float(target_w);
+        if (frame_buffer && (ld(c, dev + kDevViewport) != 0 || ld(c, dev + kDevViewport + 8) != target_w)) d.race_now = true;
         if (frame_buffer && ld(c, dev + kDevViewport) == 0 && ld(c, dev + kDevViewport + 8) == target_w && flat_x1 - flat_x0 < 0.9f * w) {
             d.flat_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
+            const bool front_end = !d.race_now && !d.race_before;
             float lo = flat_x0, hi = flat_x1;
             const float gap = 0.03f * w, h = flat_y1 - flat_y0;
-            for (bool grew = true; grew;) {
+            for (bool grew = !front_end; grew;) {
                 grew = false;
                 for (const auto* list : {&d.flat_before, &d.flat_now})
                     for (const auto& r : *list) {
@@ -2931,11 +3022,15 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                         if (r[0] < lo || r[1] > hi) lo = std::min(lo, r[0]), hi = std::max(hi, r[1]), grew = true;
                     }
             }
-            // A row of pieces across the whole frame is a backdrop drawn in
-            // tiles (this game's menus): it stays across the whole picture.
+            // In the race, a row of pieces across the whole frame is a
+            // backdrop drawn in tiles: it stays across the whole picture. (In
+            // the front end a sign's pieces line up with the overhead wire's.)
             if (hi - lo < 0.9f * w) {
                 const float centre = (lo + hi) * 0.5f;
-                const float about = hs->hud == platform::Settings::Hud::Middle ? w * 0.5f : centre < w / 3 ? 0.0f : centre > w * 2 / 3 ? w : w * 0.5f;
+                const float about = front_end || hs->hud == platform::Settings::Hud::Middle ? w * 0.5f
+                                    : centre < w / 3                                       ? 0.0f
+                                    : centre > w * 2 / 3                                   ? w
+                                                                                           : w * 0.5f;
                 vsu[gfx::nv2a::kVsPixels * 4 + 1] = (4.0f / 3.0f) / d.aspect;
                 vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
             }
@@ -3055,6 +3150,11 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 x += strf("  fog=%u table=%u range=%u start=%g end=%g density=%g colour=%08X\n", rs(kRsFogEnable), rs(kRsFogTableMode),
                           rs(kRsRangeFogEnable), fl(kRenderStateTable + 4 * kRsFogStart), fl(kRenderStateTable + 4 * kRsFogEnd),
                           fl(kRenderStateTable + 4 * kRsFogDensity), rs(kRsFogColor));
+                if (fixed_function) {  // the composite the program places vertices by (c0-c3, rows)
+                    x += "  composite";
+                    for (int r = 0; r < 16; ++r) x += strf(r % 4 ? " %.4g" : " | %.4g", double(vsu[size_t(r)]));
+                    x += "\n";
+                }
                 uint32_t k = 0;
                 for (uint32_t rec = ld(c, kDeviceStorage + kDevEnabledLights); rec && k < 8; rec = ld(c, rec + 0x8C), ++k)
                         x += strf("  light %u type %u d=(%.3g %.3g %.3g) a=(%.3g %.3g %.3g) dir=(%.3g %.3g %.3g)\n", k, ld(c, rec), fl(rec + 4),

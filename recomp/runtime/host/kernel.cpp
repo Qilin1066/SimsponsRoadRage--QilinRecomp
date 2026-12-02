@@ -81,7 +81,7 @@ void rtl_leave_critical_section(rt::Context& c) {
     st(c, cs + kCsLock, lock);
     if (rec == 0) {
         st(c, cs + kCsOwner, 0);
-        if (int32_t(lock) >= 0) sched::set_event(cs);  // a waiter takes it
+        if (int32_t(lock) >= 0) sched::set_event(cs, 1);  // a waiter takes it, boosted as by NT's hand-over
     }
     ret(c, c.eax, 4);
 }
@@ -222,8 +222,17 @@ void mm_allocate_contiguous_memory_ex(rt::Context& c) {
 // PVOID MmAllocateContiguousMemory(SIZE_T NumberOfBytes) (165)
 void mm_allocate_contiguous_memory(rt::Context& c) { ret(c, contiguous(arg(c, 0), 0, 0xFFFFFFFFu, 0, 4), 4); }
 // VOID MmFreeContiguousMemory(PVOID BaseAddress) (171)
+// The address may be in either kernel window onto RAM: Direct3D keeps a
+// resource's data as a physical address and frees it as `Data | 0x80000000`
+// (0x15DAB4, 0x15DB01), so the window's bits come off. Anything that isn't
+// an allocation's base stops (the kernel would corrupt its page lists).
 void mm_free_contiguous_memory(rt::Context& c) {
-    vm().release(arg(c, 0));
+    const uint32_t a = arg(c, 0), base = a >= 0x80000000u ? a & (kPhysicalLimit - 1) : a;
+    if (!vm().release(base)) {
+        static std::string why;
+        why = strf("MmFreeContiguousMemory(%08X): not contiguous memory's base", a);
+        rt::trap(kernel_addr(171), why.c_str());
+    }
     ret(c, c.eax, 4);
 }
 // VOID MmPersistContiguousMemory(PVOID, SIZE_T, BOOLEAN) (178): keeps memory
