@@ -276,6 +276,16 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
         const uint16_t idx[3] = {7, 8, 9};
         d.arena[0] = d.arena[3] = runs[1], d.indices_u16 = idx, d.index_count = 3, d.base_vertex = -7;
         draw_one(); expect(0, 0, 255);
+        // A command buffer whose first draw isn't indexed, in the slot of one
+        // that bound the indices: its indexed draws bind them again (the
+        // validation layer names a draw that doesn't).
+        for (int k = 0; k < 4; ++k) {  // (each slot in turn)
+            (void)r.read_back_buffer();
+            d.indices_u16 = nullptr, d.index_count = 0, d.base_vertex = 0, d.arena[0] = d.arena[3] = runs[0];
+            draw_one();
+            d.indices_u16 = idx, d.index_count = 3, d.base_vertex = -7, d.arena[0] = d.arena[3] = runs[1];
+            r.draw(d); expect(0, 0, 255);
+        }
         d.indices_u16 = nullptr, d.index_count = 0, d.base_vertex = 0;
         // 70,000 vertices of the draw's own (the first three the triangle):
         // more than a slot's, so in arena vertices given back with the submission.
