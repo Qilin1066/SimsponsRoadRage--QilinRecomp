@@ -3197,7 +3197,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                           fl(m + 48), fl(m + 52), fl(m + 56));
                 {
                     std::vector<float> k(4 * 192, 0.0f);
-                    if (rs(kRsLighting)) lighting_constants(c, lighting_of(c, "trace", vertex_format(c, "trace")), k.data());
+                    if (fixed_function && rs(kRsLighting)) lighting_constants(c, lighting_of(c, "trace", vertex_format(c, "trace")), k.data());
                     auto len = [&](int reg) { return std::sqrt(double(k[4 * reg]) * k[4 * reg] + double(k[4 * reg + 1]) * k[4 * reg + 1] + double(k[4 * reg + 2]) * k[4 * reg + 2]); };
                     x += strf("  normalize=%u normal matrix rows' lengths %.4g %.4g %.4g\n", rs(kRsNormalizeNormals), len(kCNormal), len(kCNormal + 1), len(kCNormal + 2));
                 }
@@ -3212,6 +3212,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 x += strf("  fog=%u table=%u range=%u start=%g end=%g density=%g colour=%08X\n", rs(kRsFogEnable), rs(kRsFogTableMode),
                           rs(kRsRangeFogEnable), fl(kRenderStateTable + 4 * kRsFogStart), fl(kRenderStateTable + 4 * kRsFogEnd),
                           fl(kRenderStateTable + 4 * kRsFogDensity), rs(kRsFogColor));
+                x += "  projection";  // D3DTS_PROJECTION as the game set it (rows)
+                for (uint32_t r = 0; r < 16; ++r) x += strf(r % 4 ? " %.4g" : " | %.4g", fl(kDeviceStorage + kDevTransforms + 64 * kTsProjection + 4 * r));
+                x += "\n";
                 if (fixed_function) {  // the composite the program places vertices by (c0-c3, rows)
                     x += "  composite";
                     for (int r = 0; r < 16; ++r) x += strf(r % 4 ? " %.4g" : " | %.4g", double(vsu[size_t(r)]));
