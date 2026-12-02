@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-02
+
+Cheaper binding on every Vulkan 1.3 device (texture sets kept across frames, vertex planes, topology at the draw) and two renderer fixes: indexed draws that could run with no index buffer bound, and a 2D draw's extent read from the previous draw.
+
 ### Changed
 - Renderer: vertex attributes live in per-attribute planes at a shared vertex index, so draws keep their vertex-buffer bindings: vertex-buffer binds fell from 99% to 3% of the race's draws, and the renderer's share of the game thread from 16.3% to 13.8% on a GTX 1080 Ti. Only core Vulkan 1.3 minimums are used. The planes take about 108 MB in the race (the arena was 64 MB).
 - Renderer: the last pipeline and each stage's last sampler are found without a map or list search.
