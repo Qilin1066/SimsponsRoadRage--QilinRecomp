@@ -65,7 +65,7 @@ std::vector<uint8_t> make_xbe() {
         put32(d, o + 20, kBase + name);
     };
     sect(0, 6, 0x11000, 0x400, 0x1000, 0x300);
-    sect(1, 2, 0x12000, 0x100, 0x1400, 0x308);
+    sect(1, 2, 0x12000, 0x200, 0x1400, 0x308);
     std::memcpy(&d[0x300], ".text", 6);
     std::memcpy(&d[0x308], ".rdata", 7);
     put32(d, 0x408, 0x4D530053);
@@ -308,6 +308,22 @@ std::vector<uint8_t> make_xbe() {
     std::memcpy(&d[0x14E0], rodata, sizeof rodata);
     put32(d, 0x14F8, 0x3F800000);  // 1.0f
     put32(d, 0x14FC, 0x40000000);  // with 1.0f, the double 2.000000473111868
+    // 12100: conditions computed by their flags' producers (plan_fusion).
+    const uint8_t fused[] = {
+        0x38, 0xC8,        // 12100 cmp al, cl
+        0x7C, 0x04,        // 12102 jl 12108
+        0x85, 0xC0,        // 12104 test eax, eax
+        0x7E, 0x05,        // 12106 jle 1210D
+        0x0F, 0x9F, 0xC2,  // 12108 setg dl          from the cmp or the test
+        0x3B, 0xC1,        // 1210B cmp eax, ecx
+        0x76, 0x01,        // 1210D jbe 12110        from the test or this cmp
+        0x40,              // 1210F inc eax
+        0x83, 0xD0, 0x01,  // 12110 adc eax, 1       CF as a bool, from the test or the cmp
+        0x7C, 0x01,        // 12113 jl 12116         from adc: flags as bools
+        0x42,              // 12115 inc edx
+        0xC3,              // 12116 ret
+    };
+    std::memcpy(&d[0x1500], fused, sizeof fused);
     return d;
 }
 
@@ -899,7 +915,7 @@ int main(int argc, char** argv) {
             CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
             CHECK(r->contains("auto fwb = [&](uint32_t d_) { c.ftop = (fb - d_) & 7u;"));
             // The return value stays on the x87 stack.
-            CHECK(r->contains("writeback(); c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
+            CHECK(r->contains("esp += 4u; c.esp = esp; c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
             CHECK(!r->contains("ST(") && !r->contains("ftop = (ftop"));
         }
     }
@@ -978,6 +994,9 @@ int main(int argc, char** argv) {
         sincos.insns = {0x12076, 0x12078};
         r = lifter.lift(sincos);
         CHECK(r.has_value() && r->contains("ST(0u) = rt::fsin(x_);") && r->contains("c.ftop = ftop;"));
+        // Out of range is a finite |x| >= 2^63: a NaN or an infinity pushes its NaN results.
+        CHECK(r.has_value() && r->contains("if (!rt::finite64(ST(0u)) || rt::x87_trig_in_range(ST(0u))) {"));
+        CHECK(rt::x87_trig_in_range(1.0) && !rt::x87_trig_in_range(0x1p63) && !rt::finite64(rt::dfrom(0x7FF8000000000000ull)));
         // A value kept over a call that returns one in ST0: written back with
         // the depth before the call, read again from the callee's TOP after it.
         Function over;
@@ -987,13 +1006,62 @@ int main(int argc, char** argv) {
         CHECK(r.has_value());
         if (r) {
             // Stored before the call: only what was written; loaded after it: only what is read.
-            CHECK(r->contains("writeback(); c.st[(fb + 7u) & 7u] = fr7; fwb(1u); fn_00011370(c); reload(); frl(0u); "
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); fn_00011370(c); esp = c.esp; fpcw = c.fpcw; frl(0u); "
                               "fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u]; rt::check_return(c, 0x12087u, 0x12082u);"));
             CHECK(r->contains("auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; rtag ="));
             CHECK(r->contains("double fr0 = 0.0, fr1 = 0.0, fr7 = 0.0;"));
             CHECK(r->contains("fr1 = rt::fadd(fpcw, fr1, fr0);"));
-            CHECK(r->contains("writeback(); c.st[(fb + 1u) & 7u] = fr1; fwb(7u); return;"));  // one below the base: the caller's TOP
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 1u) & 7u] = fr1; fwb(7u); return;"));  // one below the base: the caller's TOP
         }
+        // The same with a callee known to touch only esp (Lifter::set_touched):
+        // the x87 stack and the control word stay in locals over the call.
+        const std::unordered_map<uint32_t, uint32_t> only_esp{{0x11370u, 1u << 4}};
+        Lifter knowing(dec);
+        knowing.set_touched(&only_esp);
+        r = knowing.lift(over);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("rt::st32(m, esp, 0x12087u, 0x12082u); c.esp = esp; fn_00011370(c); esp = c.esp; "
+                              "rt::check_return(c, 0x12087u, 0x12082u);"));
+            CHECK(r->contains("fr0 = rt::fadd(fpcw, fr0, fr7);"));  // the depth carries over the call
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 0u) & 7u] = fr0; c.st[(fb + 7u) & 7u] = fr7; fwb(0u); return;"));
+        }
+    }
+    {
+        Function fu;
+        fu.start = 0x12100;
+        fu.insns = {0x12100, 0x12102, 0x12104, 0x12106, 0x12108, 0x1210B, 0x1210D, 0x1210F, 0x12110, 0x12113, 0x12115, 0x12116};
+        auto r = lifter.lift(fu);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("bool k_be = false, k_l = false, k_le = false, k_nle = false;"));
+            CHECK(r->contains("k_l = int8_t(a) < int8_t(b);") && r->contains("k_nle = int8_t(a) > int8_t(b);"));  // cmp al, cl
+            CHECK(r->contains("if (k_l) { goto L_00012108; }"));
+            CHECK(r->contains("k_be = r == 0u;") && r->contains("k_nle = int32_t(r) > 0;"));  // test eax, eax
+            CHECK(r->contains("k_le = int32_t(r) <= 0;") && r->contains("if (k_le) { goto L_0001210D; }"));
+            CHECK(r->contains("rt::set_lo8(edx, uint32_t(k_nle));"));
+            CHECK(r->contains("k_be = a <= b;") && r->contains("if (k_be) { goto L_00012110; }"));  // cmp eax, ecx; jbe
+            CHECK(r->contains("cf = a < b;") && r->contains("cf = false;"));  // adc's carry in, from either
+            CHECK(r->contains("if (sf != of) {"));  // after adc: not fused
+        }
+    }
+    {
+        // Lifter::close: a function's registers with its callees', transitively;
+        // a callee with no lifted body, or one calling through dispatch: all.
+        std::unordered_map<uint32_t, Lifter::Refs> refs;
+        refs[1].regs = 0x10u;
+        refs[1].callees = {2u};
+        refs[2].regs = 0x01u;
+        refs[2].callees = {1u};  // recursion
+        refs[3].regs = 0x01u;
+        refs[3].callees = {4u};  // no lifted body
+        refs[5].regs = 0x01u;
+        refs[5].opaque = true;
+        refs[6].regs = 0x02u;
+        refs[6].callees = {5u};
+        auto t = Lifter::close(refs);
+        CHECK(t[1] == 0x11u && t[2] == 0x11u);
+        CHECK(t[3] == Lifter::kAllRegs && t[5] == Lifter::kAllRegs && t[6] == Lifter::kAllRegs);
     }
     {
         Function ro;
@@ -1037,9 +1105,11 @@ int main(int argc, char** argv) {
         if (r) {
             CHECK(r->contains("switch (eax)"));
             CHECK(r->contains("case 2u: goto L_00011026;"));
-            // cmp eax, 2 feeds only ja: CF and ZF are computed, OF/SF/AF are not.
-            CHECK(r->contains("cf = a < b;"));
-            CHECK(!r->contains("of = (("));
+            // cmp eax, 2 feeds only ja: the condition is computed from the
+            // operands (plan_fusion), and none of the flags.
+            CHECK(r->contains("k_nbe = a > b;") && r->contains("if (k_nbe) {"));
+            CHECK(r->contains("bool k_nbe = false;"));
+            CHECK(!r->contains("cf = a < b;") && !r->contains("zf = r == 0;") && !r->contains("of = (("));
             // Only the registers it modifies are stored back.
             CHECK(r->contains("c.eax = eax;") && r->contains("c.esp = esp;"));
             CHECK(!r->contains("c.ebx = ebx;") && !r->contains("c.xmm[0] = xmm0;"));
@@ -1050,14 +1120,14 @@ int main(int argc, char** argv) {
         CHECK(r.has_value() && r->contains("switch (ecx)"));
     }
     if (f.contains(0x11000)) {
-        // Calls: push the guest return address, write back, call, reload, check the return.
+        // Calls: push the guest return address, store what was written since
+        // the last call, call, load what is read next, check the return.
         auto r = lifter.lift(f.at(0x11000));
         CHECK(r.has_value());
         if (r) {
-            CHECK(r->contains("esp -= 4u; rt::st32(m, esp, 0x11005u, 0x11000u); writeback(); fn_00011010(c); reload(); "
+            CHECK(r->contains("esp -= 4u; rt::st32(m, esp, 0x11005u, 0x11000u); c.esp = esp; fn_00011010(c); esp = c.esp; "
                               "rt::check_return(c, 0x11005u, 0x11000u); }"));
             CHECK(r->contains("fn_00011100(c);") && r->contains("fn_00011130(c);"));
-            CHECK(r->contains("auto reload = [&] { esp = c.esp; };"));
             CHECK(!r->contains("esp0_"));
         }
         // A callee that can return past its caller (Conventions::returns_past_caller).
@@ -1068,9 +1138,9 @@ int main(int argc, char** argv) {
         CHECK(p.has_value());
         if (p) {
             CHECK(p->contains("const uint32_t esp0_ = c.esp;"));
-            CHECK(p->contains("fn_00011010(c); if (c.ret_to != 0x11005u && c.esp == esp0_ + 4u) { return; } reload(); "
+            CHECK(p->contains("fn_00011010(c); if (c.ret_to != 0x11005u && c.esp == esp0_ + 4u) { return; } esp = c.esp; "
                               "rt::check_return(c, 0x11005u, 0x11000u); }"));
-            CHECK(p->contains("fn_00011100(c); reload();"));  // the other calls as before
+            CHECK(p->contains("fn_00011100(c); esp = c.esp; rt::check_return("));  // the other calls as before
         }
         // Native code before and after a function (Conventions::before_entry, after_return).
         Conventions hooks;
@@ -1081,12 +1151,12 @@ int main(int argc, char** argv) {
         CHECK(h.has_value());
         if (h) {
             CHECK(h->contains("    QILIN_FRAME(0x11000u, c.esp);\n    rt::before_entry(c, 0x11000u);\n"));
-            CHECK(h->contains("writeback(); rt::after_return(c, 0x11000u); return;"));
+            CHECK(h->contains("c.esp = esp; rt::after_return(c, 0x11000u); return;"));
         }
     }
     if (f.contains(0x112D0)) {
         auto r = lifter.lift(f.at(0x112D0));  // __ehhandler stub: mov eax, &FuncInfo; jmp __CxxFrameHandler
-        CHECK(r.has_value() && r->contains("eax = 0x12040u;") && r->contains("writeback(); fn_00011130(c); return;  // tail call"));
+        CHECK(r.has_value() && r->contains("eax = 0x12040u;") && r->contains("QILIN_TAIL(); c.eax = eax; fn_00011130(c); return;  // tail call"));
     }
     if (f.contains(0x11130)) {
         auto r = lifter.lift(f.at(0x11130));
