@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+- Renderer: texture descriptor sets are kept from frame to frame and uniforms have a set of their own, so a draw allocates and writes no descriptor sets. Uniforms are rebound on 38% of the race's draws instead of every draw, and the 3 KB vertex block is copied only when a constant its program reads changes (62% fewer copies). Only guaranteed Vulkan 1.3 limits are used: one path on every device, the Raspberry Pi included (`docs/graphics.md`, "Binding", has the devices' limits).
+- Renderer: the primitive topology is set at the draw (core Vulkan 1.3), so strips and lists share pipelines: 16% fewer pipeline binds in the race and fewer pipelines to compile. Constant vertex attributes go into the ring only when they change.
+
 ## [0.2.1] - 2026-12-02
 
 Speed and correctness: cheaper drawing (write tracking from the game's own locks, 16-bit indices, repeated per-draw work skipped) and mixing, pipelines built off the game's thread, render resolution and anisotropic filtering checked on this game, and the recompiler's registers kept in locals; the race's frames are unchanged.
