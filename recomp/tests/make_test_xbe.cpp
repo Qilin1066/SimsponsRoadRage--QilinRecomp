@@ -2,13 +2,16 @@
 // CMake lifts each with `qilin lift`, builds it with the runtime as the game
 // is built, and runs it (qilin_add_program in CMakeLists.txt).
 //
-//   qilin_make_test_xbe hello|missing|files <out.xbe>
+//   qilin_make_test_xbe hello|x87|missing|files <out.xbe>
 //
 // hello:   calls the kernel (RtlInitAnsiString) through its thunk table,
 //          loops, writes its data section, sets and tests a bit in a bit string
 //          on the stack (bts, bt), calls a function through a register and
 //          tail-calls another the same way (the indirect-call dispatch), and
 //          returns 42 from its entry point.
+// x87:     keeps a value on the x87 stack over a call to a function that
+//          returns one in ST0, and joins a call on one path with a push on
+//          another (the stack in locals across calls), returning 87.
 // missing: calls a kernel function the runtime doesn't provide (DbgPrint):
 //          the runtime must stop and name it.
 // files:   opens a file on the disc (\Device\CdRom0\HELLO.TXT) with
@@ -81,7 +84,7 @@ void rdata(size_t offset, std::string_view s) { std::memcpy(&image[0x1100 + offs
 
 int main(int argc, char** argv) {
     if (argc != 3) {
-        std::fprintf(stderr, "usage: qilin_make_test_xbe hello|missing|files <out.xbe>\n");
+        std::fprintf(stderr, "usage: qilin_make_test_xbe hello|x87|missing|files <out.xbe>\n");
         return 2;
     }
     const std::string_view what = argv[1];
@@ -122,6 +125,27 @@ int main(int argc, char** argv) {
         helpers = {0x83, 0xC0, 0x05, 0xC3,         // add5: add eax, 5; ret
                    0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
                    0x83, 0xE8, 0x05, 0xC3};        // sub5: sub eax, 5; ret
+    } else if (what == "x87") {
+        headers({});
+        put32(0x1100 + 0x50, 0x40100000);          // .rdata: 2.25f
+        auto call_f = [&] { b({0xE8}), d32(uint32_t(kHelpers - (code.size() + 4))); };
+        b({0xD9, 0xE8});                           // fld1
+        call_f();                                  // call f: ST0 = 2.25, ST1 = 1
+        b({0xDE, 0xC1});                           // faddp st1, st0                  3.25
+        b({0xDB, 0x1D}), d32(kData + 0x10);        // fistp dword [data+0x10]         3
+        b({0x31, 0xC9});                           // xor ecx, ecx
+        b({0x85, 0xC9});                           // test ecx, ecx
+        b({0x75, 0x07});                           // jnz push (not taken)
+        call_f();                                  // call f                          2.25
+        b({0xEB, 0x02});                           // jmp store
+        b({0xD9, 0xE8});                           // push: fld1
+        b({0xDB, 0x1D}), d32(kData + 0x14);        // store: fistp dword [data+0x14]  2
+        b({0xA1}), d32(kData + 0x10);              // mov eax, [data+0x10]
+        b({0x03, 0x05}), d32(kData + 0x14);        // add eax, [data+0x14]            5
+        b({0x83, 0xC0, 0x52});                     // add eax, 82                     87
+        b({0xC3});                                 // ret
+        helpers = {0xD9, 0x05, 0x50, 0x20, 0x01, 0x00,  // f: fld dword [0x12050]
+                   0xC3};                               // ret
     } else if (what == "missing") {
         headers({8});  // DbgPrint
         rdata(0x40, "hello\n");
