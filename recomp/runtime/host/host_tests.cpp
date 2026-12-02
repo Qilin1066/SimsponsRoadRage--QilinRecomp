@@ -5,6 +5,7 @@
 #include <cmath>
 #include <thread>
 #include <vector>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -22,7 +23,9 @@
 #include "clock.hpp"
 #include "crypto.hpp"
 #include "path.hpp"
+#include "sched.hpp"
 #include "strf.hpp"
+#include "time.hpp"
 #include "host.hpp"
 
 using namespace qilin;
@@ -118,6 +121,43 @@ void fake_create_file(rt::Context& c) {  // stdcall, two arguments: returns thei
 }  // namespace
 
 int main() {
+    // NT time arithmetic (time.hpp): relative and absolute due times, the
+    // extremes saturating, a periodic timer's missed expirations run together.
+    {
+        namespace t = host::time;
+        CHECK(t::interval_ticks(-7, 100) == 7);
+        CHECK(t::interval_ticks(INT64_MIN, 100) == (uint64_t{1} << 63));
+        CHECK(t::interval_ticks(99, 100) == 0);   // an absolute time already past
+        CHECK(t::interval_ticks(107, 100) == 7);  // and one to come
+        CHECK(t::add(UINT64_MAX - 1, 10) == UINT64_MAX);
+        const auto now = t::Clock::time_point{} + std::chrono::seconds(1);
+        CHECK(t::deadline(now, 0) == now);
+        CHECK(t::deadline(now, 10) == now + std::chrono::nanoseconds(1000));
+        CHECK(t::deadline(now, uint64_t{1} << 63) == t::Clock::time_point::max());
+        CHECK(t::deadline(t::Clock::time_point::max() - std::chrono::nanoseconds(50), 1) == t::Clock::time_point::max());
+        CHECK(t::next_period(100, 100, 1550) == 1600);  // the phase kept, 14 missed run together
+        CHECK(t::next_period(100, 100, 100) == 200);
+        CHECK(t::next_period(100, 100, 50) == 100);
+        CHECK(t::next_period(UINT64_MAX - 10, 100, UINT64_MAX - 5) == UINT64_MAX);
+    }
+    // KeSetTimer on a guest KTIMER, without the scheduler's clock thread: an
+    // absolute due time (a system time) becomes the interrupt clock's, and
+    // INT64_MIN neither wraps nor stops.
+    {
+        Guest guest;
+        const uint32_t timer = guest.alloc(0x28);
+        const uint64_t before = host::sched::interrupt_time();
+        const int64_t due = host::clock::system_time() + 10000000;  // a second from now
+        CHECK(host::sched::set_timer(guest.c, timer, due, 0, 0) == 0);
+        const uint64_t stored = uint64_t(guest.u32(timer + 0x10)) | (uint64_t(guest.u32(timer + 0x14)) << 32);
+        CHECK(stored >= before && stored <= host::sched::interrupt_time() + 10000000);
+        CHECK(guest.ram[timer + 3] == 1);  // inserted
+        CHECK(host::sched::cancel_timer(guest.c, timer));
+        CHECK(guest.ram[timer + 3] == 0 && !host::sched::cancel_timer(guest.c, timer));
+        CHECK(host::sched::set_timer(guest.c, timer, INT64_MIN, 0, 0) == 0);
+        CHECK(host::sched::cancel_timer(guest.c, timer));
+    }
+
     // The kernel export table: names, argument sizes, data exports, fastcall.
     const host::KernelExport* e = host::kernel_export(190);
     CHECK(e && std::string(e->name) == "NtCreateFile" && e->arg_bytes == 36 && !e->data);
