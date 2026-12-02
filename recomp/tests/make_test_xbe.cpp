@@ -6,7 +6,9 @@
 //
 // hello:   calls the kernel (RtlInitAnsiString) through its thunk table,
 //          loops, writes its data section, sets and tests a bit in a bit string
-//          on the stack (bts, bt), and returns 42 from its entry point.
+//          on the stack (bts, bt), calls a function through a register and
+//          tail-calls another the same way (the indirect-call dispatch), and
+//          returns 42 from its entry point.
 // missing: calls a kernel function the runtime doesn't provide (DbgPrint):
 //          the runtime must stop and name it.
 // files:   opens a file on the disc (\Device\CdRom0\HELLO.TXT) with
@@ -83,6 +85,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     const std::string_view what = argv[1];
+    constexpr uint32_t kHelpers = 0xC0;  // where a program's helper functions go, after its code
+    std::vector<uint8_t> helpers;
     if (what == "hello") {
         headers({289});  // RtlInitAnsiString
         rdata(0x40, "QILIN");
@@ -109,7 +113,15 @@ int main(int argc, char** argv) {
         b({0x5A, 0x5A});                           // pop edx; pop edx                edx = 0x20
         b({0xC1, 0xEA, 0x05});                     // shr edx, 5                      = 1
         b({0x29, 0xD0});                           // sub eax, edx                    = 42
-        b({0xC3});                                 // ret
+        // Indirect calls, through the generated dispatch: two helpers at
+        // fixed places after the code, found by their immediates.
+        b({0xBA}), d32(kText + kHelpers);          // mov edx, add5
+        b({0xFF, 0xD2});                           // call edx                        = 47
+        b({0xBA}), d32(kText + kHelpers + 0x10);   // mov edx, sub5
+        b({0xFF, 0xE2});                           // jmp edx: a tail call, returning 42
+        helpers = {0x83, 0xC0, 0x05, 0xC3,         // add5: add eax, 5; ret
+                   0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
+                   0x83, 0xE8, 0x05, 0xC3};        // sub5: sub eax, 5; ret
     } else if (what == "missing") {
         headers({8});  // DbgPrint
         rdata(0x40, "hello\n");
@@ -163,12 +175,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "qilin_make_test_xbe: no program named %s\n", argv[1]);
         return 2;
     }
-    if (code.size() > 0x100) {
+    if (code.size() > (helpers.empty() ? 0x100 : kHelpers) || kHelpers + helpers.size() > 0x100) {
         std::fprintf(stderr, "qilin_make_test_xbe: the program outgrew its section\n");
         return 1;
     }
     std::memset(&image[0x1000], 0xCC, 0x100);
     std::memcpy(&image[0x1000], code.data(), code.size());
+    if (!helpers.empty()) std::memcpy(&image[0x1000 + kHelpers], helpers.data(), helpers.size());
     std::FILE* f = std::fopen(argv[2], "wb");
     if (!f || std::fwrite(image.data(), 1, image.size(), f) != image.size() || std::fclose(f) != 0) {
         std::fprintf(stderr, "qilin_make_test_xbe: cannot write %s\n", argv[2]);
