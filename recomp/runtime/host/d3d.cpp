@@ -133,6 +133,9 @@ struct Device {
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
     std::vector<std::array<float, 4>> flat_now, flat_before;
+    // A flat draw in a viewport of its own (the race's map) this frame, and
+    // the last: without one, the frame is the front end's (flat placement).
+    bool race_now = false, race_before = false;
     std::vector<uint32_t> frame_buffers;  // guest surfaces; frame_buffers[i] is the renderer's buffer i
     // Frame buffers the CPU locked (cpu_frames below): the renderer's
     // buffer index and the hash of guest memory as the image was copied there.
@@ -903,6 +906,7 @@ void swap(rt::Context& c) {
     update_aspect(c, d, std::exchange(d.settings_changed, false));
     d.flat_before.swap(d.flat_now);
     d.flat_now.clear();
+    d.race_before = std::exchange(d.race_now, false);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
     // (The render target stays: the back buffer's object is still the back buffer.)
     frame_pacing(c, d);
@@ -2988,16 +2992,26 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // height and sit within 3% of the frame's width of it, as the game draws
     // a line of text in pieces (the pause menu's "Chapter 1, Scene 9:
     // Basement" in three), which would otherwise each go their own way.
+    // The front end is one composition, its pictures, signs and text (some
+    // drawn flat, some through the 4:3 camera) placed against each other and
+    // against the 3D behind them, which the widened cameras keep about the
+    // middle: all of it is squeezed about the middle, whatever the setting,
+    // so nothing comes apart. A race frame is told by its map, a flat draw
+    // in a viewport of its own (45, 315, 125×125), in this frame or the last;
+    // the front end draws all its 2D across the whole frame. Its pieces
+    // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
     if (flat && hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f) {
         const uint32_t target = ld(c, dev + kDevRenderTarget);
         const bool frame_buffer = std::find(d.frame_buffers.begin(), d.frame_buffers.end(), target) != d.frame_buffers.end();
         const float w = float(target_w);
+        if (frame_buffer && (ld(c, dev + kDevViewport) != 0 || ld(c, dev + kDevViewport + 8) != target_w)) d.race_now = true;
         if (frame_buffer && ld(c, dev + kDevViewport) == 0 && ld(c, dev + kDevViewport + 8) == target_w && flat_x1 - flat_x0 < 0.9f * w) {
             d.flat_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
+            const bool front_end = !d.race_now && !d.race_before;
             float lo = flat_x0, hi = flat_x1;
             const float gap = 0.03f * w, h = flat_y1 - flat_y0;
-            for (bool grew = true; grew;) {
+            for (bool grew = !front_end; grew;) {
                 grew = false;
                 for (const auto* list : {&d.flat_before, &d.flat_now})
                     for (const auto& r : *list) {
@@ -3008,11 +3022,15 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                         if (r[0] < lo || r[1] > hi) lo = std::min(lo, r[0]), hi = std::max(hi, r[1]), grew = true;
                     }
             }
-            // A row of pieces across the whole frame is a backdrop drawn in
-            // tiles (this game's menus): it stays across the whole picture.
+            // In the race, a row of pieces across the whole frame is a
+            // backdrop drawn in tiles: it stays across the whole picture. (In
+            // the front end a sign's pieces line up with the overhead wire's.)
             if (hi - lo < 0.9f * w) {
                 const float centre = (lo + hi) * 0.5f;
-                const float about = hs->hud == platform::Settings::Hud::Middle ? w * 0.5f : centre < w / 3 ? 0.0f : centre > w * 2 / 3 ? w : w * 0.5f;
+                const float about = front_end || hs->hud == platform::Settings::Hud::Middle ? w * 0.5f
+                                    : centre < w / 3                                       ? 0.0f
+                                    : centre > w * 2 / 3                                   ? w
+                                                                                           : w * 0.5f;
                 vsu[gfx::nv2a::kVsPixels * 4 + 1] = (4.0f / 3.0f) / d.aspect;
                 vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
             }
