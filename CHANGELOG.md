@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-02
+
+What the game's code can reach, audited without running it (a stop in the file cache on the utility drive fixed), a smaller vertex arena for the Raspberry Pi's memory, and smaller lifted floating-point code; the race's frames are unchanged.
+
 ### Changed
 - Lifted code keeps the x87 tag word relative to TOP, so calls and returns in floating-point code no longer rotate it by a run-time amount, and TOP and the tags are written back only when a push, a pop or a tag change happened since the last call. After a direct call to a function whose effect on the stack pointer is proven (4,654 functions), esp is computed instead of read back. The game's code is 3.6% smaller on x64 and 3.5% on AArch64; no measurable speed change; frames identical.
 - The vertex arena holds 524,288 vertices (10 MB planes: 60 MB in a race instead of 108 MB), for the Raspberry Pi's memory; the race's frames are identical.
