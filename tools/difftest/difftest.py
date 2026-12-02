@@ -323,6 +323,7 @@ class EmuFixups:
     def __init__(self, insns_path):
         self.rdtsc, self.fcomi, self.fyl2x, self.trans, self.fst_reg, self.crt_x87, self.fnsave = [], [], [], [], [], [], []
         self.fprem = []
+        self.fnstsw = []  # (address, next, None for ax or the memory operand's address expression)
         self.other_x87 = []  # after each x87 instruction outside the C runtime (Runner.watch_range)
         self.sse_aligned = []  # (address, operand text) of SSE instructions that need a 16-byte aligned m128
         for line in open(insns_path):
@@ -349,6 +350,13 @@ class EmuFixups:
                 self.trans.append((a, a + n, m))
             if m == "fprem":
                 self.fprem.append((a, a + n))
+            if m == "fnstsw":  # `fnstsw ax` or `fnstsw word ptr [...]`
+                if text == "fnstsw ax":
+                    self.fnstsw.append((a, a + n, None))
+                elif text.startswith("fnstsw word ptr [") and text.endswith("]"):
+                    self.fnstsw.append((a, a + n, text[len("fnstsw word ptr ["):-1]))
+                else:
+                    raise SystemExit(f"difftest: fnstsw operand form at {a:08X} not handled: {text}")
         self.quirk = ""
 
     def check_range(self, u, a):
@@ -425,7 +433,7 @@ class EmuFixups:
         regs = {"eax": UC_X86_REG_EAX, "ecx": UC_X86_REG_ECX, "edx": UC_X86_REG_EDX, "ebx": UC_X86_REG_EBX,
                 "esp": UC_X86_REG_ESP, "ebp": UC_X86_REG_EBP, "esi": UC_X86_REG_ESI, "edi": UC_X86_REG_EDI}
 
-        def on_sse_aligned(u, a, size, expr):
+        def address(u, expr):
             ea = 0
             for term in expr.replace("-", "+-").split("+"):
                 term = term.strip()
@@ -441,10 +449,38 @@ class EmuFixups:
                 else:
                     v = int(term, 16)
                 ea += -v if neg else v
+            return ea & 0xFFFFFFFF
+
+        def on_sse_aligned(u, a, size, expr):
+            ea = address(u, expr)
             if ea & 15:
                 u.reg_write(UC_X86_REG_EIP, 0xFFFFF000)  # #GP stand-in: fetch from an unmapped page
         for a, expr in self.sse_aligned:
             uc.hook_add(UC_HOOK_CODE, on_sse_aligned, expr, a, a)
+
+        # The x87's sticky exception bits (status word bits 0-5: invalid,
+        # denormal, zero divide, overflow, underflow, precision) aren't
+        # modelled: the lifted fpsw holds the condition codes (and C2's
+        # range flag), never those. So what fnstsw stores is compared as
+        # `sw & 0xFFC0`: the original's exception bits are cleared where it
+        # stores them, in ax or in memory, and code after it (the C
+        # runtime's `and ax, 0x20` precision checks) sees what the lifted
+        # code sees. docs/recompiler-core.md, Differential test.
+        def on_fnstsw(u, a, size, expr):
+            state["fnstsw"] = (a + size, None if expr is None else address(u, expr))
+
+        def after_fnstsw(u, a, size, ud):
+            f = state.get("fnstsw")
+            if f and f[0] == a:
+                state["fnstsw"] = None
+                if f[1] is None:
+                    u.reg_write(UC_X86_REG_EAX, u.reg_read(UC_X86_REG_EAX) & ~0x3F)
+                else:
+                    w = struct.unpack("<H", bytes(u.mem_read(f[1], 2)))[0]
+                    u.mem_write(f[1], struct.pack("<H", w & 0xFFC0))
+        for a, nxt, expr in self.fnstsw:
+            uc.hook_add(UC_HOOK_CODE, on_fnstsw, expr, a, a)
+            uc.hook_add(UC_HOOK_CODE, after_fnstsw, None, nxt, nxt)
 
         def after_crt_x87(u, a, size, ud):
             self_.check_range(u, a)
