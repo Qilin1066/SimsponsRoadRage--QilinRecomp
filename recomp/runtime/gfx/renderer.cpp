@@ -712,9 +712,11 @@ private:
     VkBuffer staging_buffer(const void* data, VkDeviceSize bytes);
 };
 
-// The renderer whose pipeline cache is saved when the process exits: the
-// runtime ends a run with std::exit (the frames asked for shown, the window
-// closed), which doesn't destroy it.
+// The renderer whose pipeline cache is saved when the process exits without
+// destroying it. The player's ways out destroy it first (host::shutdown_d3d:
+// destroy() saves the cache and takes it off here, so this has nothing left
+// to do and nothing is saved twice); this covers a std::exit that doesn't
+// go through them.
 std::atomic<VulkanRenderer*> g_save_at_exit{nullptr};
 void save_at_exit() {
     if (VulkanRenderer* r = g_save_at_exit.exchange(nullptr)) r->save_caches();

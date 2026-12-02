@@ -160,6 +160,18 @@ struct D3dConfig {
 };
 void register_d3d(const D3dConfig& config);
 const D3dConfig& d3d_config();
+// The Direct3D device destroyed (the menu, then the renderer: its worker
+// threads joined, the GPU idle, the pipeline cache saved, the surface gone
+// before the window), queued frames written and an unfinished F9 capture
+// closed. Safe to call again, and before any device.
+void shutdown_d3d();
+// The player's orderly end, on every way a run stops (the game leaving
+// through HalReturnToFirmware, the window or the menu's Quit, --frames, a
+// renderer that can't start) before std::exit: the controllers' motors
+// stopped, the mixer joined and a --dump-audio file finished
+// (shutdown_dsound), then shutdown_d3d; the window, controllers and sound
+// device go after it, at exit. Safe to call again.
+void shutdown_player();
 
 // The console's audio setting the game reads (ExQueryNonVolatileSetting):
 // surround with Dolby Digital when the output is 5.1, else stereo.
