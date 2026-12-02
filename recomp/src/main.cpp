@@ -397,6 +397,20 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         lib_n = lib.size();
         for (uint32_t a : lib)
             if (!lift_one(a, cfg.functions().at(a))) ++lib_failed;
+        // Entries a library's table holds inside a function it lifts
+        // (Cfg::table_labels: fmod's special cases sharing a tail).
+        for (uint32_t t : cfg.table_labels()) {
+            if (is_native(t) || std::ranges::find(done, t) != done.end()) continue;
+            bool inside_lifted = false;
+            for (auto& [s0, f0] : cfg.functions())
+                if (t > f0.lo && t < f0.hi && std::ranges::find(done, s0) != done.end() && std::ranges::binary_search(f0.insns, t))
+                    inside_lifted = true;
+            if (!inside_lifted) continue;
+            auto fn = cfg.entry_inside(t);
+            if (!fn) continue;
+            if (!lift_one(t, *fn)) ++lib_failed;
+            secondary += std::format("{:08x}\n", t);
+        }
         // Jumps into the middle of a lifted function (the C runtime's shared
         // exits: `call __SEH_epilog; ret` after a __finally block that the
         // CFG split off) get a function of their own from there.

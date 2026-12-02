@@ -658,6 +658,36 @@ int main(int argc, char** argv) {
             CHECK(g.size() == plain.functions().size() + 1);
         }
     }
+    {
+        // A table of pointers into unaligned library code (fmod's dispatch
+        // table): an entry right after a jmp nothing owns is found only so
+        // (one right after a ret already was, by the data-pointer sweep).
+        auto bytes = make_xbe();
+        const uint8_t lib[] = {
+            0xEB, 0x0E,                          // 11140 jmp 11150 (only reached through the table, if at all)
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,  // 11142 mov eax, 1; ret
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3,  // 11148 mov eax, 2; ret
+        };
+        std::memcpy(&bytes[0x1140], lib, sizeof lib);
+        put32(bytes, 0x1430, 0x11142);  // .rdata 12030: the table
+        put32(bytes, 0x1434, 0x11148);
+        auto x4 = Xbe::parse(bytes);
+        CHECK(x4.has_value());
+        if (x4) {
+            Decoder d4(*x4);
+            CfgConfig lc = cc;
+            lc.aligned_regions = {{0x11000, 0x11140}, {0x11160, 0x11400}};
+            Cfg plain(*x4, d4, lc);
+            plain.run();
+            CHECK(!plain.functions().contains(0x11142) && plain.functions().contains(0x11148));
+            lc.library_tables = {{0x11140, 0x11160}};
+            Cfg tables(*x4, d4, lc);
+            tables.run();
+            const auto& g = tables.functions();
+            CHECK(g.contains(0x11142) && g.contains(0x11148));
+            CHECK(g.size() == plain.functions().size() + 1);
+        }
+    }
     if (f.contains(0x11010)) {
         auto& fn = f.at(0x11010);
         CHECK(fn.jtabs.size() == 1);
