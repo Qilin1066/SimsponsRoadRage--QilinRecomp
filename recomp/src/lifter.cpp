@@ -225,9 +225,19 @@ struct X87Dynamic {};
 
 class FnEmitter {
 public:
-    FnEmitter(Decoder& d, const Function& f, const Conventions* conv, bool x87_locals)
-        : dec_(d), f_(f), conv_(conv), x87_locals_(x87_locals) {}
+    FnEmitter(Decoder& d, const Function& f, const Conventions* conv, bool x87_locals,
+              const std::unordered_map<uint32_t, uint32_t>* touched)
+        : dec_(d), f_(f), conv_(conv), touched_(touched), x87_locals_(x87_locals) {}
     std::string run();
+    // What the generated code references (Lifter::Refs), once run.
+    void refs(Lifter::Refs& r) const {
+        r.regs = used_;
+        // With the stack in locals, TOP and the tags are read at entry and
+        // written at each exit and call (fb, rtag), not through used_.
+        if (x87_ || fstatic_) r.regs |= (1u << (16 + FTOP)) | (1u << (16 + FTAG));
+        r.callees.assign(callees_.begin(), callees_.end());
+        r.opaque = opaque_;
+    }
 
 private:
     uint8_t flags_in(uint32_t a) const { return conv_ && conv_->flags_in.contains(a) ? conv_->flags_in.at(a) : 0; }
@@ -320,13 +330,23 @@ private:
     void sync(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
     std::string wb() {
         sync_[cur_] = true;
-        if (!fstatic_) return std::format("\x01{}\x02", cur_);
+        if (!fstatic_ || x87_passes(*ins_[cur_])) return std::format("\x01{}\x02", cur_);
         return std::format("\x01{}\x02" "fwb({}u); ", cur_, unsigned(fd_now_) & 7u);
     }
     std::string reload() const {
         std::string s = std::format("\x04{}\x02", cur_);
-        if (fstatic_) s += std::format("frl({}u);\x03{}\x02 ", unsigned(fd_.at(cur_ + 1)) & 7u, cur_);
+        if (fstatic_ && !x87_passes(*ins_[cur_])) s += std::format("frl({}u);\x03{}\x02 ", unsigned(fd_.at(cur_ + 1)) & 7u, cur_);
         return s;
+    }
+    // A direct call whose callee can't touch the x87 (Lifter::set_touched):
+    // with the stack in locals, its depth, registers and tags carry over the
+    // call as they are, nothing stored or loaded.
+    bool x87_passes(const Insn& i) const {
+        if (!i.is_call() || !touched_) return false;
+        const auto t = i.rel_target();
+        if (!t || (conv_ && conv_->returns_past_caller.contains(*t))) return false;
+        const auto it = touched_->find(*t);
+        return it != touched_->end() && (it->second & (0xFu << 16)) == 0;
     }
 
     void line(std::string_view s) {
@@ -351,9 +371,21 @@ private:
     void emit_szp(uint8_t need, int w);
     void check_stack_balance(const std::vector<std::vector<size_t>>& succ);
 
+    std::string callee(uint32_t t) {
+        callees_.insert(t);
+        return Lifter::name(t);
+    }
+    std::string opaque(std::string s) {
+        opaque_ = true;
+        return s;
+    }
+
     Decoder& dec_;
     const Function& f_;
     const Conventions* conv_;
+    const std::unordered_map<uint32_t, uint32_t>* touched_;
+    std::set<uint32_t> callees_;  // direct call and tail-call targets
+    bool opaque_ = false;         // calls or jumps through dispatch, or runs a native hook
     std::vector<const Insn*> ins_;
     std::unordered_map<uint32_t, size_t> idx_;
     uint32_t used_ = 0;     // bit g: GPR g referenced; bit 8+x: xmm x; bit 16+k: x87 kX87[k]
@@ -372,6 +404,7 @@ private:
     std::vector<uint8_t> fuse_, fdef_;  // per instruction: the locals it reads / writes
     std::vector<bool> sync_;            // per instruction: stores to the Context (a call or an exit)
     std::vector<uint32_t> ruse_, rdef_; // per instruction: the used_ / written_ bits it references / modifies
+    std::vector<uint32_t> cut_;         // per call: the used_ bits its callee may touch (stored before, loaded after)
     std::string out_;
 };
 
@@ -555,7 +588,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             const uint32_t t = *i.rel_target();
             if (idx_.contains(t)) line(std::format("if ({}) {{ {}goto L_{:08X}; }}", c->expr, tick(i, t), t));
             else line(std::format("if ({}) {{ QILIN_TAIL(); {}{}{}(c); return; }}  // conditional tail call", c->expr, wb(),
-                                  flags_in(t) ? pack_flags(flags_in(t)) + " " : std::string(), Lifter::name(t)));
+                                  flags_in(t) ? pack_flags(flags_in(t)) + " " : std::string(), callee(t)));
             return;
         }
         if (is_setcc(M)) {
@@ -850,11 +883,16 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             }
             mark(ESP);
             const uint32_t ret = i.end();
+            // What the callee can't touch stays in our locals over the call
+            // (Lifter::set_touched). One that may return past us returns
+            // through our frame, our registers unstored: it touches all.
+            if (t && touched_ && touched_->contains(*t) && !(conv_ && conv_->returns_past_caller.contains(*t)))
+                cut_[cur_] = touched_->at(*t);
             std::string code = "{ ";
             if (!t) code += std::format("const uint32_t t = {}; ", target);
             code += std::format("esp -= 4u; rt::st32(m, esp, 0x{:X}u, 0x{:X}u); {}", ret, i.addr, wb());
             if (t && flags_in(*t)) code += pack_flags(flags_in(*t)) + " ";
-            code += t ? std::format("{}(c); ", Lifter::name(*t)) : std::string("dispatch(c, t); ");
+            code += t ? std::format("{}(c); ", callee(*t)) : opaque("dispatch(c, t); ");
             if (t && flags_out(*t)) code += unpack_flags(flags_out(*t)) + " ";
             if (t && conv_ && conv_->returns_past_caller.contains(*t) && idx_.contains(ret)) {
                 // Returned past us (Conventions::returns_past_caller): our own
@@ -881,7 +919,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             if (auto t = i.rel_target()) {
                 if (idx_.contains(*t)) line(std::format("{}goto L_{:08X};", tick(i, *t), *t));
                 else line(std::format("QILIN_TAIL(); {}{}{}(c); return;  // tail call", wb(),
-                                      flags_in(*t) ? pack_flags(flags_in(*t)) + " " : std::string(), Lifter::name(*t)));
+                                      flags_in(*t) ? pack_flags(flags_in(*t)) + " " : std::string(), callee(*t)));
                 return;
             }
             if (const auto rj = std::ranges::find(f_.rjmps, i.addr, &RegisterJump::at); rj != f_.rjmps.end()) {
@@ -898,8 +936,8 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             if (jt == f_.jtabs.end()) {
                 // Indirect tail call (jmp eax, jmp [eax+0x14], jmp [0x304EC4]).
                 if (width(i, d) != 32) unsupported(i, "16-bit indirect jump");
-                line(std::format("{{ const uint32_t t = {}; QILIN_TAIL(); {}dispatch(c, t); return; }}  // indirect tail call",
-                                 read(i, d, 32), wb()));
+                line(std::format("{{ const uint32_t t = {}; QILIN_TAIL(); {}{}return; }}  // indirect tail call",
+                                 read(i, d, 32), wb(), opaque("dispatch(c, t); ")));
                 return;
             }
             use(gpr(d.index)->gpr);
@@ -985,7 +1023,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             use(ECX);
             const uint32_t t = *i.rel_target();
             if (idx_.contains(t)) line(std::format("if (ecx == 0u) {{ {}goto L_{:08X}; }}", tick(i, t), t));
-            else line(std::format("if (ecx == 0u) {{ QILIN_TAIL(); {}{}(c); return; }}  // conditional tail call", wb(), Lifter::name(t)));
+            else line(std::format("if (ecx == 0u) {{ QILIN_TAIL(); {}{}(c); return; }}  // conditional tail call", wb(), callee(t)));
             return;
         }
         case ZYDIS_MNEMONIC_SHLD: case ZYDIS_MNEMONIC_SHRD: {
@@ -1844,7 +1882,7 @@ void FnEmitter::plan_x87(const std::vector<std::vector<size_t>>& succ, const std
             const Insn& i = *ins_[k];
             const int o = off[k] + (i.isa_ext == ZYDIS_ISA_EXT_X87 ? *x87_depth_change(i) : 0);
             for (const size_t t : succ[k]) {
-                const bool after_call = i.is_call() && falls[k] && t == k + 1;
+                const bool after_call = i.is_call() && falls[k] && t == k + 1 && !x87_passes(i);
                 if (!(after_call ? reach(t, new_base(), 0) : reach(t, base[k], o))) return;
             }
         }
@@ -1880,33 +1918,37 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
     struct Flow {
         std::vector<uint32_t> dirty, live;
     };
-    auto solve = [&](const std::vector<uint32_t>& uses, const std::vector<uint32_t>& defs) {
+    // cut: per instruction, what a call or exit there stores (and a call
+    // loads after); the rest passes over a call's edge to its return.
+    auto solve = [&](const std::vector<uint32_t>& uses, const std::vector<uint32_t>& defs, const std::vector<uint32_t>& cut) {
         Flow f{std::vector<uint32_t>(n, 0), std::vector<uint32_t>(n, 0)};
         for (bool changed = true; changed;) {
             changed = false;
             for (size_t k = 0; k < n; ++k)
                 for (const size_t t : succ[k]) {
-                    const uint32_t d = f.dirty[t] | f.dirty[k] | defs[k];
-                    if (!call_edge(k, t) && d != f.dirty[t]) f.dirty[t] = d, changed = true;
+                    const uint32_t d = f.dirty[t] | ((f.dirty[k] | defs[k]) & (call_edge(k, t) ? ~cut[k] : ~0u));
+                    if (d != f.dirty[t]) f.dirty[t] = d, changed = true;
                 }
         }
         for (bool changed = true; changed;) {
             changed = false;
             for (size_t k = n; k-- > 0;) {
                 uint32_t out = 0;
-                for (const size_t t : succ[k])
-                    if (!call_edge(k, t)) out |= f.live[t];
-                const uint32_t in = uses[k] | (sync_[k] ? f.dirty[k] : 0) | (out & ~defs[k]);
+                for (const size_t t : succ[k]) out |= f.live[t] & (call_edge(k, t) ? ~cut[k] : ~0u);
+                const uint32_t in = uses[k] | (sync_[k] ? f.dirty[k] & cut[k] : 0) | (out & ~defs[k]);
                 if (in != f.live[k]) f.live[k] = in, changed = true;
             }
         }
         return f;
     };
-    const Flow r = solve(ruse_, rdef_);
+    const Flow r = solve(ruse_, rdef_, cut_);
     reg_entry_live_ = r.live[idx_.at(f_.start)];
     Flow x;
     if (fstatic_) {
-        x = solve(std::vector<uint32_t>(fuse_.begin(), fuse_.end()), std::vector<uint32_t>(fdef_.begin(), fdef_.end()));
+        std::vector<uint32_t> cut(n, ~0u);
+        for (size_t k = 0; k < n; ++k)
+            if (x87_passes(*ins_[k])) cut[k] = 0;
+        x = solve(std::vector<uint32_t>(fuse_.begin(), fuse_.end()), std::vector<uint32_t>(fdef_.begin(), fdef_.end()), cut);
         entry_live_ = uint8_t(x.live[idx_.at(f_.start)]);
     }
     std::string done;
@@ -1921,18 +1963,18 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
         const size_t e = out_.find('\x02', p);
         const size_t k = std::stoul(out_.substr(p + 1, e - p - 1));
         if (ch == '\x01') {
-            const uint32_t stores = r.dirty[k] | rdef_[k];
+            const uint32_t stores = (r.dirty[k] | rdef_[k]) & cut_[k];
             for (int g = 0; g < 8; ++g)
                 if (stores & (1u << g)) done += std::format("c.{0} = {0}; ", kGpr[size_t(g)]);
             for (int j = 0; j < 8; ++j)
                 if (stores & (1u << (8 + j))) done += std::format("c.xmm[{0}] = xmm{0}; ", j);
             for (int j = 0; j < 4; ++j)
                 if (stores & (1u << (16 + j))) done += std::format("c.{0} = {0}; ", kX87[size_t(j)]);
-            if (fstatic_)
+            if (fstatic_ && !x87_passes(*ins_[k]))
                 for (unsigned j = 0; j < 8; ++j)
                     if (x.dirty[k] & (1u << j)) done += std::format("c.st[(fb + {0}u) & 7u] = fr{0}; ", j);
         } else if (ch == '\x04') {
-            const uint32_t loads = r.live[k + 1];
+            const uint32_t loads = r.live[k + 1] & cut_[k];
             for (int g = 0; g < 8; ++g)
                 if (loads & (1u << g)) done += std::format("{0} = c.{0}; ", kGpr[size_t(g)]);
             for (int j = 0; j < 8; ++j)
@@ -2072,6 +2114,8 @@ std::string FnEmitter::run() {
     if (!(conv_ && conv_->stack_glue.contains(f_.start))) check_stack_balance(succ);
     ruse_.assign(n, 0);
     rdef_.assign(n, 0);
+    cut_.assign(n, Lifter::kAllRegs);
+    if (conv_ && (conv_->before_entry.contains(f_.start) || conv_->after_return.contains(f_.start))) opaque_ = true;
     sync_.assign(n, false);
     if (x87_locals_) plan_x87(succ, falls);
 
@@ -2154,7 +2198,7 @@ std::string FnEmitter::run() {
         emit(i, live_out[k]);
         if (fstatic_)  // the depth the emitter reached is the plan's at every successor (a call starts a base of its own)
             for (const size_t t : succ[k])
-                if (!(i.is_call() && t == k + 1) && fd_[t] != fd_now_)
+                if (!(i.is_call() && t == k + 1 && !x87_passes(i)) && fd_[t] != fd_now_)
                     unsupported(i, std::format("x87 depth {} after it, {} planned at {:08X}", fd_now_, fd_[t], ins_[t]->addr));
         if (falls[k] && !(k + 1 < n && ins_[k + 1]->addr == i.end())) out_ += std::format("    goto L_{:08X};\n", i.end());
     }
@@ -2215,6 +2259,25 @@ std::string FnEmitter::run() {
 
 std::string Lifter::name(uint32_t addr) { return std::format("fn_{:08X}", addr); }
 
+std::unordered_map<uint32_t, uint32_t> Lifter::close(const std::unordered_map<uint32_t, Refs>& refs) {
+    std::unordered_map<uint32_t, uint32_t> t;
+    for (const auto& [a, r] : refs) t[a] = r.opaque ? kAllRegs : r.regs;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& [a, r] : refs) {
+            uint32_t& m = t[a];
+            if (m == kAllRegs) continue;
+            uint32_t v = m;
+            for (const uint32_t g : r.callees) {
+                const auto it = t.find(g);
+                v |= it == t.end() ? kAllRegs : it->second;
+            }
+            if (v != m) m = v, changed = true;
+        }
+    }
+    return t;
+}
+
 namespace {
 constexpr struct { uint8_t bit; const char* name; int x86; } kFlagBits[] = {
     {CF, "cf", 0}, {PF, "pf", 2}, {AF, "af", 4}, {ZF, "zf", 6}, {SF, "sf", 7}, {OF, "of", 11}};
@@ -2234,14 +2297,18 @@ std::string FnEmitter::unpack_flags(uint8_t mask) {
     return e;
 }
 
-std::expected<std::string, LiftFailure> Lifter::lift(const Function& f) {
+std::expected<std::string, LiftFailure> Lifter::lift(const Function& f, Refs* refs) {
     try {
         try {
-            FnEmitter e(dec_, f, conv_, true);
-            return e.run();
+            FnEmitter e(dec_, f, conv_, true, touched_);
+            std::string s = e.run();
+            if (refs) e.refs(*refs);
+            return s;
         } catch (const X87Dynamic&) {
-            FnEmitter e(dec_, f, conv_, false);  // the x87 stack in the Context
-            return e.run();
+            FnEmitter e(dec_, f, conv_, false, touched_);  // the x87 stack in the Context
+            std::string s = e.run();
+            if (refs) e.refs(*refs);
+            return s;
         }
     } catch (const Abort& a) {
         return std::unexpected(a.f);

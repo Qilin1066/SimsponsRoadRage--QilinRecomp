@@ -994,6 +994,37 @@ int main(int argc, char** argv) {
             CHECK(r->contains("fr1 = rt::fadd(fpcw, fr1, fr0);"));
             CHECK(r->contains("c.esp = esp; c.st[(fb + 1u) & 7u] = fr1; fwb(7u); return;"));  // one below the base: the caller's TOP
         }
+        // The same with a callee known to touch only esp (Lifter::set_touched):
+        // the x87 stack and the control word stay in locals over the call.
+        const std::unordered_map<uint32_t, uint32_t> only_esp{{0x11370u, 1u << 4}};
+        Lifter knowing(dec);
+        knowing.set_touched(&only_esp);
+        r = knowing.lift(over);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("rt::st32(m, esp, 0x12087u, 0x12082u); c.esp = esp; fn_00011370(c); esp = c.esp; "
+                              "rt::check_return(c, 0x12087u, 0x12082u);"));
+            CHECK(r->contains("fr0 = rt::fadd(fpcw, fr0, fr7);"));  // the depth carries over the call
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 0u) & 7u] = fr0; c.st[(fb + 7u) & 7u] = fr7; fwb(0u); return;"));
+        }
+    }
+    {
+        // Lifter::close: a function's registers with its callees', transitively;
+        // a callee with no lifted body, or one calling through dispatch: all.
+        std::unordered_map<uint32_t, Lifter::Refs> refs;
+        refs[1].regs = 0x10u;
+        refs[1].callees = {2u};
+        refs[2].regs = 0x01u;
+        refs[2].callees = {1u};  // recursion
+        refs[3].regs = 0x01u;
+        refs[3].callees = {4u};  // no lifted body
+        refs[5].regs = 0x01u;
+        refs[5].opaque = true;
+        refs[6].regs = 0x02u;
+        refs[6].callees = {5u};
+        auto t = Lifter::close(refs);
+        CHECK(t[1] == 0x11u && t[2] == 0x11u);
+        CHECK(t[3] == Lifter::kAllRegs && t[5] == Lifter::kAllRegs && t[6] == Lifter::kAllRegs);
     }
     {
         Function ro;

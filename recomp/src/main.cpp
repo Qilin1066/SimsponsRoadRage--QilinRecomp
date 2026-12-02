@@ -371,21 +371,27 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     // given that frame by a trial.
     std::string secondary;
     std::set<uint32_t> direct_calls, tail_targets;
+    // Two passes: the first finds what lifts and what each function's code
+    // references (Lifter::Refs); the second writes them with the registers
+    // a direct callee can't touch kept in the caller's locals over the call.
+    std::vector<Function> lifted;
+    std::unordered_map<uint32_t, Lifter::Refs> refs;
     auto lift_one = [&](uint32_t a, const Function& fn) {
         ++total;
-        auto r = lifter.lift(fn);
+        Lifter::Refs ref;
+        auto r = lifter.lift(fn, &ref);
         if (!r) {
             failures += r.error().message() + '\n';
             buckets[r.error().category()]++;
             return false;
         }
-        chunk += *r + '\n';
+        lifted.push_back(fn);
+        refs[a] = std::move(ref);
         done.push_back(a);
         called.insert(fn.calls.begin(), fn.calls.end());
         called.insert(fn.tails.begin(), fn.tails.end());
         direct_calls.insert(fn.calls.begin(), fn.calls.end());
         tail_targets.insert(fn.tails.begin(), fn.tails.end());
-        if (++in_chunk == 200) flush();
         return true;
     };
     for (auto& [a, fn] : cfg.functions())
@@ -434,6 +440,17 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
             }
         }
         std::ranges::sort(done);
+    }
+    const std::unordered_map<uint32_t, uint32_t> touched = Lifter::close(refs);
+    lifter.set_touched(&touched);
+    for (const Function& fn : lifted) {
+        auto r = lifter.lift(fn);
+        if (!r) {
+            std::println(stderr, "qilin: error: {:08X} lifted, then not with its callees' registers known: {}", fn.start, r.error().message());
+            return 3;
+        }
+        chunk += *r + '\n';
+        if (++in_chunk == 200) flush();
     }
     flush();
     // Chunks a bigger lift wrote before (into the same folder) go, or they'd be built too.

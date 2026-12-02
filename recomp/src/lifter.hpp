@@ -19,6 +19,8 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "cfg.hpp"
 #include "decoder.hpp"
@@ -86,13 +88,38 @@ public:
     // rt::call_unlifted).
     // Every fn_T a function calls must be defined: lifted, or a stub that
     // forwards to rt::call_unlifted (qilin lift generates those).
-    std::expected<std::string, LiftFailure> lift(const Function& f);
+    // With `refs`, what the generated function references is reported too.
+    struct Refs;
+    std::expected<std::string, LiftFailure> lift(const Function& f, Refs* refs = nullptr);
+
+    // What a lifted function's code can read or write of the Context's
+    // registers: the general registers (bits 0-7, eax..edi), xmm0-7 (bits
+    // 8-15), the x87's TOP, tags, control and status words (bits 16-19).
+    // Calls it makes are followed: its direct callees and tail-call targets;
+    // `opaque` means it can run code nobody can see from here (a call or jump
+    // through dispatch, a native hook). The x87 stack's registers aren't
+    // included: they are stored and loaded at every call.
+    struct Refs {
+        uint32_t regs = 0;
+        std::vector<uint32_t> callees;
+        bool opaque = false;
+    };
+    static constexpr uint32_t kAllRegs = 0xFFFFFu;
+    // Every lifted function's registers with its callees', transitively: a
+    // function absent from `refs` (no lifted body: a stub, a native) or
+    // reaching an opaque one gets kAllRegs.
+    static std::unordered_map<uint32_t, uint32_t> close(const std::unordered_map<uint32_t, Refs>& refs);
+    // Given those, a direct call keeps the caller's registers its callee
+    // can't touch in the caller's locals: neither stored before it nor loaded
+    // after (the map must outlive the Lifter's use of it).
+    void set_touched(const std::unordered_map<uint32_t, uint32_t>* touched) { touched_ = touched; }
 
     static std::string name(uint32_t addr);
 
 private:
     Decoder& dec_;
     const Conventions* conv_;
+    const std::unordered_map<uint32_t, uint32_t>* touched_ = nullptr;
 };
 
 }  // namespace qilin
