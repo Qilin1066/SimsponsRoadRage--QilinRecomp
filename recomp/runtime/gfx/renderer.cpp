@@ -161,7 +161,7 @@ public:
     uint32_t back_index() const override { return back_; }
     uint32_t front_index() const override { return front_; }
     void flush() override {
-        end_pass();
+        end_pass(EndWhy::Flush);
         submit();
     }
     uint32_t create_texture(const TextureData& data) override;
@@ -213,7 +213,7 @@ public:
     Image read_render_target(uint32_t id) override { return read(render_targets_.at(id)); }
     void write_render_target(uint32_t id, const Image& image) override { write(render_targets_.at(id), image); }
     void show_front() override {
-        end_pass();
+        end_pass(EndWhy::Show);
         show(color_[front_]);
     }
     void set_gamma_ramp(const uint8_t ramp[3][256]) override;
@@ -271,7 +271,32 @@ private:
     void record();                                   // makes sure the frame's command buffer is recording
     void transition(Target& t, VkImageLayout to);
     void begin_pass();                               // makes sure the render pass is open, applying pending clears
-    void end_pass();
+    // What ends a pass (for QILIN_GPU_STATS): each pass on a tile-based GPU
+    // stores its attachments, and the one after loads them again.
+    enum class EndWhy : uint8_t {
+        Other, Present, Show, Flush, Write, Read, Submission, Upload, Destroy, Copy, Scale, CreateTarget, PackDepth, SetTarget, SampleTarget, Count
+    };
+    void end_pass(EndWhy why = EndWhy::Other);
+    // QILIN_GPU_STATS=1: the GPU's work for the frames, printed every 300
+    // frames: render passes, what their attachments load and store (the
+    // memory traffic a tile-based GPU has for them), why each ended, clears
+    // inside passes, texture uploads, the gamma ramp.
+    struct GpuStats {
+        bool on = false;
+        uint64_t frames = 0, passes = 0, target_passes = 0;
+        uint64_t color_loads = 0, color_clears = 0, depth_loads = 0, depth_clears = 0, depth_passes = 0;
+        uint64_t loaded = 0, stored = 0, depth_stored = 0;  // bytes
+        uint64_t ends[size_t(EndWhy::Count)] = {};
+        uint64_t clear_attachments = 0, uploads = 0, upload_bytes = 0, gamma_sets = 0, gamma_identity = 0;
+        uint64_t textures = 0, texture_bytes = 0;
+        uint64_t compact_textures[4] = {}, compact_bytes[4] = {};  // grey opaque, grey with alpha, alpha alone, other
+        VkDeviceSize pass_color = 0, pass_depth = 0;  // the open pass's attachments' bytes
+        VkImage pass_depth_image = VK_NULL_HANDLE;
+        // Depth stored by a pass and next cleared whole, never read: bytes.
+        uint64_t depth_stored_unread = 0;
+        std::unordered_map<VkImage, VkDeviceSize> depth_unread;
+    } stats_;
+    void print_stats();
     // Ends the command buffer and submits it, moving to the next slot (which
     // waits for that slot's last submission); the submission can wait for a
     // semaphore before its transfers and signal one when done.
@@ -1023,6 +1048,7 @@ Target VulkanRenderer::create_image(VkFormat format, VkImageUsageFlags usage, Vk
 
 bool VulkanRenderer::init(const Config& config, std::string* error) {
     config_ = config;
+    stats_.on = std::getenv("QILIN_GPU_STATS") != nullptr;
     if (config_.width == 0 || config_.height == 0 || config_.width > 16384 || config_.height > 16384 || config_.back_buffers == 0 ||
         config_.back_buffers > 3 || config_.scale_x - 1 > 7 || config_.scale_y - 1 > 7) {
         *error = "bad frame buffer size or count";
@@ -1215,15 +1241,68 @@ void VulkanRenderer::begin_pass() {
     }
     vkCmdBeginRendering(cmd_, &info);
     pass_open_ = true;
+    if (stats_.on) {
+        GpuStats& s = stats_;
+        ++s.passes;
+        s.target_passes += current_rt_ != 0;
+        s.pass_color = VkDeviceSize(back.width) * back.height * 4;
+        s.color_clears += pending_.color, s.color_loads += !pending_.color;
+        if (!pending_.color) s.loaded += s.pass_color;
+        s.pass_depth = 0;
+        if (Target* dt = depth_target()) {
+            ++s.depth_passes;
+            s.pass_depth = VkDeviceSize(dt->width) * dt->height * (depth_format_ == VK_FORMAT_D24_UNORM_S8_UINT ? 4 : 5);
+            const bool cleared = pending_.depth && pending_.stencil;  // both aspects: nothing of it read
+            s.depth_clears += cleared, s.depth_loads += !cleared;
+            if (!cleared) s.loaded += s.pass_depth;
+            if (auto it = s.depth_unread.find(dt->image); it != s.depth_unread.end()) {
+                if (cleared) s.depth_stored_unread += it->second;
+                s.depth_unread.erase(it);
+            }
+            s.pass_depth_image = dt->image;
+        }
+    }
     pending_ = {};
 }
 
-void VulkanRenderer::end_pass() {
+void VulkanRenderer::end_pass(EndWhy why) {
     flush_deferred();
     if (pending_.color || pending_.depth || pending_.stencil) begin_pass();  // clears nothing drew after still happen
     if (!pass_open_) return;
     vkCmdEndRendering(cmd_);
     pass_open_ = false;
+    if (stats_.on) {
+        ++stats_.ends[size_t(why)];
+        stats_.stored += stats_.pass_color + stats_.pass_depth;
+        stats_.depth_stored += stats_.pass_depth;
+        if (stats_.pass_depth) stats_.depth_unread[stats_.pass_depth_image] = stats_.pass_depth;
+    }
+}
+
+void VulkanRenderer::print_stats() {
+    GpuStats& s = stats_;
+    if (!s.on || s.frames % 300 != 0) return;
+    const double f = double(s.frames);
+    std::fprintf(stderr,
+                 "qilin: gpu stats, %llu frames: %.2f passes a frame (%.2f into textures; colour %.2f loaded, %.2f cleared; "
+                 "depth %.2f loaded, %.2f cleared); %.2f MB loaded, %.2f MB stored a frame (%.2f MB of it depth); "
+                 "%.2f clears inside passes, %.2f texture uploads (%.1f KB) a frame; gamma ramps %llu (%llu the identity); "
+                 "depth stored and never read %.2f MB a frame\n",
+                 (unsigned long long)s.frames, s.passes / f, s.target_passes / f, s.color_loads / f, s.color_clears / f, s.depth_loads / f,
+                 s.depth_clears / f, s.loaded / f / 1e6, s.stored / f / 1e6, s.depth_stored / f / 1e6, s.clear_attachments / f, s.uploads / f,
+                 s.upload_bytes / f / 1e3, (unsigned long long)s.gamma_sets, (unsigned long long)s.gamma_identity,
+                 s.depth_stored_unread / f / 1e6);
+    static const char* const kWhy[] = {"other", "present", "show", "flush", "write", "read", "submission", "upload", "destroy",
+                                       "copy", "scale", "create target", "pack depth", "set target", "sample target"};
+    std::string ends;
+    for (size_t i = 0; i < size_t(EndWhy::Count); ++i)
+        if (s.ends[i]) ends += std::string(ends.empty() ? "" : ", ") + kWhy[i] + " " + std::to_string(s.ends[i]);
+    std::fprintf(stderr, "qilin: gpu stats: passes ended by %s; textures %llu (%.1f MB): grey %llu (%.1f MB), grey and alpha %llu (%.1f MB), "
+                 "alpha alone %llu (%.1f MB), colour %llu (%.1f MB)\n",
+                 ends.c_str(), (unsigned long long)s.textures, s.texture_bytes / 1e6, (unsigned long long)s.compact_textures[0],
+                 s.compact_bytes[0] / 1e6, (unsigned long long)s.compact_textures[1], s.compact_bytes[1] / 1e6,
+                 (unsigned long long)s.compact_textures[2], s.compact_bytes[2] / 1e6, (unsigned long long)s.compact_textures[3],
+                 s.compact_bytes[3] / 1e6);
 }
 
 void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) {
@@ -1269,6 +1348,7 @@ void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, co
         attachments[n++].clearValue.depthStencil = {depth, stencil};
     }
     vkCmdClearAttachments(cmd_, n, attachments, uint32_t(clipped.size()), clipped.data());
+    stats_.clear_attachments += stats_.on;
 }
 
 void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
@@ -1361,7 +1441,7 @@ void VulkanRenderer::save_pipeline_cache() {
 
 void VulkanRenderer::present_again() {
     if (!surface_) return;
-    end_pass();
+    end_pass(EndWhy::Show);
     show(color_[front_]);
 }
 
@@ -1417,12 +1497,13 @@ bool VulkanRenderer::acquire_early() {
 
 void VulkanRenderer::present() {
     if (unsaved_pipelines_ && std::chrono::steady_clock::now() - last_pipeline_ > std::chrono::seconds(5)) save_pipeline_cache();
-    end_pass();
+    end_pass(EndWhy::Present);
     if (surface_) show(color_[back_]);
     else submit();
     front_ = back_;
     back_ = (back_ + 1) % uint32_t(color_.size());
     ++frames_;
+    if (stats_.on) ++stats_.frames, print_stats();
 }
 
 // The swapchain for a drawable of width × height pixels: images the frame is
@@ -1741,6 +1822,12 @@ std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines
 
 void VulkanRenderer::set_gamma_ramp(const uint8_t ramp[3][256]) {
     if (gamma_set_ && std::memcmp(gamma_, ramp, sizeof gamma_) == 0) return;
+    if (stats_.on) {
+        bool identity = true;
+        for (int k = 0; k < 3; ++k)
+            for (int i = 0; i < 256; ++i) identity = identity && ramp[k][i] == i;
+        ++stats_.gamma_sets, stats_.gamma_identity += identity;
+    }
     std::memcpy(gamma_, ramp, sizeof gamma_);
     gamma_set_ = true;
     if (gamma_texture_) destroy_texture(gamma_texture_);
@@ -2267,7 +2354,7 @@ void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0)
     }
     const VkBuffer staging = staging_buffer(bgra.data(), bgra.size());
     const bool was_open = pass_open_;
-    end_pass();
+    end_pass(EndWhy::Write);
     record();
     const VkImageLayout before = t.layout;  // a render target goes back to being sampled
     transition(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -2285,7 +2372,7 @@ void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0)
 // the picture's settings say (the CRT look, the scaling and the gamma ramp
 // left out). At the frame's own size with neither.
 Image VulkanRenderer::read_shown(uint32_t width, uint32_t height) {
-    end_pass();
+    end_pass(EndWhy::Read);
     Target& frame = color_[front_];
     const bool fsr = picture_.fsr && (width > frame.width || height > frame.height);
     if (fsr) fsr_objects(width, height);
@@ -2330,7 +2417,7 @@ Image VulkanRenderer::read(Target& t, bool full) {
         check(vkAllocateMemory(device_, &alloc, nullptr, &readback_memory_), "vkAllocateMemory");
         check(vkBindBufferMemory(device_, readback_, readback_memory_, 0), "vkBindBufferMemory");
     }
-    end_pass();
+    end_pass(EndWhy::Read);
     record();
     const VkImageLayout before = t.layout;
     transition(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -2798,7 +2885,7 @@ uint32_t VulkanRenderer::store_uniforms(uint32_t block, const float* data, VkDev
 // submission first.
 void VulkanRenderer::next_submission() {
     const bool was_open = pass_open_;
-    end_pass();
+    end_pass(EndWhy::Submission);
     submit();
     record();
     if (was_open) begin_pass();
@@ -3378,6 +3465,16 @@ uint32_t VulkanRenderer::create_texture(const TextureData& t) {
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, t.levels, 0, layers};
     check(vkCreateImageView(device_, &view, nullptr, &tex.view), "vkCreateImageView");
 
+    if (stats_.on && t.blocks == Blocks::None) {  // what a texture of fewer channels would hold exactly
+        bool grey = true, opaque = true, dark = true;
+        for (size_t i = 0; i + 3 < t.rgba.size(); i += 4) {
+            const uint8_t* p = &t.rgba[i];
+            grey = grey && p[0] == p[1] && p[1] == p[2], opaque = opaque && p[3] == 255, dark = dark && (p[0] | p[1] | p[2]) == 0;
+        }
+        const size_t kind = dark ? 2 : grey && opaque ? 0 : grey ? 1 : 3;
+        ++stats_.textures, stats_.texture_bytes += t.rgba.size();
+        ++stats_.compact_textures[kind], stats_.compact_bytes[kind] += t.rgba.size();
+    }
     upload_texels(tex.image, t, true);
     tex.width = t.width, tex.height = t.height, tex.depth = t.depth, tex.levels = t.levels, tex.faces = t.faces, tex.blocks = t.blocks;
 
@@ -3403,8 +3500,9 @@ bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
 
 void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fresh) {
     const bool was_open = pass_open_;
-    end_pass();
+    end_pass(EndWhy::Upload);
     record();
+    if (stats_.on) ++stats_.uploads, stats_.upload_bytes += t.rgba.size();
     // Where the texels come from: the ring, else a buffer freed after the submission.
     VkBuffer from = VK_NULL_HANDLE;
     VkDeviceSize base = 0;
@@ -3470,13 +3568,13 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
 
 void VulkanRenderer::destroy_texture(uint32_t id) {
     if (auto rt = render_targets_.find(id); rt != render_targets_.end()) {
-        if (id == current_rt_) end_pass(), current_rt_ = 0, rt_depth_ = Renderer::kDeviceDepth;
+        if (id == current_rt_) end_pass(EndWhy::Destroy), current_rt_ = 0, rt_depth_ = Renderer::kDeviceDepth;
         dead_textures_.push_back({rt->second.image, rt->second.memory, rt->second.view});
         render_targets_.erase(rt);
         return;
     }
     if (auto dt = depth_targets_.find(id); dt != depth_targets_.end()) {
-        if (id == rt_depth_) end_pass(), rt_depth_ = 0;
+        if (id == rt_depth_) end_pass(EndWhy::Destroy), rt_depth_ = 0;
         dead_textures_.push_back({dt->second.image, dt->second.memory, dt->second.view});
         depth_targets_.erase(dt);
         return;
@@ -3495,8 +3593,8 @@ void VulkanRenderer::copy_frame_to_target(uint32_t frame_index, uint32_t target_
     if (frame_index >= color_.size() || it == render_targets_.end() || regions.empty()) return;
     Target& from = color_[frame_index];
     Target& to = it->second;
-    if (target_id == current_rt_) end_pass(), current_rt_ = 0, rt_depth_ = Renderer::kDeviceDepth;  // not drawn into while it's copied into
-    end_pass();
+    if (target_id == current_rt_) end_pass(EndWhy::Copy), current_rt_ = 0, rt_depth_ = Renderer::kDeviceDepth;  // not drawn into while it's copied into
+    end_pass(EndWhy::Copy);
     record();
     transition(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     transition(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -3521,7 +3619,7 @@ void VulkanRenderer::copy_frame_to_target(uint32_t frame_index, uint32_t target_
 void VulkanRenderer::set_resolution_scale(uint32_t x, uint32_t y) {
     x = std::clamp<uint32_t>(x, 1, 8), y = std::clamp<uint32_t>(y, 1, 8);
     if (x == config_.scale_x && y == config_.scale_y) return;
-    end_pass();
+    end_pass(EndWhy::Scale);
     wait_idle();
     config_.scale_x = x, config_.scale_y = y;
     // Each image made again at the new size: colour scaled across (linear),
@@ -3573,7 +3671,7 @@ uint32_t VulkanRenderer::create_render_target(uint32_t width, uint32_t height) {
                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                              VK_IMAGE_ASPECT_COLOR_BIT, width, height);
     const bool was_open = pass_open_;
-    end_pass();
+    end_pass(EndWhy::CreateTarget);
     record();
     transition(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const VkClearColorValue zero{};
@@ -3592,7 +3690,7 @@ uint32_t VulkanRenderer::create_depth_target(uint32_t width, uint32_t height) {
                                  (depth_sampled_ ? VK_IMAGE_USAGE_SAMPLED_BIT : 0),
                              VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, width, height);
     const bool was_open = pass_open_;
-    end_pass();
+    end_pass(EndWhy::CreateTarget);
     record();
     transition(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const VkClearDepthStencilValue zero{};
@@ -3682,7 +3780,7 @@ bool VulkanRenderer::pack_depth(uint32_t depth_id, uint32_t rt_id) {
     }
     // Outside the pass: the next one takes the current target and depth back
     // into their attachment layouts.
-    end_pass();
+    end_pass(EndWhy::PackDepth);
     record();
     // Views of each aspect alone (sampling reads one), freed with the submission.
     VkImageView aspect_view[2] = {};
@@ -3759,7 +3857,7 @@ void VulkanRenderer::set_render_target(uint32_t id, uint32_t depth) {
             std::exit(3);
         }
     }
-    end_pass();
+    end_pass(EndWhy::SetTarget);
     current_rt_ = id;
     rt_depth_ = depth;
 }
@@ -3790,7 +3888,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
             std::exit(3);
         }
         if (rt->second.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-            end_pass();
+            end_pass(EndWhy::SampleTarget);
             record();
             transition(rt->second, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
