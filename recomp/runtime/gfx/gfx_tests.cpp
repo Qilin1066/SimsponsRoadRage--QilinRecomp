@@ -201,6 +201,31 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
         r.destroy_texture(t);
     }
     d.textures[0] = 0;
+
+    // The vertex block is put in the ring again only when a constant the
+    // program reads changes: the colour comes from c4 (vec4 100); c0 (96),
+    // which it doesn't read, changes between the draws too.
+    {
+        gfx::vsh::Program cp;
+        gfx::vsh::Instruction pos{}, col{};
+        pos.mac = gfx::vsh::Mac::Mov; pos.a.kind = gfx::vsh::Src::Input; pos.a.index = 0;
+        pos.out_mask = 0xF; pos.out_address = gfx::vsh::kPos;
+        col.mac = gfx::vsh::Mac::Mov; col.a.kind = gfx::vsh::Src::Const; col.constant = 100;
+        col.out_mask = 0xF; col.out_address = gfx::vsh::kD0; col.final = true;
+        cp.code = {pos, col};
+        const auto cvs = gfx::nv2a::vertex_program(cp, inputs);
+        const gfx::DrawCmd saved = d;
+        d.vs_key = 10000 - 1; d.vs_code = &cvs; d.vs_program = &cp;
+        cs = {}; cs.final_abcd = 4; cs.final_efgh = 0x1400;  // the diffuse colour, out
+        const float colours[4][4] = {{1, 0, 0, 1}, {1, 0, 0, 1}, {0, 0, 1, 1}, {0, 0, 1, 1}};
+        for (uint32_t i = 0; i < 4; ++i) {
+            std::copy_n(colours[i], 4, &vsu[100 * 4]);
+            vsu[96 * 4] = float(i);  // unread
+            check(cs, int(colours[i][0] * 255), 0, int(colours[i][2] * 255), 255);
+        }
+        std::fill_n(&vsu[96 * 4], 8, 0.0f);
+        d = saved;
+    }
     CHECK(r.validation_errors() == 0);
     std::puts("graphics regressions: combiners, back faces, depth/stencil, pass ordering, texture sets and mip limits passed");
 }
