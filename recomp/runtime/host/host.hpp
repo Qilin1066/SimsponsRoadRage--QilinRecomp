@@ -181,6 +181,9 @@ void set_game_aspect(const rt::Mem& m, float aspect, bool running);
 void projection_built(rt::Context& c);
 // The game's cameras set again for a new shape (aspect.cpp).
 void rewiden_cameras(rt::Context& c);
+// Whether a camera was given this aspect (aspect.cpp): a projection built
+// with it is a camera's view, not 2D laid out for the screen.
+bool camera_aspect(float aspect);
 // The volume of what's played (0 to 1), and pausing the sound with the game
 // (the settings menu): nothing is mixed and the audio clock stands still.
 void set_output_volume(float volume);

@@ -121,6 +121,15 @@ void projection_built(rt::Context& c) {
     g_cameras[camera] = {fov, own, f, a};
 }
 
+// Whether a camera was given this aspect here (widened, or at 4:3 the
+// game's own), within the rounding of a projection built from it: what
+// tells a draw through a camera from 2D laid out for the 4:3 screen (d3d.cpp).
+bool camera_aspect(float aspect) {
+    return std::ranges::any_of(g_cameras, [aspect](const auto& e) {
+        return std::fabs(std::bit_cast<float>(e.second.set_aspect) - aspect) <= 1e-3f * aspect;
+    });
+}
+
 // After a change of shape: each camera widened before, still holding what it
 // was given (and still a camera), set again from the game's values.
 void rewiden_cameras(rt::Context& c) {
