@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Changed
+- Lifted code keeps the x87 tag word relative to TOP, so calls and returns in floating-point code no longer rotate it by a run-time amount, and TOP and the tags are written back only when a push, a pop or a tag change happened since the last call. After a direct call to a function whose effect on the stack pointer is proven (4,654 functions), esp is computed instead of read back. The game's code is 3.6% smaller on x64 and 3.5% on AArch64; no measurable speed change; frames identical.
 - The vertex arena holds 524,288 vertices (10 MB planes: 60 MB in a race instead of 108 MB), for the Raspberry Pi's memory; the race's frames are identical.
 - `docs/code-analysis.md` lists everything lifted code can reach outside itself (the 69 stubs, every kernel import and the values passed to it, the XDK libraries, Direct3D's shaders and states in the disc's data), each proven native, lifted, implemented or unreachable.
 
