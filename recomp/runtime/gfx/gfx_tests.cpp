@@ -458,6 +458,27 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
     front = r->read_front_buffer();
     CHECK(pixel_is(front, 10, 10, 128, 128, 128, 255) || pixel_is(front, 10, 10, 127, 127, 127, 255));
 
+    // Part of a frame buffer written from the CPU (CopyRects into the back
+    // buffer): the rectangle only, the rest left as drawn, at 1x and at the
+    // render scale 2x (the rectangle's pixels each 2x2 of the image's).
+    for (uint32_t scale : {1u, 2u}) {
+        r->set_resolution_scale(scale, scale);
+        r->clear(nullptr, 0, gfx::kClearColor, blue, 1.0f, 0);
+        gfx::Image patch{3, 2, std::vector<uint8_t>(3 * 2 * 4, 0)};
+        for (size_t i = 0; i < patch.rgba.size(); i += 4) patch.rgba[i + 1] = 255, patch.rgba[i + 3] = 255;  // green
+        r->write_frame_buffer_rect(r->back_index(), 10, 20, patch);
+        r->write_frame_buffer_rect(r->back_index(), cfg.width - 2, 0, patch);  // past the edge: nothing
+        r->present();
+        const gfx::Image im = r->read_front_buffer_full();
+        CHECK(im.width == cfg.width * scale && im.height == cfg.height * scale);
+        const uint32_t s = scale;
+        CHECK(pixel_is(im, 10 * s, 20 * s, 0, 255, 0, 255) && pixel_is(im, 13 * s - 1, 22 * s - 1, 0, 255, 0, 255));
+        CHECK(pixel_is(im, 10 * s - 1, 20 * s, 0, 0, 255, 255) && pixel_is(im, 13 * s, 21 * s, 0, 0, 255, 255));
+        CHECK(pixel_is(im, 10 * s, 20 * s - 1, 0, 0, 255, 255) && pixel_is(im, 12 * s, 22 * s, 0, 0, 255, 255));
+        CHECK(pixel_is(im, cfg.width * s - 1, 0, 0, 0, 255, 255));
+    }
+    r->set_resolution_scale(1, 1);
+
     if (argc > 1) CHECK(gfx::write_png(argv[1], front));
     CHECK(r->validation_errors() == 0);
     // A draw: a vertex program (oPos = v0, oD0 = v3) and the final combiner

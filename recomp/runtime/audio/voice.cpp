@@ -414,8 +414,8 @@ void Voice::mix(const uint8_t* mem, size_t mem_size, Bins& out, uint32_t frames,
     // signal on 4-7 (DirectSound orders its bins so: the crosstalk
     // canceller's left inputs, then its right); the room path (I3DL2) on 5 and 7.
     const uint32_t ch = format_.channels;
-    std::vector<MixBinVolume> bins = mix_bins;
-    if (bins.empty()) bins = {{kFrontLeft, 0}, {kFrontRight, 0}};
+    static const std::vector<MixBinVolume> kFront = {{kFrontLeft, 0}, {kFrontRight, 0}};
+    const std::vector<MixBinVolume>& bins = mix_bins.empty() ? kFront : mix_bins;
     const bool hrtf = three_d.active && three_d.hrtf && ch == 1 && !hrtf_out_.empty();
     const bool by_route = hrtf && bins.size() >= 4;
     if (route_gain_.size() != bins.size()) route_gain_.assign(bins.size(), -1.0f);  // -1: no ramp (unless fresh)
@@ -636,7 +636,11 @@ void saturate(Bins& bins, uint32_t first_bin, uint32_t count) {
     constexpr float kTop = 1.0f - 1.0f / 8388608.0f;
     for (uint32_t b = first_bin; b < first_bin + count && b < kMixBinCount; ++b) {
         float* x = bins.bin(b);
-        for (uint32_t i = 0; i < bins.frames; ++i) x[i] = std::isfinite(x[i]) ? std::clamp(x[i], -1.0f, kTop) : 0.0f;  // never pass on a NaN
+        for (uint32_t i = 0; i < bins.frames; ++i) {  // never pass on a NaN or an infinity (told by the exponent: a loop that vectorises)
+            uint32_t u;
+            std::memcpy(&u, &x[i], 4);
+            x[i] = (u & 0x7F800000u) != 0x7F800000u ? std::clamp(x[i], -1.0f, kTop) : 0.0f;
+        }
     }
 }
 
@@ -655,10 +659,15 @@ void Limiter::process(float* io, uint32_t frames) {
         const float incoming = peak > 1.0f ? 1.0f / peak : 1.0f;  // goes out kLookahead frames from now
         double next = incoming < gain_ ? gain_ - (gain_ - incoming) / double(kLookahead + 1) : gain_;
         double lowest = incoming;
-        for (uint32_t k = 0; k < kLookahead; ++k) {
-            const float n = need_[(pos_ + k) % kLookahead];
-            lowest = std::min(lowest, double(n));
-            if (n < gain_) next = std::min(next, gain_ - (gain_ - n) / double(k + 1));
+        // At unity with nothing in the window or coming in needing less, the
+        // search below finds nothing (next and lowest stay 1): skipped.
+        if (below_ || incoming < 1.0f || gain_ != 1.0) {
+            for (uint32_t k = 0; k < kLookahead; ++k) {
+                const uint32_t at = pos_ + k < kLookahead ? pos_ + k : pos_ + k - kLookahead;
+                const float n = need_[at];
+                lowest = std::min(lowest, double(n));
+                if (n < gain_) next = std::min(next, gain_ - (gain_ - n) / double(k + 1));
+            }
         }
         if (next < gain_) {
             gain_ = next;
@@ -668,6 +677,7 @@ void Limiter::process(float* io, uint32_t frames) {
         }
         const float out_l = delay_[2 * pos_], out_r = delay_[2 * pos_ + 1];
         delay_[2 * pos_] = l, delay_[2 * pos_ + 1] = r;
+        below_ += uint32_t(incoming < 1.0f) - uint32_t(need_[pos_] < 1.0f);
         need_[pos_] = incoming;
         pos_ = (pos_ + 1) % kLookahead;
         io[2 * i] = gain_ >= 1.0 ? out_l : float(out_l * gain_);

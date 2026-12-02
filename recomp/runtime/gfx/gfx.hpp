@@ -161,6 +161,10 @@ struct DrawCmd {
                           kNoArena, kNoArena, kNoArena, kNoArena, kNoArena, kNoArena, kNoArena, kNoArena};
     const uint32_t* indices = nullptr;
     uint32_t index_count = 0;
+    // Or 16-bit indices as they are in guest memory (no alignment assumed),
+    // index_count of them, each naming vertex index + base_vertex.
+    const void* indices_u16 = nullptr;
+    int32_t base_vertex = 0;
     const float* vs_uniforms = nullptr;
     const float* fs_uniforms = nullptr;
     uint32_t textures[4] = {};  // from create_texture; 0 none
@@ -235,6 +239,11 @@ public:
     // buffer again after such a write.
     virtual Image read_frame_buffer(uint32_t index) = 0;
     virtual void write_frame_buffer(uint32_t index, const Image& image) = 0;
+    // Part of one written: `image` (in the game's pixels, as
+    // write_frame_buffer's) at x, y of the game's pixels, each pixel the
+    // render scale's block; the rest of the frame stays as it was drawn, at
+    // the render resolution. Nothing for a rectangle not inside the frame.
+    virtual void write_frame_buffer_rect(uint32_t index, uint32_t x, uint32_t y, const Image& image) = 0;
     virtual void show_front() = 0;
     // The display's gamma ramp (D3D's SetGammaRamp): red, green and blue
     // tables every frame shown goes through on its way to the window.
