@@ -39,11 +39,11 @@ Unlike the sisters, which replaced many state setters natively, this port lifts 
 | `D3DVertexBuffer_Lock` `0x165480`, `D3DPalette_Lock` `0x1653F0` | the data's cached-window address (plus the offset) |
 | `D3DDevice_SetTile` `0x15C6D0` | the memory controller's tiling: nothing here |
 
-**Left to stop:** these functions aren't replaced and stop when they are called:
-- the visibility tests, `BeginVisibilityTest` `0x15C640`, `EndVisibilityTest` `0x15C670` and `GetVisibilityTestResult` `0x15B5B0`, reached through the engine's thunks at `0x13A870`, `0x13A880` and `0x13A890`;
-- `DrawRectPatch` `0x166C30` (called at `0x13BDE2`) and `DeletePatch` `0x1673E0`.
+**Left to stop:** these functions aren't replaced, and nothing on this disc reaches them; each stops the runtime, named, if anything ever does:
+- the visibility tests, `BeginVisibilityTest` `0x15C640`, `EndVisibilityTest` `0x15C670` and `GetVisibilityTestResult` `0x15B5B0`, reached only through the engine's thunks at `0x13A870`, `0x13A880` and `0x13A890`. Those are slots 5-7 of the vtable at `0x1D48AC`, Pure3D's visibility-test extension, which only the display context's extension lookup (`0x13A920`, slot 3 of `0x1D4800`) makes, for extension `0x500002`; that number appears nowhere else in the executable, in code or data (the game asks only for `0x500003`, at `0xAFFFE`), so no visibility test is ever made.
+- `DrawRectPatch` `0x166C30` and `DeletePatch` `0x1673E0`: Pure3D's prim buffer (vtable `0x1D49E0`) draws (`0x13BD90`, the call at `0x13BDE2`) and frees (its destructor, `0x13B9F4`) rectangular patches only for its primitive type 5 (16 control points a patch; its set-up at `0x13BA66`). The disc's geometry has none: a scan of every file on it finds 1,381 Pure3D prim groups (chunk `0x00010002`), all of type 0 (triangles, 694) or 1 (strips, 687); no code site was found initialising a prim buffer with type 5.
 
-The renderer has no occlusion queries or patches yet.
+The renderer has no occlusion queries or patches.
 
 **Multisampling:** the game asks for `D3DMULTISAMPLE_2_SAMPLES_MULTISAMPLE_QUINCUNX` (`0x1121`).
 - On the console that frame is drawn twice as wide and filtered into a separate front buffer at Swap.
@@ -207,6 +207,4 @@ The width is the game's multisample type's: with `0x1121` (two samples across) t
 SMAA 1x and FSR 1 run on the frame as the sisters' do, at presentation (`gfx/renderer.cpp`). Checked headless with `QILIN_DUMP_SHOWN` (`docs/runtime.md`) on the main menu (frame 1800 of the race script): SMAA changes 6.4% of the frame's pixels, all along edges (the sign's lettering, the wire); FSR at 1440×1080 gives clean upscaled edges, its colours in the right order.
 
 ## Still to do
-- **Occlusion queries:** the visibility tests, for what the engine uses them for.
-- **Patches:** `DrawRectPatch`, if the game draws any.
 - **The HUD:** the type 1 projection.
