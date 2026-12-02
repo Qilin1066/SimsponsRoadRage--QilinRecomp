@@ -1664,7 +1664,7 @@ std::array<Slot, 16> slots(rt::Context& c, const char* fn) {
 // vertex arena; smaller ones cost less to convert than to look up.
 constexpr uint32_t kArenaMinVertices = 16;
 // A stream whose bytes change this many draws in a row is drawn the old
-// way (converted into the ring each time, no comparison) for a while.
+// way (converted for each draw, as its own vertices, no comparison) for a while.
 constexpr uint32_t kUnstableChanges = 3, kUnstableSwaps = 300;
 void forget_vertex_run(Device& d, Device::VertexRun& r) {
     if (r.vertices) d.renderer->arena_free(r.first, r.vertices);
