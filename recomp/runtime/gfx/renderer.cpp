@@ -26,6 +26,8 @@
 #include <set>
 #include <mutex>
 #include <condition_variable>
+#include <deque>
+#include <memory>
 #include <atomic>
 #include <thread>
 #include <span>
@@ -272,7 +274,8 @@ private:
     void create_draw_objects();
     VkDeviceSize ring_alloc(VkDeviceSize bytes, VkDeviceSize align, const void* data);  // into this submission's ring
     VkShaderModule shader(uint64_t key, const std::vector<uint32_t>* code);
-    VkPipeline pipeline(const DrawCmd& cmd);
+    struct Build;
+    VkPipeline pipeline(const DrawCmd& cmd, std::shared_ptr<Build>* pending);
     VkSampler sampler(const SamplerDesc& d);
     Image read(Target& t, bool full = false);
     void write(Target& t, const Image& image);
@@ -334,6 +337,9 @@ private:
     std::chrono::steady_clock::time_point last_pipeline_{};
     void load_pipeline_cache();
     void save_pipeline_cache();
+public:
+    void save_caches() { save_pipeline_cache(); }
+private:
     // The state draw() last set in the command buffer being recorded, so a
     // draw sets only what changed. Forgotten when a command buffer begins
     // and when another pipeline (the present pass's) is bound, which sets
@@ -399,6 +405,55 @@ private:
     std::map<PipelineKey, VkPipeline> pipelines_;
     Costs costs_;
     VkPipeline make_pipeline(const PipelineKey& k, VkShaderModule vs, VkShaderModule fs) const;
+    // A pipeline no draw has needed before is made on a thread of its own
+    // (builder_), not on the game's: the draw that wants it, and every draw
+    // after it, are kept (deferred_) and recorded in their order once it is
+    // made, at the latest when anything else is recorded (flush_deferred,
+    // from end_pass and clear). The command buffer holds the same commands
+    // in the same order, so the pictures are the same, and the game runs on
+    // meanwhile. QILIN_SYNC_PIPELINES=1 makes them on the draw, as before.
+    struct Build {
+        PipelineKey key;
+        VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+        VkPipeline made = VK_NULL_HANDLE;
+        std::atomic<bool> done{false};  // made is set
+    };
+    struct Builder {
+        std::thread worker;
+        std::mutex lock;
+        std::condition_variable wake, done;
+        std::deque<std::shared_ptr<Build>> queue;
+        bool stop = false;
+    } builder_;
+    std::map<PipelineKey, std::shared_ptr<Build>> building_;  // asked for, not yet in pipelines_
+    void start_builder();
+    void stop_builder();
+    VkPipeline take_build(const std::shared_ptr<Build>& b);
+    // A draw's commands, as draw() works them out: recorded at once, or kept
+    // while a pipeline is being made.
+    struct DrawRecord {
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        std::shared_ptr<Build> build;  // the pipeline, while it's being made
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        uint32_t set_offsets[2] = {};
+        uint32_t first = 0, bindings = 0;  // vertex buffer bindings first..first+bindings-1
+        VkBuffer buffers[16] = {};
+        VkDeviceSize offsets[16] = {};
+        VkViewport viewport{};
+        VkRect2D scissor{};
+        VkCullModeFlags cull = 0;
+        VkFrontFace front = VK_FRONT_FACE_CLOCKWISE;
+        bool depth_test = false, depth_write = false, stencil_test = false, bias_on = false, indexed = false;
+        VkCompareOp depth_compare = VK_COMPARE_OP_NEVER, stencil_compare = VK_COMPARE_OP_NEVER;
+        VkStencilOp stencil_fail = VK_STENCIL_OP_KEEP, stencil_pass = VK_STENCIL_OP_KEEP, stencil_depth_fail = VK_STENCIL_OP_KEEP;
+        uint32_t stencil_read = 0, stencil_write = 0, stencil_ref = 0;
+        float blend[4] = {};
+        float bias = 0, slope = 0, line = 1;
+        uint32_t count = 0, first_index = 0;  // vertices, or indices from first_index
+    };
+    std::vector<DrawRecord> deferred_;
+    void record_draw(const DrawRecord& r);
+    void flush_deferred();
     // The pipeline library: what each pipeline was made from (the vertex
     // program and the combiners, not their SPIR-V, which changes with the
     // translators), kept in a file beside the pipeline cache. A thread
@@ -535,6 +590,14 @@ private:
     VkPipeline present_pipeline();
     VkBuffer staging_buffer(const void* data, VkDeviceSize bytes);
 };
+
+// The renderer whose pipeline cache is saved when the process exits: the
+// runtime ends a run with std::exit (the frames asked for shown, the window
+// closed), which doesn't destroy it.
+std::atomic<VulkanRenderer*> g_save_at_exit{nullptr};
+void save_at_exit() {
+    if (VulkanRenderer* r = g_save_at_exit.exchange(nullptr)) r->save_caches();
+}
 
 bool VulkanRenderer::create_instance(std::string* error) {
     const VkResult loaded = config_.surface.loader
@@ -765,6 +828,8 @@ void VulkanRenderer::create_device() {
     volkLoadDevice(device_);
     vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
     load_pipeline_cache();
+    static const bool at_exit = std::atexit(save_at_exit) == 0;
+    if (at_exit) g_save_at_exit = this;
 
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -871,12 +936,16 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
     }
     submit();
     start_library();
+    start_builder();
     return true;
 }
 
 void VulkanRenderer::destroy() {
+    VulkanRenderer* self = this;
+    g_save_at_exit.compare_exchange_strong(self, nullptr);
     if (device_) {
         stop_library();
+        stop_builder();
         vkDeviceWaitIdle(device_);
         auto drop = [&](Target& t) {
             if (t.view) vkDestroyImageView(device_, t.view, nullptr);
@@ -1015,6 +1084,7 @@ void VulkanRenderer::begin_pass() {
 }
 
 void VulkanRenderer::end_pass() {
+    flush_deferred();
     if (pending_.color || pending_.depth || pending_.stencil) begin_pass();  // clears nothing drew after still happen
     if (!pass_open_) return;
     vkCmdEndRendering(cmd_);
@@ -1022,6 +1092,7 @@ void VulkanRenderer::end_pass() {
 }
 
 void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) {
+    flush_deferred();
     if (!target_has_depth()) flags &= ~uint32_t(kClearDepth | kClearStencil);
     if (!(flags & (kClearColor | kClearDepth | kClearStencil))) return;
     const uint32_t tw = target().width, th = target().height, sx = target().sx, sy = target().sy;
@@ -1066,6 +1137,7 @@ void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, co
 }
 
 void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
+    flush_deferred();  // (end_pass has recorded them already)
     if (!recording_) return;
     check(vkEndCommandBuffer(cmd_), "vkEndCommandBuffer");
     recording_ = false;
@@ -1117,7 +1189,7 @@ void VulkanRenderer::load_pipeline_cache() {
         vkGetPhysicalDeviceProperties(gpu_, &props);
         uint32_t header[4] = {};
         if (data.size() >= 32) std::memcpy(header, data.data(), sizeof header);
-        const bool ours = data.size() >= 32 && header[0] >= 32 && header[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+        const bool ours = data.size() >= 32 && header[0] >= 32 && header[0] <= data.size() && header[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
                           header[2] == props.vendorID && header[3] == props.deviceID &&
                           std::memcmp(data.data() + 16, props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
         if (!ours) data.clear();
@@ -1125,7 +1197,11 @@ void VulkanRenderer::load_pipeline_cache() {
     VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     info.initialDataSize = data.size();
     info.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_) == VK_SUCCESS) return;
+    // The driver refused the file (damaged, say): an empty cache, saved over it.
+    info.initialDataSize = 0, info.pInitialData = nullptr;
     if (vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_) != VK_SUCCESS) pipeline_cache_ = VK_NULL_HANDLE;
+    else ++unsaved_pipelines_;
 }
 
 // Written to a new file and renamed over the old one, so a run stopped
@@ -2432,7 +2508,7 @@ bool library_read(std::string_view& in, vsh::Program& p, nv2a::CombinerSetup& cs
 
 }  // namespace
 
-VkPipeline VulkanRenderer::pipeline(const DrawCmd& c) {
+VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pending) {
     PipelineKey k;
     k.vs = c.vs_key, k.fs = c.fs_key, k.inputs = c.inputs, k.constant_inputs = c.constant_inputs & c.inputs, k.primitive = uint8_t(c.primitive);
     k.blend = c.blend, k.write_mask = c.write_mask, k.depth = target_has_depth();
@@ -2441,6 +2517,12 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c) {
         k.ops[0] = uint8_t(c.color_op), k.ops[1] = uint8_t(c.alpha_op);
     }
     if (auto it = pipelines_.find(k); it != pipelines_.end()) return it->second;
+    if (auto it = building_.find(k); it != building_.end()) {  // asked for already
+        const std::shared_ptr<Build> b = it->second;
+        if (deferred_.empty() && b->done) return take_build(b);
+        *pending = b;
+        return VK_NULL_HANDLE;
+    }
     // Made by the library's worker, or being made: taken (or waited for),
     // if it was made from what this draw's shaders are.
     if (library_.worker.joinable()) {
@@ -2458,6 +2540,19 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c) {
         }
         library_.claimed.insert(k);
     }
+    if (builder_.worker.joinable()) {  // made on the builder's thread; this draw waits for it, in order
+        auto b = std::make_shared<Build>();
+        b->key = k, b->vs = shader(c.vs_key, c.vs_code), b->fs = shader(c.fs_key, c.fs_code);
+        building_[k] = b;
+        record_in_library(k, c);
+        {
+            std::lock_guard<std::mutex> hold(builder_.lock);
+            builder_.queue.push_back(b);
+        }
+        builder_.wake.notify_one();
+        *pending = b;
+        return VK_NULL_HANDLE;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     const VkPipeline p = make_pipeline(k, shader(c.vs_key, c.vs_code), shader(c.fs_key, c.fs_code));
     // QILIN_TRACE_PIPELINES=1: each pipeline made as a draw needs it, and how long that took.
@@ -2470,6 +2565,75 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c) {
     last_pipeline_ = std::chrono::steady_clock::now();
     record_in_library(k, c);
     return p;
+}
+
+void VulkanRenderer::start_builder() {
+    if (const char* e = std::getenv("QILIN_SYNC_PIPELINES"); e && *e == '1') return;
+    builder_.worker = std::thread([this] {
+        for (;;) {
+            std::shared_ptr<Build> b;
+            {
+                std::unique_lock<std::mutex> hold(builder_.lock);
+                builder_.wake.wait(hold, [&] { return builder_.stop || !builder_.queue.empty(); });
+                if (builder_.stop) return;
+                b = builder_.queue.front();
+                builder_.queue.pop_front();
+            }
+            const VkPipeline p = make_pipeline(b->key, b->vs, b->fs);
+            {
+                std::lock_guard<std::mutex> hold(builder_.lock);
+                b->made = p, b->done = true;
+            }
+            builder_.done.notify_all();
+        }
+    });
+}
+
+void VulkanRenderer::stop_builder() {
+    if (!builder_.worker.joinable()) return;
+    {
+        std::lock_guard<std::mutex> hold(builder_.lock);
+        builder_.stop = true;
+    }
+    builder_.wake.notify_all();
+    builder_.worker.join();
+    for (auto& [k, b] : building_)
+        if (b->done && b->made) vkDestroyPipeline(device_, b->made, nullptr);
+    building_.clear();
+    deferred_.clear();
+}
+
+// A pipeline the builder was asked for, waited for and kept with the rest.
+VkPipeline VulkanRenderer::take_build(const std::shared_ptr<Build>& b) {
+    if (auto it = pipelines_.find(b->key); it != pipelines_.end()) return it->second;
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+        std::unique_lock<std::mutex> hold(builder_.lock);
+        builder_.done.wait(hold, [&] { return b->done.load(); });
+    }
+    // QILIN_TRACE_PIPELINES=1: each pipeline made for a draw, and how long the draws waited for it.
+    static const bool trace = std::getenv("QILIN_TRACE_PIPELINES") != nullptr;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++costs_.pipelines, costs_.pipeline_ms += ms;
+    if (trace) std::fprintf(stderr, "qilin: pipeline %zu made for a draw, waited %.2f ms\n", pipelines_.size() + 1, ms);
+    pipelines_[b->key] = b->made;
+    building_.erase(b->key);
+    ++unsaved_pipelines_;
+    last_pipeline_ = std::chrono::steady_clock::now();
+    return b->made;
+}
+
+// The draws kept while their pipelines were made, recorded in order.
+void VulkanRenderer::flush_deferred() {
+    if (deferred_.empty()) return;
+    std::vector<DrawRecord> draws = std::move(deferred_);
+    deferred_.clear();
+    for (DrawRecord& r : draws) {
+        if (r.build) r.pipeline = take_build(r.build), r.build.reset();
+        record_draw(r);
+    }
+    draws.clear();
+    deferred_ = std::move(draws);  // its storage, for the next
 }
 
 // A draw pipeline for the key's state and these shaders. Reads only what
@@ -3208,7 +3372,8 @@ void VulkanRenderer::draw(const DrawCmd& c) {
             transition(rt->second, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
     }
-    const VkPipeline pl = pipeline(c);
+    std::shared_ptr<Build> pending;
+    const VkPipeline pl = pipeline(c, &pending);
     // Room for the whole draw in the ring first, so nothing below starts a
     // new submission halfway through its data.
     {
@@ -3316,85 +3481,100 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     begin_pass();
 
 
-    // State the command buffer doesn't hold already.
-    DrawState& was = drawn_;
-    const bool all = !was.valid;
-    if (all || was.pipeline != pl) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pl), was.pipeline = pl;
-    if (all || was.set != set || was.set_offsets[0] != uniform_offsets[0] || was.set_offsets[1] != uniform_offsets[1]) {
-        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 2, uniform_offsets);
-        was.set = set, was.set_offsets[0] = uniform_offsets[0], was.set_offsets[1] = uniform_offsets[1];
-    }
+    // What the draw records: now, or after the draws kept before it.
+    DrawRecord r;
+    r.pipeline = pl, r.build = std::move(pending);
+    r.set = set, r.set_offsets[0] = uniform_offsets[0], r.set_offsets[1] = uniform_offsets[1];
     // The attributes' buffers in one call over the bindings they span (a
     // binding in a gap gets the ring at 0, unread).
     if (count) {
         const uint32_t last = 31 - uint32_t(std::countl_zero(c.inputs));
-        VkBuffer span_buffers[16];
-        VkDeviceSize span_offsets[16];
         for (uint32_t n = first, k = 0; n <= last; ++n) {
             const bool used = c.inputs & (1u << n);
-            span_buffers[n - first] = used ? buffers[k] : ring_;
-            span_offsets[n - first] = used ? offsets[k] : 0;
+            r.buffers[n - first] = used ? buffers[k] : ring_;
+            r.offsets[n - first] = used ? offsets[k] : 0;
             k += used;
         }
-        vkCmdBindVertexBuffers(cmd_, first, last - first + 1, span_buffers, span_offsets);
+        r.first = first, r.bindings = last - first + 1;
     }
     const int32_t tw = int32_t(target().width), th = int32_t(target().height);
-    const VkViewport viewport{0, 0, float(tw), float(th), 0, 1};
-    if (all || std::memcmp(&was.viewport, &viewport, sizeof viewport) != 0) vkCmdSetViewport(cmd_, 0, 1, &viewport), was.viewport = viewport;
+    r.viewport = {0, 0, float(tw), float(th), 0, 1};
     const int64_t ssx = target().sx, ssy = target().sy;  // the scissor is in the game's pixels
     const int32_t sx0 = int32_t(std::clamp<int64_t>(int64_t(c.scissor.x) * ssx, 0, tw)), sy0 = int32_t(std::clamp<int64_t>(int64_t(c.scissor.y) * ssy, 0, th));
     const int32_t sx1 = int32_t(std::clamp<int64_t>((int64_t(c.scissor.x) + c.scissor.w) * ssx, sx0, tw));
     const int32_t sy1 = int32_t(std::clamp<int64_t>((int64_t(c.scissor.y) + c.scissor.h) * ssy, sy0, th));
-    const VkRect2D scissor{{sx0, sy0}, {uint32_t(sx1 - sx0), uint32_t(sy1 - sy0)}};
-    if (all || std::memcmp(&was.scissor, &scissor, sizeof scissor) != 0) vkCmdSetScissor(cmd_, 0, 1, &scissor), was.scissor = scissor;
+    r.scissor = {{sx0, sy0}, {uint32_t(sx1 - sx0), uint32_t(sy1 - sy0)}};
     // Culling a winding: screen space runs y down as in the framebuffer, so
     // "clockwise" is the same on both.
-    const VkCullModeFlags cull = c.cull == Cull::None ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
-    const VkFrontFace front = c.cull == Cull::Clockwise ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
-    if (all || was.cull != cull) vkCmdSetCullMode(cmd_, cull), was.cull = cull;
-    if (all || was.front != front) vkCmdSetFrontFace(cmd_, front), was.front = front;
+    r.cull = c.cull == Cull::None ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+    r.front = c.cull == Cull::Clockwise ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     const bool has_depth = target_has_depth();
-    const bool depth_test = has_depth && (c.depth_test || c.depth_write), depth_write = has_depth && c.depth_write;
-    const VkCompareOp depth_compare = c.depth_test ? VkCompareOp(c.depth_compare) : VK_COMPARE_OP_ALWAYS;
-    if (all || was.depth_test != depth_test) vkCmdSetDepthTestEnable(cmd_, depth_test), was.depth_test = depth_test;
-    if (all || was.depth_write != depth_write) vkCmdSetDepthWriteEnable(cmd_, depth_write), was.depth_write = depth_write;
-    if (all || was.depth_compare != depth_compare) vkCmdSetDepthCompareOp(cmd_, depth_compare), was.depth_compare = depth_compare;
-    const bool stencil_test = has_depth && c.stencil_test;
-    if (all || was.stencil_test != stencil_test) vkCmdSetStencilTestEnable(cmd_, stencil_test), was.stencil_test = stencil_test;
-    const VkStencilOp sf = VkStencilOp(c.stencil_fail), sp = VkStencilOp(c.stencil_pass), sd = VkStencilOp(c.stencil_depth_fail);
-    const VkCompareOp sc = VkCompareOp(c.stencil_compare);
-    if (all || was.stencil_fail != sf || was.stencil_pass != sp || was.stencil_depth_fail != sd || was.stencil_compare != sc) {
-        vkCmdSetStencilOp(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, sf, sp, sd, sc);
-        was.stencil_fail = sf, was.stencil_pass = sp, was.stencil_depth_fail = sd, was.stencil_compare = sc;
-    }
-    if (all || was.stencil_read != c.stencil_read_mask)
-        vkCmdSetStencilCompareMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, c.stencil_read_mask), was.stencil_read = c.stencil_read_mask;
-    if (all || was.stencil_write != c.stencil_write_mask)
-        vkCmdSetStencilWriteMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, c.stencil_write_mask), was.stencil_write = c.stencil_write_mask;
-    if (all || was.stencil_ref != c.stencil_ref)
-        vkCmdSetStencilReference(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, c.stencil_ref), was.stencil_ref = c.stencil_ref;
-    if (all || std::memcmp(was.blend, c.blend_constant, sizeof was.blend) != 0)
-        vkCmdSetBlendConstants(cmd_, c.blend_constant), std::memcpy(was.blend, c.blend_constant, sizeof was.blend);
+    r.depth_test = has_depth && (c.depth_test || c.depth_write), r.depth_write = has_depth && c.depth_write;
+    r.depth_compare = c.depth_test ? VkCompareOp(c.depth_compare) : VK_COMPARE_OP_ALWAYS;
+    r.stencil_test = has_depth && c.stencil_test;
+    r.stencil_fail = VkStencilOp(c.stencil_fail), r.stencil_pass = VkStencilOp(c.stencil_pass), r.stencil_depth_fail = VkStencilOp(c.stencil_depth_fail);
+    r.stencil_compare = VkCompareOp(c.stencil_compare);
+    r.stencil_read = c.stencil_read_mask, r.stencil_write = c.stencil_write_mask, r.stencil_ref = c.stencil_ref;
+    std::memcpy(r.blend, c.blend_constant, sizeof r.blend);
     // ZBias (the NV2A's polygon offset): glPolygonOffset's factor and units
     // are Vulkan's slope and constant factors. The slope is the depth's
     // change per pixel, which at a render resolution s times the game's is
     // 1/s of the console's: the factor times s keeps the offset the
     // console's (or, with s across and down differing, no less), else a
     // floor's projected shadows sink into the floor in patches.
-    const float slope = c.depth_slope * float(std::max(ssx, ssy));
-    const bool bias_on = c.depth_bias != 0 || slope != 0;
-    if (all || was.bias_on != bias_on) vkCmdSetDepthBiasEnable(cmd_, bias_on), was.bias_on = bias_on;
-    if (bias_on && (all || was.bias != c.depth_bias || was.slope != slope))
-        vkCmdSetDepthBias(cmd_, c.depth_bias, 0.0f, slope), was.bias = c.depth_bias, was.slope = slope;
-    const float line = wide_lines_ ? std::clamp(c.line_width * float(ssy), 1.0f, line_width_max_) : 1.0f;
-    if (all || was.line != line) vkCmdSetLineWidth(cmd_, line), was.line = line;
+    r.slope = c.depth_slope * float(std::max(ssx, ssy));
+    r.bias = c.depth_bias;
+    r.bias_on = c.depth_bias != 0 || r.slope != 0;
+    r.line = wide_lines_ ? std::clamp(c.line_width * float(ssy), 1.0f, line_width_max_) : 1.0f;
+    r.indexed = c.indices != nullptr;
+    r.count = c.indices ? c.index_count : c.vertex_count;
+    r.first_index = uint32_t(index_at / 4);  // the ring is the index buffer, at 4-byte alignment: index_at is a whole index
+    if (r.build || !deferred_.empty()) deferred_.push_back(std::move(r));
+    else record_draw(r);
+}
+
+// A draw's commands, with only the state the command buffer doesn't hold already.
+void VulkanRenderer::record_draw(const DrawRecord& r) {
+    DrawState& was = drawn_;
+    const bool all = !was.valid;
+    if (all || was.pipeline != r.pipeline) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeline), was.pipeline = r.pipeline;
+    if (all || was.set != r.set || was.set_offsets[0] != r.set_offsets[0] || was.set_offsets[1] != r.set_offsets[1]) {
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &r.set, 2, r.set_offsets);
+        was.set = r.set, was.set_offsets[0] = r.set_offsets[0], was.set_offsets[1] = r.set_offsets[1];
+    }
+    if (r.bindings) vkCmdBindVertexBuffers(cmd_, r.first, r.bindings, r.buffers, r.offsets);
+    if (all || std::memcmp(&was.viewport, &r.viewport, sizeof r.viewport) != 0) vkCmdSetViewport(cmd_, 0, 1, &r.viewport), was.viewport = r.viewport;
+    if (all || std::memcmp(&was.scissor, &r.scissor, sizeof r.scissor) != 0) vkCmdSetScissor(cmd_, 0, 1, &r.scissor), was.scissor = r.scissor;
+    if (all || was.cull != r.cull) vkCmdSetCullMode(cmd_, r.cull), was.cull = r.cull;
+    if (all || was.front != r.front) vkCmdSetFrontFace(cmd_, r.front), was.front = r.front;
+    if (all || was.depth_test != r.depth_test) vkCmdSetDepthTestEnable(cmd_, r.depth_test), was.depth_test = r.depth_test;
+    if (all || was.depth_write != r.depth_write) vkCmdSetDepthWriteEnable(cmd_, r.depth_write), was.depth_write = r.depth_write;
+    if (all || was.depth_compare != r.depth_compare) vkCmdSetDepthCompareOp(cmd_, r.depth_compare), was.depth_compare = r.depth_compare;
+    if (all || was.stencil_test != r.stencil_test) vkCmdSetStencilTestEnable(cmd_, r.stencil_test), was.stencil_test = r.stencil_test;
+    if (all || was.stencil_fail != r.stencil_fail || was.stencil_pass != r.stencil_pass || was.stencil_depth_fail != r.stencil_depth_fail ||
+        was.stencil_compare != r.stencil_compare) {
+        vkCmdSetStencilOp(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, r.stencil_fail, r.stencil_pass, r.stencil_depth_fail, r.stencil_compare);
+        was.stencil_fail = r.stencil_fail, was.stencil_pass = r.stencil_pass, was.stencil_depth_fail = r.stencil_depth_fail;
+        was.stencil_compare = r.stencil_compare;
+    }
+    if (all || was.stencil_read != r.stencil_read)
+        vkCmdSetStencilCompareMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, r.stencil_read), was.stencil_read = r.stencil_read;
+    if (all || was.stencil_write != r.stencil_write)
+        vkCmdSetStencilWriteMask(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, r.stencil_write), was.stencil_write = r.stencil_write;
+    if (all || was.stencil_ref != r.stencil_ref)
+        vkCmdSetStencilReference(cmd_, VK_STENCIL_FACE_FRONT_AND_BACK, r.stencil_ref), was.stencil_ref = r.stencil_ref;
+    if (all || std::memcmp(was.blend, r.blend, sizeof was.blend) != 0) vkCmdSetBlendConstants(cmd_, r.blend), std::memcpy(was.blend, r.blend, sizeof was.blend);
+    if (all || was.bias_on != r.bias_on) vkCmdSetDepthBiasEnable(cmd_, r.bias_on), was.bias_on = r.bias_on;
+    if (r.bias_on && (all || was.bias != r.bias || was.slope != r.slope))
+        vkCmdSetDepthBias(cmd_, r.bias, 0.0f, r.slope), was.bias = r.bias, was.slope = r.slope;
+    if (all || was.line != r.line) vkCmdSetLineWidth(cmd_, r.line), was.line = r.line;
     was.valid = true;
-    if (c.indices) {
-        // The ring bound once as the index buffer (at 4-byte alignment, index_at is a whole index).
+    if (r.indexed) {
+        // The ring bound once as the index buffer.
         if (all || was.index_buffer != ring_) vkCmdBindIndexBuffer(cmd_, ring_, 0, VK_INDEX_TYPE_UINT32), was.index_buffer = ring_;
-        vkCmdDrawIndexed(cmd_, c.index_count, 1, uint32_t(index_at / 4), 0, 0);
+        vkCmdDrawIndexed(cmd_, r.count, 1, r.first_index, 0, 0);
     } else {
-        vkCmdDraw(cmd_, c.vertex_count, 1, 0, 0);
+        vkCmdDraw(cmd_, r.count, 1, 0, 0);
     }
 }
 
