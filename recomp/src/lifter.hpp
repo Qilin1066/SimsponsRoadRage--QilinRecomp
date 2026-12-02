@@ -81,7 +81,8 @@ public:
     // stores the modified registers to the Context, calls fn_T, reloads the
     // registers and checks the callee returned to the call site. A jump out
     // of the function is a tail call. Indirect calls and jumps go through
-    // rt::call (the generated function table, then rt::call_unlifted).
+    // gen::dispatch (table.cpp: a hash of the generated function table, then
+    // rt::call_unlifted).
     // Every fn_T a function calls must be defined: lifted, or a stub that
     // forwards to rt::call_unlifted (qilin lift generates those).
     std::expected<std::string, LiftFailure> lift(const Function& f);

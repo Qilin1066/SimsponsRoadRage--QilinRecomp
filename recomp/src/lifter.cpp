@@ -761,7 +761,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             if (!t) code += std::format("const uint32_t t = {}; ", target);
             code += std::format("esp -= 4u; rt::st32(m, esp, 0x{:X}u, 0x{:X}u); writeback(); ", ret, i.addr);
             if (t && flags_in(*t)) code += pack_flags(flags_in(*t)) + " ";
-            code += t ? std::format("{}(c); ", Lifter::name(*t)) : std::string("rt::call(c, t); ");
+            code += t ? std::format("{}(c); ", Lifter::name(*t)) : std::string("dispatch(c, t); ");
             if (t && flags_out(*t)) code += unpack_flags(flags_out(*t)) + " ";
             if (t && conv_ && conv_->returns_past_caller.contains(*t) && idx_.contains(ret)) {
                 // Returned past us (Conventions::returns_past_caller): our own
@@ -805,7 +805,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out) {
             if (jt == f_.jtabs.end()) {
                 // Indirect tail call (jmp eax, jmp [eax+0x14], jmp [0x304EC4]).
                 if (width(i, d) != 32) unsupported(i, "16-bit indirect jump");
-                line(std::format("{{ const uint32_t t = {}; QILIN_TAIL(); writeback(); rt::call(c, t); return; }}  // indirect tail call",
+                line(std::format("{{ const uint32_t t = {}; QILIN_TAIL(); writeback(); dispatch(c, t); return; }}  // indirect tail call",
                                  read(i, d, 32)));
                 return;
             }
