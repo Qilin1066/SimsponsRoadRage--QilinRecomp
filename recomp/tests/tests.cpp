@@ -899,7 +899,7 @@ int main(int argc, char** argv) {
             CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
             CHECK(r->contains("auto fwb = [&](uint32_t d_) { c.ftop = (fb - d_) & 7u;"));
             // The return value stays on the x87 stack.
-            CHECK(r->contains("writeback(); c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
+            CHECK(r->contains("esp += 4u; c.esp = esp; c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); return;"));
             CHECK(!r->contains("ST(") && !r->contains("ftop = (ftop"));
         }
     }
@@ -987,12 +987,12 @@ int main(int argc, char** argv) {
         CHECK(r.has_value());
         if (r) {
             // Stored before the call: only what was written; loaded after it: only what is read.
-            CHECK(r->contains("writeback(); c.st[(fb + 7u) & 7u] = fr7; fwb(1u); fn_00011370(c); reload(); frl(0u); "
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 7u) & 7u] = fr7; fwb(1u); fn_00011370(c); esp = c.esp; fpcw = c.fpcw; frl(0u); "
                               "fr0 = c.st[(fb + 0u) & 7u]; fr1 = c.st[(fb + 1u) & 7u]; rt::check_return(c, 0x12087u, 0x12082u);"));
             CHECK(r->contains("auto frl = [&](uint32_t d_) { fb = (c.ftop + d_) & 7u; rtag ="));
             CHECK(r->contains("double fr0 = 0.0, fr1 = 0.0, fr7 = 0.0;"));
             CHECK(r->contains("fr1 = rt::fadd(fpcw, fr1, fr0);"));
-            CHECK(r->contains("writeback(); c.st[(fb + 1u) & 7u] = fr1; fwb(7u); return;"));  // one below the base: the caller's TOP
+            CHECK(r->contains("c.esp = esp; c.st[(fb + 1u) & 7u] = fr1; fwb(7u); return;"));  // one below the base: the caller's TOP
         }
     }
     {
@@ -1050,14 +1050,14 @@ int main(int argc, char** argv) {
         CHECK(r.has_value() && r->contains("switch (ecx)"));
     }
     if (f.contains(0x11000)) {
-        // Calls: push the guest return address, write back, call, reload, check the return.
+        // Calls: push the guest return address, store what was written since
+        // the last call, call, load what is read next, check the return.
         auto r = lifter.lift(f.at(0x11000));
         CHECK(r.has_value());
         if (r) {
-            CHECK(r->contains("esp -= 4u; rt::st32(m, esp, 0x11005u, 0x11000u); writeback(); fn_00011010(c); reload(); "
+            CHECK(r->contains("esp -= 4u; rt::st32(m, esp, 0x11005u, 0x11000u); c.esp = esp; fn_00011010(c); esp = c.esp; "
                               "rt::check_return(c, 0x11005u, 0x11000u); }"));
             CHECK(r->contains("fn_00011100(c);") && r->contains("fn_00011130(c);"));
-            CHECK(r->contains("auto reload = [&] { esp = c.esp; };"));
             CHECK(!r->contains("esp0_"));
         }
         // A callee that can return past its caller (Conventions::returns_past_caller).
@@ -1068,9 +1068,9 @@ int main(int argc, char** argv) {
         CHECK(p.has_value());
         if (p) {
             CHECK(p->contains("const uint32_t esp0_ = c.esp;"));
-            CHECK(p->contains("fn_00011010(c); if (c.ret_to != 0x11005u && c.esp == esp0_ + 4u) { return; } reload(); "
+            CHECK(p->contains("fn_00011010(c); if (c.ret_to != 0x11005u && c.esp == esp0_ + 4u) { return; } esp = c.esp; "
                               "rt::check_return(c, 0x11005u, 0x11000u); }"));
-            CHECK(p->contains("fn_00011100(c); reload();"));  // the other calls as before
+            CHECK(p->contains("fn_00011100(c); esp = c.esp; rt::check_return("));  // the other calls as before
         }
         // Native code before and after a function (Conventions::before_entry, after_return).
         Conventions hooks;
@@ -1081,12 +1081,12 @@ int main(int argc, char** argv) {
         CHECK(h.has_value());
         if (h) {
             CHECK(h->contains("    QILIN_FRAME(0x11000u, c.esp);\n    rt::before_entry(c, 0x11000u);\n"));
-            CHECK(h->contains("writeback(); rt::after_return(c, 0x11000u); return;"));
+            CHECK(h->contains("c.esp = esp; rt::after_return(c, 0x11000u); return;"));
         }
     }
     if (f.contains(0x112D0)) {
         auto r = lifter.lift(f.at(0x112D0));  // __ehhandler stub: mov eax, &FuncInfo; jmp __CxxFrameHandler
-        CHECK(r.has_value() && r->contains("eax = 0x12040u;") && r->contains("writeback(); fn_00011130(c); return;  // tail call"));
+        CHECK(r.has_value() && r->contains("eax = 0x12040u;") && r->contains("QILIN_TAIL(); c.eax = eax; fn_00011130(c); return;  // tail call"));
     }
     if (f.contains(0x11130)) {
         auto r = lifter.lift(f.at(0x11130));
