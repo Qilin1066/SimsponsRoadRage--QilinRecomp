@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+- The vertex arena holds 524,288 vertices (10 MB planes: 60 MB in a race instead of 108 MB), for the Raspberry Pi's memory; the race's frames are identical.
+- `docs/code-analysis.md` lists everything lifted code can reach outside itself (the 69 stubs, every kernel import and the values passed to it, the XDK libraries, Direct3D's shaders and states in the disc's data), each proven native, lifted, implemented or unreachable.
+
+### Fixed
+- A session could stop when the game reopened a file kept in its cache on the utility drive: the kernel answers FileInternalInformation (GetFileInformationByHandle's file index).
+- Every status the kernel returns has an error code in RtlNtStatusToDosError, instead of stopping in XAPI's error path.
+
 ## [0.2.3] - 2026-12-02
 
 Reliability, from GBTGhoulies--QilinRecomp 0.48–0.49: guest file names kept inside their folders, safer saves with a five-version history, memory and timer fixes, and an orderly shutdown on every exit.
