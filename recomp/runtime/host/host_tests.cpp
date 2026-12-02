@@ -325,6 +325,104 @@ int main() {
         CHECK(saved == "abcabcabc");
         CHECK(g.call("NtQueryFullAttributesFile", {g.attributes("\\Device\\Harddisk0\\Partition1\\SAVE.DAT"), buf}) == 0);
         CHECK(g.u32(buf + 40) == 9 && g.u32(buf + 48) == 0x80);  // EndOfFile; FILE_ATTRIBUTE_NORMAL
+
+        // The save history: five copies from before each change, one per
+        // handle however many writes it makes, the newest 1.bin.
+        const uint32_t save_name = g.attributes("\\Device\\Harddisk0\\Partition1\\save.dat");
+        const fs::path history = root / "hdd" / "save-history" / "partition1" / "save.dat";
+        for (uint32_t version = 1; version <= 6; ++version) {
+            CHECK(g.call("NtCreateFile", {handle, 0xC0100000, save_name, iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+            const uint32_t out = g.u32(handle);
+            g.ram[text] = uint8_t('0' + version);
+            CHECK(g.call("NtWriteFile", {out, 0, 0, 0, iosb, text, 1, 0}) == 0);
+            CHECK(g.call("NtWriteFile", {out, 0, 0, 0, iosb, text, 1, 0}) == 0);
+            CHECK(g.call("NtFlushBuffersFile", {out, iosb}) == 0);
+            CHECK(g.call("NtClose", {out}) == 0);
+        }
+        std::string kept;
+        std::getline(std::ifstream(history / "1.bin", std::ios::binary), kept);
+        CHECK(kept == "55");
+        std::getline(std::ifstream(history / "5.bin", std::ios::binary), kept);
+        CHECK(kept == "11");  // "abcabcabc", before 1, dropped off the end
+        CHECK(!fs::exists(history / "6.bin"));
+        // A cache partition keeps no history.
+        CHECK(g.call("NtCreateFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\c.bin"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+        CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+        CHECK(g.call("NtCreateFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\c.bin"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+        CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+        CHECK(!fs::exists(root / "hdd" / "save-history" / "partition3"));
+        // A history that can't be written refuses the change: the save stays.
+        fs::remove_all(root / "hdd" / "save-history");
+        std::ofstream(root / "hdd" / "save-history", std::ios::binary) << "blocked";
+        CHECK(g.call("NtCreateFile", {handle, 0xC0100000, save_name, iosb, 0, 0x80, 0, 5, 0x60}) == 0xC0000022);
+        CHECK(fs::file_size(root / "hdd" / "partition1" / "save.dat") == 2);
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, save_name, iosb, 0, 0x60}) == 0);
+        const uint32_t guarded = g.u32(handle);
+        CHECK(g.call("NtWriteFile", {guarded, 0, 0, 0, iosb, text, 3, 0}) == 0xC0000022 && g.u32(iosb + 4) == 0);
+        const uint32_t size_in = g.alloc(8);
+        g.put32(size_in, 0);
+        g.put32(size_in + 4, 0);
+        CHECK(g.call("NtSetInformationFile", {guarded, iosb, size_in, 8, 20}) == 0xC0000022);  // truncating it: refused too
+        CHECK(g.call("NtClose", {guarded}) == 0);
+        CHECK(fs::file_size(root / "hdd" / "partition1" / "save.dat") == 2);
+        fs::remove(root / "hdd" / "save-history");
+
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, save_name, iosb, 0, 0x60}) == 0);
+        const uint32_t rw = g.u32(handle);
+        // Negative offsets and short structures are refused, the position kept.
+        g.put32(off, 0);
+        g.put32(off + 4, 0x80000000u);
+        CHECK(g.call("NtReadFile", {rw, 0, 0, 0, iosb, buf, 1, off}) == 0xC000000D && g.u32(iosb + 4) == 0);
+        CHECK(g.call("NtWriteFile", {rw, 0, 0, 0, iosb, text, 1, off}) == 0xC000000D);
+        CHECK(g.call("NtSetInformationFile", {rw, iosb, off, 8, 14}) == 0xC000000D);
+        CHECK(g.call("NtSetInformationFile", {rw, iosb, off, 1, 20}) == 0xC0000004);
+        CHECK(g.call("NtSetInformationFile", {rw, iosb, off, 0, 13}) == 0xC0000004);
+        CHECK(g.call("NtQueryInformationFile", {rw, iosb, buf, 8, 14}) == 0 && g.u32(buf) == 0 && g.u32(buf + 4) == 0);
+        // A handle that isn't one: its IO_STATUS_BLOCK says so too.
+        CHECK(g.call("NtReadFile", {0xFFFCu, 0, 0, 0, iosb, buf, 1, 0}) == 0xC0000008 && g.u32(iosb) == 0xC0000008);
+        // FILE_WRITE_TO_END_OF_FILE is the NT sentinel, not a negative seek.
+        g.put32(off, 0xFFFFFFFFu);
+        g.put32(off + 4, 0xFFFFFFFFu);
+        CHECK(g.call("NtWriteFile", {rw, 0, 0, 0, iosb, text, 1, off}) == 0);
+        CHECK(fs::file_size(root / "hdd" / "partition1" / "save.dat") == 3);
+        g.put32(off, 0);
+        g.put32(off + 4, 0);
+        CHECK(g.call("NtReadFile", {rw, 0, 0, 0, iosb, buf, 8, off}) == 0 && g.u32(iosb + 4) == 3);
+        CHECK(g.call("NtFlushBuffersFile", {rw, iosb}) == 0);  // a read's EOF on a read/write handle is no failure
+        CHECK(g.call("NtClose", {rw}) == 0);
+        // A read-only handle on a writable partition sees another's growth.
+        CHECK(g.call("NtOpenFile", {handle, 0x80100000, save_name, iosb, 0, 0x60}) == 0);
+        const uint32_t reader = g.u32(handle);
+        CHECK(g.call("NtReadFile", {reader, 0, 0, 0, iosb, buf, 8, 0}) == 0 && g.u32(iosb + 4) == 3);
+        {
+            std::ofstream grow(root / "hdd" / "partition1" / "save.dat", std::ios::binary | std::ios::app);
+            grow << "more";
+        }
+        CHECK(g.call("NtReadFile", {reader, 0, 0, 0, iosb, buf, 8, 0}) == 0 && g.u32(iosb + 4) == 4);
+        CHECK(g.call("NtReadFile", {reader, 0, 0, 0, iosb, buf, 8, 0}) == 0xC0000011);
+        CHECK(g.call("NtClose", {reader}) == 0);
+        // Deleting a save keeps it in the history first.
+        CHECK(g.call("NtOpenFile", {handle, 0xC0110000, save_name, iosb, 0, 0x60}) == 0);
+        const uint32_t doomed = g.u32(handle), yes = g.alloc(4);
+        g.ram[yes] = 1;
+        CHECK(g.call("NtSetInformationFile", {doomed, iosb, yes, 1, 13}) == 0);
+        CHECK(g.call("NtClose", {doomed}) == 0);
+        CHECK(!fs::exists(root / "hdd" / "partition1" / "save.dat"));
+        CHECK(fs::file_size(history / "1.bin") == 7);
+#if !defined(_WIN32)
+        // A real write failure is never success, and stays one through the
+        // flush, another write and the close.
+        if (fs::exists("/dev/full")) {
+            fs::create_directories(root / "hdd" / "partition3");
+            fs::create_symlink("/dev/full", root / "hdd" / "partition3" / "full", ec);
+            CHECK(g.call("NtOpenFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\full"), iosb, 0, 0x60}) == 0);
+            const uint32_t full = g.u32(handle);
+            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC0000022 && g.u32(iosb + 4) == 0);
+            CHECK(g.call("NtFlushBuffersFile", {full, iosb}) == 0xC0000022);
+            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC0000022);
+            CHECK(g.call("NtClose", {full}) == 0xC0000022);
+        }
+#endif
         g.put32(off, 0);
         g.put32(off + 4, 0);  // later raw-device tests use ordinary offsets
 
