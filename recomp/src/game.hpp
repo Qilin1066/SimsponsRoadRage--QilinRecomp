@@ -197,6 +197,8 @@ inline CfgConfig cfg_config(const Xbe& xbe, bool supported) {
     // isn't a function's entry.
     c.entries = kStartupRoots;
     c.entries.insert(c.entries.end(), kLiftedLibraryFunctions.begin(), kLiftedLibraryFunctions.end());
+    // Pointer tables into the unaligned library code (the C runtime's fmod).
+    for (const Range& r : kLibraries) c.library_tables.emplace_back(r.lo, r.hi);
     return c;
 }
 
