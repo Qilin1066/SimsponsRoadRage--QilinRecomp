@@ -1720,17 +1720,20 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             unary("{0} = rt::fsqrt(fpcw, {0});");
             return true;
         case ZYDIS_MNEMONIC_FSIN: case ZYDIS_MNEMONIC_FCOS:
+            // Out of range is finite |x| >= 2^63 only: a NaN or an infinity gives a NaN, C2 clear.
             mark_fx(FPSW);
             unary(M == ZYDIS_MNEMONIC_FSIN
-                      ? "if (rt::x87_trig_in_range({0})) {{ {0} = rt::fsin({0}); fpsw &= ~0x600u; }} else {{ fpsw = (fpsw & ~0x200u) | 0x400u; }}"
-                      : "if (rt::x87_trig_in_range({0})) {{ {0} = rt::fcos({0}); fpsw &= ~0x600u; }} else {{ fpsw = (fpsw & ~0x200u) | 0x400u; }}");
+                      ? "if (!rt::finite64({0}) || rt::x87_trig_in_range({0})) {{ {0} = rt::fsin({0}); fpsw &= ~0x600u; }} else {{ fpsw = (fpsw & ~0x200u) | 0x400u; }}"
+                      : "if (!rt::finite64({0}) || rt::x87_trig_in_range({0})) {{ {0} = rt::fcos({0}); fpsw &= ~0x600u; }} else {{ fpsw = (fpsw & ~0x200u) | 0x400u; }}");
             return true;
         case ZYDIS_MNEMONIC_FSINCOS: case ZYDIS_MNEMONIC_FPTAN:
             // In range they push, out of range they leave the stack as it is:
             // the depth is known only at run time.
             if (fstatic_) throw X87Dynamic{};
             mark_fx(FPSW);
-            line("if (rt::x87_trig_in_range(ST(0u))) {");
+            // A NaN or an infinity is in range: an invalid operation, whose
+            // NaN results push like any others (only finite |x| >= 2^63 sets C2).
+            line("if (!rt::finite64(ST(0u)) || rt::x87_trig_in_range(ST(0u))) {");
             if (M == ZYDIS_MNEMONIC_FSINCOS) {  // ST0 = sin, then push cos
                 line("const double x_ = ST(0u); ST(0u) = rt::fsin(x_); fpsw &= ~0x600u;");
                 fpush("rt::fcos(x_)");

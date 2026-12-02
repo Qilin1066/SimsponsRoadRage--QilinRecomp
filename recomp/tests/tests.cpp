@@ -994,6 +994,9 @@ int main(int argc, char** argv) {
         sincos.insns = {0x12076, 0x12078};
         r = lifter.lift(sincos);
         CHECK(r.has_value() && r->contains("ST(0u) = rt::fsin(x_);") && r->contains("c.ftop = ftop;"));
+        // Out of range is a finite |x| >= 2^63: a NaN or an infinity pushes its NaN results.
+        CHECK(r.has_value() && r->contains("if (!rt::finite64(ST(0u)) || rt::x87_trig_in_range(ST(0u))) {"));
+        CHECK(rt::x87_trig_in_range(1.0) && !rt::x87_trig_in_range(0x1p63) && !rt::finite64(rt::dfrom(0x7FF8000000000000ull)));
         // A value kept over a call that returns one in ST0: written back with
         // the depth before the call, read again from the callee's TOP after it.
         Function over;
