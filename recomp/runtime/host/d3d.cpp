@@ -2067,7 +2067,13 @@ Lighting lighting_of(const rt::Context& c, const char* fn, uint32_t fvf) {
     }
     // The runtime sets the local viewer only with lights enabled (0x162308).
     l.local_viewer = rs(kRsLocalViewer) != 0 && !l.lights.empty();
-    if (!l.lights.empty() && !(fvf & 0x10u)) unmodelled(fn, strf("lights on vertices without normals (FVF %#x)", fvf));
+    // Lights on vertices without normals (the race's FVF 0x142: position,
+    // diffuse, one texture): the program reads the normal's register, which
+    // nothing writes (D3D 4034 has no vertex-data methods in its set-up and
+    // the game calls no SetVertexData), so it holds the GPU's reset value,
+    // zero: no diffuse or specular term, the ambient and emissive alone.
+    // That is what issue_draw gives an attribute neither the vertices nor a
+    // register write supply.
     return l;
 }
 
