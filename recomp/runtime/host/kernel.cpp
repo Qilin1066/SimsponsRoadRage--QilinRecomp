@@ -413,6 +413,11 @@ constexpr StatusMap kDosErrors[] = {
     {0xC0000033, 123}, {0xC0000034, 2},   {0xC0000035, 183}, {0xC000003A, 3},   {0xC0000043, 32},
     {0xC000007F, 112}, {0xC00000A0, 487}, {0xC00000A2, 19}, {0xC00000BA, 5},   {0xC0000101, 145}, {0xC0000103, 267},
     {0xC0000120, 995},
+    // Statuses the runtime returns only to a call made wrongly (too short a
+    // buffer, a handle of another type, a mutant released by a thread that
+    // doesn't own it, a thread resumed past its limit): XAPI turns them into
+    // its last error like any other.
+    {0xC0000004, 24},  {0xC0000024, 6},   {0xC0000046, 288}, {0xC000004A, 156},
 };
 uint32_t dos_error(uint32_t status) {
     const auto it = std::ranges::find(kDosErrors, status, &StatusMap::status);
