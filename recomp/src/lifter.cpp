@@ -268,6 +268,11 @@ public:
               const std::unordered_map<uint32_t, Lifter::Inline>* inl, bool inline_mode)
         : dec_(d), f_(f), conv_(conv), touched_(touched), inl_(inl), x87_locals_(x87_locals), inline_mode_(inline_mode) {}
     std::string run();
+    // What a direct call to it adds to esp, if proven (Lifter::stack_pops).
+    // Instead of run().
+    std::optional<uint32_t> stack_pops(const std::unordered_map<uint32_t, uint32_t>& known);
+    // Those of its direct callees (Lifter::set_stack).
+    void set_pops(const std::unordered_map<uint32_t, uint32_t>* pops) { pops_ = pops; }
     // What the generated code references (Lifter::Refs), once run.
     void refs(Lifter::Refs& r) const {
         r.regs = used_;
@@ -443,6 +448,7 @@ private:
     static std::string tick(const Insn& i, uint32_t t) { return t <= i.addr ? "QILIN_TICK(); " : ""; }
     void emit_szp(uint8_t need, int w);
     void check_stack_balance(const std::vector<std::vector<size_t>>& succ);
+    void build(std::vector<std::vector<size_t>>& succ, std::vector<bool>& falls);
 
     std::string callee(uint32_t t) {
         callees_.insert(t);
@@ -514,6 +520,8 @@ private:
     std::vector<bool> sync_;            // per instruction: stores to the Context (a call or an exit)
     std::vector<uint32_t> ruse_, rdef_; // per instruction: the used_ / written_ bits it references / modifies
     std::vector<uint32_t> cut_;         // per call: the used_ bits its callee may touch (stored before, loaded after)
+    const std::unordered_map<uint32_t, uint32_t>* pops_ = nullptr;  // Lifter::set_stack
+    std::vector<uint32_t> sp_after_;    // per direct call: what its callee adds to esp, if proven (else 0)
     std::string out_;
 };
 
@@ -1016,6 +1024,11 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             // through our frame, our registers unstored: it touches all.
             if (t && touched_ && touched_->contains(*t) && !(conv_ && conv_->returns_past_caller.contains(*t)))
                 cut_[cur_] = touched_->at(*t);
+            // A callee proven to return with esp moved by a known amount
+            // (Lifter::set_stack): esp after it is ours plus that, not read
+            // back from the Context.
+            if (t && pops_ && !(conv_ && conv_->returns_past_caller.contains(*t)))
+                if (const auto it = pops_->find(*t); it != pops_->end()) sp_after_[cur_] = it->second;
             std::string code = "{ ";
             if (!t) code += std::format("const uint32_t t = {}; ", target);
             code += std::format("esp -= 4u; rt::st32(m, esp, 0x{:X}u, 0x{:X}u); {}", ret, i.addr, wb());
@@ -2138,7 +2151,9 @@ void FnEmitter::sync(const std::vector<std::vector<size_t>>& succ, const std::ve
         } else if (ch == '\x04') {
             const uint32_t loads = r.live[k + 1] & cut_[k];
             for (int g = 0; g < 8; ++g)
-                if (loads & (1u << g)) done += std::format("{0} = c.{0}; ", kGpr[size_t(g)]);
+                if (loads & (1u << g))
+                    done += g == ESP && sp_after_[k] ? std::format("esp = uint32_t(esp + {}u); ", sp_after_[k])
+                                                     : std::format("{0} = c.{0}; ", kGpr[size_t(g)]);
             for (int j = 0; j < 8; ++j)
                 if (loads & (1u << (8 + j))) done += std::format("xmm{0} = c.xmm[{0}]; ", j);
             for (int j = 0; j < 4; ++j)
@@ -2309,16 +2324,15 @@ void FnEmitter::check_stack_balance(const std::vector<std::vector<size_t>>& succ
     }
 }
 
-std::string FnEmitter::run() {
+// The instructions and their successors.
+void FnEmitter::build(std::vector<std::vector<size_t>>& succ, std::vector<bool>& falls) {
     for (const uint32_t a : f_.insns) {
         idx_[a] = ins_.size();
         ins_.push_back(dec_.decode(a));
     }
     const size_t n = ins_.size();
-
-    // Successors.
-    std::vector<std::vector<size_t>> succ(n);
-    std::vector<bool> falls(n, false);
+    succ.assign(n, {});
+    falls.assign(n, false);
     auto need_idx = [&](const Insn& i, uint32_t t) -> size_t {
         auto it = idx_.find(t);
         if (it == idx_.end())
@@ -2350,11 +2364,153 @@ std::string FnEmitter::run() {
         falls[k] = true;
         succ[k].push_back(need_idx(i, i.end()));
     }
+}
+
+// Whether the stack walk (stack_pops) follows what i does to esp and ebp:
+// the explicit writes it models or gives up on, and the implicit ones of
+// push, pop, leave, call and ret, and a tail call's into a small leaf run
+// inline (a way out: returns as its target). run() checks every write the
+// emitter records against it, so a new way of writing either fails loudly.
+bool is_sp(const Operand& o) { return o.is_reg(ZYDIS_REGISTER_ESP) || o.is_reg(ZYDIS_REGISTER_SP); }
+bool is_bp(const Operand& o) { return o.is_reg(ZYDIS_REGISTER_EBP) || o.is_reg(ZYDIS_REGISTER_BP); }
+bool sp_followed(const Insn& i) {
+    if (i.is_jmp() || i.is_cond_branch()) return true;
+    switch (i.mnem) {
+        case ZYDIS_MNEMONIC_PUSH: case ZYDIS_MNEMONIC_POP: case ZYDIS_MNEMONIC_LEAVE: case ZYDIS_MNEMONIC_CALL:
+        case ZYDIS_MNEMONIC_RET: case ZYDIS_MNEMONIC_XCHG: case ZYDIS_MNEMONIC_XADD: case ZYDIS_MNEMONIC_CMPXCHG:
+            return true;
+        default:
+            return i.nops >= 1 && (is_sp(i.op[0]) || is_bp(i.op[0]));
+    }
+}
+
+std::optional<uint32_t> FnEmitter::stack_pops(const std::unordered_map<uint32_t, uint32_t>& known) {
+    std::vector<std::vector<size_t>> succ;
+    std::vector<bool> falls;
+    build(succ, falls);
+    // Helpers that pop past their return address or return past their
+    // caller, and functions native code runs beside: not followed.
+    if (conv_ && (conv_->stack_glue.contains(f_.start) || conv_->returns_past_caller.contains(f_.start) ||
+                  conv_->before_entry.contains(f_.start) || conv_->after_return.contains(f_.start)))
+        return std::nullopt;
+    constexpr int64_t UNK = kStackUnknown;
+    const size_t n = ins_.size();
+    std::vector<StackState> in(n);
+    const size_t entry = idx_.at(f_.start);
+    in[entry] = {0, UNK, true};
+    std::vector<size_t> work{entry};
+    std::optional<uint32_t> pops;
+    bool proven = true;
+    // A way out: esp must be the entry's (the return address on top) and
+    // what follows add the same as every other way out.
+    auto out = [&](int64_t esp, std::optional<uint32_t> p) {
+        if (esp != 0 || !p || (pops && *pops != *p)) proven = false;
+        else pops = p;
+    };
+    auto known_of = [&](uint32_t t) -> std::optional<uint32_t> {
+        const auto it = known.find(t);
+        return it == known.end() ? std::nullopt : std::optional<uint32_t>(it->second);
+    };
+    // Whether a direct callee may write ebp (Lifter::set_touched): if not,
+    // our ebp is what it was.
+    auto keeps_ebp = [&](uint32_t t) {
+        if (!touched_) return false;
+        const auto it = touched_->find(t);
+        return it != touched_->end() && !(it->second & (1u << EBP));
+    };
+    while (!work.empty() && proven) {
+        const size_t k = work.back();
+        work.pop_back();
+        StackState st = in[k];
+        const Insn& i = *ins_[k];
+        const Operand& d = i.op[0];
+        const Operand& s = i.op[1];
+        auto add = [&](int64_t v) {
+            if (st.esp != UNK) st.esp += v;
+        };
+        switch (i.mnem) {
+            case ZYDIS_MNEMONIC_PUSH: add(-4); break;
+            case ZYDIS_MNEMONIC_POP:
+                if (st.esp != UNK && st.esp >= 0) proven = false;  // its own return address
+                add(4);
+                if (is_sp(d)) st.esp = UNK;
+                if (is_bp(d)) st.ebp = UNK;
+                break;
+            case ZYDIS_MNEMONIC_LEAVE:
+                st.esp = st.ebp == UNK ? UNK : st.ebp + 4;
+                st.ebp = UNK;
+                break;
+            case ZYDIS_MNEMONIC_CALL: {
+                const auto t = i.rel_target();
+                if (t && conv_ && conv_->returns_past_caller.contains(*t)) proven = false;
+                const auto p = t ? known_of(*t) : std::nullopt;
+                st.esp = p && st.esp != UNK ? st.esp - 4 + int64_t(*p) : UNK;
+                if (!(t && keeps_ebp(*t))) st.ebp = UNK;
+                break;
+            }
+            case ZYDIS_MNEMONIC_RET:
+                out(st.esp, 4u + (i.nops >= 1 && d.kind == Operand::Kind::Imm ? uint32_t(d.imm & 0xFFFF) : 0u));
+                break;
+            case ZYDIS_MNEMONIC_XCHG: case ZYDIS_MNEMONIC_XADD: case ZYDIS_MNEMONIC_CMPXCHG:
+                for (const Operand* o : {&d, &s}) {
+                    if (is_sp(*o)) st.esp = UNK;
+                    if (is_bp(*o)) st.ebp = UNK;
+                }
+                break;
+            default:
+                // Part of either (sp, bp): not followed.
+                if (i.nops >= 1 && d.is_reg(ZYDIS_REGISTER_SP)) st.esp = UNK;
+                else if (i.nops >= 1 && d.is_reg(ZYDIS_REGISTER_BP)) st.ebp = UNK;
+                else if (i.nops >= 1 && d.is_reg(ZYDIS_REGISTER_ESP)) {
+                    if (i.mnem == ZYDIS_MNEMONIC_SUB && s.kind == Operand::Kind::Imm) add(-int64_t(int32_t(s.imm)));
+                    else if (i.mnem == ZYDIS_MNEMONIC_ADD && s.kind == Operand::Kind::Imm) add(int64_t(int32_t(s.imm)));
+                    else if (i.mnem == ZYDIS_MNEMONIC_MOV && s.is_reg(ZYDIS_REGISTER_EBP)) st.esp = st.ebp;
+                    else if (i.mnem == ZYDIS_MNEMONIC_LEA && s.index == ZYDIS_REGISTER_NONE &&
+                             (s.base == ZYDIS_REGISTER_ESP || s.base == ZYDIS_REGISTER_EBP)) {
+                        const int64_t b = s.base == ZYDIS_REGISTER_ESP ? st.esp : st.ebp;
+                        st.esp = b == UNK ? UNK : b + s.disp;
+                    } else if (i.mnem != ZYDIS_MNEMONIC_CMP && i.mnem != ZYDIS_MNEMONIC_TEST) {
+                        st.esp = UNK;
+                    }
+                } else if (i.nops >= 1 && d.is_reg(ZYDIS_REGISTER_EBP) && i.mnem != ZYDIS_MNEMONIC_CMP && i.mnem != ZYDIS_MNEMONIC_TEST) {
+                    st.ebp = (i.mnem == ZYDIS_MNEMONIC_MOV && s.is_reg(ZYDIS_REGISTER_ESP)) ? st.esp : UNK;
+                }
+                break;
+        }
+        // Tail calls: a jump out, taken or conditional, returns as its target does.
+        if (const auto t = i.rel_target(); t && (i.is_jmp() || i.is_cond_branch()) && !idx_.contains(*t)) out(st.esp, known_of(*t));
+        if (i.is_jmp() && !i.rel_target() && succ[k].empty()) proven = false;  // through dispatch
+        for (const size_t t : succ[k]) {
+            StackState& o = in[t];
+            if (!o.seen) {
+                o = st;
+                o.seen = true;
+                work.push_back(t);
+                continue;
+            }
+            StackState merged = o;
+            if (merged.esp != st.esp) merged.esp = UNK;
+            if (merged.ebp != st.ebp) merged.ebp = UNK;
+            if (merged.esp != o.esp || merged.ebp != o.ebp) {
+                o = merged;
+                work.push_back(t);
+            }
+        }
+    }
+    return proven ? pops : std::nullopt;
+}
+
+std::string FnEmitter::run() {
+    std::vector<std::vector<size_t>> succ;
+    std::vector<bool> falls;
+    build(succ, falls);
+    const size_t n = ins_.size();
 
     if (!(conv_ && conv_->stack_glue.contains(f_.start))) check_stack_balance(succ);
     ruse_.assign(n, 0);
     rdef_.assign(n, 0);
     cut_.assign(n, Lifter::kAllRegs);
+    sp_after_.assign(n, 0);
     if (conv_ && (conv_->before_entry.contains(f_.start) || conv_->after_return.contains(f_.start))) opaque_ = true;
     sync_.assign(n, false);
     if (inline_mode_) use(ESP);  // QILIN_FRAME's entry esp: the caller's local
@@ -2467,6 +2623,9 @@ std::string FnEmitter::run() {
                     unsupported(i, std::format("x87 depth {} after it, {} planned at {:08X}", fd_now_, fd_[t], ins_[t]->addr));
         if (falls[k] && !(k + 1 < n && ins_[k + 1]->addr == i.end())) out_ += std::format("    goto L_{:08X};\n", i.end());
     }
+    for (size_t k = 0; k < n; ++k)
+        if ((rdef_[k] & ((1u << ESP) | (1u << EBP))) && !sp_followed(*ins_[k]))
+            unsupported(*ins_[k], "writes esp or ebp in a way the stack walk (stack_pops) doesn't follow");
     if (inline_mode_ && (!callees_.empty() || opaque_ || calls_ || esp0_ || flags_in(f_.start) || flags_out(f_.start) ||
                          (conv_ && conv_->stack_glue.contains(f_.start))))
         throw Abort{{LiftFailure::Kind::Unsupported, f_.start, {}, {}, "not a leaf: it can't run inline"}};
@@ -2586,15 +2745,48 @@ std::string FnEmitter::unpack_flags(uint8_t mask) {
 
 std::string Lifter::inline_name(uint32_t addr) { return std::format("il_{:08X}", addr); }
 
+std::optional<uint32_t> Lifter::stack_pops(const Function& f, const std::unordered_map<uint32_t, uint32_t>& known) {
+    try {
+        FnEmitter e(dec_, f, conv_, false, touched_, nullptr, false);
+        return e.stack_pops(known);
+    } catch (const Abort&) {
+        return std::nullopt;
+    }
+}
+
+std::unordered_map<uint32_t, uint32_t> Lifter::stack_effects(const std::vector<Function>& fns) {
+    std::unordered_map<uint32_t, uint32_t> pops;
+    std::vector<const Function*> left;
+    for (const Function& f : fns) left.push_back(&f);
+    // Each round proves those whose callees the rounds before proved; a
+    // function proven stays so, and it ends when a round proves none.
+    for (bool more = true; more;) {
+        more = false;
+        std::vector<const Function*> still;
+        for (const Function* f : left) {
+            if (const auto p = stack_pops(*f, pops)) {
+                pops.emplace(f->start, *p);
+                more = true;
+            } else {
+                still.push_back(f);
+            }
+        }
+        left = std::move(still);
+    }
+    return pops;
+}
+
 std::expected<std::string, LiftFailure> Lifter::lift(const Function& f, Refs* refs) {
     try {
         try {
             FnEmitter e(dec_, f, conv_, true, touched_, inline_, false);
+            e.set_pops(pops_);
             std::string s = e.run();
             if (refs) e.refs(*refs);
             return s;
         } catch (const X87Dynamic&) {
             FnEmitter e(dec_, f, conv_, false, touched_, inline_, false);  // the x87 stack in the Context
+            e.set_pops(pops_);
             std::string s = e.run();
             if (refs) e.refs(*refs);
             return s;

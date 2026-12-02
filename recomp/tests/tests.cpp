@@ -1275,6 +1275,31 @@ int main(int argc, char** argv) {
                 CHECK(r->contains("c.ret_to = rt::ld32(m, esp, 0x12147u); esp += 4u; c.eax = eax; c.esp = esp; return;"));
             }
         }
+        // What a call adds to esp (Lifter::stack_pops): proven through push,
+        // pop and constant adjustments, and through callees already proven.
+        Lifter walker(dec);
+        walker.set_touched(&touches);
+        const std::unordered_map<uint32_t, uint32_t> none, leaf4{{0x12120u, 4u}};
+        CHECK(walker.stack_pops(leaf, none) == 4u);
+        CHECK(!walker.stack_pops(calls, none) && walker.stack_pops(calls, leaf4) == 4u);
+        CHECK(!walker.stack_pops(tails, none) && walker.stack_pops(tails, leaf4) == 4u);  // tail calls return as their target
+        if (f.contains(0x11390)) CHECK(walker.stack_pops(f.at(0x11390), none) == 4u);  // push, push, push, add esp, 0xC
+        if (f.contains(0x11370)) CHECK(walker.stack_pops(f.at(0x11370), none) == 4u);
+        Conventions past;
+        past.returns_past_caller = {0x12120u};
+        Lifter wary(dec, &past);
+        wary.set_touched(&touches);
+        CHECK(!wary.stack_pops(calls, leaf4) && !wary.stack_pops(leaf, none));  // a call that may return past us
+        // Round by round: the caller once its callee is proven.
+        CHECK(walker.stack_effects({leaf, calls, tails}) ==
+              (std::unordered_map<uint32_t, uint32_t>{{0x12120u, 4u}, {0x12130u, 4u}, {0x12140u, 4u}}));
+        // Called (not inline), esp after the call is ours plus that, not the Context's.
+        walker.set_stack(&leaf4);
+        auto r = walker.lift(calls);
+        CHECK(r.has_value() && r->contains("0x12140u); c.esp = esp; fn_00012120(c); eax = c.eax; esp = uint32_t(esp + 4u); "
+                                           "rt::check_return(c, 0x12145u, 0x12140u);"));
+        r = lifter.lift(calls);
+        CHECK(r.has_value() && r->contains("esp = c.esp;") && !r->contains("esp = uint32_t(esp +"));
     }
     if (f.contains(0x112D0)) {
         auto r = lifter.lift(f.at(0x112D0));  // __ehhandler stub: mov eax, &FuncInfo; jmp __CxxFrameHandler

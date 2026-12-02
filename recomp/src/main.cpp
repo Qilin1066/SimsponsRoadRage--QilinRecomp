@@ -450,6 +450,10 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     }
     const std::unordered_map<uint32_t, uint32_t> touched = Lifter::close(refs);
     lifter.set_touched(&touched);
+    // What each function adds to esp, where proven: a direct call to one
+    // computes esp after it instead of reading it back.
+    const std::unordered_map<uint32_t, uint32_t> pops = lifter.stack_effects(lifted);
+    lifter.set_stack(&pops);
     // Small leaves run in their callers (Lifter::Inline): each file gets a
     // copy of those its functions call, ahead of them.
     // --inline n: leaves of at most n instructions (0: none).
@@ -575,6 +579,7 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     std::println("lifted {} of {} functions ({} call targets without a lifted body get stubs)", done.size(), total, stubs.size());
     if (lib_n) std::println("  {} of them are library functions that lifted code can reach", lib_n);
     std::println("  {} small leaves run inline at {} calls ({} could)", inlined_any.size(), inline_sites, inl.size());
+    std::println("  {} functions return with esp moved by a proven amount", pops.size());
     if (lib_failed) {
         std::println(stderr, "qilin: error: {} reachable library functions don't lift (see failures.txt)", lib_failed);
         return 3;
