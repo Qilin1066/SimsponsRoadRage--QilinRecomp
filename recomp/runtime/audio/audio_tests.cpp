@@ -449,6 +449,82 @@ int main() {
         fs::remove_all(dir);
     }
 
+    // The voices' output, bit for bit as it was before the resampler was
+    // made block-based (round 10): every bin of every block of a battery of
+    // voices (ADPCM and PCM, mono and stereo, pitches down and up, looping
+    // regions that wrap inside a block, play regions, odd block sizes, an
+    // envelope, the filters and a 3D voice's head-related filter), hashed.
+    {
+        std::vector<uint8_t> noise(0x8000);
+        uint32_t seed = 12345;
+        for (uint8_t& x : noise) seed = seed * 1103515245u + 12345u, x = uint8_t(seed >> 16);
+        uint64_t hash = 0xCBF29CE484222325ull;
+        auto add = [&](const audio::Bins& bins) {
+            for (float x : bins.data) {
+                uint32_t u;
+                std::memcpy(&u, &x, 4);
+                for (int k = 0; k < 4; ++k) hash = (hash ^ (u >> (8 * k) & 0xFF)) * 0x100000001B3ull;
+            }
+        };
+        struct Kind {
+            audio::Format::Codec codec;
+            uint32_t channels, bits;
+        };
+        const Kind kinds[] = {{audio::Format::Codec::XboxAdpcm, 1, 4}, {audio::Format::Codec::XboxAdpcm, 2, 4}, {audio::Format::Codec::Pcm, 1, 16},
+                              {audio::Format::Codec::Pcm, 2, 16},       {audio::Format::Codec::Pcm, 1, 8}};
+        const int32_t pitches[] = {audio::pitch_for_rate(22050), 0, -8000, 8191, 1000, -1};
+        const uint32_t sizes[] = {256, 37, 1, 100, 255, 3};
+        uint32_t config = 0;
+        for (const Kind& kind : kinds)
+            for (int32_t pitch : pitches)
+                for (int loop = 0; loop < 4; ++loop, ++config) {
+                    audio::Voice voice;
+                    audio::Format fmt;
+                    fmt.codec = kind.codec, fmt.channels = kind.channels, fmt.bits = kind.bits;
+                    voice.set_format(fmt);
+                    const uint32_t bytes = fmt.codec == audio::Format::Codec::XboxAdpcm ? 40 * fmt.block_bytes() : 2600 * fmt.block_bytes();
+                    std::memcpy(mem.data() + 0x1000, noise.data() + 64 * (config % 32), bytes);
+                    voice.set_data(0x1000, bytes);
+                    voice.pitch = pitch;
+                    const uint64_t frames = fmt.bytes_to_frames(bytes);
+                    if (loop >= 2) voice.set_loop_region(uint32_t(fmt.frames_to_bytes(frames / 3)), uint32_t(fmt.frames_to_bytes(loop == 2 ? 640 : 64)));
+                    if (loop == 3) voice.set_play_region(uint32_t(fmt.frames_to_bytes(64)), 0);
+                    voice.set_position(uint32_t(fmt.frames_to_bytes(loop == 1 ? 1000 : 64)));
+                    if (config % 7 == 3) {
+                        audio::Envelope e;
+                        e.mode = 2, e.attack = 3, e.hold = 1, e.decay = 4, e.release = 2, e.sustain = 100;
+                        voice.set_envelope(e);
+                    }
+                    if (config % 5 == 1) {
+                        audio::Filter flt;
+                        flt.mode = 1 + config % 3, flt.q = config % 8;
+                        flt.coefficients[0] = 0x1234, flt.coefficients[1] = 0x2345, flt.coefficients[2] = 0xF000, flt.coefficients[3] = 0x1800;
+                        voice.set_filter(flt);
+                    }
+                    if (config % 11 == 4 && kind.channels == 1) {
+                        voice.three_d.active = voice.three_d.hrtf = true;
+                        voice.three_d.itd = config % 2 ? 9 : -40;
+                        for (uint32_t e = 0; e < 2; ++e)
+                            for (uint32_t t = 0; t < 31; ++t) voice.three_d.taps[e][t] = noise[e * 31 + t + config];
+                        voice.mix_bins = {{6, 0}, {7, -300}, {8, 0}, {9, -600}, {10, -100}};
+                    }
+                    voice.volume = -100 * int32_t(config % 4);
+                    voice.play(loop != 0);
+                    for (uint32_t b = 0, done = 0; done < 9000 && voice.playing(); ++b) {
+                        const uint32_t n = sizes[(b + config) % 6];
+                        audio::Bins bins;
+                        bins.clear(n);
+                        voice.mix(mem.data(), mem.size(), bins, n);
+                        add(bins);
+                        done += n;
+                    }
+                    hash = (hash ^ voice.position_bytes()) * 0x100000001B3ull;
+                }
+        const uint64_t expected = 0x337697b021dfd053ull;
+        if (hash != expected) std::printf("voice battery hash %016llx\n", (unsigned long long)hash);
+        CHECK(hash == expected);
+    }
+
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
     else std::printf("all audio tests passed\n");
     return failures != 0;
