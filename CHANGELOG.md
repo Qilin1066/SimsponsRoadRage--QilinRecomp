@@ -5,8 +5,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Changed
+- Renderer: vertex attributes live in per-attribute planes at a shared vertex index, so draws keep their vertex-buffer bindings: vertex-buffer binds fell from 99% to 3% of the race's draws, and the renderer's share of the game thread from 16.3% to 13.8% on a GTX 1080 Ti. Only core Vulkan 1.3 minimums are used. The planes take about 108 MB in the race (the arena was 64 MB).
+- Renderer: the last pipeline and each stage's last sampler are found without a map or list search.
+- `QILIN_DRAW_STATS=1` prints draw and bind counts every 300 frames.
 - Renderer: texture descriptor sets are kept from frame to frame and uniforms have a set of their own, so a draw allocates and writes no descriptor sets. Uniforms are rebound on 38% of the race's draws instead of every draw, and the 3 KB vertex block is copied only when a constant its program reads changes (62% fewer copies). Only guaranteed Vulkan 1.3 limits are used: one path on every device, the Raspberry Pi included (`docs/graphics.md`, "Binding", has the devices' limits).
 - Renderer: the primitive topology is set at the draw (core Vulkan 1.3), so strips and lists share pipelines: 16% fewer pipeline binds in the race and fewer pipelines to compile. Constant vertex attributes go into the ring only when they change.
+
+### Fixed
+- Indexed draws are no longer recorded with no index buffer bound after a command buffer's first draw was non-indexed (the validation layer flagged it during the race's loading; frames unchanged).
+- A flat (2D) draw's extent is read from its own vertices when they are in the arena, not from the previous draw's (race frames 1800, 2100 and 3000 change to what was meant).
 
 ## [0.2.1] - 2026-12-02
 
