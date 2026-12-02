@@ -174,6 +174,20 @@ struct Device {
     // Programs that place vertices by one matrix, oPos = (v0·c[n], …, v0·c[n+3])
     // as the first four instructions: n (0-191), or -1.
     std::unordered_map<uint64_t, int> position_matrix;
+    // The last draw's vertex program and combiners, which most draws share
+    // with the one before: looked up (and the combiners hashed) only when
+    // they change. The maps' entries are never erased, so the pointers hold.
+    struct LastVs {
+        uint64_t key = 0;
+        const std::vector<uint32_t>* code = nullptr;  // null: none yet
+        const gfx::vsh::Program* program = nullptr;
+    } last_vs;
+    struct LastFs {
+        gfx::nv2a::CombinerSetup setup{};
+        uint64_t key = 0;
+        const std::vector<uint32_t>* code = nullptr;  // null: none yet
+        const gfx::nv2a::CombinerSetup* made_from = nullptr;
+    } last_fs;
     struct CachedTexture {
         uint32_t id = 0;
         std::vector<uint8_t> texels;  // the guest's texels when uploaded, compared byte for byte
@@ -1536,18 +1550,19 @@ void convert_attribute_run(const uint8_t* p, uint32_t stride, uint32_t count, ui
     }
 }
 
-// Vertices' buffers are kept for the next draw rather than freed (a draw
-// is several of them, many times a frame). One spare set per host thread.
+// A draw's vertices and index sequence are built in one set of buffers per
+// host thread, kept from draw to draw (a draw is several of them, many
+// times a frame): neither allocated nor moved for each.
 thread_local Vertices t_spare_vertices;
 thread_local std::vector<uint32_t> t_spare_sequence;
-Vertices take_vertices() {
-    Vertices v = std::move(t_spare_vertices);
+Vertices& take_vertices() {
+    Vertices& v = t_spare_vertices;
     v.count = v.mask = v.constant = 0;
     std::fill_n(v.arena, 16, gfx::DrawCmd::kNoArena);
     return v;
 }
-std::vector<uint32_t> take_sequence(uint32_t n) {
-    std::vector<uint32_t> s = std::move(t_spare_sequence);
+std::vector<uint32_t>& take_sequence(uint32_t n) {
+    std::vector<uint32_t>& s = t_spare_sequence;
     s.resize(n);
     return s;
 }
@@ -1680,14 +1695,14 @@ bool stream_from_arena(rt::Context& c, Device& d, const std::array<Slot, 16>& sl
     return true;
 }
 
-Vertices vertex_arrays(rt::Context& c, const char* fn, uint32_t base, uint32_t first, uint32_t count) {
+Vertices& vertex_arrays(rt::Context& c, const char* fn, uint32_t base, uint32_t first, uint32_t count) {
     if (ld(c, kDirtyFlags) & 0x40000000u) unmodelled(fn, "a draw from SetVertexShaderInput streams");
     Device& d = device(fn);
     if (c.fs_base != d.track.draw_thread && d.track.exact) {  // the tracking's premise: one thread draws
         d.track.exact = false;
         std::printf("qilin_run: D3D: a draw from a second thread (%08X): every texture and vertex run is compared each frame from now on\n", c.fs_base);
     }
-    Vertices v = take_vertices();
+    Vertices& v = take_vertices();
     v.count = count;
     const auto sl = slots(c, fn);
     uint32_t streams_done = 0;  // streams taken from the vertex arena
@@ -3147,13 +3162,10 @@ void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool pas
 
 // A draw, as the original's state flush leaves the GPU, into the renderer
 // (`first`: the vertex its vertices start at, base vertex included).
-void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertices&& v, std::vector<uint32_t> seq, bool indexed,
+void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertices& v, std::vector<uint32_t>& seq, bool indexed,
                 uint32_t first) {
     st(c, kDeviceStorage + 8, ld(c, kDeviceStorage + 8) | 0x800u);
-    if (!v.count) {
-        t_spare_vertices = std::move(v), t_spare_sequence = std::move(seq);
-        return;
-    }
+    if (!v.count) return;
     // An attribute the vertices don't have reads the GPU's register for it.
     // The game never writes them itself (no SetVertexData*); SetVertexShader
     // with an FVF sets the colour ones its vertices lack: the diffuse and
@@ -3188,6 +3200,11 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool fixed_function = !(vs_flags & 0x10) && !passthrough;
     uint64_t vs_key = 0;
     std::optional<gfx::vsh::Program> prog;
+    auto vs_known = [&](uint64_t key) {
+        if (d.last_vs.code && d.last_vs.key == key) return true;
+        const auto it = d.shaders.find(key);
+        return it != d.shaders.end() && !it->second.empty();
+    };
     if (passthrough) {
         // The original's own program for these (0x15D690, in its state
         // flush): one of three in its image by the fog table mode, scaling by
@@ -3197,17 +3214,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         std::vector<uint32_t> words{0x2078u | (dwords / 4) << 16};
         for (uint32_t i = 0; i < dwords; ++i) words.push_back(ld(c, start + 4 * i));
         vs_key = 0xF2F0000000000000ull ^ uint64_t(start) ^ (uint64_t(v.mask) << 40);
-        if (d.shaders[vs_key].empty()) {
+        if (!vs_known(vs_key)) {
             std::string error;
             prog = gfx::vsh::decode(words.data(), words.size(), &error);
             if (!prog) unmodelled(fn, "the passthrough program doesn't decode (" + error + ")");
         }
     } else if (fixed_function) {
         const uint64_t mask_bits = uint64_t(v.mask) << 40;
-        FixedFunction f = fixed_function_program(c, fn, prim == 1, [&](uint64_t key) {
-            const auto it = d.shaders.find(key ^ mask_bits);
-            return it != d.shaders.end() && !it->second.empty();
-        });
+        FixedFunction f = fixed_function_program(c, fn, prim == 1, [&](uint64_t key) { return vs_known(key ^ mask_bits); });
         vs_key = f.key ^ mask_bits;
         if (!f.program.code.empty()) prog = std::move(f.program);  // else made already: d.vs_programs has it
     } else {
@@ -3224,22 +3238,27 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
         words[0] |= uint32_t((words.size() - 1) / 4) << 16;  // the instruction count, as the header has it
         vs_key = hash_bytes(reinterpret_cast<const uint8_t*>(words.data()), words.size() * 4) ^ (uint64_t(v.mask) << 40) ^ 1;
-        if (d.shaders[vs_key].empty()) {
+        if (!vs_known(vs_key)) {
             std::string error;
             prog = gfx::vsh::decode(words.data(), words.size(), &error);
             if (!prog) unmodelled(fn, "a vertex program that doesn't decode (" + error + ")");
         }
     }
-    if (prog && !passthrough) d.position_matrix[vs_key] = position_matrix_of(*prog);
-    auto& vs_code = d.shaders[vs_key];
-    if (vs_code.empty()) {
-        try {
-            vs_code = gfx::nv2a::vertex_program(*prog, v.mask);
-        } catch (const std::exception& e) {
-            unmodelled(fn, e.what());
+    if (!d.last_vs.code || d.last_vs.key != vs_key) {
+        if (prog && !passthrough) d.position_matrix[vs_key] = position_matrix_of(*prog);
+        auto& code = d.shaders[vs_key];
+        if (code.empty()) {
+            try {
+                code = gfx::nv2a::vertex_program(*prog, v.mask);
+            } catch (const std::exception& e) {
+                unmodelled(fn, e.what());
+            }
+            d.vs_programs[vs_key] = *prog;
         }
-        d.vs_programs[vs_key] = *prog;
+        const auto it = d.vs_programs.find(vs_key);
+        d.last_vs = {vs_key, &code, it != d.vs_programs.end() ? &it->second : nullptr};
     }
+    const std::vector<uint32_t>& vs_code = *d.last_vs.code;
 
     // The register combiners as the render states hold them.
     gfx::nv2a::CombinerSetup cs{};
@@ -3277,7 +3296,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // function one does (lighting_program); what the GPU shows on the back
     // of a program that leaves them unwritten isn't known.
     if (rs(kRsTwoSidedLighting)) {
-        const auto& vp = d.vs_programs[vs_key];
+        static const gfx::vsh::Program kNone;
+        const auto& vp = d.last_vs.program ? *d.last_vs.program : kNone;
         if (!std::ranges::any_of(vp.code, [](const gfx::vsh::Instruction& in) { return in.out_mask && !in.out_is_const && in.out_address == gfx::vsh::kB0; }))
             unmodelled(fn, "two-sided lighting (D3DRS_TWOSIDEDLIGHTING) with a vertex program that doesn't write the back colours");
         const bool pipeline_front_cw = rs(kRsCullMode) != 0x900, game_front_cw = rs(kRsFrontFace) != 0x901;
@@ -3314,16 +3334,23 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 2] = 1.0f / float(t->depth);
         }
     }
-    if (const char* why = gfx::nv2a::combiners_unsupported(cs)) {
-        std::string formats;
-        for (uint32_t stage = 0; stage < 4; ++stage)
-            if (const uint32_t tex = ld(c, dev + kDevTextures + 4 * stage))
-                formats += strf(" t%u format %#x size %08X data %08X;", stage, ld(c, tex + 12), ld(c, tex + 16), ld(c, tex + 4));
-        unmodelled(fn, std::string(why) + formats);
+    if (!d.last_fs.code || !(cs == d.last_fs.setup)) {
+        if (const char* why = gfx::nv2a::combiners_unsupported(cs)) {
+            std::string formats;
+            for (uint32_t stage = 0; stage < 4; ++stage)
+                if (const uint32_t tex = ld(c, dev + kDevTextures + 4 * stage))
+                    formats += strf(" t%u format %#x size %08X data %08X;", stage, ld(c, tex + 12), ld(c, tex + 16), ld(c, tex + 4));
+            unmodelled(fn, std::string(why) + formats);
+        }
+        const uint64_t key = cs.hash() ^ 2;
+        auto& code = d.shaders[key];
+        if (code.empty()) code = gfx::nv2a::combiners(cs), d.fs_setups[key] = cs;
+        const auto it = d.fs_setups.find(key);
+        d.last_fs.setup = cs, d.last_fs.key = key, d.last_fs.code = &code;
+        d.last_fs.made_from = it != d.fs_setups.end() ? &it->second : nullptr;
     }
-    const uint64_t fs_key = cs.hash() ^ 2;
-    auto& fs_code = d.shaders[fs_key];
-    if (fs_code.empty()) fs_code = gfx::nv2a::combiners(cs), d.fs_setups[fs_key] = cs;
+    const uint64_t fs_key = d.last_fs.key;
+    const std::vector<uint32_t>& fs_code = *d.last_fs.code;
     if (!fixed_pixels) {
         for (uint32_t i = 0; i < 8; ++i) {
             color_to_float(rs(kRsPsConstant0 + i), &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
@@ -3337,10 +3364,12 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
 
     // Vertex constants, with the viewport's and the renderer's own.
     thread_local std::vector<float> vsu;
-    vsu.assign(gfx::nv2a::kVsUniformVec4s * 4, 0.0f);
+    vsu.resize(gfx::nv2a::kVsUniformVec4s * 4);
     // The program's: D3D's shadow of the constant registers (written by
-    // SetVertexShaderConstant, lifted, as it gives them to the GPU).
+    // SetVertexShaderConstant, lifted, as it gives them to the GPU); the
+    // renderer's own after them start at zero.
     std::memcpy(vsu.data(), c.mem + dev + kDevVsConstants, size_t(gfx::nv2a::kVsConstants) * 16);
+    std::fill(vsu.begin() + gfx::nv2a::kVsConstants * 4, vsu.end(), 0.0f);
     if (passthrough) passthrough_constants(c, vsu.data());  // c-96, c-95
     viewport_constants(c, &vsu[58 * 4], &vsu[59 * 4]);  // c-38, c-37
     if (fixed_function) {
@@ -3496,8 +3525,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
 
     cmd.primitive = convert_primitive(fn, prim, seq, indexed);
     cmd.vs_key = vs_key, cmd.fs_key = fs_key, cmd.vs_code = &vs_code, cmd.fs_code = &fs_code;
-    if (auto it = d.vs_programs.find(vs_key); it != d.vs_programs.end()) cmd.vs_program = &it->second;
-    if (auto it = d.fs_setups.find(fs_key); it != d.fs_setups.end()) cmd.fs_setup = &it->second;
+    cmd.vs_program = d.last_vs.program;
+    cmd.fs_setup = d.last_fs.made_from;
     cmd.inputs = v.mask;
     cmd.vertex_count = v.count;
     for (uint32_t n = 0; n < 16; ++n)
@@ -3626,12 +3655,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
     }
     d.renderer->draw(cmd);
-    t_spare_vertices = std::move(v);
-    t_spare_sequence = std::move(seq);
 }
 
-std::vector<uint32_t> identity_sequence(uint32_t n) {
-    std::vector<uint32_t> s = take_sequence(n);
+std::vector<uint32_t>& identity_sequence(uint32_t n) {
+    std::vector<uint32_t>& s = take_sequence(n);
     for (uint32_t i = 0; i < n; ++i) s[i] = i;
     return s;
 }
@@ -3642,7 +3669,8 @@ void draw_vertices(rt::Context& c) {
     Device& d = device(fn);
     const uint32_t primitive = arg(c, 0), start = arg(c, 1), count = arg(c, 2);
     consume_dirty_state(c, 0);
-    issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, 0, start, count), identity_sequence(count), false, start);
+    std::vector<uint32_t>& seq = identity_sequence(count);
+    issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, 0, start, count), seq, false, start);
     ret(c, c.eax, 12);
 }
 
@@ -3654,16 +3682,27 @@ void draw_indexed_vertices(rt::Context& c) {
     const uint32_t primitive = arg(c, 0), count = arg(c, 1), index_data = arg(c, 2);
     const uint32_t base = ld(c, kDeviceStorage + kDevIndexBase);
     consume_dirty_state(c, base);
-    std::vector<uint32_t> indices = take_sequence(count);
+    std::vector<uint32_t>& indices = take_sequence(count);
+    // The whole list checked once, then read in place: the bounds, then the
+    // indices less the lowest (two plain loops the compiler vectorises).
+    rt::check(mem(c), index_data, uint64_t(count) * 2, 0);
+    const uint8_t* src = mem(c).base + index_data;
     uint32_t lo = 0xFFFF, hi = 0;
     for (uint32_t k = 0; k < count; ++k) {
-        indices[k] = rt::ld16(mem(c), index_data + 2 * k, 0);
-        lo = std::min(lo, indices[k]);
-        hi = std::max(hi, indices[k]);
+        uint16_t i;
+        std::memcpy(&i, src + 2 * k, 2);
+        lo = std::min<uint32_t>(lo, i);
+        hi = std::max<uint32_t>(hi, i);
     }
     if (!count) lo = hi = 0;
-    for (auto& i : indices) i -= lo;
-    issue_draw(c, d, fn, primitive, vertex_arrays(c, fn, base, lo, count ? hi - lo + 1 : 0), std::move(indices), true, base + lo);
+    uint32_t* out = indices.data();
+    for (uint32_t k = 0; k < count; ++k) {
+        uint16_t i;
+        std::memcpy(&i, src + 2 * k, 2);
+        out[k] = uint32_t(i) - lo;
+    }
+    Vertices& v = vertex_arrays(c, fn, base, lo, count ? hi - lo + 1 : 0);
+    issue_draw(c, d, fn, primitive, v, indices, true, base + lo);
     ret(c, c.eax, 12);
 }
 

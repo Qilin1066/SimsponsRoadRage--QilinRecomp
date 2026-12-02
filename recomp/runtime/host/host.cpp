@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <unordered_map>
 #include <vector>
 #include <span>
 
@@ -24,8 +25,14 @@ struct Hle {
     const char* name;
     HleFn fn;
 };
-std::map<uint32_t, Hle>& registry() {
-    static std::map<uint32_t, Hle> r;
+// Looked up on every call from lifted code to a native function: hashed,
+// not a tree (nothing iterates it in order).
+std::unordered_map<uint32_t, Hle>& registry() {
+    static std::unordered_map<uint32_t, Hle> r = [] {
+        std::unordered_map<uint32_t, Hle> m;
+        m.reserve(1024);
+        return m;
+    }();
     return r;
 }
 std::vector<Region>& regions() {
