@@ -22,7 +22,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The WAV capture reports failures, writes past 2 GB and stops at 4 GB (from Ghoulies).
 
 ### Changed
-- **Faster**: the common cases of the x87's `fadd`/`fsub`/`fmul`/`fdiv`/`fsqrt` are inline, and sine/cosine remember their slow path's results (same bits, less time); the lifter keeps the x87 register stack in locals wherever its depth is known at lift time (2,531 of 2,543 functions) and stores and loads only the registers each call needs. The race costs 9.6% fewer cycles a frame on the game thread (22% on the runtime side alone before the other round-3 changes); AArch64 code for the x87-heavy files is 15% smaller. Frames and the differential test are unchanged (`docs/recompiler-core.md`, "Speed").
+
+- Pure3D's projection type 1 is identified as the GUI's normalised 2D layer (sprites, HUD icons, the race map, start-up screens): placed by the HUD setting, not widened.
+- `QILIN_TRACE_DETAIL` prints the projection matrix and no longer stops at a vertex program's draw with a packed normal.
 - The game's GetTickCount reads an up-to-date millisecond, so its frame steps are even at high frame rates; `QILIN_FPS` shows the spread of those steps.
 - Read-only data sections (`.rdata`, `DOLBY`) are mapped read-only, so a write there stops the run instead of putting memory out of step with the constants folded at lift time.
 - `SetRenderState_EdgeAntiAlias` and `_CIfmod` are lifted, no longer native; the runtime's indirect calls use the generated hash table.
@@ -32,7 +34,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `QILIN_MSVC_MP` caps how many lifted files MSVC compiles at once (default 6).
 
 ### Fixed
-- A texture stage with no texture passes the current colour through, as the original's flush does: the front end's sky and the drivers in their cars were black.
+
+- Widescreen: every 3D camera now follows the aspect setting. That includes cameras from the game's own art (the front end's road and driver-select car, the loading screen's Bart), the start-up screens' camera and two players side by side, which were all still 4:3. Any other unexpected camera state stops the runtime and names it.
+- Widescreen: changing the shape in the settings menu now resets the art's cameras too (`tVectorCamera`'s vtable corrected).
 - The race's map keeps its shape at wide pictures.
 
 ## [0.1.0] - 2026-12-01
