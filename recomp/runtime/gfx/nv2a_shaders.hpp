@@ -61,6 +61,8 @@ struct CombinerSetup {
     // pipeline's front faces (gl_FrontFacing) are the game's, 2 when they
     // are its back faces (the pipeline's front face follows the cull mode).
     uint32_t two_sided = 0;
+    // D3DTSS_ALPHAKILL per stage (bit n for stage n): pixels whose texel there has alpha 0 are discarded.
+    uint32_t alpha_kill = 0;
 
     bool operator==(const CombinerSetup&) const = default;
     uint64_t hash() const;
