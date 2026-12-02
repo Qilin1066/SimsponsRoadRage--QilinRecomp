@@ -148,6 +148,10 @@ bool has(const std::vector<VkExtensionProperties>& list, const char* name) {
     return std::ranges::any_of(list, [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
 }
 
+// How a texture's texels are kept (packing_for): RGBA8, or fewer channels
+// spread back by the view.
+enum class Packing : uint8_t { Rgba, Grey, GreyAlpha, Alpha, RedGreen };
+
 class VulkanRenderer final : public Renderer {
 public:
     ~VulkanRenderer() override { destroy(); }
@@ -289,7 +293,7 @@ private:
         uint64_t ends[size_t(EndWhy::Count)] = {};
         uint64_t clear_attachments = 0, uploads = 0, upload_bytes = 0, gamma_sets = 0, gamma_identity = 0;
         uint64_t textures = 0, texture_bytes = 0;
-        uint64_t compact_textures[4] = {}, compact_bytes[4] = {};  // grey opaque, grey with alpha, alpha alone, other
+        uint64_t compact_textures[5] = {}, compact_bytes[5] = {};  // by Packing
         VkDeviceSize pass_color = 0, pass_depth = 0;  // the open pass's attachments' bytes
         VkImage pass_depth_image = VK_NULL_HANDLE;
         // Depth stored by a pass and next cleared whole, never read: bytes.
@@ -576,10 +580,22 @@ private:
         // The shape it was made with: update_texture takes texels of the same.
         uint32_t width = 0, height = 0, depth = 1, levels = 1, faces = 1;
         Blocks blocks = Blocks::None;
+        Packing packing = Packing::Rgba;
         // Its memory when that's a piece of a shared block (texture_blocks_): the block's number plus one, and where.
         uint32_t pooled = 0;
         VkDeviceSize pool_offset = 0, pool_size = 0;
     };
+    // A packed texture's texels as packed, and (made the first time a draw
+    // samples it with a border) the same as RGBA8: a sampler's border colour
+    // through a view's swizzle is undefined in core Vulkan.
+    struct Unpacked {
+        std::vector<uint8_t> packed;
+        Texture rgba;
+    };
+    std::unordered_map<uint32_t, Unpacked> unpacked_;
+    VkImageView unpacked_view(uint32_t id);
+    // The image, its memory (a piece of a block where one has room) and its view.
+    Texture make_texture(const TextureData& t, Packing packing);
     // Textures' memory comes out of blocks of kPoolBlock bytes, shared out
     // first-fit and merged back as textures go: an allocation from the
     // driver for each texture took most of the 0.3-0.4 ms a new one cost on
@@ -598,13 +614,14 @@ private:
     // The texels into the image through the ring (or a staging buffer of
     // their own when larger than half of it), between barriers: from
     // nothing for a new image, else after the draws that sampled it.
-    void upload_texels(VkImage image, const TextureData& t, bool fresh);
+    void upload_texels(VkImage image, const TextureData& t, bool fresh, const std::vector<uint8_t>& texels, uint32_t texel_bytes);
     std::unordered_map<uint32_t, Texture> textures_;
     // Textures' views by id, a direct-mapped table in front of textures_ for
     // the draws (ids aren't used again; destroy_texture forgets one).
     struct ViewSlot {
         uint32_t id = 0;
         VkImageView view = VK_NULL_HANDLE;
+        bool packed = false;
     };
     std::array<ViewSlot, 256> texture_views_{};
     uint32_t next_texture_ = 1;
@@ -1133,6 +1150,7 @@ void VulkanRenderer::destroy() {
             if (!t.pooled && t.memory) vkFreeMemory(device_, t.memory, nullptr);
         };
         for (auto& [id, t] : textures_) drop_texture(t);
+        for (auto& [id, u] : unpacked_) drop_texture(u.rgba);
         for (Texture& t : dead_textures_) drop_texture(t);
         for (auto& [b, m] : staging_) vkDestroyBuffer(device_, b, nullptr), vkFreeMemory(device_, m, nullptr);
         for (uint32_t i = 0; i < kSlots; ++i) retire(i);
@@ -1297,12 +1315,12 @@ void VulkanRenderer::print_stats() {
     std::string ends;
     for (size_t i = 0; i < size_t(EndWhy::Count); ++i)
         if (s.ends[i]) ends += std::string(ends.empty() ? "" : ", ") + kWhy[i] + " " + std::to_string(s.ends[i]);
-    std::fprintf(stderr, "qilin: gpu stats: passes ended by %s; textures %llu (%.1f MB): grey %llu (%.1f MB), grey and alpha %llu (%.1f MB), "
-                 "alpha alone %llu (%.1f MB), colour %llu (%.1f MB)\n",
+    std::fprintf(stderr, "qilin: gpu stats: passes ended by %s; textures %llu (%.1f MB as RGBA8): colour %llu (%.1f MB), grey %llu (%.1f MB), "
+                 "grey and alpha %llu (%.1f MB), alpha alone %llu (%.1f MB), red and green %llu (%.1f MB)\n",
                  ends.c_str(), (unsigned long long)s.textures, s.texture_bytes / 1e6, (unsigned long long)s.compact_textures[0],
                  s.compact_bytes[0] / 1e6, (unsigned long long)s.compact_textures[1], s.compact_bytes[1] / 1e6,
                  (unsigned long long)s.compact_textures[2], s.compact_bytes[2] / 1e6, (unsigned long long)s.compact_textures[3],
-                 s.compact_bytes[3] / 1e6);
+                 s.compact_bytes[3] / 1e6, (unsigned long long)s.compact_textures[4], s.compact_bytes[4] / 1e6);
 }
 
 void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) {
@@ -3420,12 +3438,94 @@ void VulkanRenderer::free_texture_memory(const Texture& t) {
         }
 }
 
+// Textures of fewer channels where that holds the texels exactly: grey
+// (R = G = B) as R8, grey with alpha as R8G8, alpha over black as R8, red
+// and green alone (SMAA's tables) as R8G8, each spread back into RGBA by
+// the view's swizzle, so that sampling one gives what sampling the RGBA8
+// texture gives (each channel is filtered alone), from a quarter or half
+// the memory and the bandwidth.
+Packing packing_for(const std::vector<uint8_t>& rgba) {
+    bool grey = true, opaque = true, dark = true, red_green = true;
+    for (size_t i = 0; i + 3 < rgba.size() && (grey || red_green); i += 4) {
+        const uint8_t* p = &rgba[i];
+        grey = grey && p[0] == p[1] && p[1] == p[2], opaque = opaque && p[3] == 255, dark = dark && (p[0] | p[1] | p[2]) == 0;
+        red_green = red_green && (p[2] | p[3]) == 0;
+    }
+    if (rgba.empty()) return Packing::Rgba;
+    if (grey) return dark ? Packing::Alpha : opaque ? Packing::Grey : Packing::GreyAlpha;
+    return red_green ? Packing::RedGreen : Packing::Rgba;
+}
+
+uint32_t packed_bytes(Packing p) { return p == Packing::Rgba ? 4 : p == Packing::GreyAlpha || p == Packing::RedGreen ? 2 : 1; }
+
+std::vector<uint8_t> pack_texels(const std::vector<uint8_t>& rgba, Packing p) {
+    const size_t n = rgba.size() / 4;
+    std::vector<uint8_t> out(n * packed_bytes(p));
+    for (size_t i = 0; i < n; ++i) switch (p) {
+        case Packing::Grey: out[i] = rgba[i * 4]; break;
+        case Packing::GreyAlpha: out[i * 2] = rgba[i * 4], out[i * 2 + 1] = rgba[i * 4 + 3]; break;
+        case Packing::Alpha: out[i] = rgba[i * 4 + 3]; break;
+        case Packing::RedGreen: out[i * 2] = rgba[i * 4], out[i * 2 + 1] = rgba[i * 4 + 1]; break;
+        case Packing::Rgba: std::memcpy(&out[i * 4], &rgba[i * 4], 4); break;
+    }
+    return out;
+}
+
+std::vector<uint8_t> unpack_texels(const std::vector<uint8_t>& packed, Packing p) {
+    const size_t n = packed.size() / packed_bytes(p);
+    std::vector<uint8_t> out(n * 4);
+    for (size_t i = 0; i < n; ++i) {
+        uint8_t* o = &out[i * 4];
+        switch (p) {
+            case Packing::Grey: o[0] = o[1] = o[2] = packed[i], o[3] = 255; break;
+            case Packing::GreyAlpha: o[0] = o[1] = o[2] = packed[i * 2], o[3] = packed[i * 2 + 1]; break;
+            case Packing::Alpha: o[0] = o[1] = o[2] = 0, o[3] = packed[i]; break;
+            case Packing::RedGreen: o[0] = packed[i * 2], o[1] = packed[i * 2 + 1], o[2] = o[3] = 0; break;
+            case Packing::Rgba: std::memcpy(o, &packed[i * 4], 4); break;
+        }
+    }
+    return out;
+}
+
+VkComponentMapping packing_swizzle(Packing p) {
+    constexpr VkComponentSwizzle R = VK_COMPONENT_SWIZZLE_R, G = VK_COMPONENT_SWIZZLE_G, Z = VK_COMPONENT_SWIZZLE_ZERO,
+                                 O = VK_COMPONENT_SWIZZLE_ONE, I = VK_COMPONENT_SWIZZLE_IDENTITY;
+    switch (p) {
+        case Packing::Grey: return {R, R, R, O};
+        case Packing::GreyAlpha: return {R, R, R, G};
+        case Packing::Alpha: return {Z, Z, Z, R};
+        case Packing::RedGreen: return {R, G, Z, Z};
+        case Packing::Rgba: break;
+    }
+    return {I, I, I, I};
+}
+
 uint32_t VulkanRenderer::create_texture(const TextureData& t) {
     struct Timed {  // into costs_
         Costs& c;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() { ++c.textures, c.texture_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
     } timed{costs_};
+    const Packing packing = t.blocks == Blocks::None ? packing_for(t.rgba) : Packing::Rgba;
+    if (stats_.on && t.blocks == Blocks::None) {
+        const size_t kind = size_t(packing);
+        ++stats_.textures, stats_.texture_bytes += t.rgba.size();
+        ++stats_.compact_textures[kind], stats_.compact_bytes[kind] += t.rgba.size();
+    }
+    Texture tex = make_texture(t, packing);
+    if (packing == Packing::Rgba) {
+        upload_texels(tex.image, t, true, t.rgba, 4);
+    } else {
+        std::vector<uint8_t> packed = pack_texels(t.rgba, packing);
+        upload_texels(tex.image, t, true, packed, packed_bytes(packing));
+        unpacked_[next_texture_].packed = std::move(packed);
+    }
+    const uint32_t id = next_texture_++;
+    textures_[id] = tex;
+    return id;
+}
+
+VulkanRenderer::Texture VulkanRenderer::make_texture(const TextureData& t, Packing packing) {
     const uint32_t layers = t.faces;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     info.imageType = t.dims() == 3 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
@@ -3433,7 +3533,9 @@ uint32_t VulkanRenderer::create_texture(const TextureData& t) {
     info.format = t.blocks == Blocks::Bc1   ? VK_FORMAT_BC1_RGBA_UNORM_BLOCK
                   : t.blocks == Blocks::Bc2 ? VK_FORMAT_BC2_UNORM_BLOCK
                   : t.blocks == Blocks::Bc3 ? VK_FORMAT_BC3_UNORM_BLOCK
-                                            : VK_FORMAT_R8G8B8A8_UNORM;
+                  : packing == Packing::GreyAlpha || packing == Packing::RedGreen ? VK_FORMAT_R8G8_UNORM
+                  : packing != Packing::Rgba      ? VK_FORMAT_R8_UNORM
+                                                  : VK_FORMAT_R8G8B8A8_UNORM;
     if (t.blocks != Blocks::None && (!takes_blocks_ || t.dims() == 3)) {
         std::fprintf(stderr, "qilin: renderer: BC blocks for a device or shape that doesn't take them\n");
         std::exit(3);
@@ -3462,25 +3564,27 @@ uint32_t VulkanRenderer::create_texture(const TextureData& t) {
     view.image = tex.image;
     view.viewType = t.faces == 6 ? VK_IMAGE_VIEW_TYPE_CUBE : t.dims() == 3 ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
     view.format = info.format;
+    view.components = packing_swizzle(packing);
     view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, t.levels, 0, layers};
     check(vkCreateImageView(device_, &view, nullptr, &tex.view), "vkCreateImageView");
-
-    if (stats_.on && t.blocks == Blocks::None) {  // what a texture of fewer channels would hold exactly
-        bool grey = true, opaque = true, dark = true;
-        for (size_t i = 0; i + 3 < t.rgba.size(); i += 4) {
-            const uint8_t* p = &t.rgba[i];
-            grey = grey && p[0] == p[1] && p[1] == p[2], opaque = opaque && p[3] == 255, dark = dark && (p[0] | p[1] | p[2]) == 0;
-        }
-        const size_t kind = dark ? 2 : grey && opaque ? 0 : grey ? 1 : 3;
-        ++stats_.textures, stats_.texture_bytes += t.rgba.size();
-        ++stats_.compact_textures[kind], stats_.compact_bytes[kind] += t.rgba.size();
-    }
-    upload_texels(tex.image, t, true);
     tex.width = t.width, tex.height = t.height, tex.depth = t.depth, tex.levels = t.levels, tex.faces = t.faces, tex.blocks = t.blocks;
+    tex.packing = packing;
+    return tex;
+}
 
-    const uint32_t id = next_texture_++;
-    textures_[id] = tex;
-    return id;
+// A packed texture as RGBA8 with no swizzle, for a draw sampling it with
+// a border (made once, until its texels change).
+VkImageView VulkanRenderer::unpacked_view(uint32_t id) {
+    const Texture& tex = textures_.at(id);
+    Unpacked& u = unpacked_.at(id);
+    if (!u.rgba.view) {
+        TextureData full;
+        full.width = tex.width, full.height = tex.height, full.depth = tex.depth, full.levels = tex.levels, full.faces = tex.faces;
+        full.rgba = unpack_texels(u.packed, tex.packing);
+        u.rgba = make_texture(full, Packing::Rgba);
+        upload_texels(u.rgba.image, full, true, full.rgba, 4);
+    }
+    return u.rgba.view;
 }
 
 bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
@@ -3494,21 +3598,33 @@ bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
     const Texture& x = it->second;
     if (x.width != t.width || x.height != t.height || x.depth != t.depth || x.levels != t.levels || x.faces != t.faces || x.blocks != t.blocks)
         return false;
-    upload_texels(x.image, t, false);
+    if (x.packing == Packing::Rgba) {  // takes any texels
+        upload_texels(x.image, t, false, t.rgba, 4);
+        return true;
+    }
+    if (packing_for(t.rgba) != x.packing) return false;  // a texture of its own
+    Unpacked& u = unpacked_.at(id);
+    u.packed = pack_texels(t.rgba, x.packing);
+    upload_texels(x.image, t, false, u.packed, packed_bytes(x.packing));
+    if (u.rgba.view) {  // made again if a draw needs it
+        if (texture_views_[id & 255].id == id) texture_views_[id & 255] = {};
+        dead_textures_.push_back(u.rgba);
+        u.rgba = {};
+    }
     return true;
 }
 
-void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fresh) {
+void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fresh, const std::vector<uint8_t>& texels, uint32_t texel_bytes) {
     const bool was_open = pass_open_;
     end_pass(EndWhy::Upload);
     record();
-    if (stats_.on) ++stats_.uploads, stats_.upload_bytes += t.rgba.size();
+    if (stats_.on) ++stats_.uploads, stats_.upload_bytes += texels.size();
     // Where the texels come from: the ring, else a buffer freed after the submission.
     VkBuffer from = VK_NULL_HANDLE;
     VkDeviceSize base = 0;
-    const VkDeviceSize bytes = std::max<VkDeviceSize>(t.rgba.size(), 4);
+    const VkDeviceSize bytes = std::max<VkDeviceSize>(texels.size(), 4);
     if (bytes <= ring_size_ / 2) {
-        base = ring_alloc(bytes, 16, t.rgba.empty() ? nullptr : t.rgba.data());  // may submit first: then this goes in the next
+        base = ring_alloc(bytes, 16, texels.empty() ? nullptr : texels.data());  // may submit first: then this goes in the next
         from = ring_;
     } else {
         VkDeviceMemory staging_memory = VK_NULL_HANDLE;
@@ -3525,7 +3641,7 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
         check(vkBindBufferMemory(device_, from, staging_memory, 0), "vkBindBufferMemory");
         void* mapped = nullptr;
         check(vkMapMemory(device_, staging_memory, 0, bytes, 0, &mapped), "vkMapMemory");
-        std::memcpy(mapped, t.rgba.data(), t.rgba.size());
+        std::memcpy(mapped, texels.data(), texels.size());
         vkUnmapMemory(device_, staging_memory);
         staging_.emplace_back(from, staging_memory);
     }
@@ -3550,7 +3666,7 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
     for (uint32_t f = 0; f < t.faces; ++f)
         for (uint32_t l = 0; l < t.levels; ++l) {
             VkBufferImageCopy r{};
-            r.bufferOffset = base + t.level_offset(f, l);
+            r.bufferOffset = base + t.level_offset(f, l) / 4 * texel_bytes;  // (texels of 4 bytes or blocks: as they are)
             r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1};
             r.imageExtent = {t.level_width(l), t.level_height(l), t.level_depth(l)};
             regions.push_back(r);
@@ -3584,6 +3700,10 @@ void VulkanRenderer::destroy_texture(uint32_t id) {
     if (texture_views_[id & 255].id == id) texture_views_[id & 255] = {};
     dead_textures_.push_back(it->second);
     textures_.erase(it);
+    if (auto u = unpacked_.find(id); u != unpacked_.end()) {
+        if (u->second.rgba.view) dead_textures_.push_back(u->second.rgba);
+        unpacked_.erase(u);
+    }
 }
 
 // A texture to draw into: B8G8R8A8 as the frame buffers, cleared to zero,
@@ -3871,13 +3991,11 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     for (uint32_t i = 0; i < kSamplers; ++i) {
         if (!c.textures[i]) continue;
         ViewSlot& known = texture_views_[c.textures[i] & 255];
+        if (known.id != c.textures[i])
+            if (auto it = textures_.find(c.textures[i]); it != textures_.end()) known = {c.textures[i], it->second.view, it->second.packing != Packing::Rgba};
         if (known.id == c.textures[i]) {
-            views[i] = known.view;
-            continue;
-        }
-        if (auto it = textures_.find(c.textures[i]); it != textures_.end()) {
-            views[i] = it->second.view;
-            known = {c.textures[i], views[i]};
+            const SamplerDesc& sd = c.samplers[i];
+            views[i] = known.packed && (sd.u == Address::Border || sd.v == Address::Border || sd.w == Address::Border) ? unpacked_view(known.id) : known.view;
             continue;
         }
         auto rt = render_targets_.find(c.textures[i]);
