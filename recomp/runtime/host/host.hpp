@@ -148,6 +148,7 @@ void register_game_fixes();
 struct D3dConfig {
     std::string dump_dir;     // write each presented frame there as frame_NNNNN.png (--dump-frames)
     uint64_t max_frames = 0;  // stop after this many frames, 0 for never (--frames)
+    uint64_t dump_every = 1;  // with dump_dir, only every this many frames (--dump-every)
     int gpu = -1;             // Vulkan device index, -1 for the best one (--gpu)
     std::string pipeline_cache;  // the renderer's compiled pipelines between runs, in the data directory
     platform::Window* window = nullptr;  // where frames are shown; none with --headless
@@ -199,9 +200,13 @@ void idle(rt::Context& c);
 // The Xbox's time-stamp counter (rdtsc, 733 MHz), from the host's clock: what
 // XAPI's QueryPerformanceCounter reads.
 uint64_t tsc_now();
-// Takes a span off it: the time the game stood still under the settings
-// menu, so the game's own frame timer (it reads rdtsc) sees no jump.
-void tsc_skip(std::chrono::nanoseconds d);
+// The game's clock stands still while the settings menu is open: the
+// time-stamp counter and KeTickCount (GetTickCount, by which this game times
+// its frames) leave out the time from game_clock_pause(true) to (false), so
+// neither the game's frame timer nor anything else reading them sees a jump.
+void game_clock_pause(bool on);
+// The time the game's clock has stood still up to `now` (a pause under way included).
+std::chrono::nanoseconds game_clock_stopped(std::chrono::steady_clock::time_point now);
 void add_idle_hook(void (*hook)(rt::Context&));
 
 // This game's natively replaced functions (game_native.cpp), for the supported build only.

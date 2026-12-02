@@ -34,8 +34,9 @@ bool on_main_thread();  // the host thread the runtime started on (SDL's events 
 void sleep_until(Clock::time_point t);
 
 // Sets a KEVENT in guest memory from runtime code (a DirectSound packet's
-// completion event), waking what waits on it, as KeSetEvent.
-void set_event(uint32_t event);
+// completion event, a critical section's hand-over, an I/O's completion),
+// waking what waits on it, as KeSetEvent with that priority increment.
+void set_event(uint32_t event, int increment);
 
 // A user-mode APC for the calling guest thread (an I/O completion routine),
 // run the next time it waits alertably: as NtQueueApcThread on itself.
