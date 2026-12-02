@@ -13,7 +13,7 @@
 //   qilin align    <game>                     how directly-called functions are aligned, per code section
 //   qilin suspects <game>                     kept functions with problems, for review
 //   qilin insns    <game> [--linear] [-o out] instruction listing for the LLVM cross-check
-//   qilin lift     <game> --out <dir> [--range lo-hi] [--only addr]
+//   qilin lift     <game> --out <dir> [--range lo-hi] [--only addr] [--inline n]
 //                                             lift to C++ (generated code: never commit it)
 //   qilin image    <game> <out.bin>           flat guest image (for the differential tests)
 //   qilin coverage <game> [--list]            byte accounting: code / tables / padding / unknown
@@ -118,7 +118,7 @@ int usage() {
                "  qilin align    <game>\n"
                "  qilin suspects <game>\n"
                "  qilin insns    <game> [--linear] [-o out.txt]\n"
-               "  qilin lift     <game> --out <dir> [--range lo-hi] [--only addr]\n"
+               "  qilin lift     <game> --out <dir> [--range lo-hi] [--only addr] [--inline n]\n"
                "  qilin image    <game> <out.bin>\n"
                "  qilin coverage <game> [--list]   (exit 3 while any lifted byte is unaccounted for)\n"
                "  qilin identify <disc folder> --json [--build <title>]\n"
@@ -138,6 +138,13 @@ std::optional<uint32_t> parse_hex(std::string_view s) {
     if (s.starts_with("0x") || s.starts_with("0X")) s.remove_prefix(2);
     uint32_t v = 0;
     auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v, 16);
+    if (ec != std::errc{} || p != s.data() + s.size()) return std::nullopt;
+    return v;
+}
+
+std::optional<uint32_t> parse_dec(std::string_view s) {
+    uint32_t v = 0;
+    auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v, 10);
     if (ec != std::errc{} || p != s.data() + s.size()) return std::nullopt;
     return v;
 }
@@ -443,16 +450,51 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     }
     const std::unordered_map<uint32_t, uint32_t> touched = Lifter::close(refs);
     lifter.set_touched(&touched);
+    // Small leaves run in their callers (Lifter::Inline): each file gets a
+    // copy of those its functions call, ahead of them.
+    // --inline n: leaves of at most n instructions (0: none).
+    size_t inline_max = Lifter::kInlineMaxInsns;
+    if (auto o = opt(args, "--inline")) {
+        const auto v = parse_dec(*o);
+        if (!v) return usage();
+        inline_max = *v;
+    }
+    std::unordered_map<uint32_t, Lifter::Inline> inl;
     for (const Function& fn : lifted) {
-        auto r = lifter.lift(fn);
+        if (!Lifter::inlinable(fn, refs.at(fn.start), &conv, inline_max)) continue;
+        auto r = lifter.lift_inline(fn);
+        if (!r) {
+            std::println(stderr, "qilin: error: {:08X} lifted, then not as a leaf to run inline: {}", fn.start, r.error().message());
+            return 3;
+        }
+        inl.emplace(fn.start, std::move(*r));
+    }
+    lifter.set_inline(&inl);
+    std::set<uint32_t> chunk_inl;
+    size_t inline_sites = 0;
+    std::set<uint32_t> inlined_any;
+    auto flush_fns = [&] {
+        if (chunk.empty()) return;
+        std::string copies;
+        for (const uint32_t a : chunk_inl) copies += inl.at(a).text + '\n';
+        chunk = copies + chunk;
+        chunk_inl.clear();
+        flush();
+    };
+    for (const Function& fn : lifted) {
+        Lifter::Refs used;
+        auto r = lifter.lift(fn, &used);
         if (!r) {
             std::println(stderr, "qilin: error: {:08X} lifted, then not with its callees' registers known: {}", fn.start, r.error().message());
             return 3;
         }
+        chunk_inl.insert(used.inlined.begin(), used.inlined.end());
+        inlined_any.insert(used.inlined.begin(), used.inlined.end());
+        inline_sites += used.inlined.size();
         chunk += *r + '\n';
-        if (++in_chunk == 200) flush();
+        if (++in_chunk == 200) flush_fns();
     }
-    flush();
+    flush_fns();
     // Chunks a bigger lift wrote before (into the same folder) go, or they'd be built too.
     {
         std::error_code ec;
@@ -532,6 +574,7 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
 
     std::println("lifted {} of {} functions ({} call targets without a lifted body get stubs)", done.size(), total, stubs.size());
     if (lib_n) std::println("  {} of them are library functions that lifted code can reach", lib_n);
+    std::println("  {} small leaves run inline at {} calls ({} could)", inlined_any.size(), inline_sites, inl.size());
     if (lib_failed) {
         std::println(stderr, "qilin: error: {} reachable library functions don't lift (see failures.txt)", lib_failed);
         return 3;
