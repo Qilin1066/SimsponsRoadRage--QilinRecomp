@@ -230,6 +230,9 @@ struct Handle {
     std::string object;  // object name, for relative opens
     std::unique_ptr<std::fstream> file;
     uint64_t position = 0;
+    // A file on a read-only device (the disc): its size, asked of the host
+    // at its first read (two calls to the file system for every read before).
+    std::optional<uint64_t> fixed_size;
     bool writable = false, delete_on_close = false;
     // write_failed: a write or flush failed, and every write, flush and the
     // close after it fail too; history_saved: the file's save history has
@@ -631,7 +634,9 @@ void transfer(rt::Context& c, bool write, const char* fn) {
         done = written ? len : 0;
         if (!written) status = kAccessDenied, h->write_failed = true;
     } else {
-        const uint64_t size = host_size(h->host);
+        uint64_t size = 0;
+        if (h->device->writable) size = host_size(h->host);
+        else size = h->fixed_size ? *h->fixed_size : *(h->fixed_size = host_size(h->host));
         if (off >= size && len) {
             status = kEndOfFile;
         } else {
