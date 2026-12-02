@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <unordered_map>
@@ -41,6 +42,7 @@
 #include <utility>
 #include <vector>
 
+#include "capture.hpp"
 #include "gfx.hpp"
 #include "nv2a_shaders.hpp"
 #include "texture.hpp"
@@ -377,6 +379,23 @@ void deliver_frame(Device& d) {
         const std::string path = (d.config.dump_dir.empty() ? std::string(trace_dir) : d.config.dump_dir) + strf("/frame_%05llu.png", (unsigned long long)n);
         if (!gfx::write_png(path, im)) std::fprintf(stderr, "qilin: can't write %s\n", path.c_str());
     }
+    // A capture (F9): every frame it spans, as the TV gets it, at the game's
+    // size, and the first four at the render resolution too (full_NNNNN.png):
+    // what the reduction to the game's size averages away (thin stripes,
+    // edges) shows there. Written on the PNG thread: compressing takes longer
+    // than a frame at high resolutions.
+    if (gfx::capture::active()) {
+        const std::string dir = qilin::utf8_path(gfx::capture::dir());
+        const bool full = gfx::capture::until() - d.swaps > gfx::capture::kFrames - 4;
+        for (int pass = 0; pass < (full ? 2 : 1); ++pass) {
+            gfx::Image im = pass ? d.renderer->read_front_buffer_full() : d.renderer->read_front_buffer();
+            for (size_t i = 0; i < im.rgba.size(); i += 4) {
+                for (int k = 0; k < 3; ++k) im.rgba[i + k] = d.gamma[k][im.rgba[i + k]];
+                im.rgba[i + 3] = 255;
+            }
+            gfx::write_png_later(dir + strf(pass ? "/full_%05llu.png" : "/frame_%05llu.png", (unsigned long long)n), std::move(im));
+        }
+    }
     if (d.config.max_frames && n >= d.config.max_frames) {
         std::fflush(stderr);
         std::printf("qilin_run: %llu frames presented; stopping as asked (--frames)\n", (unsigned long long)n);
@@ -658,7 +677,7 @@ bool trace_draws(const Device& d) {
         const uint32_t a = uint32_t(std::strtoul(e, &end, 10));
         return std::pair<uint32_t, uint32_t>{a, *end == ',' ? uint32_t(std::strtoul(end + 1, nullptr, 10)) : a};
     }();
-    return d.swaps >= range.first && d.swaps <= range.second;
+    return gfx::capture::active() || (d.swaps >= range.first && d.swaps <= range.second);
 }
 
 // QILIN_TRACE_MATCH=a|b: only the lines with one of them in.
@@ -673,7 +692,34 @@ bool trace_wanted(const std::string& line) {
     return false;
 }
 void trace_line(const std::string& line) {
+    if (gfx::capture::line(line)) return;  // a capture's (F9), into its trace
     if (trace_wanted(line)) std::fputs(line.c_str(), stderr), g_trace_matched = true;
+}
+
+// F9 (the settings menu takes it): a capture of the next frames, begun at
+// the Swap after it and ended kFrames later (gfx/capture.hpp), the menu
+// showing where it went.
+void capture_step(Device& d) {
+    if (std::optional<std::string> done = gfx::capture::end_if_done(d.swaps)) {
+        if (d.menu) d.menu->banner(*done);
+        d.frame_began = {};  // its frames aren't long frames
+        return;
+    }
+    // QILIN_CAPTURE=N: a capture as F9 makes one, from swap N (headless test runs, which have no menu).
+    static const uint32_t scripted = [] {
+        const char* e = std::getenv("QILIN_CAPTURE");
+        return e && *e ? uint32_t(std::strtoul(e, nullptr, 10)) : 0u;
+    }();
+    const bool asked = (d.menu && d.menu->take_capture()) || (scripted && d.swaps == scripted);
+    if (gfx::capture::active() || !asked) return;
+    const platform::Settings* s = d.config.settings;
+    const std::string header =
+        strf("SimsponsRoadRage--QilinRecomp on %s; render scale %ux%u, aspect %u:%u, frame rate setting %d, vsync %d, smaa %d, fsr %d; "
+             "draws numbered %u to %u, each shown in the frame numbered one more\n",
+             d.renderer->device_name().c_str(), d.renderer->resolution_scale_x(), d.renderer->resolution_scale_y(), s ? s->aspect_w : 0u,
+             s ? s->aspect_h : 0u, s ? int(s->frame_rate) : -1, s ? int(s->vsync) : -1, s ? int(s->smaa) : -1, s ? int(s->fsr) : -1, d.swaps,
+             d.swaps + gfx::capture::kFrames - 1);
+    gfx::capture::begin(qilin::native_path(d.config.settings_folder), d.swaps, header);
 }
 
 // The race's map at a wide shape. The game draws it, flat and 3D, in a
@@ -912,6 +958,7 @@ void swap(rt::Context& c) {
     }
     ++d.swaps;
     st(c, kDeviceStorage + kDevSwaps, d.swaps);
+    capture_step(d);
     // The settings menu, once the window has shown a frame (it draws with the window's images).
     if (!d.menu && d.config.window && d.config.settings) {
         auto m = std::make_unique<ui::Menu>(*d.config.window, *d.renderer, *d.config.settings, qilin::native_path(d.config.settings_folder),
@@ -1702,6 +1749,7 @@ gfx::SamplerDesc stage_sampler(rt::Context& c, const char* fn, uint32_t stage, c
     s.mipmaps = ts(5) != 0 && levels > 1;
     s.mip = ts(5) >= 2 ? gfx::Filter::Linear : gfx::Filter::Nearest;
     s.max_level = levels ? levels - 1 : 0;
+    s.min_level = s.mipmaps ? std::min(ts(7), s.max_level) : 0;  // D3DTSS_MAXMIPLEVEL: the most detailed level sampled
     s.lod_bias = std::bit_cast<float>(ts(6));
     s.border = ts(29);
     return s;
@@ -2392,7 +2440,10 @@ uint32_t vertex_format(const rt::Context& c, const char* fn) {
     return fvf | sets << 8;
 }
 
-FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points) {
+// `known(key)`: whether a program of that key is made already; then only
+// the key is returned (the program was built afresh for every draw, its
+// vector of instructions a twentieth of the race's time in the heap).
+FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points, const std::function<bool(uint64_t)>& known) {
     using namespace gfx::vsh;
     const uint32_t fvf = vertex_format(c, fn);
     auto rs = [&](uint32_t i) { return ld(c, kRenderStateTable + 4 * i); };
@@ -2421,7 +2472,8 @@ FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points
     FixedFunction f;
     const bool point_scale = points && rs(kRsPointScaleEnable);
     {  // the key: everything the program depends on
-        std::vector<uint32_t> k = {fvf, fog_gen, uint32_t(points) | uint32_t(point_scale) << 1, uint32_t(transforms), uint32_t(transforms >> 32),
+        thread_local std::vector<uint32_t> k;  // kept from draw to draw: no allocation each time
+        k = {fvf, fog_gen, uint32_t(points) | uint32_t(point_scale) << 1, uint32_t(transforms), uint32_t(transforms >> 32),
                                    uint32_t(lit.on) | uint32_t(lit.normalize) << 1 | uint32_t(lit.diffuse[0]) << 2 | uint32_t(lit.ambient[0]) << 4 |
                                        uint32_t(lit.emissive[0]) << 6 | uint32_t(lit.specular_source[0]) << 8 | uint32_t(lit.diffuse[1]) << 10 |
                                        uint32_t(lit.ambient[1]) << 12 | uint32_t(lit.emissive[1]) << 14 | uint32_t(lit.specular_source[1]) << 16 |
@@ -2429,6 +2481,7 @@ FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points
         for (uint8_t t : lit.types) k.push_back(t);
         f.key = (hash_bytes(reinterpret_cast<const uint8_t*>(k.data()), k.size() * 4) & 0x0FFFFFFFFFFFFFFFull) | 0xF000000000000000ull;
     }
+    if (known && known(f.key)) return f;
     auto input = [](uint8_t i) { Operand o; o.kind = Src::Input; o.index = i; return o; };
     auto temp = [](uint8_t i) { Operand o; o.kind = Src::Temp; o.index = i; return o; };
     auto konst = [] { Operand o; o.kind = Src::Const; return o; };
@@ -2830,9 +2883,13 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             if (!prog) unmodelled(fn, "the passthrough program doesn't decode (" + error + ")");
         }
     } else if (fixed_function) {
-        FixedFunction f = fixed_function_program(c, fn, prim == 1);
-        vs_key = f.key ^ (uint64_t(v.mask) << 40);
-        prog = std::move(f.program);
+        const uint64_t mask_bits = uint64_t(v.mask) << 40;
+        FixedFunction f = fixed_function_program(c, fn, prim == 1, [&](uint64_t key) {
+            const auto it = d.shaders.find(key ^ mask_bits);
+            return it != d.shaders.end() && !it->second.empty();
+        });
+        vs_key = f.key ^ mask_bits;
+        if (!f.program.code.empty()) prog = std::move(f.program);  // else made already: d.vs_programs has it
     } else {
         // The program memory as D3D's shadow of it holds it (LoadVertexShader
         // and SetVertexShader, lifted, write it there).
@@ -2888,6 +2945,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const FogUnit fog = fog_unit(c);
     cs.fog_mode = fog.mode;
     cs.point_sprite = prim == 1 && rs(kRsPointSpriteEnable);
+    // D3DTSS_ALPHAKILL (state 0xB, as the stage states' numbering above): a
+    // texel of alpha 0 in such a stage isn't drawn (gfx/nv2a_ps.cpp).
+    for (uint32_t stage = 0; stage < 4; ++stage)
+        if (ld(c, kTextureStateTable + 4 * (32 * stage + 0xB))) cs.alpha_kill |= 1u << stage;
     // Two-sided lighting: the GPU colours triangles facing away with the
     // back colours, its front being D3DRS_FRONTFACE's winding on screen
     // (0x900 clockwise). The pipeline's front face is clockwise unless
@@ -3180,10 +3241,22 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                  rs(kRsStencilEnable), ld(c, rs_slot(kRsZBias)), cw, rs(kRsAlphaTestEnable), rs(kRsAlphaRef), cull, cs.texture_modes,
                  rs(kRsPsRgbInputs), rs(kRsPsRgbOutputs), ld(c, dev + kDevVertexShader),
                  flat ? strf(" flat=%.0f..%.0f", double(flat_x0), double(flat_x1)).c_str() : "");
-        trace_line(line);
+        // A capture (F9) has every draw of its first frame, and of the others
+        // those that draw into a texture, sample one the game draws into, or
+        // have a depth bias (the shadows, the effects), with their details: a
+        // whole frame's details are megabytes.
+        const bool capturing = gfx::capture::active();
+        bool noteworthy = true;
+        if (capturing) {
+            noteworthy = ld(c, rs_slot(kRsZBias)) != 0 || std::ranges::find(d.frame_buffers, target) == d.frame_buffers.end();
+            for (uint32_t stage = 0; stage < 4 && !noteworthy; ++stage)
+                for (const auto& [addr, tt] : d.targets)
+                    if (cmd.textures[stage] && tt.texture.id == cmd.textures[stage]) noteworthy = true;
+        }
+        if (noteworthy || d.swaps + gfx::capture::kFrames == gfx::capture::until()) trace_line(line);
         // QILIN_TRACE_DETAIL=1: each logged draw's stencil, alpha test, combiners and positions too.
         static const bool detail = std::getenv("QILIN_TRACE_DETAIL") != nullptr;
-        if (detail && trace_wanted(line)) {
+        if (capturing ? noteworthy : (detail && trace_wanted(line))) {
             std::string x = strf("  stencil f=%u ref=%u mask=%x/%x ops=%u/%u/%u alpha f=%u ref=%u combiners=%u final=%08X/%08X modes=%x in=%x dot=%x\n",
                                  rs(kRsStencilFunc), rs(kRsStencilRef), rs(kRsStencilMask), rs(kRsStencilWriteMask), rs(kRsStencilFail),
                                  rs(kRsStencilZFail), rs(kRsStencilPass), rs(kRsAlphaFunc), rs(kRsAlphaRef), cs.combiner_count, cs.final_abcd,
@@ -3238,15 +3311,30 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                     }
                 x += "\n";
             }
-            std::fputs(x.c_str(), stderr);
+            if (capturing) {  // the program's first constants and the viewport's (c-38, c-37)
+                for (int k : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -38, -37}) {
+                    const float* q = &vsu[size_t(96 + k) * 4];
+                    x += strf("%sc%d=(%.9g %.9g %.9g %.9g)", k % 4 == 0 || k == -38 ? "\n  " : " ", k, double(q[0]), double(q[1]), double(q[2]), double(q[3]));
+                }
+                x += "\n";
+                gfx::capture::write(x);
+            } else {
+                std::fputs(x.c_str(), stderr);
+            }
         }
-        if (const char* dir = std::getenv("QILIN_TRACE_DUMP"); dir && *dir && trace_wanted(line)) {
+        const std::string capture_dir = capturing ? qilin::utf8_path(gfx::capture::dir()) : std::string();
+        if (const char* dir = capturing ? capture_dir.c_str() : std::getenv("QILIN_TRACE_DUMP"); dir && *dir && (capturing || trace_wanted(line))) {
             static uint32_t n = 0;
             for (uint32_t stage = 0; stage < 4; ++stage)
                 for (const auto& [addr, tt] : d.targets)
                     if (cmd.textures[stage] && tt.texture.id == cmd.textures[stage]) {
+                        // In a capture, once for each state of the target, and not without end.
+                        if (capturing) {
+                            if (!gfx::capture::want_target(addr)) continue;
+                            gfx::capture::write(strf("  target %08X as %u_%04u_%08X.pam\n", addr, d.swaps, n, addr));
+                        }
                         const gfx::Image im = d.renderer->read_render_target(tt.texture.id);
-                        if (FILE* f = std::fopen(strf("%s/%u_%04u_%08X.pam", dir, d.swaps, n++, addr).c_str(), "wb")) {
+                        if (FILE* f = qilin::open_file(qilin::native_path(strf("%s/%u_%04u_%08X.pam", dir, d.swaps, n++, addr)), "wb")) {
                             std::fprintf(f, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", im.width, im.height);
                             std::fwrite(im.rgba.data(), 1, im.rgba.size(), f);
                             std::fclose(f);
