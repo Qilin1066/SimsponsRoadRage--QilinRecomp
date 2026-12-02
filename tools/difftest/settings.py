@@ -18,9 +18,9 @@ From those and the reachable-instruction listing this module works out:
               words under the return address;
   returns_past  game.hpp's returns_past_caller;
   x87_args    the library functions that read x87 registers they didn't
-              load: walking every path from the entry up to a call, a ret or
-              an indirect jump, the most registers read below what the
-              function pushed. A trial always gives them that many.
+              load: walking every path from the entry, into direct callees,
+              up to its ret or an indirect jump, the most registers read
+              below what the function pushed. A trial always gives them that many.
 
 Run on its own it prints them, to be read against the code before a run:
   settings.py --gen <work>/gen --insns <work>/insns.txt
@@ -110,17 +110,20 @@ def branch_target(ops):
     return int(m.group(1), 16) if m else None
 
 
-def x87_args(insns, entry, limit=2000):
+def x87_args(insns, entry, limit=2000, nest=3):
     """How many x87 registers a function reads before loading them, over
-    every path from its entry to a call, ret or indirect jump."""
+    every path from its entry to a ret or indirect jump. A direct call is
+    followed into the callee (up to `nest` deep) and its ret back to the
+    call's next instruction: a C runtime entry such as pow's loads its
+    argument in a helper and then reads the exponent its caller pushed."""
     need = 0
     seen = set()
-    work = [(entry, 0)]
+    work = [(entry, 0, ())]
     steps = 0
     while work and steps < limit:
-        a, depth = work.pop()
-        while (a, depth) not in seen and a in insns and steps < limit:
-            seen.add((a, depth))
+        a, depth, rets = work.pop()
+        while (a, depth, rets) not in seen and a in insns and steps < limit:
+            seen.add((a, depth, rets))
             steps += 1
             n, mnem, ops = insns[a]
             if mnem.startswith("f"):
@@ -131,7 +134,19 @@ def x87_args(insns, entry, limit=2000):
                 for r in reads:
                     need = max(need, r + 1 - depth)
                 depth = max(-8, min(8, depth + push))
-            if mnem in ("ret", "call", "int3", "hlt", "ud2"):
+            if mnem == "call":
+                t = branch_target(ops)
+                if t is None or len(rets) >= nest:
+                    break
+                rets = rets + (a + n,)
+                a = t
+                continue
+            if mnem == "ret":
+                if not rets:
+                    break
+                a, rets = rets[-1], rets[:-1]
+                continue
+            if mnem in ("int3", "hlt", "ud2"):
                 break
             if mnem == "jmp":
                 t = branch_target(ops)
@@ -142,7 +157,7 @@ def x87_args(insns, entry, limit=2000):
             if mnem.startswith("j") or mnem.startswith("loop"):
                 t = branch_target(ops)
                 if t is not None:
-                    work.append((t, depth))
+                    work.append((t, depth, rets))
             a += n
     return need
 
