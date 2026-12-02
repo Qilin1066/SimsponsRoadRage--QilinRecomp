@@ -578,16 +578,6 @@ void block_until_idle(rt::Context& c) { ret(c, c.eax, 0); }
 // Only the device's set-up calls it here.
 void set_tile(rt::Context& c) { ret(c, 0, 8); }
 
-// VOID D3DDevice_SetRenderState_EdgeAntiAlias(DWORD): as the original
-// (0x15A210), the state into D3D_g_RenderState (132), its method into the
-// push-buffer sink left out. Native only because the recompiler doesn't
-// find it as a function: D3D reaches it only through its table of complex
-// setters (0x17459C), in its code section.
-void set_edge_antialias(rt::Context& c) {
-    st(c, kRenderStateTable + 4 * 132, arg(c, 0));
-    ret(c, c.eax, 4);
-}
-
 // HRESULT D3DVertexBuffer_Lock(D3DVertexBuffer*, UINT OffsetToLock, UINT
 //     SizeToLock, BYTE** ppbData, DWORD Flags): the data's address in the
 // contiguous-memory window plus the offset, as the original (0x165480)
@@ -3260,7 +3250,6 @@ constexpr D3dFn kD3d[] = {
     {"D3D_BlockOnResource", 4, block_on_resource},
     {"D3DVertexBuffer_Lock", 20, vertex_buffer_lock},
     {"D3DPalette_Lock", 12, palette_lock},
-    {"D3DDevice_SetRenderState_EdgeAntiAlias", 4, set_edge_antialias},
 };
 // And by address, the ones XbSymbolDatabase doesn't name in this build.
 struct D3dAt {

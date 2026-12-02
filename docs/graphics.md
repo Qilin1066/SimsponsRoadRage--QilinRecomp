@@ -18,8 +18,7 @@ Unlike the sisters, which replaced many state setters natively, this port lifts 
   - `CDevice_InitializeFrameBuffers` `0x1593D0`: it allocates the frame buffers and the depth buffer as the original does.
   - `0x1591F0`: the default state.
 - **The complex render-state setters:** `SetRenderStateNotInline` calls them through the table at `0x17459C`, for states 117–145.
-  - They are start-up roots, because the closure doesn't scan D3D's code section for that table.
-  - The recompiler doesn't find `SetRenderState_EdgeAntiAlias` (`0x15A210`) as a function, so it is native for now. It is one store, into state 132.
+  - They are start-up roots, because the closure doesn't scan D3D's code section for that table (`SetRenderState_EdgeAntiAlias`, `0x15A210`, among them).
 - They keep D3D's state where D3D keeps it, and they write GPU methods through the device's push pointer into a 1 MB **sink** that nothing reads.
 
 **Native** (`d3d.cpp`):
