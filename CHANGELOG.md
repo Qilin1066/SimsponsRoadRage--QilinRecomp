@@ -4,25 +4,29 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
+The first release with downloads: the game plays from start-up through the menus into a race, with pictures and sound.
+
 ### Added
-- The settings' sound device (`[sound] device`, "Sound device" in the settings menu), from Ghoulies; a device that fails or goes away is retried each second.
-- `QILIN_DUMP_SHOWN=WxH` dumps frames through the settings' SMAA and FSR, so both can be checked headless.
 - **The game plays**: it boots through the Bink movies, the title screen and the front end's menus into a race, with pictures and sound (`docs/runtime.md` has a press script that reaches a race headless).
 - **Direct3D** ported to this game's D3D8 (XDK 4034): state setters, resources and the device's set-up lifted from the game's own library; the device, draws, clears, copies, Swap and the GPU waits native. CopyRects into the game's multisampled (quincunx) frame buffers, packed normals, lights on vertices without normals.
+- **Sound**: DirectSound replaced natively for this game's DSOUND 3936 (mix-bin masks, its cursors, `Lock` and defaults); its 3D calculation, HRTF lookup and `XAudioCalculatePitch` are lifted from the game. The crosstalk bins go to this build's speakers (6 left front, 7 left back, 8 right front, 9 right back). `docs/audio.md` describes the game's sound.
 - **Widescreen**: Hor+ by widening the cameras' field of view at SetFOV (projection and culling together); the race HUD and the front end keep their composition at wide shapes.
-- Kernel: FileFsVolumeInformation; MmFreeContiguousMemory through the kernel windows; the scheduler gives the Xbox's priority boost when a wait is satisfied (loading had run one read per quantum).
-- The game's clock (time-stamp counter and tick count) stands still under the settings menu; `--dump-every N` writes every Nth frame.
-- **The analysis of this game's executable** (`docs/xbe-analysis.md`, `docs/code-analysis.md`): `.text` mapped into eight regions with evidence (the game, XAPI, Radical's libraries, the C runtime, Pure3D's Direct3D layer, the exception-handling funclets, the static initializers); Bink and XGraphics lifted by reach. The C runtime's hand-written assembly is recorded as conventions; OutputDebugStringA, Bink's MMX probe and Pure3D's debug break are native. Every function lifts (12,181), with no unknown byte in a lifted region and every jump table in lifted code proven.
+- **The analysis of this game's executable** (`docs/xbe-analysis.md`, `docs/code-analysis.md`): `.text` mapped into eight regions with evidence (the game, XAPI, Radical's libraries, the C runtime, Pure3D's Direct3D layer, the exception-handling funclets, the static initializers); Bink and XGraphics lifted by reach. The C runtime's hand-written assembly is recorded as conventions; OutputDebugStringA, Bink's MMX probe and Pure3D's debug break are native. Every function lifts (12,319), with no unknown byte in a lifted region and every jump table in lifted code proven.
+- **F9 captures**, as in GBTGhoulies: the next 12 frames, the draws in them and the render targets they sample, packed into `captures/<date-time>.tar` in the data folder; a banner says where for a few seconds and the F1 help names F9. `QILIN_CAPTURE=N` makes one from frame N in runs without a window. PNG frames and captures are compressed, and can be written on a thread of their own.
+- The settings' sound device (`[sound] device`, "Sound device" in the settings menu), from Ghoulies; a device that fails or goes away is retried each second.
+- The settings' language sets the game's own language index (on the US disc only the loading screen's caption differs).
+- `QILIN_DUMP_SHOWN=WxH` dumps frames through the settings' SMAA and FSR, so both can be checked headless; `--dump-every N` writes every Nth frame.
+- The game's clock (time-stamp counter and tick count) stands still under the settings menu.
+- Kernel: the performance counter, system memory, ANSI-to-Unicode strings and the return to the dashboard, as this game's XAPI 4034 reaches them; FileFsVolumeInformation; MmFreeContiguousMemory through the kernel windows; the scheduler gives the Xbox's priority boost when a wait is satisfied (loading had run one read per quantum). Start-up runs through XAPI as on the console (`docs/runtime.md`).
+- The controller library checked against XDK 4034 (the game's `XInitDevices` jump at `0x1B0F7C`).
 - The lifter handles `bt`/`bts`/`btr`/`btc` (the C runtime's `strpbrk`); function discovery finds one- and two-instruction functions in vtables and treats `int3; ret` debug breaks as function entries.
 - `qilin identify` recognises EA-019, built 27 October 2001, and asks for the `art`, `movies` and `sound` folders.
-- Kernel: the performance counter, system memory, ANSI-to-Unicode strings and the return to the dashboard, as this game's XAPI 4034 reaches them. Start-up runs through XAPI to the game's first Direct3D call (`docs/runtime.md`).
-- The controller library checked against XDK 4034 (the game's `XInitDevices` jump at `0x1B0F7C`).
-- The settings' language sets the game's own language index (on the US disc only the loading screen's caption differs).
-- **Sound**: DirectSound replaced natively for this game's DSOUND 3936 (mix-bin masks, its cursors, `Lock` and defaults); its 3D calculation, HRTF lookup and `XAudioCalculatePitch` are lifted from the game. The crosstalk bins go to this build's speakers (6 left front, 7 left back, 8 right front, 9 right back). `docs/audio.md` describes the game's sound.
 - The WAV capture reports failures, writes past 2 GB and stops at 4 GB (from Ghoulies).
 
 ### Changed
-
+- The renderer binds the index buffer once per command buffer, binds descriptor sets only when they change, and copies the combiners' uniform block only when it changes; textures' memory comes from shared 16 MB blocks; frame read-back uses cached memory. The fixed-function vertex program is built once per configuration, not for every draw (7% of the race's game thread before).
 - Pure3D's projection type 1 is identified as the GUI's normalised 2D layer (sprites, HUD icons, the race map, start-up screens): placed by the HUD setting, not widened.
 - `QILIN_TRACE_DETAIL` prints the projection matrix and no longer stops at a vertex program's draw with a packed normal.
 - The game's GetTickCount reads an up-to-date millisecond, so its frame steps are even at high frame rates; `QILIN_FPS` shows the spread of those steps.
@@ -32,12 +36,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The lifter sends indirect calls through a generated hash table (`gen::dispatch`, about 1.3 probes a lookup) instead of a binary search, and replaces x87 operands in read-only sections by their values at lift time (5,023 operands; AArch64 code 1.4% smaller).
 - The differential test derives its settings from `gen/conventions.json` (`tools/difftest/settings.py`) and runs on Windows with zig; `verify_decoder.py` runs on Windows (all 494,978 reachable instructions agree with LLVM).
 - `QILIN_MSVC_MP` caps how many lifted files MSVC compiles at once (default 6).
+- The downloads' `compile_memory_mb` is this game's own, 800 (Barbie's 1300 before): its largest lifted file compiles in 573 MB with zig's Clang and 169 MB with LLVM-MinGW's.
+- The documents, the downloads' READMEs and `.recomp.json` describe a game that runs.
 
 ### Fixed
-
 - Widescreen: every 3D camera now follows the aspect setting. That includes cameras from the game's own art (the front end's road and driver-select car, the loading screen's Bart), the start-up screens' camera and two players side by side, which were all still 4:3. Any other unexpected camera state stops the runtime and names it.
 - Widescreen: changing the shape in the settings menu now resets the art's cameras too (`tVectorCamera`'s vtable corrected).
 - The race's map keeps its shape at wide pictures.
+- The renderer (GBTGhoulies' fixes since the seed): swapchain acquire semaphores are no longer reused while a wait on them is still queued (Ghoulies 0.42.2); dynamic-rendering passes are ordered with a barrier even when the layout stays the same; descriptor-pool rollover no longer puts a draw's data in the other slot's ring; the back buffer uses the depth attachment asked for; final-combiner arithmetic (signed V1R0_SUM, unclamped inputs, alpha 0 for V1R0_SUM/EF_PROD); vertex-program LOG of 0 and infinity, and LIT specular when N·H ≤ 0; D3DTSS_MAXMIPLEVEL and D3DTSS_ALPHAKILL honoured.
+- Rumble stops at once when turned off, and a waiting controller takes a freed port.
+
+### Tests
+- Ghoulies' pixel regressions, PNG writer, capture archive and alpha-kill checks; a compressed-texture tolerance of 4 that NVIDIA cards need (`qilin_gfx_tests` now passes on a GTX 1080 Ti).
 
 ## [0.1.0] - 2026-12-01
 
