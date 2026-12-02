@@ -3171,11 +3171,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool in_inset = inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
 
-    // 2D or 3D, from the transform state (flat_layer): 2D is placed by the
-    // HUD setting below on a picture wider than 4:3.
+    // 2D or 3D, from the transform state (flat_layer). 2D is drawn with no
+    // anisotropic filtering (the setting is for the 3D world's textures) and,
+    // on a picture wider than 4:3, placed by the HUD setting below.
     const uint32_t drawn_into = ld(c, dev + kDevRenderTarget);
     const bool frame_buffer = std::ranges::find(d.frame_buffers, drawn_into) != d.frame_buffers.end();
     const bool flat = flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vs_key, vsu.data());
+    if (flat)
+        for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
     // The HUD at its own shape on pictures wider than 4:3. The game lays its
     // 2D out in 640×480 and, for 16:9, lets the TV stretch it with the 3D;
