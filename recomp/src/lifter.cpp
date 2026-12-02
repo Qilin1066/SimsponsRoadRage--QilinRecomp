@@ -319,6 +319,8 @@ private:
 
     // operand helpers
     std::string addr(const Insn& i, const Operand& o);
+    // The address as the rt::ld/st helpers' arguments: `a` or `a, d` (maddr).
+    std::string maddr(const Insn& i, const Operand& o);
     std::optional<uint32_t> mmio_register(const Insn& i, const Operand& o, int w);
     std::optional<uint64_t> read_only(const Operand& o, int bytes) const;
     std::string read(const Insn& i, const Operand& o, int w);
@@ -378,9 +380,28 @@ private:
     // set or cleared since the last one may have changed them (ftw_).
     void plan_x87(const std::vector<std::vector<size_t>>& succ, const std::vector<bool>& falls);
     std::string st(int k);    // ST(k), read
-    std::string stw(int k);   // ST(k), read and written
-    std::string stdef(int k); // ST(k), written only
+    std::string stw(int k);   // ST(k), read and written (no longer known narrow)
+    std::string stdef(int k); // ST(k), written only (no longer known narrow)
     int slot(int k) const { return (k - fd_now_) & 7; }
+    // ---- Narrow values. With precision control at 24 bits, the helpers'
+    // fast case wants both operands narrow24 (rt::x87_binop). Some values
+    // are, by how they were made: loaded from a float (fld m32), 0 and 1, a
+    // 16-bit integer, and any result of the precision-controlled arithmetic
+    // made while precision control was at 24 bits (or a NaN, which the
+    // helpers' finite test catches). fnar_ holds, for the stack's locals as
+    // emission reaches an instruction, those known to be one of these
+    // unless precision control has changed since they were made: the rt::
+    // helpers' N then drops their tests where precision control is at 24
+    // bits now, so it was when they were made. Only along straight-line
+    // code: a label, a call that may touch the x87 and anything writing
+    // the control word forget it all; any other write to a local forgets it.
+    uint8_t fnar_ = 0;
+    bool narrow(int k) const { return fstatic_ && ((fnar_ >> slot(k)) & 1u); }
+    void set_narrow(int k, bool n) {
+        if (!fstatic_) return;
+        const uint8_t b = uint8_t(1u << slot(k));
+        fnar_ = n ? uint8_t(fnar_ | b) : uint8_t(fnar_ & ~b);
+    }
     // ---- Registers and x87 state to the Context before a call or an exit,
     // and back after a call. The Context holds the guest state exactly at
     // each of those points and nowhere else. Which locals are stored and
@@ -436,7 +457,7 @@ private:
     bool emit_x87(const Insn& i, uint8_t need);
     int st_index(const Insn& i, const Operand& o);
     std::string fsrc(const Insn& i, const Operand& o);  // x87 source operand as a double
-    void fpush(const std::string& v);
+    void fpush(const std::string& v, bool narrow = false);
     void fpop();
     // Direction flag at instruction i (0 or 1; unknown is an error).
     int direction(const Insn& i) const {
@@ -597,6 +618,23 @@ std::string FnEmitter::addr(const Insn& i, const Operand& o) {
     return std::format("uint32_t({})", e);
 }
 
+// A register (or registers) plus a displacement from 1 to rt::kDispMax - 1:
+// the helpers' `a, d` form, which adds d in 64 bits (guest.hpp: exact, or a
+// stop in the guard pages past 4 GB where the x86 would have wrapped).
+// Anything else (an absolute address, fs:, a negative displacement) is
+// addr()'s 32-bit sum.
+std::string FnEmitter::maddr(const Insn& i, const Operand& o) {
+    constexpr uint32_t kDispMax = 0x8000u;  // rt::kDispMax
+    const uint32_t d = uint32_t(o.disp);
+    if (o.seg == ZYDIS_REGISTER_FS || (o.base == ZYDIS_REGISTER_NONE && o.index == ZYDIS_REGISTER_NONE) || d == 0 || d >= kDispMax)
+        return addr(i, o);
+    Operand r = o;
+    r.disp = 0;
+    std::string a = addr(i, r);
+    if (o.index == ZYDIS_REGISTER_NONE) a = a.substr(9, a.size() - 10);  // uint32_t(eax) -> eax
+    return std::format("{}, 0x{:X}u", a, d);
+}
+
 std::string FnEmitter::read(const Insn& i, const Operand& o, int w) {
     switch (o.kind) {
         case Operand::Kind::Reg: {
@@ -610,7 +648,7 @@ std::string FnEmitter::read(const Insn& i, const Operand& o, int w) {
         }
         case Operand::Kind::Mem: {
             if (const auto r = mmio_register(i, o, w)) return std::format("rt::mmio_read32(0x{:X}u, 0x{:X}u)", *r, i.addr);
-            const std::string a = addr(i, o);
+            const std::string a = maddr(i, o);
             if (w == 8) return std::format("uint32_t(rt::ld8(m, {}, 0x{:X}u))", a, i.addr);
             if (w == 16) return std::format("uint32_t(rt::ld16(m, {}, 0x{:X}u))", a, i.addr);
             if (w == 32) return std::format("rt::ld32(m, {}, 0x{:X}u)", a, i.addr);
@@ -636,7 +674,7 @@ std::string FnEmitter::write(const Insn& i, const Operand& o, int w, std::string
         }
         case Operand::Kind::Mem: {
             if (const auto r = mmio_register(i, o, w)) return std::format("rt::mmio_write32(0x{:X}u, {}, 0x{:X}u);", *r, v, i.addr);
-            const std::string a = addr(i, o);
+            const std::string a = maddr(i, o);
             if (w == 8) return std::format("rt::st8(m, {}, uint8_t({}), 0x{:X}u);", a, v, i.addr);
             if (w == 16) return std::format("rt::st16(m, {}, uint16_t({}), 0x{:X}u);", a, v, i.addr);
             if (w == 32) return std::format("rt::st32(m, {}, {}, 0x{:X}u);", a, v, i.addr);
@@ -654,7 +692,7 @@ std::string FnEmitter::xmm_lane0(const Insn& i, const Operand& o) {
         use_xmm(x);
         return std::format("xmm{}.u[0]", x);
     }
-    if (o.kind == Operand::Kind::Mem) return std::format("rt::ld32(m, {}, 0x{:X}u)", addr(i, o), i.addr);
+    if (o.kind == Operand::Kind::Mem) return std::format("rt::ld32(m, {}, 0x{:X}u)", maddr(i, o), i.addr);
     unsupported(i, "SSE operand");
 }
 
@@ -1319,7 +1357,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
         // ---- scalar SSE ----
         case ZYDIS_MNEMONIC_MOVSS: {
             if (d.kind == Operand::Kind::Mem) {
-                line(std::format("rt::st32(m, {}, {}, 0x{:X}u);", addr(i, d), xmm_lane0(i, s), i.addr));
+                line(std::format("rt::st32(m, {}, {}, 0x{:X}u);", maddr(i, d), xmm_lane0(i, s), i.addr));
             } else if (s.kind == Operand::Kind::Mem) {  // load: upper lanes are zeroed
                 line(std::format("xmm{} = rt::Xmm{{{{{}, 0u, 0u, 0u}}}};", xmm_dst(i, d), xmm_lane0(i, s)));
             } else {  // register move: lane 0 only
@@ -1366,8 +1404,8 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             const int r = mm_index(d.reg);
             std::string src;
             if (sm) src = std::format("c.mm[{}]", mm_index(s.reg));
-            else if (s.kind == Operand::Kind::Mem && s.size == 32) src = std::format("uint64_t(rt::ld32(m, {}, 0x{:X}u))", addr(i, s), i.addr);
-            else if (s.kind == Operand::Kind::Mem) src = std::format("rt::ld64(m, {}, 0x{:X}u)", addr(i, s), i.addr);
+            else if (s.kind == Operand::Kind::Mem && s.size == 32) src = std::format("uint64_t(rt::ld32(m, {}, 0x{:X}u))", maddr(i, s), i.addr);
+            else if (s.kind == Operand::Kind::Mem) src = std::format("rt::ld64(m, {}, 0x{:X}u)", maddr(i, s), i.addr);
             else if (s.kind == Operand::Kind::Imm) src = std::format("uint64_t({}u)", uint32_t(s.imm & 0xFF));
             else unsupported(i, "MMX source operand");
             const std::string a = std::format("c.mm[{}]", r);
@@ -1437,13 +1475,13 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             line("ftop = 0u; ftag = 0xFFu;");
             auto src64 = [&]() -> std::string {
                 if (sm) return std::format("c.mm[{}]", mm_index(s.reg));
-                if (s.kind == Operand::Kind::Mem && s.size == 32) return std::format("uint64_t(rt::ld32(m, {}, 0x{:X}u))", addr(i, s), i.addr);
-                if (s.kind == Operand::Kind::Mem) return std::format("rt::ld64(m, {}, 0x{:X}u)", addr(i, s), i.addr);
+                if (s.kind == Operand::Kind::Mem && s.size == 32) return std::format("uint64_t(rt::ld32(m, {}, 0x{:X}u))", maddr(i, s), i.addr);
+                if (s.kind == Operand::Kind::Mem) return std::format("rt::ld64(m, {}, 0x{:X}u)", maddr(i, s), i.addr);
                 unsupported(i, "MMX source operand");
             };
             if (M == ZYDIS_MNEMONIC_MOVQ) {
                 if (dm) line(std::format("c.mm[{}] = {};", mm_index(d.reg), src64()));
-                else if (d.kind == Operand::Kind::Mem) line(std::format("rt::st64(m, {}, c.mm[{}], 0x{:X}u);", addr(i, d), mm_index(s.reg), i.addr));
+                else if (d.kind == Operand::Kind::Mem) line(std::format("rt::st64(m, {}, c.mm[{}], 0x{:X}u);", maddr(i, d), mm_index(s.reg), i.addr));
                 else unsupported(i, "movq destination");
                 return;
             }
@@ -1520,12 +1558,12 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
                 const int x = xmm_index(s.reg);
                 if (x < 0) unsupported(i, "expected an xmm register");
                 use_xmm(x);
-                line(std::format("rt::st64(m, {}, uint64_t(xmm{}.u[{}]) | uint64_t(xmm{}.u[{}]) << 32, 0x{:X}u);", addr(i, d), x, lo, x, lo + 1, i.addr));
+                line(std::format("rt::st64(m, {}, uint64_t(xmm{}.u[{}]) | uint64_t(xmm{}.u[{}]) << 32, 0x{:X}u);", maddr(i, d), x, lo, x, lo + 1, i.addr));
             } else {
                 if (s.kind != Operand::Kind::Mem) unsupported(i, "register form");
                 const int x = xmm_dst(i, d);
                 line(std::format("{{ const uint64_t v_ = rt::ld64(m, {}, 0x{:X}u); xmm{}.u[{}] = uint32_t(v_); xmm{}.u[{}] = uint32_t(v_ >> 32); }}",
-                                 addr(i, s), i.addr, x, lo, x, lo + 1));
+                                 maddr(i, s), i.addr, x, lo, x, lo + 1));
             }
             return;
         }
@@ -1569,7 +1607,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
                 use_xmm(x);
                 lo = std::format("xmm{}.u[0]", x), hi = std::format("xmm{}.u[1]", x);
             } else if (s.kind == Operand::Kind::Mem) {
-                lo = std::format("rt::ld32(m, {}, 0x{:X}u)", addr(i, s), i.addr);
+                lo = std::format("rt::ld32(m, {}, 0x{:X}u)", maddr(i, s), i.addr);
                 hi = std::format("rt::ld32(m, {} + 4u, 0x{:X}u)", addr(i, s), i.addr);
             } else {
                 unsupported(i, "SSE operand");
@@ -1586,7 +1624,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             if (im.kind != Operand::Kind::Imm) unsupported(i, "pshufw without an immediate");
             std::string src;
             if (s.kind == Operand::Kind::Reg && mm_index(s.reg) >= 0) src = std::format("c.mm[{}]", mm_index(s.reg));
-            else if (s.kind == Operand::Kind::Mem) src = std::format("rt::ld64(m, {}, 0x{:X}u)", addr(i, s), i.addr);
+            else if (s.kind == Operand::Kind::Mem) src = std::format("rt::ld64(m, {}, 0x{:X}u)", maddr(i, s), i.addr);
             else unsupported(i, "MMX source operand");
             mark_fx(FTOP);
             mark_fx(FTAG);
@@ -1601,7 +1639,7 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             const int x = xmm_dst(i, d);
             std::string src;
             if (s.kind == Operand::Kind::Reg && mm_index(s.reg) >= 0) src = std::format("c.mm[{}]", mm_index(s.reg));
-            else if (s.kind == Operand::Kind::Mem) src = std::format("rt::ld64(m, {}, 0x{:X}u)", addr(i, s), i.addr);
+            else if (s.kind == Operand::Kind::Mem) src = std::format("rt::ld64(m, {}, 0x{:X}u)", maddr(i, s), i.addr);
             else unsupported(i, "MMX source operand");
             line(std::format("{{ const uint64_t v_ = {}; xmm{}.u[0] = rt::u32(float(int32_t(uint32_t(v_)))); xmm{}.u[1] = rt::u32(float(int32_t(uint32_t(v_ >> 32)))); }}",
                              src, x, x));
@@ -1647,6 +1685,7 @@ std::string FnEmitter::stw(int k) {
     if (!fstatic_) return st(k);
     fdef_[cur_] |= uint8_t(1u << slot(k));
     fwritten_ |= uint8_t(1u << slot(k));
+    set_narrow(k, false);
     return st(k);
 }
 
@@ -1656,6 +1695,7 @@ std::string FnEmitter::stdef(int k) {
     fused_ |= uint8_t(1u << j);
     fwritten_ |= uint8_t(1u << j);
     fdef_[cur_] |= uint8_t(1u << j);
+    set_narrow(k, false);
     return std::format("fr{}", j);
 }
 
@@ -1665,18 +1705,19 @@ std::string FnEmitter::fsrc(const Insn& i, const Operand& o) {
     if (o.size == 32 || o.size == 64)
         if (const auto k = read_only(o, o.size / 8))
             return o.size == 32 ? std::format("rt::f32_raw(0x{:08X}u)", *k) : std::format("rt::f64_raw(0x{:016X}ull)", *k);
-    const std::string a = addr(i, o);
+    const std::string a = maddr(i, o);
     if (o.size == 32) return std::format("rt::f32_raw(rt::ld32(m, {}, 0x{:X}u))", a, i.addr);
     if (o.size == 64) return std::format("rt::f64_raw(rt::ld64(m, {}, 0x{:X}u))", a, i.addr);
     unsupported(i, std::format("{}-bit x87 memory operand", o.size));
 }
 
-void FnEmitter::fpush(const std::string& v) {
+void FnEmitter::fpush(const std::string& v, bool narrow) {
     if (fstatic_) {
         ++fd_now_;
         const std::string r = stdef(0);
         line(std::format("{{ const double v_ = {}; {} = v_; rtag |= 0x{:X}u; }}", v, r, 1u << slot(0)));
         tag_op();
+        set_narrow(0, narrow);
         return;
     }
     mark_fx(FTOP);
@@ -1703,28 +1744,51 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
     if (!fstatic_) use_fx(FTOP);
     auto int_src = [&](const Operand& o) {
         if (o.kind != Operand::Kind::Mem) unsupported(i, "x87 integer operand");
-        const std::string a = addr(i, o);
+        const std::string a = maddr(i, o);
         if (o.size == 16) return std::format("double(int16_t(rt::ld16(m, {}, 0x{:X}u)))", a, i.addr);
         if (o.size == 32) return std::format("double(int32_t(rt::ld32(m, {}, 0x{:X}u)))", a, i.addr);
         if (o.size == 64) return std::format("double(int64_t(rt::ld64(m, {}, 0x{:X}u)))", a, i.addr);
         unsupported(i, "x87 integer operand width");
     };
     // Arithmetic: dst = dst op src, or src op dst for the reversed forms.
+    // The result is narrow (or a NaN) if precision control is at 24 bits
+    // (fnar_); the operands known so give the helper its N (rt::kNarrowA/B).
     auto arith = [&](const char* fn, bool reversed, bool integer, bool pop) {
         use_fx(FPCW);
+        const Operand* mem = i.nops == 1 ? &d : i.nops == 2 && i.op[1].kind == Operand::Kind::Mem ? &i.op[1] : nullptr;
+        const int k = i.nops == 2 ? st_index(i, d) : i.nops == 0 ? 1 : 0;  // the destination ST(k)
+        const bool ndst = narrow(k);
+        bool nsrc = false;
+        // A float from memory, not a constant: the helper converts it (rt::x87_m32).
+        if (mem && !integer && mem->size == 32 && !read_only(*mem, 4)) {
+            const std::string a = maddr(i, *mem);
+            const std::string dst = stw(k);
+            const std::string name = std::format("{}{}_m32", fn, reversed ? "r" : "");
+            line(std::format("{0} = rt::{1}{2}(fpcw, {0}, rt::ld32(m, {3}, 0x{4:X}u));", dst, name, ndst ? "<1u>" : "", a, i.addr));
+            set_narrow(k, true);
+            if (pop) fpop();
+            return;
+        }
         std::string dst, src;
         if (i.nops == 0) {
+            nsrc = narrow(0);
             dst = stw(1);  // faddp with no operands: st1 op= st0, pop
             src = st(0);
         } else if (i.nops == 1) {
+            // A float constant is narrow24 or a NaN, and so is a 16-bit integer.
+            nsrc = integer ? d.size == 16 : d.size == 32;
             src = integer ? int_src(d) : fsrc(i, d);
             dst = stw(0);
         } else {
-            dst = stw(st_index(i, d));
+            nsrc = i.op[1].kind == Operand::Kind::Reg ? narrow(st_index(i, i.op[1])) : i.op[1].size == 32;
+            dst = stw(k);
             src = fsrc(i, i.op[1]);
         }
-        line(reversed ? std::format("{0} = rt::{1}(fpcw, {2}, {0});", dst, fn, src)
-                      : std::format("{0} = rt::{1}(fpcw, {0}, {2});", dst, fn, src));
+        const unsigned n = (reversed ? (nsrc ? 1u : 0u) | (ndst ? 2u : 0u) : (ndst ? 1u : 0u) | (nsrc ? 2u : 0u));
+        const std::string t = n ? std::format("<{}u>", n) : std::string();
+        line(reversed ? std::format("{0} = rt::{1}{3}(fpcw, {2}, {0});", dst, fn, src, t)
+                      : std::format("{0} = rt::{1}{3}(fpcw, {0}, {2});", dst, fn, src, t));
+        set_narrow(k, true);
         if (pop) fpop();
     };
     // ST(0) = f(ST(0)), and the like: {0} in the pattern is ST(0).
@@ -1753,19 +1817,21 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
         case ZYDIS_MNEMONIC_FIDIVR: arith("fdiv", true, true, false); return true;
 
         case ZYDIS_MNEMONIC_FLD:
-            if (d.kind == Operand::Kind::Reg) fpush(fsrc(i, d));
-            else if (const auto k = d.size == 32 || d.size == 64 ? read_only(d, d.size / 8) : std::nullopt)
-                fpush(d.size == 32 ? std::format("rt::fld32(0x{:08X}u)", *k) : std::format("rt::fld64(0x{:016X}ull)", *k));
-            else if (d.size == 32) fpush(std::format("rt::fld32(rt::ld32(m, {}, 0x{:X}u))", addr(i, d), i.addr));
-            else if (d.size == 64) fpush(std::format("rt::fld64(rt::ld64(m, {}, 0x{:X}u))", addr(i, d), i.addr));
+            if (d.kind == Operand::Kind::Reg) {
+                const bool n = narrow(st_index(i, d));
+                fpush(fsrc(i, d), n);
+            } else if (const auto k = d.size == 32 || d.size == 64 ? read_only(d, d.size / 8) : std::nullopt)
+                fpush(d.size == 32 ? std::format("rt::fld32(0x{:08X}u)", *k) : std::format("rt::fld64(0x{:016X}ull)", *k), d.size == 32);
+            else if (d.size == 32) fpush(std::format("rt::fld32(rt::ld32(m, {}, 0x{:X}u))", maddr(i, d), i.addr), true);
+            else if (d.size == 64) fpush(std::format("rt::fld64(rt::ld64(m, {}, 0x{:X}u))", maddr(i, d), i.addr));
             else if (d.size == 80) {
                 const std::string a = addr(i, d);
                 fpush(std::format("rt::fld80(rt::ld64(m, {0}, 0x{1:X}u), rt::ld16(m, {0} + 8u, 0x{1:X}u))", a, i.addr));
             } else unsupported(i, "x87 load size");
             return true;
-        case ZYDIS_MNEMONIC_FILD: fpush(int_src(d)); return true;
-        case ZYDIS_MNEMONIC_FLDZ: fpush("0.0"); return true;
-        case ZYDIS_MNEMONIC_FLD1: fpush("1.0"); return true;
+        case ZYDIS_MNEMONIC_FILD: fpush(int_src(d), d.size == 16); return true;
+        case ZYDIS_MNEMONIC_FLDZ: fpush("0.0", true); return true;
+        case ZYDIS_MNEMONIC_FLD1: fpush("1.0", true); return true;
         // The x87's constants are 64-bit; these are their nearest doubles.
         case ZYDIS_MNEMONIC_FLDPI: fpush("rt::dfrom(0x400921FB54442D18ull)"); return true;
         case ZYDIS_MNEMONIC_FLDLG2: fpush("rt::dfrom(0x3FD34413509F79FFull)"); return true;
@@ -1779,8 +1845,10 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
                 const int k = st_index(i, d);
                 if (k != 0) {  // the destination holds a value now, even if it was empty
                     if (fstatic_) {
+                        const bool n = narrow(0);
                         const std::string dst = stdef(k), src = st(0);
                         line(std::format("{} = {}; rtag |= 0x{:X}u;", dst, src, 1u << slot(k)));
+                        set_narrow(k, n);
                         tag_op();
                     } else {
                         mark_fx(FTAG);
@@ -1788,9 +1856,9 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
                     }
                 }
             } else if (d.size == 32) {
-                line(std::format("rt::st32(m, {}, rt::fst32({}), 0x{:X}u);", addr(i, d), st(0), i.addr));
+                line(std::format("rt::st32(m, {}, rt::fst32({}), 0x{:X}u);", maddr(i, d), st(0), i.addr));
             } else if (d.size == 64) {
-                line(std::format("rt::st64(m, {}, rt::dbits({}), 0x{:X}u);", addr(i, d), st(0), i.addr));
+                line(std::format("rt::st64(m, {}, rt::dbits({}), 0x{:X}u);", maddr(i, d), st(0), i.addr));
             } else if (d.size == 80 && pop) {  // fstp m80 (there is no fst m80): exact, every double is an extended real
                 line(std::format("rt::st80(m, {}, {}, 0x{:X}u);", addr(i, d), st(0), i.addr));
             } else {
@@ -1803,23 +1871,34 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             if (d.kind != Operand::Kind::Mem || (d.size != 32 && !(d.size == 64 && M == ZYDIS_MNEMONIC_FISTP)))
                 unsupported(i, "fist other than 32-bit, or 64-bit fistp");
             use_fx(FPCW);
-            if (d.size == 32) line(std::format("rt::st32(m, {}, rt::fist32(fpcw, {}), 0x{:X}u);", addr(i, d), st(0), i.addr));
-            else line(std::format("rt::st64(m, {}, rt::fist64(fpcw, {}), 0x{:X}u);", addr(i, d), st(0), i.addr));
+            if (d.size == 32) line(std::format("rt::st32(m, {}, rt::fist32(fpcw, {}), 0x{:X}u);", maddr(i, d), st(0), i.addr));
+            else line(std::format("rt::st64(m, {}, rt::fist64(fpcw, {}), 0x{:X}u);", maddr(i, d), st(0), i.addr));
             if (M == ZYDIS_MNEMONIC_FISTP) fpop();
             return true;
 
         case ZYDIS_MNEMONIC_FXCH: {
             const int k = i.nops == 0 ? 1 : st_index(i, i.nops == 2 ? i.op[1] : d);
+            const bool n0 = narrow(0), nk = narrow(k);
             const std::string a = stw(0), b = stw(k);
             line(std::format("{{ const double t_ = {0}; {0} = {1}; {1} = t_; }}", a, b));
+            set_narrow(0, nk);
+            set_narrow(k, n0);
             return true;
         }
-        case ZYDIS_MNEMONIC_FCHS: unary("{0} = rt::dfrom(rt::dbits({0}) ^ 0x8000000000000000ull);"); return true;
-        case ZYDIS_MNEMONIC_FABS: unary("{0} = rt::dfrom(rt::dbits({0}) & 0x7FFFFFFFFFFFFFFFull);"); return true;
-        case ZYDIS_MNEMONIC_FSQRT:
-            use_fx(FPCW);
-            unary("{0} = rt::fsqrt(fpcw, {0});");
+        case ZYDIS_MNEMONIC_FCHS: case ZYDIS_MNEMONIC_FABS: {  // the sign only: as narrow as it was
+            const bool n = narrow(0);
+            unary(M == ZYDIS_MNEMONIC_FCHS ? "{0} = rt::dfrom(rt::dbits({0}) ^ 0x8000000000000000ull);"
+                                           : "{0} = rt::dfrom(rt::dbits({0}) & 0x7FFFFFFFFFFFFFFFull);");
+            set_narrow(0, n);
             return true;
+        }
+        case ZYDIS_MNEMONIC_FSQRT: {
+            use_fx(FPCW);
+            const bool n = narrow(0);
+            unary(n ? "{0} = rt::fsqrt<1u>(fpcw, {0});" : "{0} = rt::fsqrt(fpcw, {0});");
+            set_narrow(0, true);
+            return true;
+        }
         case ZYDIS_MNEMONIC_FSIN: case ZYDIS_MNEMONIC_FCOS:
             // Out of range is finite |x| >= 2^63 only (rt::x87_trig_in_range): a NaN or an infinity gives a NaN, C2 clear.
             mark_fx(FPSW);
@@ -1876,6 +1955,8 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             mark_fx(FPSW);
             std::string src;
             if (M == ZYDIS_MNEMONIC_FTST) src = "0.0";
+            else if (i.nops == 1 && d.kind == Operand::Kind::Mem && d.size == 32 && !read_only(d, 4))
+                src = std::format("rt::f32_cmp(rt::ld32(m, {}, 0x{:X}u))", maddr(i, d), i.addr);  // compared only: any NaN will do
             else if (i.nops == 1) src = fsrc(i, d);
             else if (i.nops == 2) src = fsrc(i, i.op[1]);
             else src = st(1);
@@ -1894,7 +1975,7 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
                 mark(EAX);
                 line(std::format("eax = (eax & 0xFFFF0000u) | ({});", sw));
             } else {
-                line(std::format("rt::st16(m, {}, uint16_t({}), 0x{:X}u);", addr(i, d), sw, i.addr));
+                line(std::format("rt::st16(m, {}, uint16_t({}), 0x{:X}u);", maddr(i, d), sw, i.addr));
             }
             return true;
         }
@@ -1906,11 +1987,11 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             return true;
         case ZYDIS_MNEMONIC_FNSTCW:
             use_fx(FPCW);
-            line(std::format("rt::st16(m, {}, uint16_t(fpcw), 0x{:X}u);", addr(i, d), i.addr));
+            line(std::format("rt::st16(m, {}, uint16_t(fpcw), 0x{:X}u);", maddr(i, d), i.addr));
             return true;
         case ZYDIS_MNEMONIC_FLDCW:
             mark_fx(FPCW);
-            line(std::format("fpcw = uint32_t(rt::ld16(m, {}, 0x{:X}u));", addr(i, d), i.addr));
+            line(std::format("fpcw = uint32_t(rt::ld16(m, {}, 0x{:X}u));", maddr(i, d), i.addr));
             return true;
         case ZYDIS_MNEMONIC_FWAIT: case ZYDIS_MNEMONIC_FNOP:
             return true;
@@ -2611,12 +2692,17 @@ std::string FnEmitter::run() {
     if (ins_.front()->addr != f_.start) out_ += std::format("    goto L_{:08X};\n", f_.start);
     for (size_t k = 0; k < n; ++k) {
         const Insn& i = *ins_[k];
-        if (labels.contains(i.addr)) out_ += std::format("L_{:08X}:;\n", i.addr);
+        if (labels.contains(i.addr)) {
+            out_ += std::format("L_{:08X}:;\n", i.addr);
+            fnar_ = 0;  // other paths meet here
+        }
         out_ += std::format("    // {:08X}  {}\n", i.addr, dec_.format(i));
         df_now_ = df[k] == 0xFF ? 0 : df[k];
         cur_ = k;
         if (fstatic_) fd_now_ = fd_[k];
         emit(i, blive_out[k], live_out[k]);
+        // The locals reloaded after a call, and a new control word, leave nothing known narrow.
+        if ((i.is_call() && !x87_passes(i)) || (rdef_[k] & (1u << (16 + FPCW)))) fnar_ = 0;
         if (fstatic_)  // the depth the emitter reached is the plan's at every successor (a call starts a base of its own)
             for (const size_t t : succ[k])
                 if (!(i.is_call() && t == k + 1 && !x87_passes(i)) && fd_[t] != fd_now_)
