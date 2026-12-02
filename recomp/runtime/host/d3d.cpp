@@ -347,12 +347,13 @@ uint32_t vblanks_elapsed(const Device& d) {
 // writes guest memory once at that frame (to unlock a place the script
 // can't reach yet). Neither is set in normal use.
 void debug_memory(rt::Context& c, const Device& d) {
-    static const char* dump = std::getenv("QILIN_DUMP_RAM");
+    static const std::string dump_value = qilin::environment_utf8("QILIN_DUMP_RAM");  // its file named in UTF-8
+    static const char* dump = dump_value.empty() ? nullptr : dump_value.c_str();
     static const char* poke = std::getenv("QILIN_POKE");
     if (dump && d.frames_shown == std::strtoull(dump, nullptr, 10)) {
         const char* comma = std::strchr(dump, ',');
         if (!comma) unmodelled("QILIN_DUMP_RAM", "a value without ,file");
-        FILE* f = std::fopen(comma + 1, "wb");
+        FILE* f = qilin::open_file(qilin::native_path(comma + 1), "wb");
         if (!f || std::fwrite(c.mem, 1, c.mem_size, f) != c.mem_size) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
         std::fclose(f);
     }
@@ -430,7 +431,8 @@ void frame_pacing(rt::Context& c, Device& d) {
 void deliver_frame(Device& d) {
     const uint64_t n = ++d.frames_shown;
     frame_shown();
-    static const char* trace_dir = std::getenv("QILIN_TRACE_DUMP");
+    static const std::string trace_dump = qilin::environment_utf8("QILIN_TRACE_DUMP");  // a folder, in UTF-8
+    static const char* trace_dir = trace_dump.empty() ? nullptr : trace_dump.c_str();
     if ((!d.config.dump_dir.empty() && n % d.config.dump_every == 0) || (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false))) {
         // QILIN_DUMP_SHOWN=WxH: the picture as it would be shown at that
         // size, through the settings' SMAA and FSR (which only a window's
@@ -475,7 +477,8 @@ void deliver_frame(Device& d) {
         std::fflush(stderr);
         std::printf("qilin_run: %llu frames presented; stopping as asked (--frames)\n", (unsigned long long)n);
         std::fflush(stdout);
-        host::shutdown_dsound(); std::exit(0);
+        host::shutdown_player();
+        std::exit(0);
     }
 }
 
@@ -563,6 +566,7 @@ void create_device(rt::Context& c) {
     if (!d->renderer) {
         std::fflush(stdout);
         std::fprintf(stderr, "qilin: can't start the renderer: %s\n", error.c_str());
+        host::shutdown_player();  // the sound and controllers, which are up already
         std::exit(3);
     }
     for (int k = 0; k < 3; ++k)
@@ -1102,7 +1106,8 @@ void pump_window(const Device& d) {
         std::fflush(stderr);
         std::printf("qilin_run: the window was closed after %u frames\n", d.swaps);
         std::fflush(stdout);
-        host::shutdown_dsound(); std::exit(0);
+        host::shutdown_player();
+        std::exit(0);
     }
 }
 
@@ -1207,6 +1212,7 @@ void swap(rt::Context& c) {
     // with the menu over it until it closes; the time it was open is taken off
     // the game's clock (its vblanks) and the sound's, so nothing jumps.
     if (d.menu && d.menu->open()) {
+        if (d.config.input) d.config.input->stop_rumble();  // the game paused: its motors stop with it
         const auto paused = host::clock::now();
         host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
@@ -2003,9 +2009,9 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
         }
         // QILIN_DUMP_TEXTURES=<folder>: each texture's first face and level as
         // it's uploaded, decoded here, as <texel address>_<format>.pam.
-        if (static const char* dir = std::getenv("QILIN_DUMP_TEXTURES"); dir && *dir && e.texels.empty()) {
+        if (static const std::string dir = qilin::environment_utf8("QILIN_DUMP_TEXTURES"); !dir.empty() && e.texels.empty()) {
             const gfx::TextureData im = gfx::decode_texture(shape, texels, shape.palettized ? palette : nullptr);
-            if (FILE* f = std::fopen(strf("%s/%08X_%02X.pam", dir, data, shape.color_format).c_str(), "wb")) {
+            if (FILE* f = qilin::open_file(qilin::native_path(dir) / strf("%08X_%02X.pam", data, shape.color_format), "wb")) {
                 std::fprintf(f, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", im.width, im.height);
                 std::fwrite(im.rgba.data(), 1, size_t(im.width) * im.height * 4, f);
                 std::fclose(f);
@@ -3736,7 +3742,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             }
         }
         const std::string capture_dir = capturing ? qilin::utf8_path(gfx::capture::dir()) : std::string();
-        if (const char* dir = capturing ? capture_dir.c_str() : std::getenv("QILIN_TRACE_DUMP"); dir && *dir && (capturing || trace_wanted(line))) {
+        static const std::string trace_dump = qilin::environment_utf8("QILIN_TRACE_DUMP");  // a folder, in UTF-8
+        if (const char* dir = capturing ? capture_dir.c_str() : trace_dump.c_str(); *dir && (capturing || trace_wanted(line))) {
             static uint32_t n = 0;
             for (uint32_t stage = 0; stage < 4; ++stage)
                 for (const auto& [addr, tt] : d.targets)
@@ -3868,6 +3875,27 @@ D3dConfig& config_storage() {
 
 
 const D3dConfig& d3d_config() { return config_storage(); }
+
+void shutdown_d3d() {
+    // The device belongs to the process through g_device, a raw pointer that
+    // nothing destroyed: std::exit, which ends a run, runs no destructor
+    // for it. Destroyed here, the menu goes first, then the renderer, which
+    // joins its pipeline-library and pipeline-builder threads, waits for the
+    // GPU, saves the pipeline cache (its exit-time save then has nothing to
+    // do) and frees its Vulkan objects, the surface before the window.
+    std::unique_ptr<Device> owned(std::exchange(g_device, nullptr));
+    if (!owned) return;
+    if (owned->config.input) owned->config.input->stop_rumble();
+    owned.reset();
+    gfx::finish_png_writes();  // dumped and captured frames still being compressed
+    gfx::capture::abandon();   // an F9 capture not finished: its trace closed, its folder named
+}
+
+void shutdown_player() {
+    if (platform::Input* input = config_storage().input) input->stop_rumble();
+    shutdown_dsound();  // the mixer joined and a --dump-audio file finished, before the sound device goes
+    shutdown_d3d();     // before the window and the controllers
+}
 
 void register_d3d(const D3dConfig& config) {
     config_storage() = config;

@@ -752,15 +752,17 @@ void rtl_ansi_string_to_unicode_string(rt::Context& c) {
 // restarts, into the dashboard or the title XLaunchNewImage named (XAPI's
 // 0x95E57 passes HalQuickRebootRoutine, 2; XapiBootToDash after the game's
 // main returns, and the game's own 0x92E90 launching the dashboard). The
-// runtime has nothing to restart into, so the run ends here, cleanly.
+// runtime has nothing to restart into, so the run ends here, cleanly: the
+// player shut down in order (shutdown_player) and the process left as the
+// other ways out leave it, through std::exit.
 void hal_return_to_firmware(rt::Context& c) {
     static constexpr const char* kRoutines[] = {"halt", "reboot", "quick reboot", "debugger reboot", "fatal error reboot"};
     const uint32_t routine = arg(c, 0);
     std::printf("qilin_run: the game left (HalReturnToFirmware: %s); the console would restart now\n",
                 routine < std::size(kRoutines) ? kRoutines[routine] : "unknown routine");
     std::fflush(stdout);
-    shutdown_dsound();
-    std::_Exit(routine == 4 ? 1 : 0);
+    shutdown_player();
+    std::exit(routine == 4 ? 1 : 0);
 }
 
 constexpr KernelFn kKernel[] = {
