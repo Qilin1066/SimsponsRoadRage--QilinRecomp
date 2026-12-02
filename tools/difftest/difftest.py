@@ -313,6 +313,11 @@ class EmuFixups:
       - fst/fstp st(i) into an empty register leaves it tagged empty: Intel
         tags it valid (C runtime maths ends with `fstp st1` on a one-value stack);
       - fyl2x with an operand <= 0 doesn't pop: the trial is skipped;
+      - fsin, fcos and fsincos of an infinity set C2 and leave the stack as
+        it is, as for a finite operand out of range; the hardware raises an
+        invalid operation, masked: the indefinite NaN in ST(0), fsincos
+        pushing a second, C2 clear. That is written instead (fptan, whose
+        masked response for an infinity isn't documented, is left alone);
       - fsin, fcos, fptan, fpatan, fyl2x and f2xm1 return the host libm's answer
         (fyl2x even rounds three times). The hardware's 64-bit results aren't
         available, and the lifted code is specified to return the correctly
@@ -325,6 +330,7 @@ class EmuFixups:
         self.fprem = []
         self.fnstsw = []  # (address, next, None for ax or the memory operand's address expression)
         self.other_x87 = []  # after each x87 instruction outside the C runtime (Runner.watch_range)
+        self.trig_inf = []  # (address, next, mnemonic) of fsin, fcos and fsincos
         self.sse_aligned = []  # (address, operand text) of SSE instructions that need a 16-byte aligned m128
         for line in open(insns_path):
             parts = line.split(None, 3)
@@ -337,7 +343,7 @@ class EmuFixups:
                 self.fyl2x.append(a)
             if m.startswith("f") and m not in ("fwait", "fnstcw", "fldcw", "fnstsw"):
                 (self.crt_x87 if any(lo <= a < hi for lo, hi in CRT_RANGES) else self.other_x87).append(a + n)
-            text = parts[3].split("\t")[1] if "\t" in parts[3] else ""
+            text = parts[3].split("\t")[1].rstrip() if "\t" in parts[3] else ""  # split() leaves the newline on
             if "xmmword ptr [" in text and m not in ("movups", "movupd", "movdqu", "lddqu"):
                 self.sse_aligned.append((a, text[text.index("xmmword ptr [") + 13:text.index("]", text.index("xmmword ptr ["))]))
             if m == "fnsave":
@@ -350,6 +356,8 @@ class EmuFixups:
                 self.trans.append((a, a + n, m))
             if m == "fprem":
                 self.fprem.append((a, a + n))
+            if m in ("fsin", "fcos", "fsincos"):
+                self.trig_inf.append((a, a + n, m))
             if m == "fnstsw":  # `fnstsw ax` or `fnstsw word ptr [...]`
                 if text == "fnstsw ax":
                     self.fnstsw.append((a, a + n, None))
@@ -513,6 +521,36 @@ class EmuFixups:
         for a, nxt, m in self.trans:
             uc.hook_add(UC_HOOK_CODE, on_trans, m, a, a)
             uc.hook_add(UC_HOOK_CODE, after_trans, None, nxt, nxt)
+
+        # An infinity is an invalid operation for fsin, fcos and fsincos;
+        # masked, the result is the indefinite NaN (fsincos pushes a second
+        # one) and C2 is clear. Unicorn takes it for out of range: C2 set,
+        # the stack unchanged.
+        INDEFINITE = (0xC000000000000000, 0xFFFF)
+
+        def on_trig(u, a, size, mnem):
+            top = (u.reg_read(UC_X86_REG_FPSW) >> 11) & 7
+            mant, se = u.reg_read(UC_X86_REG_FP0 + top)
+            inf = se & 0x7FFF == 0x7FFF and mant & ((1 << 63) - 1) == 0
+            state["trig"] = (a + size, top, mnem) if inf else None
+
+        def after_trig(u, a, size, ud):
+            t = state.get("trig")
+            if not (t and t[0] == a):
+                return
+            state["trig"] = None
+            top = t[1]
+            u.reg_write(UC_X86_REG_FP0 + top, INDEFINITE)
+            sw = u.reg_read(UC_X86_REG_FPSW) & ~0x0400
+            if t[2] == "fsincos":
+                top = (top - 1) & 7
+                u.reg_write(UC_X86_REG_FP0 + top, INDEFINITE)
+                u.reg_write(UC_X86_REG_FPTAG, u.reg_read(UC_X86_REG_FPTAG) & ~(3 << (2 * top)))
+                sw = (sw & ~0x3800) | (top << 11)
+            u.reg_write(UC_X86_REG_FPSW, sw)
+        for a, nxt, m in self.trig_inf:
+            uc.hook_add(UC_HOOK_CODE, on_trig, m, a, a)
+            uc.hook_add(UC_HOOK_CODE, after_trig, None, nxt, nxt)
 
         def on_fprem(u, a, size, ud):
             top = (u.reg_read(UC_X86_REG_FPSW) >> 11) & 7
@@ -1002,10 +1040,19 @@ def worker(job):
     with a large stack: lifted code recurses on the host stack as deeply as
     the guest does, and the harness stops runaway recursion at a fixed depth."""
     threading.stack_size((255 if os.name == "nt" else 512) << 20)  # Python on Windows: under 256 MB
-    out = []
-    t = threading.Thread(target=lambda: out.append(worker_body(job)))
+    out, err = [], []
+
+    def body():
+        try:
+            out.append(worker_body(job))
+        except BaseException as e:  # raised again below, in the pool's process
+            err.append(e)
+
+    t = threading.Thread(target=body)
     t.start()
     t.join()
+    if err:
+        raise err[0]
     return out[0]
 
 
