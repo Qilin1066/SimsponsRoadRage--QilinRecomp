@@ -1,6 +1,7 @@
 // Renderer tests: clears and presents on whatever Vulkan device there is,
 // checked by reading the frames back. Exits 77 (skipped) without Vulkan.
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -226,8 +227,123 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
         std::fill_n(&vsu[96 * 4], 8, 0.0f);
         d = saved;
     }
+
+    // Vertex planes: arena runs at vertex indices of their own, drawn by
+    // their first vertex with the bindings as they were; with the draw's own
+    // vertices or 16-bit indices; and a draw of more vertices than a slot has.
+    {
+        const gfx::DrawCmd saved = d;
+        cs = {}; cs.final_abcd = 4; cs.final_efgh = 0x1400;  // the diffuse colour, out
+        const auto diffuse_fs = gfx::nv2a::combiners(cs);
+        d.fs_key = key++; d.fs_code = &diffuse_fs;
+        d.constant_inputs = inputs & ~1u & ~(1u << 3);  // positions and diffuse per vertex
+        d.indices = nullptr, d.index_count = 0;
+        auto expect = [&](int wr, int wg, int wb) {
+            const auto im = r.read_back_buffer(); const auto* p = &im.rgba[(5 * im.width + 5) * 4];
+            const int want[] = {wr, wg, wb, 255};
+            for (int i = 0; i < 4; ++i) CHECK(std::abs(int(p[i]) - want[i]) <= 1);
+            if (std::abs(int(p[0]) - wr) > 1 || std::abs(int(p[1]) - wg) > 1 || std::abs(int(p[2]) - wb) > 1)
+                std::fprintf(stderr, "vertex planes: got %u %u %u %u, expected %d %d %d 255\n", p[0], p[1], p[2], p[3], wr, wg, wb);
+        };
+        auto draw_one = [&] { r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0); r.draw(d); };
+        uint32_t runs[2] = {};
+        const float colours[3][4] = {{1, 0, 0, 1}, {0, 0, 1, 1}, {0, 1, 0, 1}};
+        for (uint32_t i = 0; i < 2; ++i) {
+            CHECK(r.arena_alloc(i ? 10 : 3, &runs[i]));
+            float* pos = r.arena_attribute(0, runs[i]);
+            float* col = r.arena_attribute(3, runs[i]);
+            for (uint32_t v = 0; v < (i ? 10u : 3u); ++v) {
+                std::copy_n(positions[v % 3], 4, pos + 4 * v);
+                std::copy_n(colours[i], 4, col + 4 * v);
+            }
+        }
+        d.arena[0] = d.arena[3] = runs[1]; draw_one(); expect(0, 0, 255);
+        d.arena[0] = d.arena[3] = runs[0]; draw_one(); expect(255, 0, 0);
+        // Four draws of the two runs: the first binds the planes, the others nothing.
+        const auto before = r.counts();
+        r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
+        for (uint32_t k = 0; k < 4; ++k) d.arena[0] = d.arena[3] = runs[k & 1], r.draw(d);
+        expect(0, 0, 255);
+        const auto after = r.counts();
+        CHECK(after.draws - before.draws == 4 && after.vertex_bind_draws - before.vertex_bind_draws <= 1);
+        // Positions in the arena, the colours the draw's own, and the reverse.
+        const float green[3][4] = {{0, 1, 0, 1}, {0, 1, 0, 1}, {0, 1, 0, 1}};
+        d.arena[0] = runs[1], d.arena[3] = gfx::DrawCmd::kNoArena, d.attributes[3] = &green[0][0];
+        draw_one(); expect(0, 255, 0);
+        d.arena[0] = gfx::DrawCmd::kNoArena, d.arena[3] = runs[0];
+        draw_one(); expect(255, 0, 0);
+        // 16-bit indices naming vertices 7-9 of the run, the base vertex taking 7 off.
+        const uint16_t idx[3] = {7, 8, 9};
+        d.arena[0] = d.arena[3] = runs[1], d.indices_u16 = idx, d.index_count = 3, d.base_vertex = -7;
+        draw_one(); expect(0, 0, 255);
+        d.indices_u16 = nullptr, d.index_count = 0, d.base_vertex = 0;
+        // 70,000 vertices of the draw's own (the first three the triangle):
+        // more than a slot's, so in arena vertices given back with the submission.
+        std::vector<float> many_pos(70000 * 4, 0.0f), many_col(70000 * 4, 0.0f);
+        for (size_t v = 0; v < 70000; ++v) std::copy_n(positions[v < 3 ? v : 0], 4, &many_pos[v * 4]), std::copy_n(colours[2], 4, &many_col[v * 4]);
+        d.arena[0] = d.arena[3] = gfx::DrawCmd::kNoArena, d.attributes[0] = many_pos.data(), d.attributes[3] = many_col.data();
+        d.vertex_count = 70000;
+        for (int k = 0; k < 2; ++k) draw_one(), expect(0, 255, 0);
+        CHECK(r.counts().arena_peak >= 70000 + 13);
+        // With the arena full, draws of 30,000 vertices: the third finds the
+        // slot's vertices used and no room in the arena, so the next
+        // submission's slot takes it.
+        std::vector<std::pair<uint32_t, uint32_t>> taken;
+        for (uint32_t size = 1u << 16, at = 0; size; size /= 2)
+            while (r.arena_alloc(size, &at)) taken.push_back({at, size});
+        d.vertex_count = 30000;
+        r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
+        for (int k = 0; k < 3; ++k) r.draw(d);
+        expect(0, 255, 0);
+        for (auto [at, size] : taken) r.arena_free(at, size);
+        r.arena_free(runs[0], 3), r.arena_free(runs[1], 10);
+        (void)r.read_back_buffer();  // (the arena's vertices back once that's done)
+        // 192 draws of 1,500 vertices in one submission, each a triangle in a
+        // cell of its own in its own colour: the draw's own vertices (more
+        // than a slot has, the rest in the arena), or an arena run given back
+        // as soon as it's drawn (as Direct3D does with a run that changed).
+        r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
+        d.vertex_count = 1500;
+        std::vector<float> cell_pos(1500 * 4), cell_col(1500 * 4);
+        auto cell_colour = [](uint32_t i, uint32_t j) { return std::array<int, 3>{int(i * 16), int(j * 20), int((i + j) & 1 ? 200 : 60)}; };
+        for (uint32_t k = 0; k < 192; ++k) {  // 4-pixel cells, 16 across and 12 down
+            const uint32_t i = k % 16, j = k / 16;
+            const float x = float(i * 4), y = float(j * 4);
+            const auto rgb = cell_colour(i, j);
+            const float tri[3][4] = {{x, y, .5f, 1}, {x + 4, y, .5f, 1}, {x, y + 4, .5f, 1}};
+            for (size_t v = 0; v < 1500; ++v) {
+                std::copy_n(tri[v < 3 ? v : 0], 4, &cell_pos[v * 4]);
+                for (int ch = 0; ch < 3; ++ch) cell_col[v * 4 + size_t(ch)] = float(rgb[size_t(ch)]) / 255.0f;
+                cell_col[v * 4 + 3] = 1;
+            }
+            if (k & 1) {
+                uint32_t at = 0;
+                CHECK(r.arena_alloc(1500, &at));
+                std::copy(cell_pos.begin(), cell_pos.end(), r.arena_attribute(0, at));
+                std::copy(cell_col.begin(), cell_col.end(), r.arena_attribute(3, at));
+                d.arena[0] = d.arena[3] = at;
+                r.draw(d);
+                r.arena_free(at, 1500);
+            } else {
+                d.arena[0] = d.arena[3] = gfx::DrawCmd::kNoArena, d.attributes[0] = cell_pos.data(), d.attributes[3] = cell_col.data();
+                r.draw(d);
+            }
+        }
+        {
+            const auto grid = r.read_back_buffer();
+            uint32_t wrong = 0;
+            for (uint32_t k = 0; k < 192 && grid.width >= 64 && grid.height >= 48; ++k) {
+                const uint32_t i = k % 16, j = k / 16;
+                const auto rgb = cell_colour(i, j);
+                const uint8_t* p = &grid.rgba[((j * 4 + 1) * size_t(grid.width) + i * 4 + 1) * 4];
+                for (int ch = 0; ch < 3; ++ch) wrong += std::abs(int(p[ch]) - rgb[size_t(ch)]) > 1;
+            }
+            CHECK(wrong == 0);
+        }
+        d = saved;
+    }
     CHECK(r.validation_errors() == 0);
-    std::puts("graphics regressions: combiners, back faces, depth/stencil, pass ordering, texture sets and mip limits passed");
+    std::puts("graphics regressions: combiners, back faces, depth/stencil, pass ordering, texture sets, mip limits and vertex planes passed");
 }
 }  // namespace
 
