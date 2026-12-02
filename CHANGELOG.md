@@ -5,6 +5,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Added
+- The settings' sound device (`[sound] device`, "Sound device" in the settings menu), from Ghoulies; a device that fails or goes away is retried each second.
+- `QILIN_DUMP_SHOWN=WxH` dumps frames through the settings' SMAA and FSR, so both can be checked headless.
 - **The game plays**: it boots through the Bink movies, the title screen and the front end's menus into a race, with pictures and sound (`docs/runtime.md` has a press script that reaches a race headless).
 - **Direct3D** ported to this game's D3D8 (XDK 4034): state setters, resources and the device's set-up lifted from the game's own library; the device, draws, clears, copies, Swap and the GPU waits native. CopyRects into the game's multisampled (quincunx) frame buffers, packed normals, lights on vertices without normals.
 - **Widescreen**: Hor+ by widening the cameras' field of view at SetFOV (projection and culling together); the race HUD and the front end keep their composition at wide shapes.
@@ -20,10 +22,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The WAV capture reports failures, writes past 2 GB and stops at 4 GB (from Ghoulies).
 
 ### Changed
+- The game's GetTickCount reads an up-to-date millisecond, so its frame steps are even at high frame rates; `QILIN_FPS` shows the spread of those steps.
+- Read-only data sections (`.rdata`, `DOLBY`) are mapped read-only, so a write there stops the run instead of putting memory out of step with the constants folded at lift time.
+- `SetRenderState_EdgeAntiAlias` and `_CIfmod` are lifted, no longer native; the runtime's indirect calls use the generated hash table.
 - Function discovery: declared entry points (start-up roots, lifted library functions) are always functions, and `qilin lift` fails loudly on one that is really a label; pointer tables into unaligned library code (fmod's `_trandisp`) seed functions and secondary entries.
 - The lifter sends indirect calls through a generated hash table (`gen::dispatch`, about 1.3 probes a lookup) instead of a binary search, and replaces x87 operands in read-only sections by their values at lift time (5,023 operands; AArch64 code 1.4% smaller).
 - The differential test derives its settings from `gen/conventions.json` (`tools/difftest/settings.py`) and runs on Windows with zig; `verify_decoder.py` runs on Windows (all 494,978 reachable instructions agree with LLVM).
 - `QILIN_MSVC_MP` caps how many lifted files MSVC compiles at once (default 6).
+
+### Fixed
+- A texture stage with no texture passes the current colour through, as the original's flush does: the front end's sky and the drivers in their cars were black.
+- The race's map keeps its shape at wide pictures.
 
 ## [0.1.0] - 2026-12-01
 
