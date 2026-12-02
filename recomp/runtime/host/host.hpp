@@ -97,8 +97,10 @@ public:
     // back on decommit and release (commit_guest_pages, free_guest_pages).
     void init(uint8_t* ram, uint32_t lo, uint32_t hi, bool host_backed = false);
     // Reserves `size` bytes (rounded up to pages) at `base` (rounded down to
-    // 64 KB), or anywhere free if base is 0, lowest first or highest first.
-    // Returns the base, or 0 if that range isn't free.
+    // 64 KB, the reservation still covering every page of base..base+size),
+    // or anywhere free if base is 0, lowest first or highest first, at
+    // `align`. Returns the base, or 0 if that range isn't free (nothing is
+    // changed then; a size of 0 or an alignment not a power of two is refused).
     // lowest/highest bound the whole reservation (contiguous allocations' limits).
     uint32_t reserve(uint32_t base, uint32_t size, uint32_t protect, bool top_down, uint32_t align = kGranularity,
                      uint32_t lowest = 0, uint32_t highest = 0xFFFFFFFFu);

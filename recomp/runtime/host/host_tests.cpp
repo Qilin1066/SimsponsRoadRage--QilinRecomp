@@ -175,6 +175,37 @@ int main() {
     CHECK(v.decommit(r1 + 0x1000, 0x1000) && v.commit(r1 + 0x1000, 1, 4) && vram[r1 + 0x1000] == 0);  // recommitted: zero again
     CHECK(v.release(r1) && !v.release(r1) && v.reserve(0, 0x1000, 4, false) == 0x10000);
 
+    // A fixed base's reservation covers the whole range asked for, not just
+    // `size` bytes from the base rounded down; what's refused changes nothing.
+    {
+        host::VirtualMemory ranges;
+        ranges.init(vram.get(), 0x10000, 0x100000);
+        const uint32_t at = ranges.reserve(0x51001, 0x1000, 4, false);
+        CHECK(at == 0x50000 && ranges.region_size(at) == 0x3000);
+        CHECK(ranges.commit(0x51001, 0x1000, 4));
+        CHECK(ranges.query(0x52000)->state == host::VirtualMemory::kMemCommit);
+        vram[0x52000] = 0x77;
+        CHECK(ranges.commit(0x52000, 1, 4) && vram[0x52000] == 0x77);  // already committed: kept
+        CHECK(!ranges.commit(0x52001, 0, 4));                           // nothing to commit
+        const uint64_t committed = ranges.committed_bytes();
+        CHECK(!ranges.decommit(0x51000, 0) && ranges.committed_bytes() == committed);  // size 0 only from the base
+        CHECK(!ranges.commit(0xFFFFFFF0u, 0x100, 4));
+        CHECK(!ranges.decommit(at, 0xFFFFFFFFu));
+        CHECK(ranges.committed_bytes() == committed);
+        CHECK(ranges.decommit(at, 0) && ranges.committed_bytes() == 0);
+        CHECK(ranges.commit(0x52000, 1, 4) && vram[0x52000] == 0);
+        CHECK(!ranges.reserve(0xFFFFF000u, 0x2000, 4, false));
+        CHECK(!ranges.reserve(0x50001, 0, 4, false));
+        CHECK(!ranges.reserve(0, 0x1000, 4, false, 3));
+        CHECK(!ranges.reserve(0, 0x1000, 4, false, 0x1000, 0x90000, 0x80000));  // lowest above highest
+        CHECK(ranges.region_size(at) == 0x3000 && ranges.reserved_bytes() == 0x3000);
+        // A smaller alignment packs reservations without 64 KB gaps.
+        host::VirtualMemory dense;
+        dense.init(vram.get(), 0x10000, 0x100000);
+        CHECK(dense.reserve(0, 0x1000, 4, false, 0x1000) == 0x10000);
+        CHECK(dense.reserve(0, 0x1000, 4, false, 0x1000) == 0x11000);
+    }
+
 #if !defined(_WIN32)
     // Run before the parent's first mapping: retain a pre-existing handler
     // across two maps. A self-chained handler recurses instead of reaching it.
@@ -216,6 +247,46 @@ int main() {
             std::fprintf(stderr, "map_guest_ram: %s\n", error.c_str());
         }
         rt::g_ram_aliases = false;
+    }
+
+    // NtAllocateVirtualMemory / NtFreeVirtualMemory: the extents given back
+    // to the caller, and a failure (here more committed pages than the
+    // console's memory) leaving no reservation behind.
+    {
+        Guest guest;
+        host::register_kernel();
+        host::vm().init(guest.ram.get(), 0x10000, 0x80000);
+        host::virtual_memory().init(guest.ram.get(), 0x80000, 0x100000);
+        const uint32_t base = guest.alloc(4), size = guest.alloc(4);
+        guest.put32(base, 0x91001);
+        guest.put32(size, 0x1000);
+        CHECK(guest.call("NtAllocateVirtualMemory", {base, 0, size, 0x3000, 4}) == 0);  // MEM_COMMIT | MEM_RESERVE
+        CHECK(guest.u32(base) == 0x90000 && guest.u32(size) == 0x3000);
+        CHECK(host::virtual_memory().query(0x92000)->state == host::VirtualMemory::kMemCommit);
+        guest.put32(base, 0x91001);
+        guest.put32(size, 1);
+        CHECK(guest.call("NtFreeVirtualMemory", {base, size, 0x4000}) == 0);  // MEM_DECOMMIT: its whole page
+        CHECK(guest.u32(base) == 0x91000 && guest.u32(size) == 0x1000);
+        guest.put32(base, 0x91000);
+        guest.put32(size, 0);
+        CHECK(guest.call("NtFreeVirtualMemory", {base, size, 0x4000}) == 0xC00000A0);  // size 0 away from the base
+        CHECK(guest.u32(base) == 0x91000 && guest.u32(size) == 0);
+        guest.put32(base, 0x90000);
+        CHECK(guest.call("NtFreeVirtualMemory", {base, size, 0x4000}) == 0);
+        CHECK(guest.u32(base) == 0x90000 && guest.u32(size) == 0x3000);
+        guest.put32(size, 0);
+        CHECK(guest.call("NtFreeVirtualMemory", {base, size, 0x8000}) == 0);  // MEM_RELEASE
+        guest.put32(base, 0xFFFFF000u);
+        guest.put32(size, 0x2000);
+        CHECK(guest.call("NtAllocateVirtualMemory", {base, 0, size, 0x1000, 4}) == 0xC000000D);  // past 4 GB
+        CHECK(guest.u32(base) == 0xFFFFF000u && guest.u32(size) == 0x2000);
+        guest.put32(base, 0);
+        guest.put32(size, 0x80000);
+        CHECK(guest.call("NtAllocateVirtualMemory", {base, 0, size, 0x3000, 4}) == 0xC0000017);  // STATUS_NO_MEMORY
+        CHECK(host::virtual_memory().reserved_bytes() == 0);
+        CHECK(guest.u32(base) == 0 && guest.u32(size) == 0x80000);
+        host::vm().init(nullptr, 0, 0);
+        host::virtual_memory().init(nullptr, 0, 0);
     }
 
     // The I/O manager, over a disc and a hard disk in a scratch directory.
