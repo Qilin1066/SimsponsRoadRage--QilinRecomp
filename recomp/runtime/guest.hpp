@@ -845,6 +845,12 @@ inline double fcos(double a) {
     if (!finite64(a)) return x87_nan1(a);
     return a == 0 ? 1.0 : xm::cos(a);
 }
+// fsincos in range: fsin(a), and fcos(a) in c, sharing the reduction.
+inline double fsincos(double a, double& c) {
+    if (!finite64(a)) return c = x87_nan1(a), c;
+    if (a == 0) return c = 1.0, a;
+    return xm::sincos(a, c);
+}
 inline double ftan(double a) {
     if (!finite64(a)) return x87_nan1(a);
     return a == 0 ? a : xm::tan(a);
@@ -1052,4 +1058,17 @@ extern const size_t kFunctionCount;
 // The lifted function at addr, or nullptr: the hash table beside kFunctions
 // (table.cpp; also declared in the generated functions.hpp).
 const Entry* lookup(uint32_t addr);
+// An indirect call or jump's own cache (a static at each site in the lifted
+// code): the table entry of the last target it went to. Most sites call one
+// target, or one at a time, so the call is a load, a compare and the call;
+// otherwise dispatch_miss (table.cpp) looks the target up, as dispatch does,
+// and remembers it. An entry is in a constant table and the pointer is one
+// word, so a site run by two threads at once reads one entry or the other.
+using DispatchCache = std::atomic<const Entry*>;
+void dispatch_miss(qilin::rt::Context& c, uint32_t target, DispatchCache& cache);
+QILIN_HOT void dispatch(qilin::rt::Context& c, uint32_t target, DispatchCache& cache) {
+    const Entry* e = cache.load(std::memory_order_relaxed);
+    if (e && e->addr == target) [[likely]] e->fn(c);
+    else dispatch_miss(c, target, cache);
+}
 }  // namespace qilin::gen

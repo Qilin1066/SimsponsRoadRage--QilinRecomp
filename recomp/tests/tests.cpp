@@ -965,6 +965,18 @@ int main(int argc, char** argv) {
                 if (fcom_codes(0x0200u, a, f32_cmp(u)) != fcom_codes(0x0200u, a, l)) ++bad;
             }
             CHECK(bad == 0);
+            // fsincos from one reduction: fsin's and fcos's bits, near multiples of pi/2 too (in range: below 2^63).
+            int bad_sc = 0;
+            for (int t = 0; t < 20000; ++t) {
+                const double xs = t % 3 == 0 ? value()
+                                 : t % 3 == 1 ? double(int(next() % 64) - 32) * 0x1.921fb54442d18p+0 + dfrom(next() & 0x3E0FFFFFFFFFFFFFull)
+                                              : dfrom(((next() % 0x7Eull) + 0x3C0ull) << 52 | (next() & 0x800FFFFFFFFFFFFFull));
+                if (!x87_trig_in_range(xs) || (finite64(xs) && std::fabs(xs) >= 0x1p63)) continue;
+                double cv = 0.0;
+                const double sv = fsincos(xs, cv);
+                if (!same(sv, fsin(xs)) || !same(cv, fcos(xs))) ++bad_sc;
+            }
+            CHECK(bad_sc == 0);
         }
         // Compares and integer stores.
         CHECK(fcom_codes(0, 1.0, 2.0) == 0x0100u && fcom_codes(0, 2.0, 1.0) == 0u && fcom_codes(0, 1.0, 1.0) == 0x4000u);
@@ -1099,7 +1111,7 @@ int main(int argc, char** argv) {
         sincos.start = 0x12076;
         sincos.insns = {0x12076, 0x12078};
         r = lifter.lift(sincos);
-        CHECK(r.has_value() && r->contains("ST(0u) = rt::fsin(x_);") && r->contains("c.ftop = ftop;"));
+        CHECK(r.has_value() && r->contains("ST(0u) = rt::fsincos(ST(0u), c_);") && r->contains("c.ftop = ftop;"));
         // TOP moves at run time: the tags are physical here, relative to TOP in the Context.
         CHECK(r.has_value() && r->contains("ftag = rt::ftag_phys(c.ftag, c.ftop)") && r->contains("c.ftop = ftop; c.ftag = rt::ftag_rel(ftag, c.ftop);"));
         // Out of range is a finite |x| >= 2^63: a NaN or an infinity pushes its NaN results.
