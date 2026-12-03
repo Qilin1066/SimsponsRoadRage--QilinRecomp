@@ -69,7 +69,7 @@ int main() {
         CHECK(settings_text(back) == text);
         for (const char* section : {"[display]", "[controls]", "[sound]", "[console]"}) CHECK(has(text, section));
         for (const char* key : {"fullscreen =", "scaling =", "smooth =", "fsr =", "sharpness =", "antialiasing =", "performance_overlay =", "look =", "scanlines =", "mask =",
-                                "vsync =", "frame_rate =", "low_latency =", "anisotropy =", "aspect =", "resolution =", "hud =", "rumble =",
+                                "vsync =", "frame_rate =", "low_latency =", "anisotropy =", "texture_packs =", "dump_textures =", "aspect =", "resolution =", "hud =", "rumble =",
                                 "volume =", "channels =", "language ="})
             CHECK(has(text, key));
         // Every control of the Xbox controller has a line, and the defaults give the keyboard the face buttons.
@@ -95,6 +95,7 @@ int main() {
         s.low_latency = false;
         s.performance_overlay = true;
         s.anisotropy = 16;
+        s.texture_packs = false, s.dump_textures = true;
         s.aspect_w = 21, s.aspect_h = 9;
         s.resolution = 3;
         s.hud = Settings::Hud::Middle;
@@ -111,6 +112,7 @@ int main() {
         CHECK(b.fullscreen && b.scaling == Settings::Scaling::Integer && b.smooth && b.fsr && b.sharpness == 35 && b.smaa);
         CHECK(b.look == Settings::Look::Crt && b.scanlines == 10 && b.mask == 90 && !b.vsync);
         CHECK(b.frame_rate == Settings::FrameRate::Unlimited && !b.low_latency && b.performance_overlay && b.anisotropy == 16);
+        CHECK(!b.texture_packs && b.dump_textures);
         CHECK(b.aspect_w == 21 && b.aspect_h == 9 && b.resolution == 3 && b.hud == Settings::Hud::Middle);
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
         CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);

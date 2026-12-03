@@ -55,6 +55,8 @@ public:
     void restart_frame_times() { frame_times_.clear(); }
     // F9 was pressed since the last call: a capture of the next frames is wanted.
     bool take_capture() { return std::exchange(capture_frames_, false); }
+    // Reload (texture packs) was pressed since the last call: the load folder is read again.
+    bool take_reload_textures() { return std::exchange(reload_textures_, false); }
     // A line shown bottom left for a few seconds (where the hint goes).
     void banner(std::string text);
 
@@ -84,6 +86,7 @@ private:
     uint64_t capture_until_ = 0;  // when waiting gives up
     std::string note_;
     bool capture_frames_ = false;
+    bool reload_textures_ = false;
     std::string banner_;
     uint64_t banner_until_ = 0;
 };
