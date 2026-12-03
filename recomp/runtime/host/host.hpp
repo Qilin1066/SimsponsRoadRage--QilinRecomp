@@ -257,8 +257,11 @@ void register_kernel_crypto();  // XcSHA*, XcHMAC (kernel_crypto.cpp); register_
 // hard disk's partitions are data/partition1..6.
 struct IoConfig {
     std::filesystem::path disc, data;
+    bool warm_disc = false;  // read the disc's files through once in the background, so the system has them in memory
 };
 void register_kernel_io(const IoConfig& cfg);
+// Nanoseconds spent reading the game's files since the last call (the long-frame log's).
+uint64_t take_file_read_ns();
 // Fills in the object behind a kernel data export (XeImageFileName,
 // HalDiskCachePartitionCount …) at `addr`, which its thunk slot points to.
 void init_kernel_data(rt::Context& c, uint32_t ordinal, uint32_t addr);

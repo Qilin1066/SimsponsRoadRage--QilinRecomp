@@ -311,8 +311,18 @@ int main(int argc, char** argv) {
                                  : std::filesystem::is_directory(qilin::native_path(path)) ? qilin::native_path(path)
                                                                                        : qilin::native_path(path).parent_path();
     if (disc.empty()) disc = ".";
-    const std::filesystem::path data = data_dir ? qilin::native_path(data_dir) : platform::default_data_folder();
-    host::register_kernel_io({disc, data});
+    std::filesystem::path data = data_dir ? qilin::native_path(data_dir) : platform::default_data_folder();
+    // A test run (selftest.txt, which the Direct3D side plays) gets a hard
+    // disk of its own, empty each time: the player's saves aren't touched,
+    // and the run starts the same way every time.
+    if (std::error_code ec; std::filesystem::exists(data / "selftest.txt", ec)) {
+        data /= "selftest-disk";
+        std::filesystem::remove_all(data, ec);
+        std::filesystem::create_directories(data, ec);
+    }
+    // With a window, the disc's files are read through once in the background (kernel_io.cpp, warm_disc);
+    // a headless run (a test, virtual time) reads only what the game does.
+    host::register_kernel_io({disc, data, !headless});
     std::printf("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
 
     // The first thread: its information block (fs:[0] = end of the exception

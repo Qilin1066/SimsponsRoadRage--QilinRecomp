@@ -6,6 +6,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 - `QILIN_GPU_STATS=1` prints the GPU's work per frame: passes, bytes loaded and stored, why passes end, uploads, packable textures.
+- A scripted test run for a player's computer: a `selftest.txt` in the data folder is played when the game starts (keys held at given times, F9 captures, quit), once (the file is renamed `selftest.ran`), on a hard disk of its own (`selftest-disk`, emptied each time), so a build can be tried on a player's graphics card without a command line and without touching their saves. From GBTGhoulies 0.44; not yet played on this game.
+- Reads of the game's files that take over 3 ms are logged (the first 300), and the long-frame log says how much of a frame went on reading files, what frames usually take, and also reports a frame over 10 ms that took two and a half times the usual (a dropped frame at a high refresh rate). From GBTGhoulies.
 
 ### Changed
 - Faster Direct3D draws: each draw copies only the vertex constants its shader reads (the renderer keeps and compares only those too), reads the render states once, and finds index bounds with vector instructions.
@@ -19,6 +21,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - CI and the download workflows are bounded and don't pile up: every job has a time limit (a hung download or test held a runner for six hours), a newer push to a branch replaces the run under way for it (never a release tag's), `ci.yml`'s token is read-only, and the LLVM-MinGW, MoltenVK and licence downloads are tried three times.
 - CI fails if a file the repository ignores (game data, lifted code, build output) is tracked (BillyHatcher--QilinRecomp's check). A release tag that disagrees with CMake's version stops the three download workflows (the launcher's updater compares the two; ApbArcade--QilinRecomp's check), and the Windows zip's `game.txt` is checked for the release keys the updater reads (MarioKartDD-QilinRecomp's).
 - CMake refuses a 32-bit host with a sentence, and `qilin_powershell_syntax_test` parses `tools/build-roadrage.ps1` and `tools/analyse-game.ps1` wherever PowerShell exists, so a syntax error in a script a player double-clicks is found by CI (MarioKartDD-QilinRecomp's test).
+- With a window, the disc's files are read through once in the background as the game starts (standing aside whenever the game itself reads), so the system has them in memory and the game's own reads, made on the thread that draws, don't wait for the disk. From GBTGhoulies 0.43.0, which measured 15 to 22 ms reads on a hard disk gone.
 
 ### Fixed
 - The mixer no longer uses the platform's maths library (`exp`, `pow`, `log2`, `cos`): its own, from plain IEEE arithmetic (`audio_math.cpp`), so the sound is the same sample for sample on Windows, Linux and macOS, x86-64 and ARM64 (the audio test's hash failed on macOS and under MinGW before). The reverb flushes its tail to zero below -289 dB, so processors that flush subnormals sound the same.
