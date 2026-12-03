@@ -4,6 +4,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- `QILIN_GPU_STATS=1` prints the GPU's work per frame: passes, bytes loaded and stored, why passes end, uploads, packable textures.
+
+### Changed
+- Faster Direct3D draws: each draw copies only the vertex constants its shader reads (the renderer keeps and compares only those too), reads the render states once, and finds index bounds with vector instructions.
+- Faster sound mixing: each voice decodes its samples once per block and allocates nothing while mixing.
+- Textures that are grey, grey with alpha, alpha alone, or red and green alone are kept in 1 or 2 channels (a quarter or half the memory and texture bandwidth, the same pixels); SMAA's edges image is two channels.
+- The present pass is built for the picture's settings: half the per-pixel shader work for a sharp, plain picture, a fifth for smooth.
+- Texture decoding is 2 to 9 times faster, the same bytes.
+- The pipeline cache is saved off the game thread (no first-run hitch); disc reads no longer ask the host for the file's size on every read.
+
+### Fixed
+- On ARM, sound is now sample-for-sample the same as on x86-64 (the compiler had fused the mixer's multiplies and adds); the audio library is built without fused multiply-adds on every compiler.
+- Integer scaling draws twice 640x480 1280 pixels wide, not 1279 (one column in each run of texels was blended).
+
 ## [0.2.4] - 2026-12-02
 
 What the game's code can reach, audited without running it (a stop in the file cache on the utility drive fixed), a smaller vertex arena for the Raspberry Pi's memory, and smaller lifted floating-point code; the race's frames are unchanged.
