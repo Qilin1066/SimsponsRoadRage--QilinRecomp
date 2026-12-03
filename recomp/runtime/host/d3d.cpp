@@ -1205,6 +1205,16 @@ void pump_window(const Device& d) {
     }
 }
 
+// A pause in a loop that holds the game still (under the settings menu). The
+// window's events (the menu's keys, the window's closing) are read by the
+// host's first thread (run.cpp's last loop), which needs the guest's
+// processor to do it; this game draws from another thread (the title's main
+// thread, which XAPI's start-up creates). So the pause is the guest's kind,
+// which hands the processor on: a host sleep here would keep it, and the
+// events would never be read again (the menu could not be closed, nor the
+// window). As Barbie Horse Adventures' (its iPad port's fix).
+void guest_pause(std::chrono::milliseconds t) { host::sched::sleep_until(host::clock::now() + t); }
+
 // Long frames are logged (stderr, which the player kit keeps in run.log),
 // with where their time went: the game's own work up to Swap (and, within
 // it, reading files, pipelines the GPU's compiler made for its draws and
@@ -1329,10 +1339,10 @@ void swap(rt::Context& c) {
             pump_window(d);
             d.menu->tick();
             d.renderer->present_again();
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)
         }
         pause_audio(false);
-        d.epoch += host::clock::now() - paused;  // (no time passes in virtual time)
+        d.epoch += host::clock::now() - paused;  // (in virtual time, the pauses' time)
         host::game_clock_pause(false);
         d.last_shown = {};
         d.menu->restart_frame_times();
