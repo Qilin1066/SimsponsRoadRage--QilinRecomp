@@ -1737,7 +1737,10 @@ void VulkanRenderer::fit(uint64_t sw, uint64_t sh, int32_t* dx, int32_t* dy, uin
         else h = std::max<uint64_t>(1, sw * ah / aw);
         if (picture_.scaling == Picture::Scaling::Integer && h >= fh) {  // whole multiples of the frame's lines
             h = fh * (h / fh);
-            w = std::min<uint64_t>(sw, std::max<uint64_t>(1, h * aw / ah));
+            // From the aspect itself, rounded: 1333/1000 made twice 640x480
+            // 1279 wide, blending one column in each run of texels.
+            const double exact = double(h) * double(std::clamp(picture_.aspect, 0.5f, 4.0f));
+            w = std::min<uint64_t>(sw, std::max<uint64_t>(1, uint64_t(std::llround(exact))));
         }
     }
     *dx = int32_t((sw - w) / 2), *dy = int32_t((sh - h) / 2), *dw = w, *dh = h;
