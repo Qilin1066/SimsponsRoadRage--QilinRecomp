@@ -30,12 +30,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <map>
 #include <unordered_map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -941,6 +944,90 @@ void trace_line(const std::string& line) {
     if (trace_wanted(line)) std::fputs(line.c_str(), stderr), g_trace_matched = true;
 }
 
+bool g_capture_wanted = false;  // a test run asks for a capture
+
+// A test run (GBTGhoulies' 0.44): if the data folder has selftest.txt when
+// the game starts, its lines are played, each "SECONDS what": `key NAME
+// [held SECONDS]` holds a key (SDL's name, as in the settings file; a
+// quarter of a second unless said), `capture` is F9, `quit` ends the run.
+// Seconds count from the first frame, leaving out the frames a capture
+// spans (each takes far longer than the game's step). The file is renamed
+// selftest.ran first, so it runs once. It lets a build be tried on a
+// player's machine, on their GPU, without them playing it: the log and the
+// captures say what happened. (--press and --virtual-time are the
+// repeatable kind, for a command line.)
+struct TestStep {
+    double at = 0;
+    enum What : uint8_t { Down, Up, Capture, Quit } what = Down;
+    std::string key;
+};
+void test_run(Device& d) {
+    static std::vector<TestStep> steps;
+    static size_t next = 0;
+    static const auto began = std::chrono::steady_clock::now();
+    static const bool loaded = [&] {
+        if (d.config.settings_folder.empty()) return false;  // no data folder (a test program): not the working directory's
+        const std::filesystem::path file = qilin::native_path(d.config.settings_folder) / "selftest.txt";
+        std::ifstream in(file);
+        if (!in) return false;
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream words(line);
+            TestStep s;
+            std::string what;
+            if (!(words >> s.at >> what)) continue;
+            if (what == "key") {
+                double held = 0.25;
+                std::string name, more;
+                if (!(words >> name)) continue;
+                // A name of two words ("Keypad 4", "Left Shift"), then perhaps the time held.
+                while (words >> more) {
+                    if (more == "held") words >> held;
+                    else name += " " + more;
+                }
+                steps.push_back({s.at, TestStep::Down, name});
+                steps.push_back({s.at + held, TestStep::Up, name});
+            } else if (what == "capture") {
+                steps.push_back({s.at, TestStep::Capture, {}});
+            } else if (what == "quit") {
+                steps.push_back({s.at, TestStep::Quit, {}});
+            }
+        }
+        in.close();
+        std::ranges::stable_sort(steps, {}, &TestStep::at);
+        std::error_code ec;
+        std::filesystem::rename(file, std::filesystem::path(file).replace_extension(".ran"), ec);
+        std::printf("qilin_run: a test run from %s: %zu steps\n", qilin::utf8_path(file).c_str(), steps.size());
+        std::fflush(stdout);
+        return true;
+    }();
+    if (!loaded) return;
+    // The script's clock stands still through a capture: a captured frame
+    // takes from hundreds of milliseconds to seconds, and on the wall clock
+    // the steps after it would land while the game had barely moved.
+    static auto last = began;
+    static double now = 0;
+    const auto tick = std::chrono::steady_clock::now();
+    if (!gfx::capture::active()) now += std::chrono::duration<double>(tick - last).count();
+    last = tick;
+    for (; next < steps.size() && steps[next].at <= now; ++next) {
+        const TestStep& s = steps[next];
+        switch (s.what) {
+            case TestStep::Down:
+            case TestStep::Up:
+                if (!platform::hold_key(s.key, s.what == TestStep::Down))
+                    std::printf("qilin_run: the test run names a key SDL doesn't know: %s\n", s.key.c_str());
+                break;
+            case TestStep::Capture: g_capture_wanted = true; break;
+            case TestStep::Quit:
+                std::fflush(stderr);
+                std::printf("qilin_run: the test run ended after %u frames\n", d.swaps);
+                std::fflush(stdout);
+                host::shutdown_player();
+                std::exit(0);
+        }
+    }
+}
+
 // F9 (the settings menu takes it): a capture of the next frames, begun at
 // the Swap after it and ended kFrames later (gfx/capture.hpp), the menu
 // showing where it went.
@@ -955,7 +1042,8 @@ void capture_step(Device& d) {
         const char* e = std::getenv("QILIN_CAPTURE");
         return e && *e ? uint32_t(std::strtoul(e, nullptr, 10)) : 0u;
     }();
-    const bool asked = (d.menu && d.menu->take_capture()) || (scripted && d.swaps == scripted);
+    const bool test_asked = std::exchange(g_capture_wanted, false) && !gfx::capture::active();
+    const bool asked = (d.menu && d.menu->take_capture()) || (scripted && d.swaps == scripted) || test_asked;
     if (gfx::capture::active() || !asked) return;
     const platform::Settings* s = d.config.settings;
     const std::string header =
@@ -1117,22 +1205,36 @@ void pump_window(const Device& d) {
     }
 }
 
-// Each frame over 50 ms is logged (stderr, which the player kit keeps in
-// run.log), with where its time went: the game's own work up to Swap
-// (and, within it, pipelines the GPU's compiler made for its draws and
+// Long frames are logged (stderr, which the player kit keeps in run.log),
+// with where their time went: the game's own work up to Swap (and, within
+// it, reading files, pipelines the GPU's compiler made for its draws and
 // textures made or written), and presenting and pacing. A stutter report
-// then says which it was.
+// then says which it was. Long is over 50 ms, or over 10 ms and two and a
+// half times what frames have been taking (a dropped frame at a high
+// refresh rate); at most 40 of the second kind a second, and 2000 a run.
+// (GBTGhoulies' log, its 0.47.)
 void long_frames(Device& d, std::chrono::steady_clock::time_point present_from) {
     const auto now = std::chrono::steady_clock::now();
     const gfx::Renderer::Costs costs = d.renderer->take_costs();
+    const double read_ms = double(host::take_file_read_ns()) / 1e6;
+    static double usual = 0;  // ms, a running average
+    static uint32_t logged = 0, this_second = 0;
+    static auto second = now;
+    if (now - second >= std::chrono::seconds(1)) second = now, this_second = 0;
     if (d.frame_began != std::chrono::steady_clock::time_point{}) {
         auto ms = [](auto t) { return std::chrono::duration<double, std::milli>(t).count(); };
-        if (const double total = ms(now - d.frame_began); total > 50)
+        const double total = ms(now - d.frame_began);
+        // (Not in virtual time, where frames take what the host takes to make them.)
+        const bool dropped = !host::clock::is_virtual() && usual > 0 && total > 10 && total > usual * 2.5 && this_second < 40 && logged < 2000;
+        if ((total > 50 && total > usual * 1.5) || dropped) {
+            ++logged, ++this_second;
             std::fprintf(stderr,
-                         "qilin: frame %u took %.0f ms: the game %.0f ms (%u pipelines made for draws, %.0f ms; %u textures made or "
-                         "written, %.0f ms), presenting %.0f ms\n",
-                         d.swaps, total, ms(present_from - d.frame_began), costs.pipelines, costs.pipeline_ms, costs.textures,
-                         costs.texture_ms, ms(now - present_from));
+                         "qilin: frame %u took %.1f ms (usually %.1f): the game %.1f ms (reading files %.1f ms; %u pipelines made for draws, %.1f "
+                         "ms; %u textures made or written, %.1f ms), presenting %.1f ms; ended at %.3f s on the steady clock\n",
+                         d.swaps, total, usual, ms(present_from - d.frame_began), read_ms, costs.pipelines, costs.pipeline_ms, costs.textures,
+                         costs.texture_ms, ms(now - present_from), std::chrono::duration<double>(now.time_since_epoch()).count());
+        }
+        usual = usual > 0 ? usual + (std::min(total, usual * 4) - usual) * 0.05 : total;
     }
     d.frame_began = now;
 }
@@ -1204,6 +1306,7 @@ void swap(rt::Context& c) {
     }
     ++d.swaps;
     st(c, kDeviceStorage + kDevSwaps, d.swaps);
+    test_run(d);
     capture_step(d);
     // The settings menu, once the window has shown a frame (it draws with the window's images).
     if (!d.menu && d.config.window && d.config.settings) {
