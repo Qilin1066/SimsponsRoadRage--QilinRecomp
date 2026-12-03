@@ -283,6 +283,32 @@ int main() {
             CHECK(g[rt::kRamCachedAlias + 0x1234] == 0x5A && g[rt::kRamWriteCombinedAlias + 0x1234] == 0x5A);
             g[rt::kRamWriteCombinedAlias + 0xFFFF0] = 0xA5;
             CHECK(g[0xFFFF0] == 0xA5);
+            // The virtual memory above RAM, on the host's pages: committed
+            // pages read zero, and again after a decommit (whose pages the
+            // host side keeps, to give out again), a release, and a
+            // commit across pages kept and pages never used.
+            host::VirtualMemory hv;
+            hv.init(g, 0x100000, 0x400000, true);
+            const uint32_t a = hv.reserve(0, 0x40000, 4, false);
+            CHECK(a == 0x100000 && hv.commit(a, 0x8000, 4));
+            bool zero = true;
+            for (uint32_t k = 0; k < 0x8000; ++k) zero = zero && g[a + k] == 0;
+            CHECK(zero);
+            std::memset(g + a, 0xEE, 0x8000);
+            CHECK(hv.decommit(a + 0x2000, 0x4000) && g[a + 0x1FFF] == 0xEE && g[a + 0x6000] == 0xEE);
+            CHECK(hv.commit(a + 0x1000, 0x20000, 4));  // some still committed, some kept, most new
+            zero = g[a + 0x1000] == 0xEE && g[a + 0x7FFF] == 0xEE;
+            for (uint32_t k = 0x2000; k < 0x6000; ++k) zero = zero && g[a + k] == 0;
+            for (uint32_t k = 0x8000; k < 0x21000; ++k) zero = zero && g[a + k] == 0;
+            CHECK(zero);
+            std::memset(g + a, 0xDD, 0x21000);
+            CHECK(hv.release(a));
+            const uint32_t b = hv.reserve(0, 0x40000, 4, false);
+            CHECK(b == a && hv.commit(b, 0x40000, 4));
+            zero = true;
+            for (uint32_t k = 0; k < 0x40000; ++k) zero = zero && g[b + k] == 0;
+            CHECK(zero);
+            CHECK(hv.release(b));
         } else {
             std::fprintf(stderr, "map_guest_ram: %s\n", error.c_str());
         }
