@@ -19,6 +19,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The mixer no longer uses the platform's maths library (`exp`, `pow`, `log2`, `cos`): its own, from plain IEEE arithmetic (`audio_math.cpp`), so the sound is the same sample for sample on Windows, Linux and macOS, x86-64 and ARM64 (the audio test's hash failed on macOS and under MinGW before). The reverb flushes its tail to zero below -289 dB, so processors that flush subnormals sound the same.
 - On ARM, sound is now sample-for-sample the same as on x86-64 (the compiler had fused the mixer's multiplies and adds); the audio library is built without fused multiply-adds on every compiler.
 - Integer scaling draws twice 640x480 1280 pixels wide, not 1279 (one column in each run of texels was blended).
+- `pmaddwd`'s sum overflowed a signed integer when both products were 0x8000 x 0x8000 (undefined behaviour in C++, though compilers wrapped it): the two products are added unsigned, as the CPU wraps. From GBTGhoulies.
 
 ## [0.2.4] - 2026-12-02
 

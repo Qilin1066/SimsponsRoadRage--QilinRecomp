@@ -210,8 +210,8 @@ inline uint64_t packuswb(uint64_t a, uint64_t b) {
 // pmaddwd: each pair of signed 16-bit products summed into a 32-bit lane.
 inline uint64_t pmaddwd(uint64_t a, uint64_t b) {
     auto w = [](uint64_t v, int k) { return int32_t(int16_t(uint16_t(v >> (16 * k)))); };
-    const uint32_t lo = uint32_t(w(a, 0) * w(b, 0) + w(a, 1) * w(b, 1));
-    const uint32_t hi = uint32_t(w(a, 2) * w(b, 2) + w(a, 3) * w(b, 3));
+    const uint32_t lo = uint32_t(w(a, 0) * w(b, 0)) + uint32_t(w(a, 1) * w(b, 1));  // unsigned: 0x8000 * 0x8000 twice wraps, as the CPU's
+    const uint32_t hi = uint32_t(w(a, 2) * w(b, 2)) + uint32_t(w(a, 3) * w(b, 3));
     return uint64_t(lo) | uint64_t(hi) << 32;
 }
 // Arithmetic shifts: past the lane's width, every bit the sign.
