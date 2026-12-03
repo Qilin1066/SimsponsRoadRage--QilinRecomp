@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-03
+
+Faster everywhere from one build: the lifted code about 7–8% cheaper and a fifth smaller on ARM, cheaper draws and mixing, lighter GPU work (textures packed exactly, a present pass per setting), and the same sound sample for sample on every platform; the race's frames are unchanged.
+
 ### Added
 - `QILIN_GPU_STATS=1` prints the GPU's work per frame: passes, bytes loaded and stored, why passes end, uploads, packable textures.
 
