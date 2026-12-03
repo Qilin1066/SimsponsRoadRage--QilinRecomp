@@ -376,9 +376,26 @@ private:
     uint32_t unsaved_pipelines_ = 0;
     std::chrono::steady_clock::time_point last_pipeline_{};
     void load_pipeline_cache();
-    void save_pipeline_cache();
+    void save_pipeline_cache();  // now, on this thread (at the end)
+    bool write_pipeline_cache();
+    // The saves while the game runs, on a thread of their own: the cache's
+    // data written through a synced temporary took 5.7% of the game thread
+    // in a race on a cold data folder, a hitch in the frame each came in.
+    // (A pipeline cache is safe to read while pipelines are made with it.)
+    struct CacheSaver {
+        std::thread worker;
+        std::mutex lock;
+        std::condition_variable wake;
+        bool stop = false, wanted = false;
+        std::atomic<bool> failed{false};  // the last save didn't happen: the next present asks again
+    } saver_;
+    void start_saver();
+    void stop_saver();
 public:
-    void save_caches() { save_pipeline_cache(); }
+    void save_caches() {
+        stop_saver();
+        save_pipeline_cache();
+    }
 private:
     // The state draw() last set in the command buffer being recorded, so a
     // draw sets only what changed. Forgotten when a command buffer begins
@@ -1003,6 +1020,7 @@ void VulkanRenderer::create_device() {
     volkLoadDevice(device_);
     vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
     load_pipeline_cache();
+    start_saver();
     static const bool at_exit = std::atexit(save_at_exit) == 0;
     if (at_exit) g_save_at_exit = this;
 
@@ -1167,6 +1185,7 @@ void VulkanRenderer::destroy() {
         for (PoolBlock& b : texture_blocks_)
             if (b.memory) vkFreeMemory(device_, b.memory, nullptr);
         texture_blocks_.clear();
+        stop_saver();
         save_pipeline_cache();
         if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
         for (auto& [k, pl] : pipelines_) vkDestroyPipeline(device_, pl, nullptr);
@@ -1456,15 +1475,49 @@ void VulkanRenderer::load_pipeline_cache() {
 // so a run stopped halfway or a full disk leaves the last whole cache.
 void VulkanRenderer::save_pipeline_cache() {
     if (library_.out.is_open()) library_.out.flush();
+    if (saver_.failed.exchange(false)) ++unsaved_pipelines_;
     if (!pipeline_cache_ || !unsaved_pipelines_ || config_.pipeline_cache.empty()) return;
+    if (write_pipeline_cache()) unsaved_pipelines_ = 0;
+}
+
+bool VulkanRenderer::write_pipeline_cache() {
     size_t size = 0;
-    if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS || !size) return;
+    if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS || !size) return false;
     std::vector<char> data(size);
-    if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS) return;
+    if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS) return false;
     const std::filesystem::path to = qilin::native_path(config_.pipeline_cache);
     std::error_code ec;
     std::filesystem::create_directories(to.parent_path(), ec);
-    if (!ec && platform::atomic_write(to, {data.data(), size})) unsaved_pipelines_ = 0;
+    return !ec && platform::atomic_write(to, {data.data(), size});
+}
+
+void VulkanRenderer::start_saver() {
+    if (!pipeline_cache_ || config_.pipeline_cache.empty() || saver_.worker.joinable()) return;
+    saver_.stop = false;
+    saver_.worker = std::thread([this] {
+        std::unique_lock<std::mutex> hold(saver_.lock);
+        for (;;) {
+            saver_.wake.wait(hold, [&] { return saver_.stop || saver_.wanted; });
+            if (saver_.stop) return;
+            saver_.wanted = false;
+            hold.unlock();
+            if (!write_pipeline_cache()) saver_.failed = true;
+            hold.lock();
+        }
+    });
+}
+
+// Waits for a save under way; the caller saves what is left itself.
+void VulkanRenderer::stop_saver() {
+    if (!saver_.worker.joinable()) return;
+    {
+        std::lock_guard<std::mutex> hold(saver_.lock);
+        saver_.stop = true;
+        if (saver_.wanted) saver_.failed = true;  // asked for and not begun: the caller's save does it
+        saver_.wanted = false;
+    }
+    saver_.wake.notify_all();
+    saver_.worker.join();
 }
 
 void VulkanRenderer::present_again() {
@@ -1524,7 +1577,20 @@ bool VulkanRenderer::acquire_early() {
 }
 
 void VulkanRenderer::present() {
-    if (unsaved_pipelines_ && std::chrono::steady_clock::now() - last_pipeline_ > std::chrono::seconds(5)) save_pipeline_cache();
+    if (saver_.failed.exchange(false)) ++unsaved_pipelines_;
+    if (unsaved_pipelines_ && std::chrono::steady_clock::now() - last_pipeline_ > std::chrono::seconds(5)) {
+        if (saver_.worker.joinable()) {  // on the saver's thread
+            if (library_.out.is_open()) library_.out.flush();
+            {
+                std::lock_guard<std::mutex> hold(saver_.lock);
+                saver_.wanted = true;
+            }
+            saver_.wake.notify_one();
+            unsaved_pipelines_ = 0;
+        } else {
+            save_pipeline_cache();
+        }
+    }
     end_pass(EndWhy::Present);
     if (surface_) show(color_[back_]);
     else submit();
@@ -1791,8 +1857,8 @@ std::vector<uint32_t> present_vs() {
 // Made for the picture's settings: smooth (the frame sampled at the
 // window pixel's own position, bilinear, as FSR's output, already the
 // shown size, is) or sharp; the CRT's code only with the CRT look. Each
-// window pixel then runs only what it shows: a sharp, plain picture is a
-// third of the generic shader's instructions.
+// window pixel then runs only what it shows: a sharp, plain picture is
+// half the generic shader's instructions (63 of 129), a smooth one a fifth.
 std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines, bool smooth, bool crt) {
     namespace op = spv::op;
     namespace glsl = spv::glsl;
