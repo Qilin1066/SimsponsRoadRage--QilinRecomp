@@ -622,6 +622,8 @@ int main() {
         CHECK(mmx::packuswb(0x0100'FFFF'007F'0080ull, 0) == 0x00000000'FF00'7F80ull);
         CHECK(mmx::pmaddwd(0x0002'0003'FFFF'0004ull, 0x0005'0006'0007'0008ull) == (uint64_t(2 * 5 + 3 * 6) << 32 | uint32_t(-7 + 32)));
         CHECK(mmx::add<uint32_t>(0xFFFF'FFFF'0000'0001ull, 0x0000'0001'0000'0001ull) == 0x0000'0000'0000'0002ull);
+        // pmaddwd: 0x8000 x 0x8000 twice is 0x80000000 (the sum wraps, as the CPU's), with no signed overflow on the host.
+        CHECK(mmx::pmaddwd(0x8000'8000'8000'8000ull, 0x8000'8000'8000'8000ull) == 0x8000'0000'8000'0000ull);
     }
 
     // Times and their fields (RtlTimeToTimeFields, RtlTimeFieldsToTime).
