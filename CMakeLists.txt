@@ -7,7 +7,7 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "oldest macOS the runtime runs on")
 endif()
 # The single source of the version number (see CHANGELOG.md for the scheme).
-project(SimsponsRoadRage--QilinRecomp VERSION 0.2.4 LANGUAGES C CXX)
+project(SimsponsRoadRage--QilinRecomp VERSION 0.2.5 LANGUAGES C CXX)
 
 # ---- Language: C++23 everywhere (recompiler, runtime, generated code) ----
 set(CMAKE_CXX_STANDARD 23)
@@ -37,6 +37,32 @@ elseif(MSVC AND MSVC_VERSION LESS 1940)
 endif()
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "64-bit hosts only (see docs/roadmap-and-design-targets.md)")
+endif()
+
+# ---- Clang on x86-64: LLVM's X86FixupBWInsts pass off ----
+# The pass turns a byte load that fills a register's low byte into movzx of
+# the whole register when that register is also the address, losing its
+# upper bits (docs/recompiler-core.md, round 10: `mov al, [eax+0x18]`).
+# guest.hpp's set_lo8/set_lo16 already keep it from that pattern; this is
+# the second line of defence, for every file Clang compiles for x86-64
+# here (QILIN_CLANG_X86_64_FLAGS) and on the player's computer (the kits'
+# build-flags.txt). AArch64, GCC and MSVC have no such pass. A universal
+# macOS build here (arm64 and x86_64 in one compile) can't give it to one
+# architecture only, so goes without; the macOS kit gives it to an Intel
+# Mac's compile (cxxflags.x86_64, tools/player-kit/macos.cmake).
+set(QILIN_CLANG_X86_64_FLAGS "")
+if(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$")
+    if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID)  # clang-cl: the target, by MSVC's name
+        set(qilin_target_processor "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}")
+    elseif(APPLE AND CMAKE_OSX_ARCHITECTURES)
+        set(qilin_target_processor "${CMAKE_OSX_ARCHITECTURES}")  # a list when universal: no match below
+    else()
+        set(qilin_target_processor "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    if(qilin_target_processor MATCHES "^(x86_64|AMD64|amd64|x64)$")
+        set(QILIN_CLANG_X86_64_FLAGS "-mllvm -fixup-byte-word-insts=false")
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:${QILIN_CLANG_X86_64_FLAGS}>")
+    endif()
 endif()
 
 option(QILIN_WERROR "Treat warnings in our own code as errors" OFF)
@@ -442,12 +468,19 @@ if(QILIN_PLAYER_KIT)
             message(FATAL_ERROR "no player kit for ${CMAKE_SYSTEM_NAME}")
         endif()
         string(JOIN " " kit_system_text ${kit_system_libraries})
+        # The player compiles with the kit's own compiler family (llvm-mingw
+        # or zig's Clang for Windows, zig's for Linux): on x86-64, Clang's
+        # byte-load pass off, as here (QILIN_CLANG_X86_64_FLAGS).
+        set(kit_cxxflags "${QILIN_KIT_CXXFLAGS}")
+        if(QILIN_CLANG_X86_64_FLAGS)
+            string(APPEND kit_cxxflags " ${QILIN_CLANG_X86_64_FLAGS}")
+        endif()
         # Read by the launcher (tools/player-kit/launcher/build.cpp): `name =
         # value` lines, $kit the kit's folder. The launcher adds -Igen and
         # the native line.
         file(WRITE "${kit_dir}/build-flags.txt"
             "# Written by CMake for the player kit (QILIN_PLAYER_KIT).\n"
-            "cxxflags = ${QILIN_KIT_CXXFLAGS} -I$kit/include\n"
+            "cxxflags = ${kit_cxxflags} -I$kit/include\n"
             "${kit_native}"
             "ldflags = ${kit_ldflags}\n"
             "libs = $kit/lib/libroadrage_kit.a${kit_icon} ${kit_system_text}\n")

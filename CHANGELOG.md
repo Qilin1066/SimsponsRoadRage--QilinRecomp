@@ -4,18 +4,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+Findings of the cross-project audit applied: things the sister projects have that this one's ports skipped.
+
 ### Added
-- `QILIN_GPU_STATS=1` prints the GPU's work per frame: passes, bytes loaded and stored, why passes end, uploads, packable textures.
 - A scripted test run for a player's computer: a `selftest.txt` in the data folder is played when the game starts (keys held at given times, F9 captures, quit), once (the file is renamed `selftest.ran`), on a hard disk of its own (`selftest-disk`, emptied each time), so a build can be tried on a player's graphics card without a command line and without touching their saves. From GBTGhoulies 0.44; not yet played on this game.
 - Reads of the game's files that take over 3 ms are logged (the first 300), and the long-frame log says how much of a frame went on reading files, what frames usually take, and also reports a frame over 10 ms that took two and a half times the usual (a dropped frame at a high refresh rate). From GBTGhoulies.
 
 ### Changed
-- Faster Direct3D draws: each draw copies only the vertex constants its shader reads (the renderer keeps and compares only those too), reads the render states once, and finds index bounds with vector instructions.
-- Faster sound mixing: each voice decodes its samples once per block and allocates nothing while mixing.
-- Textures that are grey, grey with alpha, alpha alone, or red and green alone are kept in 1 or 2 channels (a quarter or half the memory and texture bandwidth, the same pixels); SMAA's edges image is two channels.
-- The present pass is built for the picture's settings: half the per-pixel shader work for a sharp, plain picture, a fifth for smooth.
-- Texture decoding is 2 to 9 times faster, the same bytes.
-- The pipeline cache is saved off the game thread (no first-run hitch); disc reads no longer ask the host for the file's size on every read.
 - MMX operations (the Bink decoder's) run as the host's vector instructions, SSE2 on x86-64 and NEON on ARM64, one instruction where each was a loop over the lanes; the lane-by-lane versions stay as the definition (and as what any other processor runs), and `qilin_host_tests` checks every vector form against them. From GBTGhoulies 0.43.0, which measured Bink three times as fast with this and MMX registers in locals; the registers are still read from and written to the context here, and the game's code changes when it is next built.
 - Virtual-memory pages the game decommits are kept (up to 64 MB, with no access, so a stray read still faults) and given out again when it next commits them, instead of going back to the host and coming back as fresh pages, each a fault and a zeroing in the frame that loads a scene. From GBTGhoulies 0.43.0, which measured 50 ms of that in one frame.
 - CI and the download workflows are bounded and don't pile up: every job has a time limit (a hung download or test held a runner for six hours), a newer push to a branch replaces the run under way for it (never a release tag's), `ci.yml`'s token is read-only, and the LLVM-MinGW, MoltenVK and licence downloads are tried three times.
@@ -24,9 +19,6 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - With a window, the disc's files are read through once in the background as the game starts (standing aside whenever the game itself reads), so the system has them in memory and the game's own reads, made on the thread that draws, don't wait for the disk. From GBTGhoulies 0.43.0, which measured 15 to 22 ms reads on a hard disk gone.
 
 ### Fixed
-- The mixer no longer uses the platform's maths library (`exp`, `pow`, `log2`, `cos`): its own, from plain IEEE arithmetic (`audio_math.cpp`), so the sound is the same sample for sample on Windows, Linux and macOS, x86-64 and ARM64 (the audio test's hash failed on macOS and under MinGW before). The reverb flushes its tail to zero below -289 dB, so processors that flush subnormals sound the same.
-- On ARM, sound is now sample-for-sample the same as on x86-64 (the compiler had fused the mixer's multiplies and adds); the audio library is built without fused multiply-adds on every compiler.
-- Integer scaling draws twice 640x480 1280 pixels wide, not 1279 (one column in each run of texels was blended).
 - `pmaddwd`'s sum overflowed a signed integer when both products were 0x8000 x 0x8000 (undefined behaviour in C++, though compilers wrapped it): the two products are added unsigned, as the CPU wraps. From GBTGhoulies.
 - The differential test's reference follows Intel where Unicorn doesn't for SSE add, subtract, multiply and divide with a NaN in both operands (the first operand's NaN, quietened, as the lifted code returns), and an 80-bit value beyond a double's range reads as an infinity instead of stopping the test with `OverflowError`. From GBTGhoulies.
 - The x87 check scripts (`tools/check/x87/rounding.py`, `transcendental.py`) take a compiler command with options ("zig c++") and run on Windows (the driver is an `.exe` there): GBTGhoulies' copies.
@@ -36,6 +28,30 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The window survives what the display does to it: a lost surface (the display driver restarting, the window moved to a screen another adapter drives) stopped the game with `VkResult -1000000000`; the surface and its swapchain are now made again from the window, giving up only after five losses in a row. Waiting for a window image is bounded at a quarter of a second (it waited for ever, so a compositor that handed none back hung the game with nothing in the log): the frame goes unshown and the game carries on. A swapchain that stays "suboptimal" is made again three times, then used as it is, where it was made again before every frame, each time waiting for the GPU to idle. The idea and the limits are MarioKartDD-QilinRecomp's (its commit 3825915), as GBTGhoulies re-made them for this renderer.
 - Full screen switched with F11 or Alt+Enter is remembered for the next start (it was saved only if the settings menu was closed afterwards). From MarioKartDD-QilinRecomp (47cbaba), as GBTGhoulies took it.
 - Controllers are the game's only while its window has the focus: with another window in front the pads read as idle and their motors rest, so a controller used in another program no longer plays (and rumbles) this game too. The keyboard was already so; a run without a window, and scripted presses, are unaffected. As the GameCube, Wii and Dreamcast projects do (PunchOutWii-QilinRecomp's 8103309).
+
+## [0.2.5] - 2026-12-03
+
+Faster everywhere from one build: the lifted code about 7–8% cheaper and a fifth smaller on ARM, cheaper draws and mixing, lighter GPU work (textures packed exactly, a present pass per setting), and the same sound sample for sample on every platform; the race's frames are unchanged.
+
+### Added
+- `QILIN_GPU_STATS=1` prints the GPU's work per frame: passes, bytes loaded and stored, why passes end, uploads, packable textures.
+
+### Changed
+- Lifted x87 code skips tests on operands proven narrow, converts float memory operands on the host and rounds through a float conversion: about 7–8% fewer game-thread cycles in the race, the lifted code 21% smaller on AArch64 (the largest file compiles in half the time, 659 MB peak), frames identical.
+- Memory accesses with a small positive displacement fold it into the address; one that passes 4 GB wraps exactly as on the x86, on every platform (guest RAM's first 64 KB is mapped again just past 4 GB).
+- Each indirect call site caches its last target (the dispatch table's share of the game thread 2.2% → 0.2%); fsincos computes sine and cosine from one argument reduction.
+- Faster Direct3D draws: each draw copies only the vertex constants its shader reads (the renderer keeps and compares only those too), reads the render states once, and finds index bounds with vector instructions.
+- Faster sound mixing: each voice decodes its samples once per block and allocates nothing while mixing.
+- Textures that are grey, grey with alpha, alpha alone, or red and green alone are kept in 1 or 2 channels (a quarter or half the memory and texture bandwidth, the same pixels); SMAA's edges image is two channels.
+- The present pass is built for the picture's settings: half the per-pixel shader work for a sharp, plain picture, a fifth for smooth.
+- Texture decoding is 2 to 9 times faster, the same bytes.
+- The pipeline cache is saved off the game thread (no first-run hitch); disc reads no longer ask the host for the file's size on every read.
+
+### Fixed
+- Clang builds for x86-64 could zero a register's upper bits in `mov al, [eax...]` (an LLVM X86FixupBWInsts miscompile, present in v0.2.4): worked around in the generated code, and the pass is turned off (`-mllvm -fixup-byte-word-insts=false`) for Clang x86-64 in this repository's builds and in the code the Windows, Linux x64 and Intel-Mac downloads compile.
+- The mixer no longer uses the platform's maths library (`exp`, `pow`, `log2`, `cos`): its own, from plain IEEE arithmetic (`audio_math.cpp`), so the sound is the same sample for sample on Windows, Linux and macOS, x86-64 and ARM64 (the audio test's hash failed on macOS and under MinGW before). The reverb flushes its tail to zero below -289 dB, so processors that flush subnormals sound the same.
+- On ARM, sound is now sample-for-sample the same as on x86-64 (the compiler had fused the mixer's multiplies and adds); the audio library is built without fused multiply-adds on every compiler.
+- Integer scaling draws twice 640x480 1280 pixels wide, not 1279 (one column in each run of texels was blended).
 
 ## [0.2.4] - 2026-12-02
 
