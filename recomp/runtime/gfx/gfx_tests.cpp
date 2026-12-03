@@ -579,6 +579,36 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
           gfx::swizzle_offset(3, 3, 0, 4, 4, 1) == 15 && gfx::swizzle_offset(0, 1, 0, 8, 2, 1) == 2 &&
           gfx::swizzle_offset(4, 0, 0, 8, 2, 1) == 8);
 
+    // Swizzled levels decoded a row at a time (each coordinate's part of the
+    // offset found once): every texel where swizzle_offset puts it, for an
+    // A8R8G8B8 volume (8×4×2) and an R5G6B5 square (16×16), with their
+    // channels widened as expand rounds (v · 255 / 31 to the nearest).
+    {
+        uint32_t seed = 4242;
+        auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return uint8_t(seed >> 24); };
+        for (const uint32_t format : {0x0632u | 3u << 20 | 2u << 24 | 1u << 28 | 1u << 16, 0x0522u | 4u << 20 | 4u << 24 | 1u << 16}) {
+            gfx::TextureShape shape;
+            std::string why;
+            CHECK(gfx::texture_shape(format, 0, &shape, &why));
+            std::vector<uint8_t> data(shape.bytes);
+            for (auto& b : data) b = rnd();
+            const gfx::TextureData t = gfx::decode_texture(shape, data.data());
+            const bool argb = (format >> 8 & 0xFF) == 0x06;
+            bool right = t.rgba.size() == size_t(shape.width) * shape.height * shape.depth * 4;
+            for (uint32_t z = 0; z < shape.depth && right; ++z)
+                for (uint32_t y = 0; y < shape.height; ++y)
+                    for (uint32_t x = 0; x < shape.width; ++x) {
+                        const uint8_t* p = &data[size_t(gfx::swizzle_offset(x, y, z, shape.width, shape.height, shape.depth)) * (argb ? 4 : 2)];
+                        const uint8_t* o = &t.rgba[((size_t(z) * shape.height + y) * shape.width + x) * 4];
+                        const uint32_t v = uint32_t(p[0]) | uint32_t(p[1]) << 8;
+                        const uint8_t want[4] = {argb ? p[2] : uint8_t(((v >> 11) * 255 + 15) / 31), argb ? p[1] : uint8_t(((v >> 5 & 63) * 255 + 31) / 63),
+                                                 argb ? p[0] : uint8_t(((v & 31) * 255 + 15) / 31), argb ? p[3] : uint8_t(255)};
+                        right = right && std::equal(want, want + 4, o);
+                    }
+            CHECK(right);
+        }
+    }
+
     gfx::Config cfg;
     cfg.width = 64;
     cfg.height = 48;
