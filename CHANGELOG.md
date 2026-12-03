@@ -23,6 +23,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The differential test's reference follows Intel where Unicorn doesn't for SSE add, subtract, multiply and divide with a NaN in both operands (the first operand's NaN, quietened, as the lifted code returns), and an 80-bit value beyond a double's range reads as an infinity instead of stopping the test with `OverflowError`. From GBTGhoulies.
 - The x87 check scripts (`tools/check/x87/rounding.py`, `transcendental.py`) take a compiler command with options ("zig c++") and run on Windows (the driver is an `.exe` there): GBTGhoulies' copies.
 - The back buffer is drawn with the depth surface the game set with it: none when it set none, or another surface's. It always got the device's depth buffer before, so a null or replaced depth surface with the back buffer was ignored (the renderer already took one; `apply_target` never passed it). From GBTGhoulies 0.49.0.
+- A pixel shader with no final combiner of its own gets the one Direct3D's fog flush sets for it (fog, and the specular colour added with `D3DRS_SPECULARENABLE`), as drawing without a pixel shader already did; such a shader's pixels had neither. Checked in this build's flush (`0x161980`). From GBTGhoulies 0.49.0.
 
 ## [0.2.4] - 2026-12-02
 
