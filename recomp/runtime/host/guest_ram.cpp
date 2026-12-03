@@ -9,6 +9,10 @@
 // title's virtual memory: host pages there are inaccessible until the
 // title commits them (commit_guest_pages), and RAM is charged for what's
 // committed, not for the address space (host.cpp's physical budget).
+// RAM's first 64 KB is seen once more just past the 4 GB, at base + 4 GB:
+// lifted code adds a register and a displacement (below rt::kDispMax) in
+// 64 bits, and where the x86's 32-bit sum would wrap to the bottom of
+// memory, the host's lands there, on the same bytes the x86 would reach.
 //
 // Lifted code doesn't check its accesses (unless built with
 // QILIN_CHECKED_MEMORY): every guest address is inside the reservation, and
@@ -39,19 +43,29 @@
 namespace qilin::host {
 namespace {
 
-constexpr uint64_t kReservation = (uint64_t(1) << 32) + 0x10000;  // the guest's 4 GB, and a guard for accesses that run past its end
+constexpr uint64_t k4G = uint64_t(1) << 32;
+// The wrap view: RAM's first kWrap bytes again at 4 GB. It covers every
+// access a register plus a displacement below rt::kDispMax can make past
+// 4 GB, 16 bytes wide at most; 64 KB is a whole number of host pages on
+// every host (4, 16 or 64 KB) and Windows' 64 KB mapping granularity.
+constexpr uint64_t kWrap = 0x10000;
+static_assert(rt::kDispMax + 16 <= kWrap, "the wrap view must cover register + displacement past 4 GB");
+constexpr uint64_t kReservation = k4G + kWrap;  // the guest's 4 GB, and the wrap view
 
 struct View {
-    uint32_t at;
+    uint64_t at;
     uint64_t size;
 };
 
 // The views of `ram` bytes: physical memory, then the two kernel windows,
-// each as much of RAM as fits below the device registers (0xFD000000).
+// each as much of RAM as fits below the device registers (0xFD000000),
+// then RAM's first 64 KB again at 4 GB, where register + displacement
+// wraps (map_guest_ram requires at least 64 KB of RAM).
 std::vector<View> views(uint32_t ram) {
     return {{0, ram},
             {rt::kRamCachedAlias, std::min<uint64_t>(ram, rt::kMmioLo - rt::kRamCachedAlias)},
-            {rt::kRamWriteCombinedAlias, std::min<uint64_t>(ram, rt::kMmioLo - rt::kRamWriteCombinedAlias)}};
+            {rt::kRamWriteCombinedAlias, std::min<uint64_t>(ram, rt::kMmioLo - rt::kRamWriteCombinedAlias)},
+            {k4G, kWrap}};
 }
 
 #if defined(_WIN32)
@@ -181,18 +195,24 @@ bool host_read_only(uint8_t* p, size_t n, std::string* error) {
 uint8_t* g_base = nullptr;
 
 // The stop for an access to guest memory that isn't mapped: written with
-// nothing but write(2)-like calls, as it runs in a fault handler.
+// nothing but write(2)-like calls, as it runs in a fault handler. At or
+// past 4 GB (the wrap view, which faults only where its pages are
+// read-only) the access was a register plus a displacement that wrapped:
+// the address named is the wrapped one, the x86's.
 void stop_at(uintptr_t host_address) {
+    const bool past_4g = uint64_t(host_address - uintptr_t(g_base)) >= k4G;
     const uint32_t guest = uint32_t(host_address - uintptr_t(g_base));
-    char line[] = "qilin: stopped: guest memory access at 00000000, which isn't mapped (or is read-only)\n";
+    char plain[] = "qilin: stopped: guest memory access at 00000000, which isn't mapped (or is read-only)\n";
+    char wrapped[] = "qilin: stopped: guest memory access at 00000000 (register + displacement past 4 GB, wrapped), which isn't mapped (or is read-only)\n";
+    char* const line = past_4g ? wrapped : plain;
+    const size_t n = past_4g ? sizeof wrapped - 1 : sizeof plain - 1;
     char* digits = std::strchr(line, '0');  // the eight digits
     for (int k = 7; k >= 0; --k) digits[7 - k] = "0123456789ABCDEF"[(guest >> (4 * k)) & 0xF];
-    const int n = int(sizeof line - 1);
 #if defined(_WIN32)
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, DWORD(n), &written, nullptr);
 #else
-    [[maybe_unused]] const ssize_t written = write(2, line, size_t(n));
+    [[maybe_unused]] const ssize_t written = write(2, line, n);
 #endif
     std::_Exit(3);
 }
@@ -337,7 +357,9 @@ void free_guest_pages(uint32_t at, uint32_t size) {
 }
 
 // Only whole host pages (16 KB on Apple's ARM): a page the range shares with
-// a writable neighbour stays writable.
+// a writable neighbour stays writable. Pages in RAM's first 64 KB are made
+// read-only in the wrap view at 4 GB too, so a wrapped write faults as the
+// direct one does.
 bool protect_guest_pages(uint32_t at, uint32_t size, std::string* error) {
     if (!g_base || uint64_t(at) + size > rt::g_ram_size) {
         *error = "not inside guest RAM";
@@ -345,7 +367,9 @@ bool protect_guest_pages(uint32_t at, uint32_t size, std::string* error) {
     }
     const size_t page = host_page();
     const size_t lo = (size_t(at) + page - 1) & ~(page - 1), hi = (size_t(at) + size) & ~(page - 1);
-    return hi <= lo || host_read_only(g_base + lo, hi - lo, error);
+    if (hi <= lo) return true;
+    if (!host_read_only(g_base + lo, hi - lo, error)) return false;
+    return lo >= kWrap || host_read_only(g_base + k4G + lo, std::min<size_t>(hi, kWrap) - lo, error);
 }
 
 }  // namespace qilin::host

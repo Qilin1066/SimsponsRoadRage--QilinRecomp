@@ -250,6 +250,15 @@ std::string dispatch_table(std::span<const uint32_t> fns) {
         "void dispatch(qilin::rt::Context& c, uint32_t target) {{\n"
         "    if (const Entry* e = lookup(target)) e->fn(c);\n"
         "    else qilin::rt::call_unlifted(c, target);\n"
+        "}}\n"
+        "// An indirect call site's cache missed (gen::dispatch in guest.hpp).\n"
+        "void dispatch_miss(qilin::rt::Context& c, uint32_t target, DispatchCache& cache) {{\n"
+        "    if (const Entry* e = lookup(target)) {{\n"
+        "        cache.store(e, std::memory_order_relaxed);\n"
+        "        e->fn(c);\n"
+        "    }} else {{\n"
+        "        qilin::rt::call_unlifted(c, target);\n"
+        "    }}\n"
         "}}\n",
         32 - bits, mask);
     return out;
