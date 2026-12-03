@@ -923,7 +923,7 @@ int main(int argc, char** argv) {
                     default: return f32_raw(f32bits());                                 // a float's value
                 }
             };
-            auto same = [](double x, double y) { return dbits(x) == dbits(y); };
+            auto same = [](double p, double q) { return dbits(p) == dbits(q); };
             auto old_op = [](int op, uint32_t cw, double a, double b) {  // the forms before the shortcuts
                 const double r = op == 0 ? a + b : op == 1 ? a - b : op == 2 ? a * b : a / b;
                 if (x87_common(cw, a, b, r)) return round24(r);
@@ -931,19 +931,19 @@ int main(int argc, char** argv) {
                 return op == 0 ? fadd_all(cw, a, b, r) : op == 1 ? fsub_all(cw, a, b, r) : op == 2 ? fmul_all(cw, a, b, r)
                                                                                                    : fdiv_all(cw, a, b, r);
             };
-            auto ok = [](double x) { return narrow24(x) || x != x; };
+            auto ok = [](double p) { return narrow24(p) || p != p; };
             int bad = 0;
             for (int t = 0; t < 400000; ++t) {
                 const uint32_t cw = (t & 3) == 3 ? 0x027Fu : (t & 7) == 2 ? 0x037Fu : 0x007Fu;
                 const double a = value(), b = value();
                 const uint32_t u = f32bits();
                 const int op = int(next() & 3u);
-                auto pick = [&]<unsigned N>(double x, double y) {
-                    return op == 0 ? fadd<N>(cw, x, y) : op == 1 ? fsub<N>(cw, x, y) : op == 2 ? fmul<N>(cw, x, y) : fdiv<N>(cw, x, y);
+                auto pick = [&]<unsigned N>(double p, double q) {
+                    return op == 0 ? fadd<N>(cw, p, q) : op == 1 ? fsub<N>(cw, p, q) : op == 2 ? fmul<N>(cw, p, q) : fdiv<N>(cw, p, q);
                 };
-                auto pick_m32 = [&]<unsigned N>(double x) {
-                    return op == 0 ? fadd_m32<N>(cw, x, u) : op == 1 ? fsub_m32<N>(cw, x, u) : op == 2 ? fmul_m32<N>(cw, x, u)
-                                                                                                     : fdiv_m32<N>(cw, x, u);
+                auto pick_m32 = [&]<unsigned N>(double p) {
+                    return op == 0 ? fadd_m32<N>(cw, p, u) : op == 1 ? fsub_m32<N>(cw, p, u) : op == 2 ? fmul_m32<N>(cw, p, u)
+                                                                                                     : fdiv_m32<N>(cw, p, u);
                 };
                 const double want = old_op(op, cw, a, b);
                 if (!same(pick.template operator()<0>(a, b), want)) ++bad;
