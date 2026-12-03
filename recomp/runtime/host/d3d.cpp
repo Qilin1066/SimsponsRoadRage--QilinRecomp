@@ -2248,16 +2248,20 @@ Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, 
 std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char* fn) {
     if (!d.cpu_frames.empty()) flush_cpu_frames(c, d);
     const uint32_t target = ld(c, kDeviceStorage + kDevRenderTarget), depth = ld(c, kDeviceStorage + kDevDepth);
-    if (target == d.frame_buffers[d.renderer->back_index()]) {
-        d.renderer->set_render_target(0, gfx::Renderer::kDeviceDepth);
+    // The back buffer takes the depth surface asked for too (GBTGhoulies'
+    // 0.49.0): none when the game set none, the device's own (whatever its
+    // format), or another surface's, found below as for a texture.
+    const bool back = target == d.frame_buffers[d.renderer->back_index()];
+    if (back && (!depth || depth == d.depth)) {
+        d.renderer->set_render_target(0, depth ? gfx::Renderer::kDeviceDepth : 0);
         return {d.width, d.height};
     }
     for (uint32_t fb : d.frame_buffers)
-        if (fb == target) unmodelled(fn, "drawing into the front buffer");
+        if (fb == target && !back) unmodelled(fn, "drawing into the front buffer");
     const uint32_t format = ld(c, target + 12), fmt = (format >> 8) & 0xFF;
-    if (fmt != kFmtA8R8G8B8 && fmt != kFmtX8R8G8B8 && fmt != kFmtLinA8R8G8B8 && fmt != kFmtLinX8R8G8B8)
+    if (!back && fmt != kFmtA8R8G8B8 && fmt != kFmtX8R8G8B8 && fmt != kFmtLinA8R8G8B8 && fmt != kFmtLinX8R8G8B8)
         unmodelled(fn, strf("rendering into a surface of format %#x", fmt));
-    const auto [w, h] = surface_size(c, target);
+    const auto [w, h] = back ? std::pair<uint32_t, uint32_t>{d.width, d.height} : surface_size(c, target);
     // The depth buffer with it, at least its size (as D3D requires): the
     // device's is the renderer's own; another D24S8 surface gets a depth
     // target of its own, made the first time, by the guest address of its
@@ -2268,8 +2272,8 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
         const auto [dw, dh] = surface_size(c, depth);
         const uint32_t dfmt = (ld(c, depth + 12) >> 8) & 0xFF;
         if (dw < w || dh < h || (dfmt != kFmtD24S8 && dfmt != kFmtLinD24S8))
-            unmodelled(fn, strf("a depth buffer (%08X, %ux%u, format %#x) with a texture as the render target (%ux%u)", depth, dw, dh,
-                                dfmt, w, h));
+            unmodelled(fn, strf("a depth buffer (%08X, %ux%u, format %#x) with %s as the render target (%ux%u)", depth, dw, dh, dfmt,
+                                back ? "the back buffer" : "a texture", w, h));
         if (depth == d.depth) {
             depth_id = gfx::Renderer::kDeviceDepth;
         } else {
@@ -2299,6 +2303,10 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
             }
             depth_id = dt.id;
         }
+    }
+    if (back) {
+        d.renderer->set_render_target(0, depth_id);
+        return {w, h};
     }
     const uint32_t data = ld(c, target + 4);
     if (size_t(data) + size_t(w) * h * 4 > c.mem_size) unmodelled(fn, strf("a render target past the end of memory (%08X)", data));
