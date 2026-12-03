@@ -20,6 +20,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - On ARM, sound is now sample-for-sample the same as on x86-64 (the compiler had fused the mixer's multiplies and adds); the audio library is built without fused multiply-adds on every compiler.
 - Integer scaling draws twice 640x480 1280 pixels wide, not 1279 (one column in each run of texels was blended).
 - `pmaddwd`'s sum overflowed a signed integer when both products were 0x8000 x 0x8000 (undefined behaviour in C++, though compilers wrapped it): the two products are added unsigned, as the CPU wraps. From GBTGhoulies.
+- The differential test's reference follows Intel where Unicorn doesn't for SSE add, subtract, multiply and divide with a NaN in both operands (the first operand's NaN, quietened, as the lifted code returns), and an 80-bit value beyond a double's range reads as an infinity instead of stopping the test with `OverflowError`. From GBTGhoulies.
+- The x87 check scripts (`tools/check/x87/rounding.py`, `transcendental.py`) take a compiler command with options ("zig c++") and run on Windows (the driver is an `.exe` there): GBTGhoulies' copies.
 
 ## [0.2.4] - 2026-12-02
 
