@@ -16,6 +16,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The pipeline cache is saved off the game thread (no first-run hitch); disc reads no longer ask the host for the file's size on every read.
 
 ### Fixed
+- The mixer no longer uses the platform's maths library (`exp`, `pow`, `log2`, `cos`): its own, from plain IEEE arithmetic (`audio_math.cpp`), so the sound is the same sample for sample on Windows, Linux and macOS, x86-64 and ARM64 (the audio test's hash failed on macOS and under MinGW before). The reverb flushes its tail to zero below -289 dB, so processors that flush subnormals sound the same.
 - On ARM, sound is now sample-for-sample the same as on x86-64 (the compiler had fused the mixer's multiplies and adds); the audio library is built without fused multiply-adds on every compiler.
 - Integer scaling draws twice 640x480 1280 pixels wide, not 1279 (one column in each run of texels was blended).
 
