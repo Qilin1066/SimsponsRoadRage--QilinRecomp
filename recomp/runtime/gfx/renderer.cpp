@@ -1866,7 +1866,7 @@ std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines
     spv::Builder b{spv::Stage::Fragment};
     const spv::Id f = b.t_float(), v2 = b.t_vec(2), v4 = b.t_vec(4), s2 = b.t_sampler2d();
     const spv::Id in = b.input(v4, 0);
-    std::vector<spv::Id> interface{in};
+    std::vector<spv::Id> io{in};
     const spv::Id uv = b.load(v4, in);
     const spv::Id frame = b.load(s2, b.sampler(s2, 0, 0)), ramp = b.load(s2, b.sampler(s2, 0, 1));
     auto axis = [&](uint32_t k, float size, uint16_t deriv) {
@@ -1893,7 +1893,7 @@ std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines
         const spv::Id frag_coord = b.builtin_var(spv::Storage::Input, v4, spv::builtin::FragCoord);
         const spv::Id params_in = b.input(v4, 1);
         b.decorate(params_in, spv::deco::Flat);
-        interface.push_back(frag_coord), interface.push_back(params_in);
+        io.push_back(frag_coord), io.push_back(params_in);
         const spv::Id params = b.load(v4, params_in);
         const spv::Id mix = b.extract(f, params, 1), scanlines = b.extract(f, params, 2), mask = b.extract(f, params, 3);
         const spv::Id line = b.op(op::FSub, f, {b.ext(glsl::Fract, f, {b.op(op::FMul, f, {b.extract(f, uv, 1), b.c_float(float(lines))})}), b.c_float(0.5f)});
@@ -1923,9 +1923,9 @@ std::vector<uint32_t> present_fs(uint32_t width, uint32_t height, uint32_t lines
         return b.extract(f, b.op(op::ImageSampleImplicitLod, v4, {ramp, pos}), k);
     };
     const spv::Id out = b.output(v4, 0);
-    interface.push_back(out);
+    io.push_back(out);
     b.store(out, b.vec4(through(0), through(1), through(2), b.c_float(1)));
-    return b.finish(interface);
+    return b.finish(io);
 }
 }  // namespace
 
