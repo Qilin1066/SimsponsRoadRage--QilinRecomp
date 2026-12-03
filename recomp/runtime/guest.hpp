@@ -369,13 +369,13 @@ inline void st32(const Mem& m, uint32_t a, uint32_t v, uint32_t at) { check(m, a
 // The same with the address as a register and a small constant displacement
 // (0 <= d < kDispMax), added in 64 bits rather than 32: the host folds d
 // into the access ([x, #d] on AArch64, [base + r + d] on x86-64) and shares
-// base + r between the accesses through one register. The address is a + d
-// unless that passes 4 GB, where the x86 would wrap to the bottom of memory:
-// here it lands in the guard pages after the guest's 4 GB (host/guest_ram.cpp,
-// kReservation), whose fault stops the run. (Only random register values do
-// that: the difftest's, with a pointer near 4 GB. On the Xbox the wrapped
-// address, below 0x8000, isn't mapped either.) Checked builds wrap as the
-// x86 does, so the difftest compares the instruction's own behaviour.
+// base + r between the accesses through one register. Where a + d passes
+// 4 GB, the x86 wraps to the bottom of memory; the host's 64-bit sum lands
+// at base + 4 GB, where the runtime maps RAM's first 64 KB once more
+// (host/guest_ram.cpp, the wrap view), so the access reaches the same bytes
+// as the x86's. (Only random register values do that, such as the
+// difftest's with a pointer near 4 GB.) Checked builds wrap the sum
+// themselves, as tests' plain buffers have no wrap view.
 inline constexpr uint32_t kDispMax = 0x8000u;
 QILIN_HOT uint8_t* disp(const Mem& m, uint32_t a, uint32_t d, uint64_t n, uint32_t at) {
 #if defined(QILIN_CHECKED_MEMORY)
