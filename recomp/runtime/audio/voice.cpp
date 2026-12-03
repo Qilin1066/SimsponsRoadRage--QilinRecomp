@@ -7,9 +7,11 @@
 #include <cstring>
 
 #include "audio.hpp"
+#include "audio_math.hpp"
 #include "path.hpp"
 
-// The mix is the same sample for sample on every platform: no multiply-add
+// The mix is the same sample for sample on every platform: no maths
+// library function reaches a sample (audio_math.hpp), and no multiply-add
 // contraction (Clang contracts within a statement by default, and on AArch64
 // would fuse the resampler's and the filters' sums; MSVC doesn't contract
 // under /fp:precise; GCC takes -ffp-contract=off only on its command line).
@@ -25,7 +27,7 @@ uint32_t Format::block_bytes() const {
 }
 
 int32_t pitch_for_rate(uint32_t rate) {
-    return rate == 0 ? 0 : int32_t(std::lround(4096.0 * std::log2(double(rate) / kOutputRate)));
+    return rate == 0 ? 0 : int32_t(std::lround(math::ylog2(4096.0, double(rate) / kOutputRate)));
 }
 
 namespace {
@@ -43,15 +45,15 @@ constexpr int8_t kIndexAdjust[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
 
 float gain(int32_t millibels) {
     if (millibels <= kVolumeMin) return 0.0f;
-    return float(std::pow(10.0, double(std::min(millibels, 0)) / 2000.0));
+    return float(math::pow10_millibels(std::min(millibels, 0)));
 }
 
 uint32_t attenuation_gain(uint32_t att) {
-    static const auto table = [] {
-        std::array<uint32_t, 49> t{};
-        for (uint32_t k = 0; k <= 48; ++k) t[k] = uint32_t(std::floor(4095.0 * std::pow(10.0, -double(k) / 20.0)));
-        return t;
-    }();
+    // floor(4095 · 10^(−k/20)), k = 0 … 48 (mpmath; none is within 0.009 of an integer).
+    static constexpr uint32_t table[49] = {4095, 3649, 3252, 2899, 2583, 2302, 2052, 1829, 1630, 1452, 1294, 1154, 1028,
+                                           916,  817,  728,  649,  578,  515,  459,  409,  364,  325,  289,  258,
+                                           230,  205,  182,  163,  145,  129,  115,  102,  91,   81,   72,   64,
+                                           57,   51,   45,   40,   36,   32,   28,   25,   23,   20,   18,   16};
     if (att == 0) return 16384;
     if (att >= 0xFC0) return 0;
     const uint32_t k = att / 64, frac = att % 64;
@@ -78,7 +80,7 @@ inline double round_step(double x) { return std::floor(x * 134217728.0 + 0.5) / 
 
 double Svf::frequency(uint32_t fc) {
     const double octaves = std::round(double(int16_t(uint16_t(fc))) / 4.0) / 1024.0;
-    return std::min(65535.0, std::round(std::pow(2.0, octaves) * 65536.0)) / 65536.0;
+    return std::min(65535.0, std::round(math::exp2(octaves) * 65536.0)) / 65536.0;
 }
 
 // The filter is unstable at the top of its range with heavy damping (f
@@ -224,7 +226,7 @@ float Voice::envelope_step() {
                 const float sustain = float(eg_.sustain & 0xFF) / 255.0f;
                 const uint64_t t = eg_.decay * kUnit;
                 if (n >= t) { next(Stage::Sustain); continue; }
-                level_ = std::max(sustain, std::exp(-7.34f * float(n + 1) / float(t)));
+                level_ = std::max(sustain, math::exp(-7.34f * float(n + 1) / float(t)));
                 if (level_ <= sustain) { next(Stage::Sustain); continue; }
                 break;
             }
@@ -499,7 +501,7 @@ void lagrange8(double t, float w[8]) {
     for (int j = 7; j >= 0; --j) suffix[j] = suffix[j + 1] * (t - double(j - 3));
     for (int j = 0; j < 8; ++j) w[j] = float(std::round(prefix[j] * suffix[j + 1] / kDenominator[j] * 65536.0) / 65536.0);
 }
-double cursor_step(int32_t pitch) { return std::round(std::pow(2.0, double(pitch) / 4096.0) * 65536.0) / 65536.0; }
+double cursor_step(int32_t pitch) { return std::round(math::exp2(double(pitch) / 4096.0) * 65536.0) / 65536.0; }
 // One output frame at frame f0 + t (t in [0, 1)): frame_at(n, lr) gives frame n.
 template <class FrameAt>
 void resample(uint64_t f0, double t, FrameAt&& frame_at, float s[2]) {
