@@ -896,6 +896,88 @@ int main(int argc, char** argv) {
         CHECK(fst32(1.0 + 0x1p-24 + 0x1p-50) == 0x3F800001u);
         CHECK(fst32(1e39) == 0x7F800000u);                  // overflow to infinity
         CHECK(fst32(dfrom(0xFFF8000000000000ull)) == 0xFFC00000u);
+        // The lifter's shortcuts give the same bits as the general forms:
+        // the operands it proved narrow (N; narrow24 or a NaN) skip their
+        // test, a float operand from memory is converted by the host
+        // (x87_m32), and fld32, fst32 and f32_cmp test the converted value.
+        {
+            uint64_t s = 0x9E3779B97F4A7C15ull;
+            auto next = [&s] { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; };
+            auto f32bits = [&]() -> uint32_t {  // floats of every class: normal, subnormal, zero, infinite, NaN
+                const uint32_t r = uint32_t(next());
+                switch (r & 7u) {
+                    case 0: return (r & 0x80000000u) | 0x7F800000u | ((r >> 3) & 0x7FFFFFu);  // NaN or infinity
+                    case 1: return (r & 0x80000000u) | ((r >> 3) & 0x7FFFFFu);                // subnormal or zero
+                    case 2: return (r & 0x80000000u) | 0x3F800000u | ((r >> 8) & 0xFFFFu);    // near 1: ties
+                    default: return r;
+                }
+            };
+            auto value = [&]() -> double {  // register values: narrow ones, wide ones, NaNs both ways, specials
+                const uint64_t r = next();
+                switch (r & 7u) {
+                    case 0: return dfrom(r | 0x7FF0000000000000ull);                    // NaN or infinity, any payload
+                    case 1: return dfrom(r & 0x800FFFFFFFFFFFFFull);                    // double subnormal
+                    case 2: return dfrom((r & 0x800FFFFFE0000000ull) | ((0x47Eull + (r >> 61)) << 52));  // narrow, past float's range
+                    case 3: return dfrom((r & 0x800FFFFFE0000000ull) | (((r >> 40) & 0x7FFull) << 52));   // narrow, any exponent
+                    case 4: return dfrom(r);                                            // anything
+                    default: return f32_raw(f32bits());                                 // a float's value
+                }
+            };
+            auto same = [](double x, double y) { return dbits(x) == dbits(y); };
+            auto old_op = [](int op, uint32_t cw, double a, double b) {  // the forms before the shortcuts
+                const double r = op == 0 ? a + b : op == 1 ? a - b : op == 2 ? a * b : a / b;
+                if (x87_common(cw, a, b, r)) return round24(r);
+                if (x87_plain(cw, r)) return r;
+                return op == 0 ? fadd_all(cw, a, b, r) : op == 1 ? fsub_all(cw, a, b, r) : op == 2 ? fmul_all(cw, a, b, r)
+                                                                                                   : fdiv_all(cw, a, b, r);
+            };
+            auto ok = [](double x) { return narrow24(x) || x != x; };
+            int bad = 0;
+            for (int t = 0; t < 400000; ++t) {
+                const uint32_t cw = (t & 3) == 3 ? 0x027Fu : (t & 7) == 2 ? 0x037Fu : 0x007Fu;
+                const double a = value(), b = value();
+                const uint32_t u = f32bits();
+                const int op = int(next() & 3u);
+                auto pick = [&]<unsigned N>(double x, double y) {
+                    return op == 0 ? fadd<N>(cw, x, y) : op == 1 ? fsub<N>(cw, x, y) : op == 2 ? fmul<N>(cw, x, y) : fdiv<N>(cw, x, y);
+                };
+                auto pick_m32 = [&]<unsigned N>(double x) {
+                    return op == 0 ? fadd_m32<N>(cw, x, u) : op == 1 ? fsub_m32<N>(cw, x, u) : op == 2 ? fmul_m32<N>(cw, x, u)
+                                                                                                     : fdiv_m32<N>(cw, x, u);
+                };
+                const double want = old_op(op, cw, a, b);
+                if (!same(pick.template operator()<0>(a, b), want)) ++bad;
+                if (ok(a) && !same(pick.template operator()<kNarrowA>(a, b), want)) ++bad;
+                if (ok(b) && !same(pick.template operator()<kNarrowB>(a, b), want)) ++bad;
+                if (ok(a) && ok(b) && !same(pick.template operator()<kNarrowA | kNarrowB>(a, b), want)) ++bad;
+                // A float from memory: a op m32, and m32 op a.
+                const double l = f32_raw(u), fwd = old_op(op, cw, a, l), rev = old_op(op, cw, l, a);
+                if (!same(pick_m32.template operator()<0>(a), fwd) || (ok(a) && !same(pick_m32.template operator()<kNarrowA>(a), fwd))) ++bad;
+                if (op == 1 && (!same(fsubr_m32(cw, a, u), rev) || (ok(a) && !same(fsubr_m32<kNarrowA>(cw, a, u), rev)))) ++bad;
+                if (op == 3 && (!same(fdivr_m32(cw, a, u), rev) || (ok(a) && !same(fdivr_m32<kNarrowA>(cw, a, u), rev)))) ++bad;
+                // fsqrt, the memory conversions, the compare's operand.
+                const double sq = std::sqrt(a);
+                const double sq_old = x87_common(cw, a, 0.0, sq) ? round24(sq) : x87_plain(cw, sq) ? sq : fsqrt_all(cw, a, sq);
+                if (!same(fsqrt(cw, a), sq_old) || (ok(a) && !same(fsqrt<kNarrowA>(cw, a), sq_old))) ++bad;
+                if (!same(fld32(u), l == l ? l : quiet64(l))) ++bad;
+                const uint64_t ab = dbits(a);
+                if (fst32(a) != (is_nan64(ab) ? uint32_t(ab >> 63) << 31 | 0x7FC00000u | uint32_t((ab >> 29) & 0x3FFFFFu) : u32(float(a)))) ++bad;
+                if (fcom_codes(0x0200u, a, f32_cmp(u)) != fcom_codes(0x0200u, a, l)) ++bad;
+            }
+            CHECK(bad == 0);
+            // fsincos from one reduction: fsin's and fcos's bits, near multiples of pi/2 too (in range: below 2^63).
+            int bad_sc = 0;
+            for (int t = 0; t < 20000; ++t) {
+                const double xs = t % 3 == 0 ? value()
+                                 : t % 3 == 1 ? double(int(next() % 64) - 32) * 0x1.921fb54442d18p+0 + dfrom(next() & 0x3E0FFFFFFFFFFFFFull)
+                                              : dfrom(((next() % 0x7Eull) + 0x3C0ull) << 52 | (next() & 0x800FFFFFFFFFFFFFull));
+                if (!x87_trig_in_range(xs) || (finite64(xs) && std::fabs(xs) >= 0x1p63)) continue;
+                double cv = 0.0;
+                const double sv = fsincos(xs, cv);
+                if (!same(sv, fsin(xs)) || !same(cv, fcos(xs))) ++bad_sc;
+            }
+            CHECK(bad_sc == 0);
+        }
         // Compares and integer stores.
         CHECK(fcom_codes(0, 1.0, 2.0) == 0x0100u && fcom_codes(0, 2.0, 1.0) == 0u && fcom_codes(0, 1.0, 1.0) == 0x4000u);
         CHECK(fcom_codes(0x0200u, NAN, 1.0) == 0x4500u);
@@ -923,10 +1005,12 @@ int main(int argc, char** argv) {
             // the tags relative to TOP, in the Context as here.
             CHECK(r->contains("    [[maybe_unused]] uint32_t fb = c.ftop;\n    [[maybe_unused]] uint32_t rtag = c.ftag;\n"));
             CHECK(r->contains("double fr6 = 0.0, fr7 = 0.0;"));  // both written before they are read: not loaded
-            CHECK(r->contains("{ const double v_ = rt::fld32(rt::ld32(m, uint32_t(esp + 0x4u), 0x11370u)); fr7 = v_; rtag |= 0x80u; }"));
-            CHECK(r->contains("fr7 = rt::fmul(fpcw, fr7, rt::f32_raw(rt::ld32(m, uint32_t(esp + 0x8u), 0x11374u)));"));
+            // A register plus a small displacement: added in 64 bits by the helper (rt::kDispMax).
+            CHECK(r->contains("{ const double v_ = rt::fld32(rt::ld32(m, esp, 0x4u, 0x11370u)); fr7 = v_; rtag |= 0x80u; }"));
+            // fld m32 makes a narrow value; a float operand from memory is converted by the helper.
+            CHECK(r->contains("fr7 = rt::fmul_m32<1u>(fpcw, fr7, rt::ld32(m, esp, 0x8u, 0x11374u));"));
             CHECK(r->contains("{ const double v_ = fr7; fr6 = v_; rtag |= 0x40u; }"));  // fld st0
-            CHECK(r->contains("fr7 = rt::fadd(fpcw, fr7, fr6);") && r->contains("rtag &= 0xBFu;"));
+            CHECK(r->contains("fr7 = rt::fadd<3u>(fpcw, fr7, fr6);") && r->contains("rtag &= 0xBFu;"));  // both narrow (fld st0 copies)
             CHECK(r->contains("const double a_ = fr6, b_ = fr7;"));
             CHECK(r->contains("zf = un_ || a_ == b_;") && r->contains("cf = un_ || a_ < b_;"));
             CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
@@ -944,7 +1028,7 @@ int main(int argc, char** argv) {
             CHECK(r->contains("eax = rt::ld32(m, uint32_t(c.fs_base), 0x11397u);"));
             CHECK(r->contains("rt::st32(m, uint32_t(c.fs_base), esp, 0x1139Eu);"));
             CHECK(r->contains("rt::st32(m, uint32_t(c.fs_base), ecx, 0x113A8u);"));
-            CHECK(r->contains("eax = rt::ld32(m, uint32_t(c.fs_base + ecx + 0x18u), 0x113AFu);"));
+            CHECK(r->contains("eax = rt::ld32(m, uint32_t(c.fs_base + ecx + 0x18u), 0x113AFu);"));  // fs: the 32-bit sum
         }
     } else CHECK(false);
     if (f.contains(0x113C0)) {
@@ -960,8 +1044,24 @@ int main(int argc, char** argv) {
             CHECK(r->contains("fpsw = rt::fxam_codes(") && r->contains("fpsw &= 0x4700u;"));
             CHECK(r->contains("ST(0u) = rt::f2xm1(ST(0u));") && r->contains("rt::fist64(fpcw, ST(0u))"));
             CHECK(r->contains("rt::fld80(") && r->contains("rt::fnsave(m,") && r->contains("rt::frstor(m,"));
+            // A negative displacement stays in the 32-bit sum (nothing guards below guest memory).
+            CHECK(r->contains("rt::st64(m, uint32_t(esp + 0xFFFFFFF8u), rt::fist64(fpcw, ST(0u)), 0x113D8u);"));
         }
     } else CHECK(false);
+    // The displacement form of the memory helpers is the 32-bit sum's access.
+    {
+        std::vector<uint8_t> mem(64);
+        for (size_t k = 0; k < mem.size(); ++k) mem[k] = uint8_t(k * 7 + 1);
+        const rt::Mem m{mem.data(), mem.size()};
+        CHECK(rt::ld32(m, 4, 9u, 0) == rt::ld32(m, 13, 0) && rt::ld16(m, 1, 2u, 0) == rt::ld16(m, 3, 0) &&
+              rt::ld8(m, 0, 5u, 0) == rt::ld8(m, 5, 0) && rt::ld64(m, 8, 8u, 0) == rt::ld64(m, 16, 0));
+        rt::st32(m, 20, 4u, 0xA1B2C3D4u, 0);
+        rt::st16(m, 30, 2u, uint16_t(0xBEEF), 0);
+        rt::st8(m, 40, 1u, uint8_t(0x5A), 0);
+        rt::st64(m, 40, 8u, 0x0102030405060708ull, 0);
+        CHECK(rt::ld32(m, 24, 0) == 0xA1B2C3D4u && rt::ld16(m, 32, 0) == 0xBEEFu && rt::ld8(m, 41, 0) == 0x5Au &&
+              rt::ld64(m, 48, 0) == 0x0102030405060708ull);
+    }
     {
         // 113EB and 113EE sit off the 16-byte grid the CFG wants for entries
         // here, so they're described by hand.
@@ -1011,7 +1111,7 @@ int main(int argc, char** argv) {
         sincos.start = 0x12076;
         sincos.insns = {0x12076, 0x12078};
         r = lifter.lift(sincos);
-        CHECK(r.has_value() && r->contains("ST(0u) = rt::fsin(x_);") && r->contains("c.ftop = ftop;"));
+        CHECK(r.has_value() && r->contains("ST(0u) = rt::fsincos(ST(0u), c_);") && r->contains("c.ftop = ftop;"));
         // TOP moves at run time: the tags are physical here, relative to TOP in the Context.
         CHECK(r.has_value() && r->contains("ftag = rt::ftag_phys(c.ftag, c.ftop)") && r->contains("c.ftop = ftop; c.ftag = rt::ftag_rel(ftag, c.ftop);"));
         // Out of range is a finite |x| >= 2^63: a NaN or an infinity pushes its NaN results.
@@ -1063,7 +1163,7 @@ int main(int argc, char** argv) {
         if (r) {
             CHECK(r->contains("rt::st32(m, esp, 0x12087u, 0x12082u); c.esp = esp; fn_00011370(c); esp = c.esp; "
                               "rt::check_return(c, 0x12087u, 0x12082u);"));
-            CHECK(r->contains("fr0 = rt::fadd(fpcw, fr0, fr7);"));  // the depth carries over the call
+            CHECK(r->contains("fr0 = rt::fadd<2u>(fpcw, fr0, fr7);"));  // the depth carries over the call, fld1's value narrow
             CHECK(r->contains("c.esp = esp; c.st[(fb + 0u) & 7u] = fr0; c.st[(fb + 7u) & 7u] = fr7; c.ftop = fb; c.ftag = rtag; return;"));
         }
         // The callee as a small leaf run inline (Lifter::set_inline): its
