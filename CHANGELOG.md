@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - `QILIN_GPU_STATS=1` prints the GPU's work per frame: passes, bytes loaded and stored, why passes end, uploads, packable textures.
 
 ### Changed
+- Lifted x87 code skips tests on operands proven narrow, converts float memory operands on the host and rounds through a float conversion: about 7–8% fewer game-thread cycles in the race, the lifted code 21% smaller on AArch64 (the largest file compiles in half the time, 659 MB peak), frames identical.
+- Memory accesses with a small positive displacement fold it into the address; one that passes 4 GB wraps exactly as on the x86, on every platform (guest RAM's first 64 KB is mapped again just past 4 GB).
+- Each indirect call site caches its last target (the dispatch table's share of the game thread 2.2% → 0.2%); fsincos computes sine and cosine from one argument reduction.
 - Faster Direct3D draws: each draw copies only the vertex constants its shader reads (the renderer keeps and compares only those too), reads the render states once, and finds index bounds with vector instructions.
 - Faster sound mixing: each voice decodes its samples once per block and allocates nothing while mixing.
 - Textures that are grey, grey with alpha, alpha alone, or red and green alone are kept in 1 or 2 channels (a quarter or half the memory and texture bandwidth, the same pixels); SMAA's edges image is two channels.
@@ -16,6 +19,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The pipeline cache is saved off the game thread (no first-run hitch); disc reads no longer ask the host for the file's size on every read.
 
 ### Fixed
+- Clang builds for x86-64 could zero a register's upper bits in `mov al, [eax...]` (an LLVM X86FixupBWInsts miscompile, present in v0.2.4): worked around in the generated code, and the pass is turned off (`-mllvm -fixup-byte-word-insts=false`) for Clang x86-64 in this repository's builds and in the code the Windows, Linux x64 and Intel-Mac downloads compile.
 - The mixer no longer uses the platform's maths library (`exp`, `pow`, `log2`, `cos`): its own, from plain IEEE arithmetic (`audio_math.cpp`), so the sound is the same sample for sample on Windows, Linux and macOS, x86-64 and ARM64 (the audio test's hash failed on macOS and under MinGW before). The reverb flushes its tail to zero below -289 dB, so processors that flush subnormals sound the same.
 - On ARM, sound is now sample-for-sample the same as on x86-64 (the compiler had fused the mixer's multiplies and adds); the audio library is built without fused multiply-adds on every compiler.
 - Integer scaling draws twice 640x480 1280 pixels wide, not 1279 (one column in each run of texels was blended).
