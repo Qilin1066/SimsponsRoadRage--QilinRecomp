@@ -30,12 +30,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <map>
 #include <unordered_map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -941,6 +944,90 @@ void trace_line(const std::string& line) {
     if (trace_wanted(line)) std::fputs(line.c_str(), stderr), g_trace_matched = true;
 }
 
+bool g_capture_wanted = false;  // a test run asks for a capture
+
+// A test run (GBTGhoulies' 0.44): if the data folder has selftest.txt when
+// the game starts, its lines are played, each "SECONDS what": `key NAME
+// [held SECONDS]` holds a key (SDL's name, as in the settings file; a
+// quarter of a second unless said), `capture` is F9, `quit` ends the run.
+// Seconds count from the first frame, leaving out the frames a capture
+// spans (each takes far longer than the game's step). The file is renamed
+// selftest.ran first, so it runs once. It lets a build be tried on a
+// player's machine, on their GPU, without them playing it: the log and the
+// captures say what happened. (--press and --virtual-time are the
+// repeatable kind, for a command line.)
+struct TestStep {
+    double at = 0;
+    enum What : uint8_t { Down, Up, Capture, Quit } what = Down;
+    std::string key;
+};
+void test_run(Device& d) {
+    static std::vector<TestStep> steps;
+    static size_t next = 0;
+    static const auto began = std::chrono::steady_clock::now();
+    static const bool loaded = [&] {
+        if (d.config.settings_folder.empty()) return false;  // no data folder (a test program): not the working directory's
+        const std::filesystem::path file = qilin::native_path(d.config.settings_folder) / "selftest.txt";
+        std::ifstream in(file);
+        if (!in) return false;
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream words(line);
+            TestStep s;
+            std::string what;
+            if (!(words >> s.at >> what)) continue;
+            if (what == "key") {
+                double held = 0.25;
+                std::string name, more;
+                if (!(words >> name)) continue;
+                // A name of two words ("Keypad 4", "Left Shift"), then perhaps the time held.
+                while (words >> more) {
+                    if (more == "held") words >> held;
+                    else name += " " + more;
+                }
+                steps.push_back({s.at, TestStep::Down, name});
+                steps.push_back({s.at + held, TestStep::Up, name});
+            } else if (what == "capture") {
+                steps.push_back({s.at, TestStep::Capture, {}});
+            } else if (what == "quit") {
+                steps.push_back({s.at, TestStep::Quit, {}});
+            }
+        }
+        in.close();
+        std::ranges::stable_sort(steps, {}, &TestStep::at);
+        std::error_code ec;
+        std::filesystem::rename(file, std::filesystem::path(file).replace_extension(".ran"), ec);
+        std::printf("qilin_run: a test run from %s: %zu steps\n", qilin::utf8_path(file).c_str(), steps.size());
+        std::fflush(stdout);
+        return true;
+    }();
+    if (!loaded) return;
+    // The script's clock stands still through a capture: a captured frame
+    // takes from hundreds of milliseconds to seconds, and on the wall clock
+    // the steps after it would land while the game had barely moved.
+    static auto last = began;
+    static double now = 0;
+    const auto tick = std::chrono::steady_clock::now();
+    if (!gfx::capture::active()) now += std::chrono::duration<double>(tick - last).count();
+    last = tick;
+    for (; next < steps.size() && steps[next].at <= now; ++next) {
+        const TestStep& s = steps[next];
+        switch (s.what) {
+            case TestStep::Down:
+            case TestStep::Up:
+                if (!platform::hold_key(s.key, s.what == TestStep::Down))
+                    std::printf("qilin_run: the test run names a key SDL doesn't know: %s\n", s.key.c_str());
+                break;
+            case TestStep::Capture: g_capture_wanted = true; break;
+            case TestStep::Quit:
+                std::fflush(stderr);
+                std::printf("qilin_run: the test run ended after %u frames\n", d.swaps);
+                std::fflush(stdout);
+                host::shutdown_player();
+                std::exit(0);
+        }
+    }
+}
+
 // F9 (the settings menu takes it): a capture of the next frames, begun at
 // the Swap after it and ended kFrames later (gfx/capture.hpp), the menu
 // showing where it went.
@@ -955,7 +1042,8 @@ void capture_step(Device& d) {
         const char* e = std::getenv("QILIN_CAPTURE");
         return e && *e ? uint32_t(std::strtoul(e, nullptr, 10)) : 0u;
     }();
-    const bool asked = (d.menu && d.menu->take_capture()) || (scripted && d.swaps == scripted);
+    const bool test_asked = std::exchange(g_capture_wanted, false) && !gfx::capture::active();
+    const bool asked = (d.menu && d.menu->take_capture()) || (scripted && d.swaps == scripted) || test_asked;
     if (gfx::capture::active() || !asked) return;
     const platform::Settings* s = d.config.settings;
     const std::string header =
@@ -1117,22 +1205,36 @@ void pump_window(const Device& d) {
     }
 }
 
-// Each frame over 50 ms is logged (stderr, which the player kit keeps in
-// run.log), with where its time went: the game's own work up to Swap
-// (and, within it, pipelines the GPU's compiler made for its draws and
+// Long frames are logged (stderr, which the player kit keeps in run.log),
+// with where their time went: the game's own work up to Swap (and, within
+// it, reading files, pipelines the GPU's compiler made for its draws and
 // textures made or written), and presenting and pacing. A stutter report
-// then says which it was.
+// then says which it was. Long is over 50 ms, or over 10 ms and two and a
+// half times what frames have been taking (a dropped frame at a high
+// refresh rate); at most 40 of the second kind a second, and 2000 a run.
+// (GBTGhoulies' log, its 0.47.)
 void long_frames(Device& d, std::chrono::steady_clock::time_point present_from) {
     const auto now = std::chrono::steady_clock::now();
     const gfx::Renderer::Costs costs = d.renderer->take_costs();
+    const double read_ms = double(host::take_file_read_ns()) / 1e6;
+    static double usual = 0;  // ms, a running average
+    static uint32_t logged = 0, this_second = 0;
+    static auto second = now;
+    if (now - second >= std::chrono::seconds(1)) second = now, this_second = 0;
     if (d.frame_began != std::chrono::steady_clock::time_point{}) {
         auto ms = [](auto t) { return std::chrono::duration<double, std::milli>(t).count(); };
-        if (const double total = ms(now - d.frame_began); total > 50)
+        const double total = ms(now - d.frame_began);
+        // (Not in virtual time, where frames take what the host takes to make them.)
+        const bool dropped = !host::clock::is_virtual() && usual > 0 && total > 10 && total > usual * 2.5 && this_second < 40 && logged < 2000;
+        if ((total > 50 && total > usual * 1.5) || dropped) {
+            ++logged, ++this_second;
             std::fprintf(stderr,
-                         "qilin: frame %u took %.0f ms: the game %.0f ms (%u pipelines made for draws, %.0f ms; %u textures made or "
-                         "written, %.0f ms), presenting %.0f ms\n",
-                         d.swaps, total, ms(present_from - d.frame_began), costs.pipelines, costs.pipeline_ms, costs.textures,
-                         costs.texture_ms, ms(now - present_from));
+                         "qilin: frame %u took %.1f ms (usually %.1f): the game %.1f ms (reading files %.1f ms; %u pipelines made for draws, %.1f "
+                         "ms; %u textures made or written, %.1f ms), presenting %.1f ms; ended at %.3f s on the steady clock\n",
+                         d.swaps, total, usual, ms(present_from - d.frame_began), read_ms, costs.pipelines, costs.pipeline_ms, costs.textures,
+                         costs.texture_ms, ms(now - present_from), std::chrono::duration<double>(now.time_since_epoch()).count());
+        }
+        usual = usual > 0 ? usual + (std::min(total, usual * 4) - usual) * 0.05 : total;
     }
     d.frame_began = now;
 }
@@ -1204,6 +1306,7 @@ void swap(rt::Context& c) {
     }
     ++d.swaps;
     st(c, kDeviceStorage + kDevSwaps, d.swaps);
+    test_run(d);
     capture_step(d);
     // The settings menu, once the window has shown a frame (it draws with the window's images).
     if (!d.menu && d.config.window && d.config.settings) {
@@ -1520,7 +1623,7 @@ uint32_t attribute_bytes(uint32_t format) {
     switch (type) {
         case 0: case 4: return size;        // UB_D3D, UB_OGL
         case 1: case 5: return 2 * size;    // S1, S32K
-        case 2: return 4 * size;            // F
+        case 2: return size == 7 ? 12 : 4 * size;  // F; size 7 is "3W" (D3DVSDT_FLOAT2H): three floats
         case 6: return 4 * size;            // CMP (11:11:10)
         default: return 0;
     }
@@ -1623,6 +1726,11 @@ void convert_attribute(const uint8_t* p, uint32_t format, float* out) {
             }
             break;
         case 2:  // F
+            if (size == 7) {  // 3W, D3DVSDT_FLOAT2H: (x, y, 0, w) from three floats
+                std::memcpy(&out[0], p, 8);
+                std::memcpy(&out[3], p + 8, 4);
+                break;
+            }
             for (uint32_t k = 0; k < size && k < 4; ++k) std::memcpy(&out[k], p + 4 * k, 4);
             break;
         case 6: {  // CMP: 11, 11 and 10 signed bits, normalized
@@ -2248,16 +2356,20 @@ Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, 
 std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char* fn) {
     if (!d.cpu_frames.empty()) flush_cpu_frames(c, d);
     const uint32_t target = ld(c, kDeviceStorage + kDevRenderTarget), depth = ld(c, kDeviceStorage + kDevDepth);
-    if (target == d.frame_buffers[d.renderer->back_index()]) {
-        d.renderer->set_render_target(0, gfx::Renderer::kDeviceDepth);
+    // The back buffer takes the depth surface asked for too (GBTGhoulies'
+    // 0.49.0): none when the game set none, the device's own (whatever its
+    // format), or another surface's, found below as for a texture.
+    const bool back = target == d.frame_buffers[d.renderer->back_index()];
+    if (back && (!depth || depth == d.depth)) {
+        d.renderer->set_render_target(0, depth ? gfx::Renderer::kDeviceDepth : 0);
         return {d.width, d.height};
     }
     for (uint32_t fb : d.frame_buffers)
-        if (fb == target) unmodelled(fn, "drawing into the front buffer");
+        if (fb == target && !back) unmodelled(fn, "drawing into the front buffer");
     const uint32_t format = ld(c, target + 12), fmt = (format >> 8) & 0xFF;
-    if (fmt != kFmtA8R8G8B8 && fmt != kFmtX8R8G8B8 && fmt != kFmtLinA8R8G8B8 && fmt != kFmtLinX8R8G8B8)
+    if (!back && fmt != kFmtA8R8G8B8 && fmt != kFmtX8R8G8B8 && fmt != kFmtLinA8R8G8B8 && fmt != kFmtLinX8R8G8B8)
         unmodelled(fn, strf("rendering into a surface of format %#x", fmt));
-    const auto [w, h] = surface_size(c, target);
+    const auto [w, h] = back ? std::pair<uint32_t, uint32_t>{d.width, d.height} : surface_size(c, target);
     // The depth buffer with it, at least its size (as D3D requires): the
     // device's is the renderer's own; another D24S8 surface gets a depth
     // target of its own, made the first time, by the guest address of its
@@ -2268,8 +2380,8 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
         const auto [dw, dh] = surface_size(c, depth);
         const uint32_t dfmt = (ld(c, depth + 12) >> 8) & 0xFF;
         if (dw < w || dh < h || (dfmt != kFmtD24S8 && dfmt != kFmtLinD24S8))
-            unmodelled(fn, strf("a depth buffer (%08X, %ux%u, format %#x) with a texture as the render target (%ux%u)", depth, dw, dh,
-                                dfmt, w, h));
+            unmodelled(fn, strf("a depth buffer (%08X, %ux%u, format %#x) with %s as the render target (%ux%u)", depth, dw, dh, dfmt,
+                                back ? "the back buffer" : "a texture", w, h));
         if (depth == d.depth) {
             depth_id = gfx::Renderer::kDeviceDepth;
         } else {
@@ -2299,6 +2411,10 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
             }
             depth_id = dt.id;
         }
+    }
+    if (back) {
+        d.renderer->set_render_target(0, depth_id);
+        return {w, h};
     }
     const uint32_t data = ld(c, target + 4);
     if (size_t(data) + size_t(w) * h * 4 > c.mem_size) unmodelled(fn, strf("a render target past the end of memory (%08X)", data));
@@ -3087,6 +3203,20 @@ FogUnit fog_unit(const rt::Context& c) {
 constexpr uint32_t kTsColorOp = 12, kTsAlphaOp = 16, kTsResultArg = 20;
 constexpr uint32_t kOne = 0x20;  // the zero register, inverted: 1
 
+// The final combiner the original's fog flush (0x161980) sets when the
+// texture stages run without a pixel shader, and when a pixel shader has no
+// final combiner of its own (the device's +0x4EC is 0: both of the flush's
+// paths, 0x161A5E and 0x161ACC, test the handle and then that flag): with
+// fog, rgb = fog.a × r0 + (1 − fog.a) × fog colour; without, r0; r0 + the
+// specular colour (V1R0_SUM) in place of r0 with D3DRS_SPECULARENABLE;
+// alpha r0's, the sum clamped.
+void default_final_combiner(const rt::Context& c, gfx::nv2a::CombinerSetup& cs) {
+    auto rs = [&](uint32_t i) { return ld(c, kRenderStateTable + 4 * i); };
+    const bool specular = rs(kRsSpecularEnable) != 0;
+    cs.final_abcd = rs(kRsFogEnable) ? 0x130C0300u | (specular ? 0x20000u : 0u) : (specular ? 0x0Eu : 0x0Cu);
+    cs.final_efgh = 0x1C80u;
+}
+
 void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::CombinerSetup& cs, std::vector<float>& fsu) {
     auto rs = [&](uint32_t i) { return ld(c, kRenderStateTable + 4 * i); };
     auto ts = [&](uint32_t stage, uint32_t i) { return ld(c, kTextureStateTable + 4 * (32 * stage + i)); };
@@ -3158,13 +3288,7 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
     }
     cs.combiner_count = stages | 0x1000u;  // each stage its own C0 (all the texture factor)
     cs.texture_modes = modes;
-    // The final combiner, as the original's flush sets it:
-    // with fog, rgb = fog.a × r0 + (1 − fog.a) × fog colour; without, r0;
-    // r0 + the specular colour (V1R0_SUM) in place of r0 with
-    // D3DRS_SPECULARENABLE; alpha r0's, the sum clamped.
-    const bool specular = rs(kRsSpecularEnable) != 0;
-    cs.final_abcd = rs(kRsFogEnable) ? 0x130C0300u | (specular ? 0x20000u : 0u) : (specular ? 0x0Eu : 0x0Cu);
-    cs.final_efgh = 0x1C80u;
+    default_final_combiner(c, cs);  // as the original's flush sets it
     for (uint32_t i = 0; i < 8; ++i) color_to_float(rs(kRsTextureFactor), &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
 }
 
@@ -3432,6 +3556,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     if (fixed_pixels) {
         fixed_function_combiners(c, fn, cs, fsu);
         cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
+    } else if (!ld(c, dev + kDevPixelShader + 4)) {
+        default_final_combiner(c, cs);  // as the original's flush: fog and specular for shaders without one
     }
     const FogUnit fog = fog_unit(c);
     cs.fog_mode = fog.mode;
