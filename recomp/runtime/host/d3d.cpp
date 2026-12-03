@@ -3095,6 +3095,20 @@ FogUnit fog_unit(const rt::Context& c) {
 constexpr uint32_t kTsColorOp = 12, kTsAlphaOp = 16, kTsResultArg = 20;
 constexpr uint32_t kOne = 0x20;  // the zero register, inverted: 1
 
+// The final combiner the original's fog flush (0x161980) sets when the
+// texture stages run without a pixel shader, and when a pixel shader has no
+// final combiner of its own (the device's +0x4EC is 0: both of the flush's
+// paths, 0x161A5E and 0x161ACC, test the handle and then that flag): with
+// fog, rgb = fog.a × r0 + (1 − fog.a) × fog colour; without, r0; r0 + the
+// specular colour (V1R0_SUM) in place of r0 with D3DRS_SPECULARENABLE;
+// alpha r0's, the sum clamped.
+void default_final_combiner(const rt::Context& c, gfx::nv2a::CombinerSetup& cs) {
+    auto rs = [&](uint32_t i) { return ld(c, kRenderStateTable + 4 * i); };
+    const bool specular = rs(kRsSpecularEnable) != 0;
+    cs.final_abcd = rs(kRsFogEnable) ? 0x130C0300u | (specular ? 0x20000u : 0u) : (specular ? 0x0Eu : 0x0Cu);
+    cs.final_efgh = 0x1C80u;
+}
+
 void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::CombinerSetup& cs, std::vector<float>& fsu) {
     auto rs = [&](uint32_t i) { return ld(c, kRenderStateTable + 4 * i); };
     auto ts = [&](uint32_t stage, uint32_t i) { return ld(c, kTextureStateTable + 4 * (32 * stage + i)); };
@@ -3166,13 +3180,7 @@ void fixed_function_combiners(rt::Context& c, const char* fn, gfx::nv2a::Combine
     }
     cs.combiner_count = stages | 0x1000u;  // each stage its own C0 (all the texture factor)
     cs.texture_modes = modes;
-    // The final combiner, as the original's flush sets it:
-    // with fog, rgb = fog.a × r0 + (1 − fog.a) × fog colour; without, r0;
-    // r0 + the specular colour (V1R0_SUM) in place of r0 with
-    // D3DRS_SPECULARENABLE; alpha r0's, the sum clamped.
-    const bool specular = rs(kRsSpecularEnable) != 0;
-    cs.final_abcd = rs(kRsFogEnable) ? 0x130C0300u | (specular ? 0x20000u : 0u) : (specular ? 0x0Eu : 0x0Cu);
-    cs.final_efgh = 0x1C80u;
+    default_final_combiner(c, cs);  // as the original's flush sets it
     for (uint32_t i = 0; i < 8; ++i) color_to_float(rs(kRsTextureFactor), &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
 }
 
@@ -3440,6 +3448,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     if (fixed_pixels) {
         fixed_function_combiners(c, fn, cs, fsu);
         cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
+    } else if (!ld(c, dev + kDevPixelShader + 4)) {
+        default_final_combiner(c, cs);  // as the original's flush: fog and specular for shaders without one
     }
     const FogUnit fog = fog_unit(c);
     cs.fog_mode = fog.mode;
