@@ -623,7 +623,64 @@ int main() {
         CHECK(mmx::pmaddwd(0x0002'0003'FFFF'0004ull, 0x0005'0006'0007'0008ull) == (uint64_t(2 * 5 + 3 * 6) << 32 | uint32_t(-7 + 32)));
         CHECK(mmx::add<uint32_t>(0xFFFF'FFFF'0000'0001ull, 0x0000'0001'0000'0001ull) == 0x0000'0000'0000'0002ull);
         // pmaddwd: 0x8000 x 0x8000 twice is 0x80000000 (the sum wraps, as the CPU's), with no signed overflow on the host.
+        CHECK(mmx::scalar::pmaddwd(0x8000'8000'8000'8000ull, 0x8000'8000'8000'8000ull) == 0x8000'0000'8000'0000ull);
         CHECK(mmx::pmaddwd(0x8000'8000'8000'8000ull, 0x8000'8000'8000'8000ull) == 0x8000'0000'8000'0000ull);
+        // Each operation's host vector instruction against its definition:
+        // the edges of every lane (the saturations, the signs) and 200,000
+        // random pairs, with every shift count there is.
+        {
+            uint64_t x = 0x9E3779B97F4A7C15ull;
+            auto next = [&] { return x ^= x << 13, x ^= x >> 7, x ^= x << 17; };
+            static const uint16_t edges[] = {0, 1, 2, 0x7F, 0x80, 0xFF, 0x100, 0x7FFE, 0x7FFF, 0x8000, 0x8001, 0xFF7F, 0xFF80, 0xFFFE, 0xFFFF};
+            auto same = [&](uint64_t a, uint64_t b) {
+                namespace s = mmx::scalar;
+                bool ok = mmx::paddw(a, b) == s::paddw(a, b) && mmx::paddsw(a, b) == s::paddsw(a, b) && mmx::psubusw(a, b) == s::psubusw(a, b) &&
+                          mmx::psubsw(a, b) == s::psubsw(a, b) && mmx::pmullw(a, b) == s::pmullw(a, b) && mmx::pmulhw(a, b) == s::pmulhw(a, b) &&
+                          mmx::pmaddwd(a, b) == s::pmaddwd(a, b) && mmx::packssdw(a, b) == s::packssdw(a, b) &&
+                          mmx::packsswb(a, b) == s::packsswb(a, b) && mmx::packuswb(a, b) == s::packuswb(a, b) &&
+                          mmx::pmulhuw(a, b) == s::pmulhuw(a, b);
+                ok = ok && mmx::add<uint8_t>(a, b) == s::add<uint8_t>(a, b) && mmx::add<uint16_t>(a, b) == s::add<uint16_t>(a, b) &&
+                     mmx::add<uint32_t>(a, b) == s::add<uint32_t>(a, b) && mmx::add<uint64_t>(a, b) == s::add<uint64_t>(a, b) &&
+                     mmx::sub<uint8_t>(a, b) == s::sub<uint8_t>(a, b) && mmx::sub<uint16_t>(a, b) == s::sub<uint16_t>(a, b) &&
+                     mmx::sub<uint32_t>(a, b) == s::sub<uint32_t>(a, b) && mmx::sub<uint64_t>(a, b) == s::sub<uint64_t>(a, b);
+                // The operations this game's code has beyond GBTGhoulies': compares, averages, minimum and maximum, saturating bytes.
+                ok = ok && mmx::cmpeq<uint8_t>(a, b) == s::cmpeq<uint8_t>(a, b) && mmx::cmpeq<uint16_t>(a, b) == s::cmpeq<uint16_t>(a, b) &&
+                     mmx::cmpeq<uint32_t>(a, b) == s::cmpeq<uint32_t>(a, b) && mmx::cmpgt<int8_t>(a, b) == s::cmpgt<int8_t>(a, b) &&
+                     mmx::cmpgt<int16_t>(a, b) == s::cmpgt<int16_t>(a, b) && mmx::cmpgt<int32_t>(a, b) == s::cmpgt<int32_t>(a, b) &&
+                     mmx::avg<uint8_t>(a, b) == s::avg<uint8_t>(a, b) && mmx::avg<uint16_t>(a, b) == s::avg<uint16_t>(a, b) &&
+                     mmx::min<uint8_t>(a, b) == s::min<uint8_t>(a, b) && mmx::max<uint8_t>(a, b) == s::max<uint8_t>(a, b) &&
+                     mmx::min<int16_t>(a, b) == s::min<int16_t>(a, b) && mmx::max<int16_t>(a, b) == s::max<int16_t>(a, b);
+                ok = ok && mmx::addsat<uint8_t>(a, b) == s::addsat<uint8_t>(a, b) && mmx::addsat<uint16_t>(a, b) == s::addsat<uint16_t>(a, b) &&
+                     mmx::addsat<int8_t>(a, b) == s::addsat<int8_t>(a, b) && mmx::addsat<int16_t>(a, b) == s::addsat<int16_t>(a, b) &&
+                     mmx::subsat<uint8_t>(a, b) == s::subsat<uint8_t>(a, b) && mmx::subsat<uint16_t>(a, b) == s::subsat<uint16_t>(a, b) &&
+                     mmx::subsat<int8_t>(a, b) == s::subsat<int8_t>(a, b) && mmx::subsat<int16_t>(a, b) == s::subsat<int16_t>(a, b);
+                for (const bool high : {false, true})
+                    ok = ok && mmx::unpack<uint8_t>(a, b, high) == s::unpack<uint8_t>(a, b, high) &&
+                         mmx::unpack<uint16_t>(a, b, high) == s::unpack<uint16_t>(a, b, high) &&
+                         mmx::unpack<uint32_t>(a, b, high) == s::unpack<uint32_t>(a, b, high);
+                return ok;
+            };
+            auto shifts = [&](uint64_t a, uint64_t n) {
+                namespace s = mmx::scalar;
+                return mmx::shl<uint16_t>(a, n) == s::shl<uint16_t>(a, n) && mmx::shl<uint32_t>(a, n) == s::shl<uint32_t>(a, n) &&
+                       mmx::shl<uint64_t>(a, n) == s::shl<uint64_t>(a, n) && mmx::shr<uint16_t>(a, n) == s::shr<uint16_t>(a, n) &&
+                       mmx::shr<uint32_t>(a, n) == s::shr<uint32_t>(a, n) && mmx::shr<uint64_t>(a, n) == s::shr<uint64_t>(a, n) &&
+                       mmx::sar<int16_t>(a, n) == s::sar<int16_t>(a, n) && mmx::sar<int32_t>(a, n) == s::sar<int32_t>(a, n);
+            };
+            bool pairs = true, counts = true;
+            for (const uint16_t e1 : edges)
+                for (const uint16_t e2 : edges) {
+                    const uint64_t a = uint64_t(e1) * 0x0001'0001'0001'0001ull, b = uint64_t(e2) | uint64_t(e2) << 16 | uint64_t(e1) << 32 | uint64_t(e2) << 48;
+                    pairs = pairs && same(a, b) && same(b, a);
+                }
+            for (int k = 0; k < 200000; ++k) {
+                const uint64_t a = next(), b = next();
+                pairs = pairs && same(a, b);
+                counts = counts && shifts(a, uint64_t(k) % 70) && shifts(b, k % 1000 == 0 ? next() : uint64_t(k) % 33);
+            }
+            CHECK(pairs);
+            CHECK(counts);
+        }
     }
 
     // Times and their fields (RtlTimeToTimeFields, RtlTimeFieldsToTime).

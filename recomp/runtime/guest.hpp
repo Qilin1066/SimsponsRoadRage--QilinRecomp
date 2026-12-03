@@ -28,6 +28,15 @@
 #include <limits>
 #include <cstring>
 
+// The host's vector instructions for MMX's operations (mmx, below).
+#if defined(__x86_64__) || defined(_M_X64)
+#define QILIN_MMX_SSE2 1
+#include <emmintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#define QILIN_MMX_NEON 1
+#include <arm_neon.h>
+#endif
+
 #include "x87_math.hpp"
 
 // ---- Floating point must be bit-exact IEEE single/double: no contraction into
@@ -143,6 +152,7 @@ uint64_t rdtsc(uint32_t at);
 
 // ---- MMX: 64-bit registers as 8, 4 or 2 lanes, each operation as the CPU's.
 namespace mmx {
+namespace scalar {  // each operation lane by lane: the definition
 template <typename L, typename F>
 inline uint64_t lanes(uint64_t a, uint64_t b, F f) {
     constexpr int bits = int(sizeof(L) * 8);
@@ -278,6 +288,254 @@ inline uint64_t unpack(uint64_t a, uint64_t b, bool high) {
     }
     return r;
 }
+}  // namespace scalar
+
+// The same operations as the host's vector instructions (GBTGhoulies' 0.43.0,
+// where Bink ran three times as fast for it): one instruction where the lane
+// loops above are a dozen. The lane-by-lane versions stay as the definition,
+// and are what a host with neither SSE2 nor NEON runs; qilin_host_tests checks
+// every vector form against them.
+#if defined(QILIN_MMX_SSE2)
+namespace simd {
+inline __m128i v(uint64_t a) { return _mm_cvtsi64_si128(static_cast<long long>(a)); }
+inline uint64_t u(__m128i x) { return uint64_t(_mm_cvtsi128_si64(x)); }
+inline __m128i count(uint64_t n) { return _mm_cvtsi32_si128(int(n)); }
+}  // namespace simd
+inline uint64_t paddw(uint64_t a, uint64_t b) { return simd::u(_mm_add_epi16(simd::v(a), simd::v(b))); }
+inline uint64_t paddsw(uint64_t a, uint64_t b) { return simd::u(_mm_adds_epi16(simd::v(a), simd::v(b))); }
+inline uint64_t psubusw(uint64_t a, uint64_t b) { return simd::u(_mm_subs_epu16(simd::v(a), simd::v(b))); }
+inline uint64_t psubsw(uint64_t a, uint64_t b) { return simd::u(_mm_subs_epi16(simd::v(a), simd::v(b))); }
+inline uint64_t pmullw(uint64_t a, uint64_t b) { return simd::u(_mm_mullo_epi16(simd::v(a), simd::v(b))); }
+inline uint64_t pmulhw(uint64_t a, uint64_t b) { return simd::u(_mm_mulhi_epi16(simd::v(a), simd::v(b))); }
+inline uint64_t pmulhuw(uint64_t a, uint64_t b) { return simd::u(_mm_mulhi_epu16(simd::v(a), simd::v(b))); }
+inline uint64_t pmaddwd(uint64_t a, uint64_t b) { return simd::u(_mm_madd_epi16(simd::v(a), simd::v(b))); }
+template <typename L>
+inline uint64_t shl(uint64_t a, uint64_t n) {
+    if (n >= sizeof(L) * 8) return 0;
+    if constexpr (sizeof(L) == 2) return simd::u(_mm_sll_epi16(simd::v(a), simd::count(n)));
+    else if constexpr (sizeof(L) == 4) return simd::u(_mm_sll_epi32(simd::v(a), simd::count(n)));
+    else if constexpr (sizeof(L) == 8) return a << n;
+    else return scalar::shl<L>(a, n);
+}
+template <typename L>
+inline uint64_t shr(uint64_t a, uint64_t n) {
+    if (n >= sizeof(L) * 8) return 0;
+    if constexpr (sizeof(L) == 2) return simd::u(_mm_srl_epi16(simd::v(a), simd::count(n)));
+    else if constexpr (sizeof(L) == 4) return simd::u(_mm_srl_epi32(simd::v(a), simd::count(n)));
+    else if constexpr (sizeof(L) == 8) return a >> n;
+    else return scalar::shr<L>(a, n);
+}
+template <typename L>
+inline uint64_t sar(uint64_t a, uint64_t n) {
+    const uint64_t k = n >= sizeof(L) * 8 ? sizeof(L) * 8 - 1 : n;
+    if constexpr (sizeof(L) == 2) return simd::u(_mm_sra_epi16(simd::v(a), simd::count(k)));
+    else if constexpr (sizeof(L) == 4) return simd::u(_mm_sra_epi32(simd::v(a), simd::count(k)));
+    else return scalar::sar<L>(a, n);
+}
+template <typename L>
+inline uint64_t add(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(_mm_add_epi8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(_mm_add_epi16(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(L) == 4) return simd::u(_mm_add_epi32(simd::v(a), simd::v(b)));
+    else return a + b;
+}
+template <typename L>
+inline uint64_t sub(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(_mm_sub_epi8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(_mm_sub_epi16(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(L) == 4) return simd::u(_mm_sub_epi32(simd::v(a), simd::v(b)));
+    else return a - b;
+}
+// The packs: a's lanes then b's, side by side in one register, packed with itself.
+inline uint64_t packssdw(uint64_t a, uint64_t b) {
+    const __m128i x = _mm_unpacklo_epi64(simd::v(a), simd::v(b));
+    return simd::u(_mm_packs_epi32(x, x));
+}
+inline uint64_t packsswb(uint64_t a, uint64_t b) {
+    const __m128i x = _mm_unpacklo_epi64(simd::v(a), simd::v(b));
+    return simd::u(_mm_packs_epi16(x, x));
+}
+inline uint64_t packuswb(uint64_t a, uint64_t b) {
+    const __m128i x = _mm_unpacklo_epi64(simd::v(a), simd::v(b));
+    return simd::u(_mm_packus_epi16(x, x));
+}
+template <typename L>
+inline uint64_t cmpeq(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(_mm_cmpeq_epi8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(_mm_cmpeq_epi16(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(L) == 4) return simd::u(_mm_cmpeq_epi32(simd::v(a), simd::v(b)));
+    else return scalar::cmpeq<L>(a, b);
+}
+template <typename S>
+inline uint64_t cmpgt(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1) return simd::u(_mm_cmpgt_epi8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 2) return simd::u(_mm_cmpgt_epi16(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 4) return simd::u(_mm_cmpgt_epi32(simd::v(a), simd::v(b)));
+    else return scalar::cmpgt<S>(a, b);
+}
+template <typename L>
+inline uint64_t avg(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(_mm_avg_epu8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(_mm_avg_epu16(simd::v(a), simd::v(b)));
+    else return scalar::avg<L>(a, b);
+}
+// SSE2 has the unsigned byte and the signed word minimum and maximum, the four MMX has.
+template <typename S>
+inline uint64_t min(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(_mm_min_epu8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_signed_v<S>) return simd::u(_mm_min_epi16(simd::v(a), simd::v(b)));
+    else return scalar::min<S>(a, b);
+}
+template <typename S>
+inline uint64_t max(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(_mm_max_epu8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_signed_v<S>) return simd::u(_mm_max_epi16(simd::v(a), simd::v(b)));
+    else return scalar::max<S>(a, b);
+}
+template <typename S>
+inline uint64_t addsat(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(_mm_adds_epu8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 1) return simd::u(_mm_adds_epi8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_unsigned_v<S>) return simd::u(_mm_adds_epu16(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 2) return simd::u(_mm_adds_epi16(simd::v(a), simd::v(b)));
+    else return scalar::addsat<S>(a, b);
+}
+template <typename S>
+inline uint64_t subsat(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(_mm_subs_epu8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 1) return simd::u(_mm_subs_epi8(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_unsigned_v<S>) return simd::u(_mm_subs_epu16(simd::v(a), simd::v(b)));
+    else if constexpr (sizeof(S) == 2) return simd::u(_mm_subs_epi16(simd::v(a), simd::v(b)));
+    else return scalar::subsat<S>(a, b);
+}
+// The unpacks: SSE2's low unpack of the two holds MMX's low unpack in its low half and its high one above.
+template <typename L>
+inline uint64_t unpack(uint64_t a, uint64_t b, bool high) {
+    __m128i x;
+    if constexpr (sizeof(L) == 1) x = _mm_unpacklo_epi8(simd::v(a), simd::v(b));
+    else if constexpr (sizeof(L) == 2) x = _mm_unpacklo_epi16(simd::v(a), simd::v(b));
+    else if constexpr (sizeof(L) == 4) x = _mm_unpacklo_epi32(simd::v(a), simd::v(b));
+    else return scalar::unpack<L>(a, b, high);
+    return simd::u(high ? _mm_srli_si128(x, 8) : x);
+}
+#elif defined(QILIN_MMX_NEON)
+namespace simd {
+inline uint64_t u(uint16x4_t x) { return vget_lane_u64(vreinterpret_u64_u16(x), 0); }
+inline uint64_t u(int16x4_t x) { return vget_lane_u64(vreinterpret_u64_s16(x), 0); }
+inline uint64_t u(uint32x2_t x) { return vget_lane_u64(vreinterpret_u64_u32(x), 0); }
+inline uint64_t u(int32x2_t x) { return vget_lane_u64(vreinterpret_u64_s32(x), 0); }
+inline uint64_t u(uint8x8_t x) { return vget_lane_u64(vreinterpret_u64_u8(x), 0); }
+inline uint64_t u(int8x8_t x) { return vget_lane_u64(vreinterpret_u64_s8(x), 0); }
+}  // namespace simd
+inline uint64_t paddw(uint64_t a, uint64_t b) { return simd::u(vadd_u16(vcreate_u16(a), vcreate_u16(b))); }
+inline uint64_t paddsw(uint64_t a, uint64_t b) { return simd::u(vqadd_s16(vcreate_s16(a), vcreate_s16(b))); }
+inline uint64_t psubusw(uint64_t a, uint64_t b) { return simd::u(vqsub_u16(vcreate_u16(a), vcreate_u16(b))); }
+inline uint64_t psubsw(uint64_t a, uint64_t b) { return simd::u(vqsub_s16(vcreate_s16(a), vcreate_s16(b))); }
+inline uint64_t pmullw(uint64_t a, uint64_t b) { return simd::u(vmul_u16(vcreate_u16(a), vcreate_u16(b))); }
+inline uint64_t pmulhw(uint64_t a, uint64_t b) { return simd::u(vshrn_n_s32(vmull_s16(vcreate_s16(a), vcreate_s16(b)), 16)); }
+inline uint64_t pmulhuw(uint64_t a, uint64_t b) { return simd::u(vshrn_n_u32(vmull_u16(vcreate_u16(a), vcreate_u16(b)), 16)); }
+inline uint64_t pmaddwd(uint64_t a, uint64_t b) {
+    const int32x4_t p = vmull_s16(vcreate_s16(a), vcreate_s16(b));
+    return simd::u(vpadd_s32(vget_low_s32(p), vget_high_s32(p)));
+}
+template <typename L>
+inline uint64_t shl(uint64_t a, uint64_t n) {
+    if (n >= sizeof(L) * 8) return 0;
+    if constexpr (sizeof(L) == 2) return simd::u(vshl_u16(vcreate_u16(a), vdup_n_s16(int16_t(n))));
+    else if constexpr (sizeof(L) == 4) return simd::u(vshl_u32(vcreate_u32(a), vdup_n_s32(int32_t(n))));
+    else if constexpr (sizeof(L) == 8) return a << n;
+    else return scalar::shl<L>(a, n);
+}
+template <typename L>
+inline uint64_t shr(uint64_t a, uint64_t n) {
+    if (n >= sizeof(L) * 8) return 0;
+    if constexpr (sizeof(L) == 2) return simd::u(vshl_u16(vcreate_u16(a), vdup_n_s16(int16_t(-int(n)))));
+    else if constexpr (sizeof(L) == 4) return simd::u(vshl_u32(vcreate_u32(a), vdup_n_s32(-int32_t(n))));
+    else if constexpr (sizeof(L) == 8) return a >> n;
+    else return scalar::shr<L>(a, n);
+}
+template <typename L>
+inline uint64_t sar(uint64_t a, uint64_t n) {
+    const int k = n >= sizeof(L) * 8 ? int(sizeof(L) * 8 - 1) : int(n);
+    if constexpr (sizeof(L) == 2) return simd::u(vshl_s16(vcreate_s16(a), vdup_n_s16(int16_t(-k))));
+    else if constexpr (sizeof(L) == 4) return simd::u(vshl_s32(vcreate_s32(a), vdup_n_s32(-k)));
+    else return scalar::sar<L>(a, n);
+}
+template <typename L>
+inline uint64_t add(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(vadd_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(vadd_u16(vcreate_u16(a), vcreate_u16(b)));
+    else if constexpr (sizeof(L) == 4) return simd::u(vadd_u32(vcreate_u32(a), vcreate_u32(b)));
+    else return a + b;
+}
+template <typename L>
+inline uint64_t sub(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(vsub_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(vsub_u16(vcreate_u16(a), vcreate_u16(b)));
+    else if constexpr (sizeof(L) == 4) return simd::u(vsub_u32(vcreate_u32(a), vcreate_u32(b)));
+    else return a - b;
+}
+inline uint64_t packssdw(uint64_t a, uint64_t b) { return simd::u(vqmovn_s32(vcombine_s32(vcreate_s32(a), vcreate_s32(b)))); }
+inline uint64_t packsswb(uint64_t a, uint64_t b) { return simd::u(vqmovn_s16(vcombine_s16(vcreate_s16(a), vcreate_s16(b)))); }
+inline uint64_t packuswb(uint64_t a, uint64_t b) { return simd::u(vqmovun_s16(vcombine_s16(vcreate_s16(a), vcreate_s16(b)))); }
+template <typename L>
+inline uint64_t cmpeq(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(vceq_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(vceq_u16(vcreate_u16(a), vcreate_u16(b)));
+    else if constexpr (sizeof(L) == 4) return simd::u(vceq_u32(vcreate_u32(a), vcreate_u32(b)));
+    else return scalar::cmpeq<L>(a, b);
+}
+template <typename S>
+inline uint64_t cmpgt(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1) return simd::u(vcgt_s8(vcreate_s8(a), vcreate_s8(b)));
+    else if constexpr (sizeof(S) == 2) return simd::u(vcgt_s16(vcreate_s16(a), vcreate_s16(b)));
+    else if constexpr (sizeof(S) == 4) return simd::u(vcgt_s32(vcreate_s32(a), vcreate_s32(b)));
+    else return scalar::cmpgt<S>(a, b);
+}
+template <typename L>
+inline uint64_t avg(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(L) == 1) return simd::u(vrhadd_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(vrhadd_u16(vcreate_u16(a), vcreate_u16(b)));
+    else return scalar::avg<L>(a, b);
+}
+template <typename S>
+inline uint64_t min(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(vmin_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_signed_v<S>) return simd::u(vmin_s16(vcreate_s16(a), vcreate_s16(b)));
+    else return scalar::min<S>(a, b);
+}
+template <typename S>
+inline uint64_t max(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(vmax_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_signed_v<S>) return simd::u(vmax_s16(vcreate_s16(a), vcreate_s16(b)));
+    else return scalar::max<S>(a, b);
+}
+template <typename S>
+inline uint64_t addsat(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(vqadd_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(S) == 1) return simd::u(vqadd_s8(vcreate_s8(a), vcreate_s8(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_unsigned_v<S>) return simd::u(vqadd_u16(vcreate_u16(a), vcreate_u16(b)));
+    else if constexpr (sizeof(S) == 2) return simd::u(vqadd_s16(vcreate_s16(a), vcreate_s16(b)));
+    else return scalar::addsat<S>(a, b);
+}
+template <typename S>
+inline uint64_t subsat(uint64_t a, uint64_t b) {
+    if constexpr (sizeof(S) == 1 && std::is_unsigned_v<S>) return simd::u(vqsub_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(S) == 1) return simd::u(vqsub_s8(vcreate_s8(a), vcreate_s8(b)));
+    else if constexpr (sizeof(S) == 2 && std::is_unsigned_v<S>) return simd::u(vqsub_u16(vcreate_u16(a), vcreate_u16(b)));
+    else if constexpr (sizeof(S) == 2) return simd::u(vqsub_s16(vcreate_s16(a), vcreate_s16(b)));
+    else return scalar::subsat<S>(a, b);
+}
+template <typename L>
+inline uint64_t unpack(uint64_t a, uint64_t b, bool high) {
+    if constexpr (sizeof(L) == 1) return simd::u(high ? vzip2_u8(vcreate_u8(a), vcreate_u8(b)) : vzip1_u8(vcreate_u8(a), vcreate_u8(b)));
+    else if constexpr (sizeof(L) == 2) return simd::u(high ? vzip2_u16(vcreate_u16(a), vcreate_u16(b)) : vzip1_u16(vcreate_u16(a), vcreate_u16(b)));
+    else if constexpr (sizeof(L) == 4) return simd::u(high ? vzip2_u32(vcreate_u32(a), vcreate_u32(b)) : vzip1_u32(vcreate_u32(a), vcreate_u32(b)));
+    else return scalar::unpack<L>(a, b, high);
+}
+#else
+using namespace scalar;
+#endif
 }  // namespace mmx
 
 #if defined(QILIN_TRACE_WRITES)
