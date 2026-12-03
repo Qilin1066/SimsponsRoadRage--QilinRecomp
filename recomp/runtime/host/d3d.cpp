@@ -1520,7 +1520,7 @@ uint32_t attribute_bytes(uint32_t format) {
     switch (type) {
         case 0: case 4: return size;        // UB_D3D, UB_OGL
         case 1: case 5: return 2 * size;    // S1, S32K
-        case 2: return 4 * size;            // F
+        case 2: return size == 7 ? 12 : 4 * size;  // F; size 7 is "3W" (D3DVSDT_FLOAT2H): three floats
         case 6: return 4 * size;            // CMP (11:11:10)
         default: return 0;
     }
@@ -1623,6 +1623,11 @@ void convert_attribute(const uint8_t* p, uint32_t format, float* out) {
             }
             break;
         case 2:  // F
+            if (size == 7) {  // 3W, D3DVSDT_FLOAT2H: (x, y, 0, w) from three floats
+                std::memcpy(&out[0], p, 8);
+                std::memcpy(&out[3], p + 8, 4);
+                break;
+            }
             for (uint32_t k = 0; k < size && k < 4; ++k) std::memcpy(&out[k], p + 4 * k, 4);
             break;
         case 6: {  // CMP: 11, 11 and 10 signed bits, normalized
