@@ -579,6 +579,36 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
           gfx::swizzle_offset(3, 3, 0, 4, 4, 1) == 15 && gfx::swizzle_offset(0, 1, 0, 8, 2, 1) == 2 &&
           gfx::swizzle_offset(4, 0, 0, 8, 2, 1) == 8);
 
+    // Swizzled levels decoded a row at a time (each coordinate's part of the
+    // offset found once): every texel where swizzle_offset puts it, for an
+    // A8R8G8B8 volume (8×4×2) and an R5G6B5 square (16×16), with their
+    // channels widened as expand rounds (v · 255 / 31 to the nearest).
+    {
+        uint32_t seed = 4242;
+        auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return uint8_t(seed >> 24); };
+        for (const uint32_t format : {0x0632u | 3u << 20 | 2u << 24 | 1u << 28 | 1u << 16, 0x0522u | 4u << 20 | 4u << 24 | 1u << 16}) {
+            gfx::TextureShape shape;
+            std::string why;
+            CHECK(gfx::texture_shape(format, 0, &shape, &why));
+            std::vector<uint8_t> data(shape.bytes);
+            for (auto& b : data) b = rnd();
+            const gfx::TextureData t = gfx::decode_texture(shape, data.data());
+            const bool argb = (format >> 8 & 0xFF) == 0x06;
+            bool right = t.rgba.size() == size_t(shape.width) * shape.height * shape.depth * 4;
+            for (uint32_t z = 0; z < shape.depth && right; ++z)
+                for (uint32_t y = 0; y < shape.height; ++y)
+                    for (uint32_t x = 0; x < shape.width; ++x) {
+                        const uint8_t* p = &data[size_t(gfx::swizzle_offset(x, y, z, shape.width, shape.height, shape.depth)) * (argb ? 4 : 2)];
+                        const uint8_t* o = &t.rgba[((size_t(z) * shape.height + y) * shape.width + x) * 4];
+                        const uint32_t v = uint32_t(p[0]) | uint32_t(p[1]) << 8;
+                        const uint8_t want[4] = {argb ? p[2] : uint8_t(((v >> 11) * 255 + 15) / 31), argb ? p[1] : uint8_t(((v >> 5 & 63) * 255 + 31) / 63),
+                                                 argb ? p[0] : uint8_t(((v & 31) * 255 + 15) / 31), argb ? p[3] : uint8_t(255)};
+                        right = right && std::equal(want, want + 4, o);
+                    }
+            CHECK(right);
+        }
+    }
+
     gfx::Config cfg;
     cfg.width = 64;
     cfg.height = 48;
@@ -761,6 +791,50 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
 
     graphics_regressions(*r, cfg);
 
+    // The present pass without a window (read_presented): the frame
+    // stretched to twice its size, sharp, is each texel as a 2×2 block,
+    // through the identity gamma ramp; fitted into a wider window (4:3, a
+    // width of 96 × 1.333 = 127), black bars at the sides; the CRT look and
+    // smooth scaling change it.
+    {
+        gfx::Image frame{cfg.width, cfg.height, {}};
+        for (uint32_t y = 0; y < cfg.height; ++y)
+            for (uint32_t x = 0; x < cfg.width; ++x)
+                for (uint8_t v : {uint8_t(x * 4), uint8_t(y * 5), uint8_t((x * 7 + y * 3) & 255), uint8_t(255)}) frame.rgba.push_back(v);
+        r->write_frame_buffer(r->front_index(), frame);
+        const gfx::Image shown_frame = r->read_front_buffer();
+        gfx::Picture pic;
+        pic.scaling = gfx::Picture::Scaling::Stretch;
+        r->set_picture(pic);
+        const gfx::Image two = r->read_presented(cfg.width * 2, cfg.height * 2);
+        CHECK(two.width == cfg.width * 2 && two.height == cfg.height * 2);
+        bool blocks = two.width == cfg.width * 2;
+        for (uint32_t y = 0; y < two.height && blocks; ++y)
+            for (uint32_t x = 0; x < two.width; ++x)
+                blocks = blocks && std::equal(&two.rgba[(size_t(y) * two.width + x) * 4], &two.rgba[(size_t(y) * two.width + x) * 4 + 3],
+                                              &shown_frame.rgba[(size_t(y / 2) * shown_frame.width + x / 2) * 4]);
+        CHECK(blocks);
+        pic.scaling = gfx::Picture::Scaling::Fit;
+        r->set_picture(pic);
+        const gfx::Image wide = r->read_presented(cfg.width * 2 + 40, cfg.height * 2);
+        CHECK(wide.width == cfg.width * 2 + 40 && pixel_is(wide, 19, 10, 0, 0, 0, 0) && pixel_is(wide, 147, 10, 0, 0, 0, 0) &&
+              pixel_is(wide, 20, 10, 0, 25, 15, 255) && pixel_is(wide, 146, 10, 252, 25, 200, 255));
+        pic.scaling = gfx::Picture::Scaling::Stretch;
+        for (int change = 0; change < 2; ++change) {
+            gfx::Picture other = pic;
+            if (change) other.smooth = true;
+            else other.look = gfx::Picture::Look::Crt;
+            r->set_picture(other);
+            const gfx::Image im = r->read_presented(cfg.width * 2 + 7, cfg.height * 2);
+            r->set_picture(pic);
+            CHECK(im.rgba.size() == r->read_presented(cfg.width * 2 + 7, cfg.height * 2).rgba.size() &&
+                  im.rgba != r->read_presented(cfg.width * 2 + 7, cfg.height * 2).rgba);
+        }
+        r->set_picture({});
+        std::puts("present pass drawn without a window: blocks at twice the size, bars, the CRT look and smooth scaling");
+        CHECK(r->validation_errors() == 0);
+    }
+
     // DXT1, 3 and 5 sampled from their blocks on the GPU (BC1-3) against the
     // CPU decoder: an 8×8 texture of pseudo-random blocks (both DXT1 modes,
     // both DXT5 alpha modes) on an 8×8 square, one pixel a texel.
@@ -861,6 +935,111 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
             r->destroy_texture(plain);
             std::printf("DXT format %#x as BC on the GPU: within %d of the decoder\n", kd.code, worst);
         }
+    }
+
+    // Textures of grey, grey with alpha, alpha alone, and red and green
+    // alone are kept packed (R8, R8G8, R8, R8G8, spread back by the view):
+    // drawn exactly as the same texels as RGBA8, nearest and bilinear, and
+    // with a border (where the renderer samples them as RGBA8). The RGBA8
+    // one is the same texels with a coloured second level, never sampled,
+    // which keeps it RGBA8.
+    if (r) {
+        gfx::vsh::Program prog;
+        gfx::vsh::Instruction pos{};
+        pos.mac = gfx::vsh::Mac::Mov;
+        pos.a.kind = gfx::vsh::Src::Input;
+        pos.a.index = 0;
+        pos.out_mask = 0xF;
+        pos.out_address = gfx::vsh::kPos;
+        gfx::vsh::Instruction uv = pos;
+        uv.a.index = 9;
+        uv.out_address = gfx::vsh::kT0;
+        uv.final = true;
+        prog.code = {pos, uv};
+        const auto vs = gfx::nv2a::vertex_program(prog, 1u | 1u << 9);
+        gfx::nv2a::CombinerSetup cs{};
+        cs.texture_modes = 1;          // stage 0 PROJECT2D
+        cs.texture_dims[0] = 2;
+        cs.final_abcd = 0x00000008u;   // D = t0
+        cs.final_efgh = 0x00001800u;   // G = t0.a
+        const auto fs = gfx::nv2a::combiners(cs);
+        const float pos_v[4][4] = {{0, 0, 0.5f, 1}, {8, 0, 0.5f, 1}, {0, 8, 0.5f, 1}, {8, 8, 0.5f, 1}};
+        std::vector<float> vsu(gfx::nv2a::kVsUniformVec4s * 4, 0.0f), fsu(gfx::nv2a::kFsUniformVec4s * 4, 0.0f);
+        vsu[gfx::nv2a::kVsPixels * 4] = vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;
+        vsu[gfx::nv2a::kVsScreen * 4 + 0] = 2.0f / float(cfg.width);
+        vsu[gfx::nv2a::kVsScreen * 4 + 1] = 2.0f / float(cfg.height);
+        vsu[gfx::nv2a::kVsScreen * 4 + 2] = 1.0f;
+        for (uint32_t k = 0; k < 4; ++k) fsu[(gfx::nv2a::kFsTexScale) * 4 + k] = 1;
+        // The 8×8 square's pixels: texel centres (nearest), a quarter texel
+        // across (bilinear), or half the square past each edge (a border).
+        auto drawn = [&](uint32_t tex, int how) {
+            const float lo = how == 2 ? -0.5f : how == 1 ? 0.25f / 8 : 0, hi = how == 2 ? 1.5f : how == 1 ? 8.25f / 8 : 1;
+            const float uv_v[4][4] = {{lo, lo, 0, 1}, {hi, lo, 0, 1}, {lo, hi, 0, 1}, {hi, hi, 0, 1}};
+            gfx::DrawCmd d;
+            d.vs_key = 910, d.fs_key = 911, d.vs_code = &vs, d.fs_code = &fs;
+            d.inputs = 1u | 1u << 9;
+            d.vertex_count = 4;
+            d.primitive = gfx::Primitive::TriangleStrip;
+            d.attributes[0] = &pos_v[0][0];
+            d.attributes[9] = &uv_v[0][0];
+            d.vs_uniforms = vsu.data();
+            d.fs_uniforms = fsu.data();
+            d.scissor = {0, 0, cfg.width, cfg.height};
+            d.textures[0] = tex;
+            d.samplers[0].mag = d.samplers[0].min = how == 0 ? gfx::Filter::Nearest : gfx::Filter::Linear;
+            d.samplers[0].anisotropy = 0;
+            if (how == 2) d.samplers[0].u = d.samplers[0].v = gfx::Address::Border;
+            const float clear[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+            r->clear(nullptr, 0, gfx::kClearColor, clear, 1, 0);
+            r->draw(d);
+            const gfx::Image im = r->read_back_buffer();
+            std::vector<uint8_t> out;
+            for (uint32_t y = 0; y < 8; ++y) out.insert(out.end(), &im.rgba[size_t(y) * im.width * 4], &im.rgba[(size_t(y) * im.width + 8) * 4]);
+            return out;
+        };
+        uint32_t seed = 777;
+        auto rnd = [&] { seed = seed * 1664525u + 1013904223u; return uint8_t(seed >> 24); };
+        for (int kind = 0; kind < 4; ++kind) {  // grey, grey with alpha, alpha alone, red and green
+            auto texels = [&] {
+                gfx::TextureData t;
+                t.width = t.height = 8;
+                for (int i = 0; i < 64; ++i) {
+                    const uint8_t v = kind == 2 ? 0 : rnd(), a = kind == 0 ? 255 : kind == 3 ? 0 : rnd();
+                    t.rgba.insert(t.rgba.end(), {v, kind == 3 ? rnd() : v, kind == 3 ? uint8_t(0) : v, a});
+                }
+                return t;
+            };
+            const gfx::TextureData packed_texels = texels();
+            gfx::TextureData rgba_texels = packed_texels;
+            rgba_texels.levels = 2;
+            for (int i = 0; i < 16; ++i) rgba_texels.rgba.insert(rgba_texels.rgba.end(), {255, 0, 0, 255});
+            const uint32_t packed = r->create_texture(packed_texels), rgba = r->create_texture(rgba_texels);
+            for (int how = 0; how < 3; ++how) {
+                const std::vector<uint8_t> a = drawn(packed, how), b = drawn(rgba, how);
+                CHECK(a == b);
+                if (how == 0) {  // and the texels themselves
+                    std::vector<uint8_t> want;
+                    for (uint32_t y = 0; y < 8; ++y)
+                        want.insert(want.end(), &packed_texels.rgba[y * 32], &packed_texels.rgba[y * 32 + 32]);
+                    CHECK(a == want);
+                }
+            }
+            // New texels of the same kind into it; colour ones are refused
+            // (the caller makes a texture of them).
+            const gfx::TextureData next = texels();
+            CHECK(r->update_texture(packed, next));
+            gfx::TextureData next_rgba = next;
+            next_rgba.levels = 2;
+            for (int i = 0; i < 16; ++i) next_rgba.rgba.insert(next_rgba.rgba.end(), {255, 0, 0, 255});
+            CHECK(r->update_texture(rgba, next_rgba));
+            for (int how = 0; how < 3; ++how) CHECK(drawn(packed, how) == drawn(rgba, how));
+            gfx::TextureData colour = next;
+            colour.rgba[kind == 3 ? 2 : 1] ^= 1;
+            CHECK(!r->update_texture(packed, colour));
+            r->destroy_texture(packed);
+            r->destroy_texture(rgba);
+        }
+        std::puts("grey, grey and alpha, alpha, and red and green textures kept packed: drawn exactly as RGBA8");
     }
 
     // A depth target packed as the console's D24S8 words (pack_depth): depth
