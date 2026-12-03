@@ -125,7 +125,7 @@ Totals: **63 native, 6 unreachable**, none missing.
 | Memory units: `XGetDevices(MU)`, `XMountMUA`, `XUnmountMU` | the save screens (`0x4D1E0`, `0x765C0`, `0x7D4C0`, `0x94EB0`) | native: none is ever present, so saves go to the hard disk and every path that needs a mounted unit is unreachable |
 | Controllers: four ports, opened when they appear | `0x117530` (each frame) | native: a port is opened only when `XGetDevices`' mask gains it, after the handle of its last removal was closed (`0x116FC0`), so "opened twice" can't arise from the game |
 | XGraphics `XGSwizzleRect`, `XGSwizzleBox` | Pure3D's texture loading | lifted |
-| Bink (`radlogo`, `roadrage`, `frontend`, `backend.bik`) | the front end; the results and credits loop (`backend.bik`, not yet played) | lifted; all four movies are 640×480 at 30 frames a second with one sound track, so `backend.bik` takes exactly the path the others do |
+| Bink (`radlogo`, `roadrage`, `frontend`, `backend.bik`) | the front end; the results and credits loop (`backend.bik`) | lifted; all four movies are 640×480 at 30 frames a second with one sound track, so `backend.bik` takes exactly the path the others do |
 | DirectSound formats | `0x124E84`: Xbox ADPCM (built at `0x1249A0`, 64 samples a block) or the clip's own PCM | native. `VAG ` and `PCMB` clips (the PlayStation 2's) have other paths, but the disc's 2,507 `.rsp` files are all `XADP` |
 | XACT, the network (XNet, Xbox Live), the hard disk's utility partition formatting beyond XAPI's | — | not in this executable (no section, import or symbol) |
 

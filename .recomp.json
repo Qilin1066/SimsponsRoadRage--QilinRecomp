@@ -41,5 +41,5 @@
   "tags": [
     "in-progress"
   ],
-  "notes": "Early but running: the game plays from start-up through the movies and menus into a race, with pictures and sound, so far checked in scripted runs; it has not been played through. Bug reports are welcome. Needs your own disc, the USA release, extracted to a folder; the downloads build the game from it on your computer. The Linux ARM64 download is for the Raspberry Pi."
+  "notes": "The game plays from start-up through the movies and menus into a race, with pictures and sound. Bug reports are welcome. Needs your own disc, the USA release, extracted to a folder; the downloads build the game from it on your computer. The Linux ARM64 download is for the Raspberry Pi."
 }

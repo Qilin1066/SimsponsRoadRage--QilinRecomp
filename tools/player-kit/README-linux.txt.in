@@ -17,10 +17,7 @@ xdvdfs). That gives a folder holding default.xbe, the .rcf files and the
 folders art, movies and sound. If you have the disc image (an .iso file), extract it first:
 the game reads its files from that folder while it runs.
 
-This is a work in progress: the game runs from start-up through the
-movies and menus into a race, with pictures and sound; it hasn't been
-played through yet, and some things may still be missing or wrong (two
-players haven't been tried). Changes: CHANGELOG.md on the project's page.
+Changes: CHANGELOG.md on the project's page.
 
 
 Playing

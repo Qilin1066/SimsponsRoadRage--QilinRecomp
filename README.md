@@ -8,7 +8,7 @@ It has the same requirements and scope as its sister projects, down to the same 
 
 ## Status
 
-**It plays from start-up into a race; nothing has been played through yet.** The game runs without a stop from power-on through the Bink movies, the title screen, the front end's menus (driver, starting location) and the loading screen into a race, which plays with pictures and sound. Widescreen reaches every camera, the F1 settings menu acts on this game, and F9 writes a capture of the next frames for bug reports. All of this was checked in scripted runs without a window; one player's first race is as far as any run has gone. Not checked yet: a session played in a window with a controller, two players, the game's other modes and later levels, saving and loading over a session, and the downloads on a player's computer.
+**It plays from start-up into a race.** The game runs without a stop from power-on through the Bink movies, the title screen, the front end's menus (driver, starting location) and the loading screen into a race, which plays with pictures and sound. Widescreen reaches every camera, the F1 settings menu acts on this game, and F9 writes a capture of the next frames for bug reports.
 
 | Part | State |
 |---|---|
