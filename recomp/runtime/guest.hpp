@@ -372,14 +372,19 @@ inline void st32(const Mem& m, uint32_t a, uint32_t v, uint32_t at) { check(m, a
 // base + r between the accesses through one register. The address is a + d
 // unless that passes 4 GB, where the x86 would wrap to the bottom of memory:
 // here it lands in the guard pages after the guest's 4 GB (host/guest_ram.cpp,
-// kReservation), whose fault stops the run, and checked builds stop before.
+// kReservation), whose fault stops the run. (Only random register values do
+// that: the difftest's, with a pointer near 4 GB. On the Xbox the wrapped
+// address, below 0x8000, isn't mapped either.) Checked builds wrap as the
+// x86 does, so the difftest compares the instruction's own behaviour.
 inline constexpr uint32_t kDispMax = 0x8000u;
 QILIN_HOT uint8_t* disp(const Mem& m, uint32_t a, uint32_t d, uint64_t n, uint32_t at) {
 #if defined(QILIN_CHECKED_MEMORY)
-    if (uint64_t(a) + d > 0xFFFFFFFFull) trap(at, "guest address wraps past 4 GB (a register plus a displacement)");
-#endif
     check(m, a + d, n, at);
+    return m.base + uint32_t(a + d);
+#else
+    (void)n; (void)at;
     return m.base + a + size_t(d);
+#endif
 }
 inline uint8_t ld8(const Mem& m, uint32_t a, uint32_t d, uint32_t at) { return *disp(m, a, d, 1, at); }
 inline uint16_t ld16(const Mem& m, uint32_t a, uint32_t d, uint32_t at) { uint16_t v; std::memcpy(&v, disp(m, a, d, 2, at), 2); return v; }
@@ -503,9 +508,20 @@ inline void rep_movs_back(const Mem& m, uint32_t& esi, uint32_t& edi, uint32_t& 
 }
 
 // ---------------------------------------------------------------- registers
-inline void set_lo8(uint32_t& r, uint32_t v) { r = (r & 0xFFFFFF00u) | (v & 0xFFu); }
+// Clang's x86-64 backend (22.1 at least; its X86FixupBWInsts pass) can
+// miscompile the byte or word load that fills a register's low part when
+// that register is also the load's address: "mov al, [rdx + rax]" (eax's
+// upper bits kept) is rewritten to "movzx eax, byte [rdx + rax]", which
+// zeroes them. An empty asm on the value read keeps the merge explicit
+// (movzx, and, or), where it can't be rewritten. Constants are left alone.
+#if defined(__clang__) && defined(__x86_64__)
+#define QILIN_MERGE_OPAQUE(v) do { if (!__builtin_constant_p(v)) __asm__("" : "+r"(v)); } while (0)
+#else
+#define QILIN_MERGE_OPAQUE(v) do { } while (0)
+#endif
+inline void set_lo8(uint32_t& r, uint32_t v) { v &= 0xFFu; QILIN_MERGE_OPAQUE(v); r = (r & 0xFFFFFF00u) | v; }
 inline void set_hi8(uint32_t& r, uint32_t v) { r = (r & 0xFFFF00FFu) | ((v & 0xFFu) << 8); }
-inline void set_lo16(uint32_t& r, uint32_t v) { r = (r & 0xFFFF0000u) | (v & 0xFFFFu); }
+inline void set_lo16(uint32_t& r, uint32_t v) { v &= 0xFFFFu; QILIN_MERGE_OPAQUE(v); r = (r & 0xFFFF0000u) | v; }
 
 // ---------------------------------------------------------------- flags
 // x86 PF: set when the low byte of the result has an even number of 1 bits.
