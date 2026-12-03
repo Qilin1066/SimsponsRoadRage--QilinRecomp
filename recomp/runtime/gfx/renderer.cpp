@@ -435,6 +435,7 @@ private:
         std::vector<float> data;
         uint32_t at = 0;
         bool valid = false;
+        std::array<uint64_t, 4> held{};  // block 0: the vec4s copied in (the rest are whatever the ring held)
     } last_uniforms_[2];
     uint32_t put_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);
     uint32_t store_uniforms(uint32_t block, const float* data, VkDeviceSize bytes);  // copied in, whatever was there
@@ -2982,20 +2983,33 @@ uint32_t VulkanRenderer::put_vertex_uniforms(const DrawCmd& c) {
     static_assert(nv2a::kVsUniformVec4s <= 256);
     UniformCopy& u = last_uniforms_[0];
     constexpr size_t n = size_t(nv2a::kVsUniformVec4s) * 4;
-    if (u.valid && u.data.size() == n) {
-        const ConstantsRead& read = constants_read(c);
-        bool same = true;
-        for (uint32_t w = 0; w < 4 && same; ++w)
-            for (uint64_t bits = read[w]; bits && same;) {  // each run of vec4s read
+    const ConstantsRead& read = constants_read(c);
+    // Each run of vec4s the program reads: f(first, count).
+    auto runs = [&](auto&& f) {
+        for (uint32_t w = 0; w < 4; ++w)
+            for (uint64_t bits = read[w]; bits;) {
                 const uint32_t from = uint32_t(std::countr_zero(bits)), count = uint32_t(std::countr_one(bits >> from));
                 const size_t at = size_t(w) * 64 + from;
-                if (at < nv2a::kVsUniformVec4s)
-                    same = same_vec4s(u.data.data() + at * 4, c.vs_uniforms + at * 4, std::min<size_t>(count, nv2a::kVsUniformVec4s - at));
+                if (at < nv2a::kVsUniformVec4s && !f(at, std::min<size_t>(count, nv2a::kVsUniformVec4s - at))) return false;
                 bits = count + from >= 64 ? 0 : bits & ~((uint64_t(1) << (from + count)) - 1);
             }
-        if (same) return u.at;
-    }
-    return store_uniforms(0, c.vs_uniforms, VkDeviceSize(n) * sizeof(float));
+        return true;
+    };
+    if (u.valid && u.data.size() == n && !(read[0] & ~u.held[0]) && !(read[1] & ~u.held[1]) && !(read[2] & ~u.held[2]) &&
+        !(read[3] & ~u.held[3]) &&
+        runs([&](size_t at, size_t count) { return same_vec4s(u.data.data() + at * 4, c.vs_uniforms + at * 4, count); }))
+        return u.at;
+    // Only the vec4s read go in (a program reads a few dozen of the 194);
+    // the shader never looks at the rest.
+    const uint32_t at = uint32_t(ring_alloc(VkDeviceSize(n) * sizeof(float), uniform_align_, nullptr));
+    u.data.resize(n);
+    runs([&](size_t from, size_t count) {
+        std::memcpy(ring_mapped_ + at + from * 16, c.vs_uniforms + from * 4, count * 16);
+        std::memcpy(u.data.data() + from * 4, c.vs_uniforms + from * 4, count * 16);
+        return true;
+    });
+    u.at = at, u.valid = true, u.held = read;
+    return at;
 }
 
 // A uniform block into the ring, or where the same bytes already are.
