@@ -38,6 +38,19 @@
 #include "window.hpp"
 #include "xbe.hpp"
 
+#if defined(QILIN_IOS)
+// iPadOS and iOS: SDL's own main starts UIKit and calls this file's main
+// (renamed SDL_main) on the main thread; the desktops' main is
+// qilin_run_main, which it calls with the game's folder from Documents.
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+#include <exception>
+#include "gfx.hpp"
+#include "ios.hpp"
+#include "path.hpp"
+int qilin_run_main(int argc, char** argv);
+#endif
+
 using namespace qilin;
 
 namespace {
@@ -61,7 +74,11 @@ uint32_t tls_size(const rt::Mem& m, uint32_t dir) {
 
 // Its arguments are UTF-8 everywhere (command_line.hpp: on Windows, read
 // from the UTF-16 command line), so a disc folder with any name opens.
+#if defined(QILIN_IOS)
+int qilin_run_main(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
@@ -359,3 +376,156 @@ int main(int argc, char** argv) {
         host::idle(c);
     }
 }
+
+#if defined(QILIN_IOS)
+namespace {
+
+// The game's data: on iPadOS there's no command line, so it's the one
+// extracted disc folder (holding default.xbe) in the app's Documents, where
+// the Mac app's "Play on iPad" copies it (Documents/<the folder's name>) and
+// the Files app shows it (On My iPad, Road Rage). None, or more than
+// one: a message saying what to do, and "Check again". Empty in the self test.
+std::string disc_folder_in_documents() {
+    for (;;) {
+        const std::vector<std::filesystem::path> found = platform::ios::disc_folders();
+        if (found.size() == 1) return qilin::utf8_path(found[0]);
+        std::string text;
+        if (found.empty()) {
+            text = "No game data here yet. Road Rage is built from your own disc: put the folder you extracted it into "
+                   "(the one holding default.xbe, the .rcf files and the art, movies and sound folders) in this app's folder. "
+                   "The Mac app's \"Play on iPad\" copies it there; or use the Files app (On My iPad, Road Rage). Then press Check again.";
+        } else {
+            text = "There's more than one game folder in this app's folder:";
+            for (const auto& f : found) text += " " + qilin::utf8_path(f.filename()) + ",";
+            text.back() = '.';
+            text += " Leave only one there (the Files app: On My iPad, Road Rage), then press Check again.";
+        }
+        if (platform::ios::self_test()) {
+            std::fprintf(stderr, "QILIN_IOS_SELFTEST: no game data: %s\n", text.c_str());
+            return {};
+        }
+        if (!platform::ios::ask(found.empty() ? "No game data" : "More than one game folder", text.c_str(), "Check again", "Quit"))
+            std::_Exit(0);
+    }
+}
+
+// The self test's look at the guest's address space, which the game makes
+// first thing: 4 GB reserved, RAM at 0 and at the kernel's two windows (the
+// Mach memory entry guest_ram.cpp maps on iOS), a byte written through each
+// seen through the others, in RAM's first and last pages; and a page of the
+// virtual memory above RAM committed, written and freed. Through a volatile
+// pointer: the compiler knows nothing of two addresses being one page, and
+// with a plain one it answered the comparisons itself, from the last value
+// it had stored at each address (the first three runs of this test in CI
+// failed that way, whatever the mapping).
+bool self_test_memory() {
+    std::string why;
+    const uint32_t ram = host::kRetailRamMb << 20;
+    volatile uint8_t* const base = host::map_guest_ram(ram, &why);
+    if (!base) {
+        std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: %s\n", why.c_str());
+        return false;
+    }
+    const uint64_t views[3] = {0, rt::kRamCachedAlias, rt::kRamWriteCombinedAlias};
+    uint8_t value = 0x5A;
+    for (const uint32_t at : {uint32_t(0x1234), ram - 0x1234})
+        for (const uint64_t written : views) {
+            base[written + at] = ++value;
+            for (const uint64_t read : views)
+                if (base[read + at] != value) {
+                    std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: a write at %08llX isn't seen at %08llX\n",
+                                 static_cast<unsigned long long>(written + at), static_cast<unsigned long long>(read + at));
+                    return false;
+                }
+        }
+    const uint32_t above = ram + 0x100000;
+    host::commit_guest_pages(above, 0x1000);
+    base[above] = value;
+    if (base[above] != value) {
+        std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: a committed page of the virtual memory doesn't keep a write\n");
+        return false;
+    }
+    host::free_guest_pages(above, 0x10000);
+    std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: 4 GB reserved, %u MB of RAM at 3 addresses\n", host::kRetailRamMb);
+    return true;
+}
+
+// The self test's second half (CI, in the Simulator): the window, MoltenVK's
+// device and a few frames presented, as the game's renderer makes them.
+int self_test_display() {
+    std::string why;
+    std::unique_ptr<platform::Window> window = platform::Window::create(std::string(game::kTitle), 640, 480, true, &why);
+    if (!window) {
+        std::fprintf(stderr, "QILIN_IOS_SELFTEST: no window: %s\n", why.c_str());
+        return 1;
+    }
+    platform::Window* w = window.get();
+    gfx::Config gc;
+    gc.surface.instance_extensions = w->vulkan_instance_extensions();
+    gc.surface.loader = w->vulkan_loader();
+    gc.surface.create = [w](void* instance, std::string* error) { return w->create_surface(instance, error); };
+    gc.surface.size = [w](uint32_t* pw, uint32_t* ph) { w->pixel_size(pw, ph); };
+    std::unique_ptr<gfx::Renderer> renderer = gfx::Renderer::create(gc, &why);
+    if (!renderer) {
+        std::fprintf(stderr, "QILIN_IOS_SELFTEST: no renderer: %s\n", why.c_str());
+        return 1;
+    }
+    std::fprintf(stderr, "QILIN_IOS_SELFTEST: drawing with %s\n", renderer->device_name().c_str());
+    static const float grey[4] = {0.2f, 0.2f, 0.2f, 1.0f};
+    for (int frame = 0; frame < 60; ++frame) {
+        w->pump();
+        if (w->quit_requested()) {
+            std::fprintf(stderr, "QILIN_IOS_SELFTEST: the window was closed at frame %d\n", frame);
+            break;
+        }
+        if (frame < 3 || frame % 20 == 0) std::fprintf(stderr, "QILIN_IOS_SELFTEST: frame %d\n", frame);
+        renderer->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, grey, 1.0f, 0);
+        renderer->present();
+    }
+    std::fprintf(stderr, "QILIN_IOS_SELFTEST: passed\n");
+    std::fflush(nullptr);
+    std::_Exit(0);  // what a quit does: no teardown
+}
+
+std::string g_program, g_folder;
+char* g_args[3];
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    platform::ios::start();
+    std::printf("qilin_run: %s for iPadOS; data folder %s\n", std::string(game::kTitle).c_str(),
+                qilin::utf8_path(platform::default_data_folder()).c_str());
+    g_folder = disc_folder_in_documents();
+    if (platform::ios::self_test()) {
+        // On a stack of the game's size, switched to as the game's start-up is (below).
+        platform::ios::log_endings();
+        platform::ios::run_on_big_stack([](void*) { return self_test_memory() ? self_test_display() : 1; }, nullptr, size_t(16) << 20);
+        // (A pass ends the program itself. Returning would leave UIKit's app running.)
+        std::fprintf(stderr, "QILIN_IOS_SELFTEST: ended by a failed check\n");
+        std::fflush(nullptr);
+        std::_Exit(1);
+    }
+    g_program = argc > 0 && argv[0] ? argv[0] : "qilin_run";
+    g_args[0] = g_program.data(), g_args[1] = g_folder.data(), g_args[2] = nullptr;
+    // On a stack as large as Windows gives the desktop game's main thread
+    // (iOS gives the main thread 1 MB): the start-up runs lifted code here,
+    // and the thread stays to pump SDL's events (UIKit's run loop).
+    const int code = platform::ios::run_on_big_stack([](void*) {
+        try {
+            return qilin_run_main(2, g_args);
+        } catch (const std::exception& e) {  // nothing may be thrown past the stack's switch
+            std::fprintf(stderr, "qilin_run: %s\n", e.what());
+        } catch (...) {
+            std::fprintf(stderr, "qilin_run: an exception nobody caught\n");
+        }
+        return 70;
+    }, nullptr, size_t(16) << 20);
+    std::fflush(nullptr);
+    if (code != 0) {
+        const std::string text = "The game couldn't start (code " + std::to_string(code) + "): the log says why.";
+        platform::ios::show_fatal(text.c_str());
+    }
+    std::_Exit(code);
+}
+#endif

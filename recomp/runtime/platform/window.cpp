@@ -8,7 +8,24 @@
 #include <cstdio>
 #define SDL_MAIN_HANDLED  // the runtime's own main() starts everything; SDL is told it's ready
 #include <SDL3/SDL_main.h>
+#if !defined(QILIN_IOS)
 #include <SDL3/SDL_vulkan.h>
+#else
+// iPadOS and iOS: a Metal window, its Vulkan surface made here from the
+// layer of SDL's Metal view, with MoltenVK (linked in) as the Vulkan library.
+// SDL's own Vulkan loading is never used: it would look for a library to
+// load, and find volk's names first. This file includes Vulkan's types only
+// (VK_NO_PROTOTYPES), not volk.h, whose pointers share MoltenVK's names.
+#include <SDL3/SDL_metal.h>
+#include <vulkan/vulkan_core.h>
+#define VK_USE_PLATFORM_METAL_EXT 1
+#include <vulkan/vulkan_metal.h>
+
+#include <atomic>
+#include <chrono>
+
+extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name);  // MoltenVK's
+#endif
 
 #include <cstdlib>
 
@@ -32,11 +49,69 @@ bool start_video(std::string* error) {
     return true;
 }
 
+#if defined(QILIN_IOS)
+SDL_MetalView g_metal_view = nullptr;
+std::atomic<bool> g_background{false}, g_parked{false};
+std::atomic<void (*)()> g_park_pause{nullptr};
+
+// Called by SDL as the system's callbacks arrive (on the main thread, from
+// UIKit's app delegate), before the events are queued.
+bool SDLCALL on_app_event(void*, SDL_Event* e) {
+    switch (e->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        if (!g_background.exchange(true)) {
+            std::printf("qilin_run: the app is in the background: the game is paused\n");
+            std::fflush(stdout);
+        }
+        break;
+    case SDL_EVENT_DID_ENTER_BACKGROUND: {
+        // The game parks at its next frame (d3d.cpp); no GPU work after this
+        // returns. A second at most: a game busy without drawing (loading)
+        // parks at its next frame all the same.
+        g_background.store(true);
+        void (*const pause)() = g_park_pause.load();
+        if (!pause) break;  // nothing draws yet
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (!g_parked.load() && std::chrono::steady_clock::now() < until) pause();
+        break;
+    }
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        if (g_background.exchange(false)) {
+            std::printf("qilin_run: the app is in front again: the game goes on\n");
+            std::fflush(stdout);
+        }
+        break;
+    default: break;
+    }
+    return true;
+}
+#endif
+
 }  // namespace
 
 std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width, uint32_t height, bool fullscreen,
                                        std::string* error) {
     if (!start_video(error)) return nullptr;
+#if defined(QILIN_IOS)
+    // The whole screen, always (the status bar hidden with it), at the
+    // screen's own pixels; its surface from a Metal layer (create_surface).
+    // The view is made here, on the main thread, as UIKit wants: the
+    // renderer is made on the game's thread.
+    (void)width, (void)height, (void)fullscreen;
+    std::unique_ptr<Window> w(new Window);
+    w->window_ = SDL_CreateWindow(title.c_str(), 0, 0, SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_FULLSCREEN);
+    if (!w->window_) {
+        *error = std::string("can't open a window: ") + SDL_GetError();
+        return nullptr;
+    }
+    g_metal_view = SDL_Metal_CreateView(w->window_);
+    if (!g_metal_view) {
+        *error = std::string("can't make a Metal view for the window: ") + SDL_GetError();
+        return nullptr;
+    }
+    SDL_AddEventWatch(on_app_event, nullptr);
+    return w;
+#else
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless, at the desktop's mode
     // As large as fits nine tenths of the main display's usable area, at the
@@ -56,8 +131,10 @@ std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width,
     }
     SDL_SetWindowMinimumSize(w->window_, 160, 120);
     return w;
+#endif
 }
 
+#if !defined(QILIN_IOS)
 Window::~Window() {
     if (window_) SDL_DestroyWindow(window_);
 }
@@ -78,6 +155,43 @@ uint64_t Window::create_surface(void* instance, std::string* error) const {
     }
     return uint64_t(surface);
 }
+#else
+Window::~Window() {
+    SDL_RemoveEventWatch(on_app_event, nullptr);
+    if (g_metal_view) SDL_Metal_DestroyView(g_metal_view);
+    g_metal_view = nullptr;
+    if (window_) SDL_DestroyWindow(window_);
+}
+
+std::vector<const char*> Window::vulkan_instance_extensions() const {
+    return {VK_KHR_SURFACE_EXTENSION_NAME, VK_EXT_METAL_SURFACE_EXTENSION_NAME};
+}
+
+// MoltenVK's own, linked in: the renderer gives it to volk (volkInitializeCustom).
+void* Window::vulkan_loader() const { return reinterpret_cast<void*>(&vkGetInstanceProcAddr); }
+
+uint64_t Window::create_surface(void* instance, std::string* error) const {
+    const auto create = reinterpret_cast<PFN_vkCreateMetalSurfaceEXT>(
+        vkGetInstanceProcAddr(static_cast<VkInstance>(instance), "vkCreateMetalSurfaceEXT"));
+    VkMetalSurfaceCreateInfoEXT ci{};
+    ci.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
+    ci.pLayer = static_cast<const CAMetalLayer*>(g_metal_view ? SDL_Metal_GetLayer(g_metal_view) : nullptr);
+    if (!create || !ci.pLayer) {
+        *error = std::string("can't make a Vulkan surface for the window: ") + (create ? "its Metal view has no layer" : "no vkCreateMetalSurfaceEXT");
+        return 0;
+    }
+    VkSurfaceKHR surface{};
+    if (const VkResult r = create(static_cast<VkInstance>(instance), &ci, nullptr, &surface); r != VK_SUCCESS) {
+        *error = "can't make a Vulkan surface for the window (vkCreateMetalSurfaceEXT: VkResult " + std::to_string(int(r)) + ")";
+        return 0;
+    }
+    return uint64_t(surface);
+}
+
+bool Window::in_background() const { return g_background.load(); }
+void Window::set_parked(bool parked) { g_parked.store(parked); }
+void Window::set_park_pause(void (*pause)()) { g_park_pause.store(pause); }
+#endif
 
 namespace {
 float desktop_aspect(SDL_DisplayID display) {
@@ -105,12 +219,20 @@ void Window::pixel_size(uint32_t* width, uint32_t* height) const {
     *height = uint32_t(h > 0 ? h : 0);
 }
 
+#if !defined(QILIN_IOS)
 bool Window::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
 bool Window::fullscreen() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0; }
 void Window::set_fullscreen(bool on) {
     if (on != fullscreen()) SDL_SetWindowFullscreen(window_, on);
 }
+#else
+// In the background the window shows nothing: the renderer presents nothing.
+bool Window::minimized() const { return g_background.load(); }
+bool Window::fullscreen() const { return true; }  // the whole screen, always
+void Window::set_fullscreen(bool) {}
+#endif
+
 bool Window::take_fullscreen_switch(bool* on) {
     if (!fullscreen_switched_) return false;
     fullscreen_switched_ = false;

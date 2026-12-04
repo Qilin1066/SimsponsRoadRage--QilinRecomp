@@ -32,6 +32,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(QILIN_IOS)
+#include <cstdlib>
+#include <functional>
+#include <pthread.h>
+#endif
 
 #include "clock.hpp"
 #include "host.hpp"
@@ -68,6 +73,36 @@ constexpr uint8_t kDispatchLevel = 2;
 // The quantum: 20 ms, the Xbox kernel's (60 quantum units, 3 a clock tick
 // of 1 ms).
 constexpr auto kQuantum = std::chrono::milliseconds(20);
+
+// A guest thread's host thread, detached. Lifted calls nest as deeply as
+// the guest's, so on iPadOS and iOS, whose threads get 512 KB, it has a
+// 16 MB stack (what Windows gives every thread of the desktop game);
+// elsewhere a std::thread, as before.
+template <class F>
+void start_host_thread(F body) {
+#if defined(QILIN_IOS)
+    auto* fn = new std::function<void()>(std::move(body));
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, size_t(16) << 20);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t id;
+    const int r = pthread_create(&id, &attr, [](void* p) -> void* {
+        std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(p));
+        (*f)();
+        return nullptr;
+    }, fn);
+    pthread_attr_destroy(&attr);
+    if (r != 0) {
+        delete fn;
+        std::fprintf(stderr, "qilin_run: can't start a thread (%s)\n", std::strerror(r));
+        std::fflush(nullptr);
+        std::abort();
+    }
+#else
+    std::thread(std::move(body)).detach();
+#endif
+}
 
 struct ThreadExit {};  // unwinds a terminated thread's host stack
 
@@ -620,7 +655,7 @@ void ps_create_system_thread_ex(rt::Context& c) {
     t->ctx.esp = (top - tls) & ~15u;
     Thread* tp = t.get();
     const uint32_t routine = system ? system : start;
-    std::thread([tp, routine, system, start, context] {
+    start_host_thread([tp, routine, system, start, context] {
         t_self = tp;
         {
             std::unique_lock lk(s().mu);
@@ -634,7 +669,7 @@ void ps_create_system_thread_ex(rt::Context& c) {
         }
         std::unique_lock lk(s().mu);
         if (!tp->terminated) terminate(tp, lk);
-    }).detach();
+    });
     {
         std::lock_guard lk(s().mu);
         s().threads.push_back(std::move(t));

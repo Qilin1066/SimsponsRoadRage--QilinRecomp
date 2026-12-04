@@ -13,6 +13,9 @@
 #include <unordered_map>
 #include <vector>
 #include <span>
+#if defined(QILIN_IOS)
+#include "ios.hpp"
+#endif
 
 namespace qilin::host {
 namespace {
@@ -380,6 +383,10 @@ void mmio_write32(uint32_t addr, uint32_t value, uint32_t at) {
         std::fprintf(stderr, "  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X\n", c->eax,
                      c->ecx, c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
     std::fflush(stderr);
+#if defined(QILIN_IOS)
+    // Shown too: nobody sees an app's output (the log has the rest).
+    platform::ios::show_fatal(strf("The game reached something this port doesn't do yet (at %08X): %s", guest_addr, why).c_str());
+#endif
     std::_Exit(3);  // other guest threads may be blocked: no static destructors
 }
 

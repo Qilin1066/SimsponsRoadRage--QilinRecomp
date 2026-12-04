@@ -60,6 +60,9 @@
 #include "settings.hpp"
 #include "strf.hpp"
 #include "texture_packs.hpp"
+#if defined(QILIN_IOS)
+#include "ios.hpp"
+#endif
 
 namespace qilin::host {
 
@@ -534,6 +537,8 @@ constexpr uint32_t kLiftedSetRenderTarget = 0x15B7B0;  // D3DDevice_SetRenderTar
 constexpr uint32_t kMultisampleNone = 0x11;
 bool drawn_without_multisampling(uint32_t type) { return type == 0 || type == kMultisampleNone || type == 0x1021 || type == 0x1121; }
 
+void guest_pause(std::chrono::milliseconds t);
+
 void create_device(rt::Context& c) {
     static constexpr const char* fn = "Direct3D_CreateDevice";
     const uint32_t behaviour = arg(c, 3), pp = arg(c, 4), out = arg(c, 5);
@@ -588,8 +593,16 @@ void create_device(rt::Context& c) {
         std::fflush(stdout);
         std::fprintf(stderr, "qilin: can't start the renderer: %s\n", error.c_str());
         host::shutdown_player();  // the sound and controllers, which are up already
+#if defined(QILIN_IOS)
+        platform::ios::show_fatal(("The game can't draw: " + error).c_str());
+#endif
         std::exit(3);
     }
+#if defined(QILIN_IOS)
+    // From here the app's going to the background waits for the game to
+    // park (window.hpp), giving it the processor to get there.
+    if (platform::Window* w = d->config.window) w->set_park_pause([] { guest_pause(std::chrono::milliseconds(5)); });
+#endif
     for (int k = 0; k < 3; ++k)
         for (int i = 0; i < 256; ++i) d->gamma[k][i] = uint8_t(i);
     if (d->config.settings) apply_settings(*d, *d->config.settings);
@@ -1223,15 +1236,66 @@ void pump_window(const Device& d) {
     }
 }
 
-// A pause in a loop that holds the game still (under the settings menu). The
-// window's events (the menu's keys, the window's closing) are read by the
-// host's first thread (run.cpp's last loop), which needs the guest's
-// processor to do it; this game draws from another thread (the title's main
-// thread, which XAPI's start-up creates). So the pause is the guest's kind,
-// which hands the processor on: a host sleep here would keep it, and the
-// events would never be read again (the menu could not be closed, nor the
-// window). As Barbie Horse Adventures' (its iPad port's fix).
+// A pause in a loop that holds the game still (under the settings menu, or
+// on iPadOS parked in the background). The window's events (the menu's keys,
+// the window's closing, the app's coming and going) are read by the host's
+// first thread (run.cpp's last loop), which needs the guest's processor to do
+// it; this game draws from another thread (the title's main thread, which
+// XAPI's start-up creates). So the pause is the guest's kind, which hands the
+// processor on: a host sleep here would keep it, and the events would never
+// be read again (the menu could not be closed, nor the window). As Barbie
+// Horse Adventures' (its iPad port's fix).
 void guest_pause(std::chrono::milliseconds t) { host::sched::sleep_until(host::clock::now() + t); }
+
+#if defined(QILIN_IOS)
+// iPadOS allows no GPU work in the background (platform::Window's
+// in_background, from SDL's "will enter background" to "did enter
+// foreground"). parked_now: whether the app is there, having let what was
+// submitted finish the first time it's asked (the renderer's park), and said
+// so to the window (whose "did enter background" waits for it).
+bool parked_now(Device& d) {
+    platform::Window* w = d.config.window;
+    if (!w) return false;
+    static bool parked = false;
+    if (w->in_background()) {
+        if (!parked) {
+            d.renderer->park(true);
+            parked = true;
+            w->set_parked(true);
+        }
+        return true;
+    }
+    if (parked) {
+        parked = false;
+        d.renderer->park(false);
+        w->set_parked(false);
+    }
+    return false;
+}
+
+// At a frame's end (Swap): in the background the game stands still here
+// until the app is in front again, its sound paused and the time it was away
+// taken off its clocks (its vblanks, the time-stamp counter and KeTickCount,
+// the sound's), as the settings menu does. The window's images are made
+// again at the next present (the renderer's park).
+void park_in_background(Device& d) {
+    if (!parked_now(d)) return;
+    if (d.config.input) d.config.input->stop_rumble();
+    const auto paused = host::clock::now();
+    host::game_clock_pause(true);
+    pause_audio(true);
+    while (parked_now(d)) {
+        pump_window(d);
+        guest_pause(std::chrono::milliseconds(20));
+    }
+    pause_audio(false);
+    d.epoch += host::clock::now() - paused;
+    host::game_clock_pause(false);
+    d.last_shown = {};
+    d.frame_began = {};
+    if (d.menu) d.menu->restart_frame_times();
+}
+#endif
 
 // Long frames are logged (stderr, which the player kit keeps in run.log),
 // with where their time went: the game's own work up to Swap (and, within
@@ -1282,6 +1346,9 @@ void swap(rt::Context& c) {
         ret(c, d.swaps, 4);
         return;
     }
+#if defined(QILIN_IOS)
+    park_in_background(d);
+#endif
     // The surface objects by role, as the device's array holds them: the
     // back buffer, the front buffer, the next (with two back buffers).
     const uint32_t n_fb = uint32_t(d.frame_buffers.size()), was_back = d.renderer->back_index();
@@ -1357,6 +1424,12 @@ void swap(rt::Context& c) {
         pause_audio(true);
         while (d.menu->open()) {
             pump_window(d);
+#if defined(QILIN_IOS)
+            if (parked_now(d)) {
+                guest_pause(std::chrono::milliseconds(20));
+                continue;
+            }
+#endif
             d.menu->tick();
             d.renderer->present_again();
             guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)
@@ -4158,6 +4231,9 @@ void register_d3d(const D3dConfig& config) {
         Device& d = *g_device;
         pump_window(d);
         // Pixels the title writes into a frame buffer while it waits (no draws, no Swap).
+#if defined(QILIN_IOS)
+        if (d.config.window && d.config.window->in_background()) return;
+#endif
         const auto now = host::clock::now();
         if (!d.cpu_frames.empty() && now - d.cpu_frames_checked >= std::chrono::milliseconds(16)) {
             d.cpu_frames_checked = now;

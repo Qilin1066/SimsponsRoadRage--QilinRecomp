@@ -226,6 +226,21 @@ void Menu::tick() {
     ImGui_ImplVulkan_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
+#if defined(QILIN_IOS)
+    // iPadOS: the menu, the hint and the frame times keep to SDL's safe area
+    // (the window less the rounded corners and the home indicator's strip),
+    // as Toy Commander's menu does; every page places itself in WorkPos and
+    // WorkSize.
+    if (ImGuiViewport* vp = ImGui::GetMainViewport()) {
+        SDL_Rect safe{};
+        if (SDL_GetWindowSafeArea(window_.sdl(), &safe) && safe.w > 0 && safe.h > 0) {
+            const float x0 = std::max(vp->WorkPos.x, vp->Pos.x + float(safe.x)), y0 = std::max(vp->WorkPos.y, vp->Pos.y + float(safe.y));
+            const float x1 = std::min(vp->WorkPos.x + vp->WorkSize.x, vp->Pos.x + float(safe.x + safe.w));
+            const float y1 = std::min(vp->WorkPos.y + vp->WorkSize.y, vp->Pos.y + float(safe.y + safe.h));
+            if (x1 > x0 && y1 > y0) vp->WorkPos = ImVec2(x0, y0), vp->WorkSize = ImVec2(x1 - x0, y1 - y0);
+        }
+    }
+#endif
     if (counter) draw_frame_times();
     if (hint) draw_hint();
     else if (open_ && !peek_) draw_menu();
@@ -362,12 +377,14 @@ void Menu::aspect_combo() {
 }
 
 void Menu::display_page() {
+#if !defined(QILIN_IOS)  // iPadOS: the whole screen, always
     ImGui::SeparatorText("Window");
     bool full = window_.fullscreen();
     if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) {
         window_.set_fullscreen(full);
         s_.fullscreen = full;
     }
+#endif
     ImGui::SeparatorText("Picture");
     aspect_combo();
     int scaling = int(s_.scaling);

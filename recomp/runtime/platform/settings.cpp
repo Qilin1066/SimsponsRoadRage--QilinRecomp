@@ -302,6 +302,12 @@ std::filesystem::path default_data_folder() {
     };
 #if defined(_WIN32)
     std::filesystem::path base = env("LOCALAPPDATA");
+#elif defined(QILIN_IOS)
+    // iPadOS and iOS: in the app's Documents (its HOME is its container),
+    // which the Files app shows (On My iPad, the game), so players can see
+    // and copy their saves, and backups take them.
+    std::filesystem::path base = env("HOME");
+    if (!base.empty()) base /= "Documents";
 #elif defined(__APPLE__)
     std::filesystem::path base = env("HOME");
     if (!base.empty()) base /= "Library/Application Support";

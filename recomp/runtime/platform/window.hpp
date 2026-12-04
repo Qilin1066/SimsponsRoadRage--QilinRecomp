@@ -61,6 +61,21 @@ public:
     ::SDL_Window* sdl() const { return window_; }
     bool quit_requested() const { return quit_; }
 
+#if defined(QILIN_IOS)
+    // iPadOS allows no GPU work in the background: from SDL's "will enter
+    // background" (the app no longer in front: Control Centre, a call, the
+    // home screen) until "did enter foreground" this is true, and the game
+    // parks (d3d.cpp). The system's callbacks reach SDL on the main thread
+    // while the game draws on its own; "did enter background" waits (a
+    // second at most) for the game to say it has parked, with set_parked,
+    // calling `pause` between its looks: the drawing thread may need what
+    // the main thread holds to get there (the guest's processor, d3d.cpp).
+    // Until one is set nothing draws, and nothing is waited for.
+    bool in_background() const;
+    void set_parked(bool parked);
+    void set_park_pause(void (*pause)());
+#endif
+
 private:
     Window() = default;
     ::SDL_Window* window_ = nullptr;

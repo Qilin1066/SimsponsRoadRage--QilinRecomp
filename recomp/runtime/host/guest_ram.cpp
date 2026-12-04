@@ -39,6 +39,11 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#if defined(QILIN_IOS)
+#include <mach/mach.h>
+
+#include "ios.hpp"
+#endif
 
 namespace qilin::host {
 namespace {
@@ -134,6 +139,65 @@ bool host_read_only(uint8_t* p, size_t n, std::string* error) {
     *error = "VirtualProtect failed (" + std::to_string(GetLastError()) + ")";
     return false;
 }
+#elif defined(QILIN_IOS)
+// iPadOS and iOS: an app's sandbox has no shared-memory objects to map
+// twice (shm_open), so RAM is a Mach memory entry (a named, anonymous memory
+// object of the task's own) mapped at each of its addresses in the
+// reservation with vm_map, as the desktops map one object three times. The
+// rest is as on the desktops: one reservation, the virtual memory its own
+// pages.
+uint8_t* map(uint32_t ram, std::string* error) {
+    void* r = mmap(nullptr, kReservation, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (r == MAP_FAILED) {
+        // The system's limit on an app's address space: the extended virtual
+        // addressing entitlement lifts it (docs/platforms.md, the iPad).
+        *error = std::string("can't reserve 4 GB of address space: ") + std::strerror(errno);
+        return nullptr;
+    }
+    auto* base = static_cast<uint8_t*>(r);
+    memory_object_size_t size = ram;
+    mach_port_t object = MACH_PORT_NULL;
+    kern_return_t kr = mach_make_memory_entry_64(mach_task_self(), &size, 0, MAP_MEM_NAMED_CREATE | VM_PROT_READ | VM_PROT_WRITE, &object,
+                                                 MACH_PORT_NULL);
+    if (kr != KERN_SUCCESS || size < ram) {
+        *error = std::string("can't create guest RAM (mach_make_memory_entry_64: ") + mach_error_string(kr) + ")";
+        return nullptr;
+    }
+    for (const View& v : views(ram)) {
+        vm_address_t at = vm_address_t(base + v.at);
+        kr = vm_map(mach_task_self(), &at, vm_size_t(v.size), 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, object, 0, FALSE,
+                    VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_NONE);
+        if (kr != KERN_SUCCESS || at != vm_address_t(base + v.at)) {
+            *error = "can't map guest RAM at " + std::to_string(v.at) + " (vm_map: " + mach_error_string(kr) + ")";
+            return nullptr;
+        }
+    }
+    mach_port_deallocate(mach_task_self(), object);  // the mappings keep it
+    return base;
+}
+
+size_t host_page() {
+    static const size_t page = size_t(sysconf(_SC_PAGESIZE));
+    return page;
+}
+void host_commit(uint8_t* p, size_t n) {
+    if (mprotect(p, n, PROT_READ | PROT_WRITE) != 0) {
+        std::fprintf(stderr, "qilin_run: can't commit %zu bytes of guest virtual memory: %s\n", n, std::strerror(errno));
+        std::abort();
+    }
+}
+void host_free(uint8_t* p, size_t n) {  // fresh inaccessible pages, the old ones returned to the host
+    mmap(p, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+}
+void host_keep(uint8_t* p, size_t n) {  // the same pages, no access
+    if (mprotect(p, n, PROT_NONE) != 0) host_free(p, n);
+}
+void host_take_back(uint8_t* p, size_t n) { host_commit(p, n); }
+bool host_read_only(uint8_t* p, size_t n, std::string* error) {
+    if (mprotect(p, n, PROT_READ) == 0) return true;
+    *error = std::string("mprotect failed: ") + std::strerror(errno);
+    return false;
+}
 #else
 uint8_t* map(uint32_t ram, std::string* error) {
     int fd = -1;
@@ -213,6 +277,9 @@ void stop_at(uintptr_t host_address) {
     WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, DWORD(n), &written, nullptr);
 #else
     [[maybe_unused]] const ssize_t written = write(2, line, n);
+#endif
+#if defined(QILIN_IOS)
+    platform::ios::keep_stop(line + 16, n - 17);  // shown at the next start (ios.hpp): from "guest memory", less the line's end
 #endif
     std::_Exit(3);
 }

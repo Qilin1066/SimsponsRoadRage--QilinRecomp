@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
+# iPadOS and iOS (-DCMAKE_SYSTEM_NAME=iOS, tools/player-kit/ios.cmake): iOS
+# 16, the oldest the iOS kit is built for (docs/platforms.md, the iPad).
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 16.0 CACHE STRING "oldest iOS the runtime runs on")
+endif()
 # macOS: what players run (the runtime, qilin_run) is built for macOS 10.15,
 # the oldest macOS a Vulkan 1.3 MoltenVK runs on; so it avoids std::format,
 # which Apple's libc++ only has from 13.3 (recomp/runtime/strf.hpp). The
@@ -66,6 +71,17 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$")
 endif()
 
 option(QILIN_WERROR "Treat warnings in our own code as errors" OFF)
+# iPadOS and iOS: the game's runtime only (the iOS kit), for a device or the
+# Simulator, as Toy Commander's (ToyCommander--QilinRecomp) is. QILIN_IOS is
+# defined for every compile: the platform layer's iOS side
+# (recomp/runtime/platform/ios.cpp), the game from the app's Documents
+# (recomp/runtime/host/run.cpp).
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(QILIN_IOS ON)
+    add_compile_definitions(QILIN_IOS=1)
+else()
+    set(QILIN_IOS OFF)
+endif()
 option(QILIN_REQUIRE_LAUNCHER_TESTS "Require the launcher's build test (CI): a native build, not a cross-compile" OFF)
 
 # ---- Zydis (vendored, MIT) ----
@@ -202,8 +218,32 @@ target_link_libraries(qilin_x87_consistency PRIVATE qilin_runtime qilin_warnings
 add_test(NAME qilin_x87_consistency COMMAND qilin_x87_consistency 200000)
 
 # ---- Renderer: Vulkan 1.3, loaded at run time through volk (no SDK or link-time Vulkan needed) ----
-add_library(qilin_volk STATIC third_party/volk/volk.c)
-target_include_directories(qilin_volk PUBLIC third_party/volk third_party/vulkan-headers/include)
+if(NOT QILIN_IOS)
+    add_library(qilin_volk STATIC third_party/volk/volk.c)
+    target_include_directories(qilin_volk PUBLIC third_party/volk third_party/vulkan-headers/include)
+else()
+    # iPadOS and iOS: MoltenVK is linked in statically (an app can't load a
+    # library of its own), and its library defines every Vulkan function
+    # under its own name, which volk's pointers share. So volk is compiled as
+    # C++ with its pointers in namespace volk (VOLK_NAMESPACE, which the
+    # vendored volk predates: the release Toy Commander's iOS kit uses is
+    # fetched, with the Vulkan headers of the same release), and given
+    # MoltenVK's vkGetInstanceProcAddr (platform/window.cpp).
+    include(FetchContent)
+    FetchContent_Declare(qilin_ios_volk
+        URL https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+        URL_HASH SHA256=1547d8d74395d4048fb3f4a6313da56db626e89b55db238d0d7e8944c8a645f3
+        DOWNLOAD_EXTRACT_TIMESTAMP ON SOURCE_SUBDIR no-cmake)
+    FetchContent_Declare(qilin_ios_vulkan_headers
+        URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+        URL_HASH SHA256=4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e
+        DOWNLOAD_EXTRACT_TIMESTAMP ON SOURCE_SUBDIR no-cmake)
+    FetchContent_MakeAvailable(qilin_ios_volk qilin_ios_vulkan_headers)
+    add_library(qilin_volk STATIC ${qilin_ios_volk_SOURCE_DIR}/volk.c)
+    set_source_files_properties(${qilin_ios_volk_SOURCE_DIR}/volk.c PROPERTIES LANGUAGE CXX)
+    target_include_directories(qilin_volk PUBLIC ${qilin_ios_volk_SOURCE_DIR} ${qilin_ios_vulkan_headers_SOURCE_DIR}/include)
+    target_compile_definitions(qilin_volk PUBLIC VOLK_NAMESPACE VK_NO_PROTOTYPES)
+endif()
 target_link_libraries(qilin_volk PUBLIC ${CMAKE_DL_LIBS})
 # The player's files (settings, pipeline cache, save history), replaced whole
 # through a checked, synced temporary (recomp/runtime/platform/file_store.hpp).
@@ -256,6 +296,13 @@ if(NOT TARGET SDL3::SDL3)
     set(SDL_GPU OFF CACHE BOOL "" FORCE)
     set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
     set(SDL_X11_XTEST OFF CACHE BOOL "" FORCE)  # synthetic input: not needed
+    if(QILIN_IOS)
+        # Not used on iPadOS: OpenGL ES (no OpenGL anywhere), and HIDAPI,
+        # whose Bluetooth controllers would need a Bluetooth permission;
+        # controllers come through Apple's GameController.
+        set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+        set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+    endif()
     FetchContent_Declare(SDL3
         URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20.tar.gz
         URL_HASH SHA256=f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f
@@ -278,6 +325,12 @@ add_library(qilin_platform STATIC recomp/runtime/platform/window.cpp recomp/runt
     recomp/runtime/platform/audio_out.cpp)
 target_include_directories(qilin_platform PUBLIC recomp/runtime/platform PRIVATE recomp/runtime)
 target_link_libraries(qilin_platform PUBLIC SDL3::SDL3 qilin_file_store PRIVATE qilin_warnings)
+if(QILIN_IOS)
+    # The iPad's side (ios.hpp): the data folder in Documents, the log, the
+    # messages, the game's stack; the window's surface needs Vulkan's types.
+    target_sources(qilin_platform PRIVATE recomp/runtime/platform/ios.cpp)
+    target_link_libraries(qilin_platform PRIVATE qilin_volk)
+endif()
 
 # ---- The settings menu: Dear ImGui (MIT, vendored as ApbArcade--QilinRecomp has it) over the window ----
 add_library(qilin_imgui STATIC
@@ -409,7 +462,9 @@ set(QILIN_KIT_CXXFLAGS "-O2 -DNDEBUG -std=c++23 -ffp-contract=off -fno-fast-math
 if(QILIN_CHECKED_MEMORY)
     string(APPEND QILIN_KIT_CXXFLAGS " -DQILIN_CHECKED_MEMORY")
 endif()
-if(APPLE)
+if(QILIN_IOS)
+    include(tools/player-kit/ios.cmake)  # the Mac download's iOS kit, built for iOS
+elseif(APPLE)
     include(tools/player-kit/macos.cmake)
 endif()
 if(QILIN_PLAYER_KIT)
@@ -427,7 +482,9 @@ if(QILIN_PLAYER_KIT)
     set(kit_libraries roadrage_kit_main qilin_host qilin_ui qilin_imgui qilin_gfx qilin_audio qilin_platform qilin_file_store qilin_xbe qilin_volk SDL3-static)
     set(kit_dir "${CMAKE_BINARY_DIR}/kit")
     set(kit_archive "${kit_dir}/libroadrage_kit.a")
-    if(APPLE)
+    if(QILIN_IOS)
+        qilin_player_kit_ios()  # tools/player-kit/ios.cmake
+    elseif(APPLE)
         qilin_player_kit_macos()  # tools/player-kit/macos.cmake
     else()
         set(mri "CREATE ${kit_archive}\n")
@@ -496,10 +553,12 @@ if(QILIN_PLAYER_KIT)
             install(FILES $<TARGET_OBJECTS:qilin_game_icon> DESTINATION kit/lib RENAME icon.o COMPONENT player)
         endif()
     endif()
-    install(TARGETS qilin RUNTIME DESTINATION kit COMPONENT player)
-    install(FILES "${kit_archive}" DESTINATION kit/lib COMPONENT player)
-    install(FILES "${kit_dir}/build-flags.txt" DESTINATION kit COMPONENT player)
-    install(FILES recomp/runtime/guest.hpp recomp/runtime/x87_math.hpp DESTINATION kit/include COMPONENT player)
+    if(NOT QILIN_IOS)  # (the iOS kit is laid out by tools/player-kit/package-ios-kit.sh)
+        install(TARGETS qilin RUNTIME DESTINATION kit COMPONENT player)
+        install(FILES "${kit_archive}" DESTINATION kit/lib COMPONENT player)
+        install(FILES "${kit_dir}/build-flags.txt" DESTINATION kit COMPONENT player)
+        install(FILES recomp/runtime/guest.hpp recomp/runtime/x87_math.hpp DESTINATION kit/include COMPONENT player)
+    endif()
 endif()
 
 # ---- End to end, without the game: small hand-assembled Xbox programs ----
