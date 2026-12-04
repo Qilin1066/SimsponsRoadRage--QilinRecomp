@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
 Findings of the cross-project audit applied: things the sister projects have that this one's ports skipped.
 
 ### Added
