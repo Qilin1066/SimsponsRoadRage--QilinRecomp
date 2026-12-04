@@ -6,6 +6,32 @@ It has the same requirements and scope as its sister projects, down to the same 
 
 > **No game data is included, and none ever will be.** You need your own copy of the game: the USA release (EA-019). The tools read your disc image, or the files extracted from it, from a path you give them. `.gitignore` keeps game files, and anything generated from them, out of the repo.
 
+## Features
+
+The settings are in the game's own menu (F1 or Esc; on a controller, Back and Start together).
+
+### Picture
+
+- **Widescreen and ultrawide** — 4:3, 16:10, 16:9, 21:9 and 32:9, or the screen's own shape; every camera sees more at the sides rather than stretching.
+- **HUD placement** — on screens wider than 4:3 the HUD sits at the screen's edges, in the middle 4:3 or stretched as the game draws it.
+- **Higher render resolution** — 1× to 4× the original 480 lines, or matched to the window's size.
+- **SMAA and AMD FSR 1** — SMAA anti-aliasing, and FSR 1 upscaling with adjustable sharpness.
+- **Anisotropic filtering** — 2× to 16× on the 3D world's textures, with the HUD, text and map left as the console filters them.
+- **CRT look** — optional scanlines and phosphor stripes, besides sharp whole-multiple scaling, fit or fill.
+- **Texture packs** — replacement textures loaded from the data folder, and the game's own textures saved out to make them.
+
+### Performance
+
+- **Higher frame rates** — 60, the display's refresh rate (120, 144, 240 Hz) or unlimited, with the game stepping by real time.
+- **Low latency** — vsync off, or vsync with at most one frame waiting; a frame-time graph on F3.
+
+### Play
+
+- **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble; Windows' XInput is read directly when SDL sees none.
+- **Keyboard** — plays controller 1, with keys rebound in the menu.
+- **Sound** — 5.1 surround or stereo, on the sound device you choose.
+- **Windows, Linux, Raspberry Pi and macOS** — downloads with a launcher that builds the game from your copy.
+
 ## Status
 
 **It plays from start-up into a race.** The game runs without a stop from power-on through the Bink movies, the title screen, the front end's menus (driver, starting location) and the loading screen into a race, which plays with pictures and sound. Widescreen reaches every camera, the F1 settings menu acts on this game, and F9 writes a capture of the next frames for bug reports.
