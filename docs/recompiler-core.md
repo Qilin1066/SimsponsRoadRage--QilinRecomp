@@ -61,7 +61,7 @@ The sister project's, brought over with this build's addresses; its `docs/recomp
 difftest.py --qilin build/qilin --xbe default.xbe --work /tmp/qd --cxx g++-14 --trials 8
 ```
 
-About 10 minutes for every function on the cloud workspace's two cores (v0.12.1), after a build of several minutes; `--test ADDR,...` runs some, `--reuse` keeps the built library.
+About 10 minutes for every function on two cores (v0.12.1), after a build of several minutes; `--test ADDR,...` runs some, `--reuse` keeps the built library.
 
 **Its settings are derived, not written down** (`tools/difftest/settings.py`, read by `difftest.py` at start). `qilin lift` writes `gen/conventions.json` (the code sections, the library ranges and `game.hpp`'s conventions); `settings.py` reads it with `table.cpp` and the reachable listing and works out:
 - the code pages: the page-rounded span of the code sections (`0x11000`-`0x1B8000` here);
@@ -166,7 +166,7 @@ A tail call (`jmp`, `jcc`, `jecxz`) to one runs the body the same way, then retu
 
 On this game 443 leaves run inline at 4,071 call and tail-call sites (1,109 qualify; the rest are only reached indirectly). With MSVC a call to a getter (`mov eax, [0x21C914]; ret`) becomes the store of the return address and the load; the check of the return address folds away.
 
-**Results of round 6** (fedccb9 against these changes; the race script's frames 2100 and 4200 are byte-identical). The machine was shared with other agents' builds, which made one run at a time useless (the same build gave 16.5 to 33 billion cycles); so the builds compared ran side by side, four or five at once, several rounds, and only the ratios within a round count.
+**Results of round 6** (fedccb9 against these changes; the race script's frames 2100 and 4200 are byte-identical). The machine was shared with other builds, which made one run at a time useless (the same build gave 16.5 to 33 billion cycles); so the builds compared ran side by side, four or five at once, several rounds, and only the ratios within a round count.
 - Race, game thread (900 frames, five rounds on a quiet machine): fedccb9 19.05 billion cycles on average, the same code without inlining (`--inline 0`) 19.18, these changes 19.06. Within the noise of about 1% between builds in a round: no measurable change. Samples in the lifted code's own instructions fell from 31.5% to 30.9% of the thread.
 - The variants tried, against `--inline 0` in the same rounds: leaves up to 12 instructions without x87 1% to 2% fewer cycles in 7 of 8 rounds; with x87 leaves up to 12 about 0.5% fewer; up to 32 without x87 about 1% fewer; up to 32 with x87 leaves 0.7% more, and `qilin_run.exe` 750 KB larger (100 x87 leaves of up to 32 instructions: each copy syncs the x87 stack through the Context on both sides and carries the arithmetic's inlined fast paths).
 - MSVC x64: `qilin_run.exe` 15,684,608 bytes before, 15,611,392 after; `lifted_060.obj`'s `.text` 708,263 and 709,298, all lifted files' 11,032,766 and 11,049,670 (0.15% more).

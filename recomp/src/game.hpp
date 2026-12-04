@@ -164,7 +164,7 @@ inline Conventions conventions() {
     // loaded from a save (0x15170): the settings menu's language goes in.
     c.after_return = {0x14C40, 0x15170};
     // Native code before the cameras' SetFOV (0xD39D0, thiscall, ret 8; the
-    // d3d agent's finding, docs/graphics.md): its field of view and aspect
+    // D3D work's finding, docs/graphics.md): its field of view and aspect
     // are widened there for pictures wider than 4:3 (host/aspect.cpp).
     // polish: and before XAPI's GetTickCount (0x960B2: the game's frame
     // clock, through its jump at 0x15310, and Bink's), which reads
