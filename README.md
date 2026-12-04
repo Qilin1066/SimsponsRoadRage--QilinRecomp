@@ -1,5 +1,7 @@
 # SimsponsRoadRage--QilinRecomp
 
+**Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
+
 A static recompilation of **The Simpsons: Road Rage** (Radical Entertainment / Electronic Arts / Fox Interactive, original Xbox, 2001) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK. Efficiency is the first priority: a Raspberry Pi 4–class board is the reference for low-end hardware, not a floor.
 
 It has the same requirements and scope as its sister projects, down to the same settings menu: [GBTGhoulies--QilinRecomp](https://github.com/Qilin1066/GBTGhoulies--QilinRecomp) and [BarbieWildHorseRescue--QilinRecomp](https://github.com/Qilin1066/BarbieWildHorseRescue--QilinRecomp) (the same console, and the models: this repository was seeded from Barbie's), [ToyCommander--QilinRecomp](https://github.com/Qilin1066/ToyCommander--QilinRecomp) (whose launcher the downloads share) and the other QilinRecomp projects. ("Simspons" is the repository's spelling; the game is The Simpsons.)
@@ -30,7 +32,7 @@ The settings are in the game's own menu (F1 or Esc; on a controller, Back and St
 - **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble; Windows' XInput is read directly when SDL sees none.
 - **Keyboard** — plays controller 1, with keys rebound in the menu.
 - **Sound** — 5.1 surround or stereo, on the sound device you choose.
-- **Windows, Linux, Raspberry Pi and macOS** — downloads with a launcher that builds the game from your copy.
+- **Windows, Linux, Raspberry Pi and macOS** — downloads with a launcher that builds the game from your copy; the Mac app can also build it for an iPad or iPhone.
 
 ## Status
 
@@ -159,7 +161,7 @@ On Windows, with Visual Studio 2022 17.10 or later ("Desktop development with C+
 | `recomp/runtime/host/` | The host side: `qilin_run`, the replacement registry, guest RAM, the kernel, the scheduler, the file system, Direct3D, DirectSound and the controller library |
 | `recomp/tests/` | Unit tests and the hand-assembled test programs; none needs game files |
 | `tools/build-roadrage.sh`, `tools/build-roadrage.ps1` | Build the game from a clone (Linux and macOS; Windows) |
-| `tools/player-kit/` | The downloads (Windows, Linux, macOS): packaging, their checks and READMEs, and the launcher (`launcher/`, shared with the other QilinRecomp projects) |
+| `tools/player-kit/` | The downloads (Windows, Linux, macOS, and the iOS kit the Mac app carries): packaging, their checks and READMEs, and the launcher (`launcher/`, shared with the other QilinRecomp projects) |
 | `tools/check/` | The LLVM decoder cross-check and the x87 checks |
 | `tools/difftest/` | The differential test |
 | `tools/gen/` | Generators for committed tables and shaders |

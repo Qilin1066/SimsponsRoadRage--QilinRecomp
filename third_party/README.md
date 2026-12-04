@@ -22,3 +22,5 @@ platform. Only `CMakeLists.txt`, `cmake/`, `include/`, `src/`, `LICENSE` and
 To update: fetch the new tag with `--recurse-submodules`, copy the same
 directories over, update this table, rebuild, and rerun the LLVM decoder
 cross-check (`tools/check/verify_decoder.py`).
+
+The iOS kit (iPadOS and iOS, `tools/player-kit/ios.cmake`) is built from two more, fetched by CMake and pinned by SHA-256 only when configuring for iOS, never vendored: volk and Vulkan-Headers at `vulkan-sdk-1.4.363.0` (the same licences as the vendored ones; that volk has `VOLK_NAMESPACE`, which keeps its pointers' names apart from MoltenVK's functions), and MoltenVK v1.4.2's static library for iOS (Apache-2.0; from its release's `MoltenVK-ios.tar`, pinned in `.github/workflows/player-kit-macos.yml`), merged into the kit's archive unchanged. `docs/platforms.md`, "The iPad".
