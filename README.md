@@ -179,6 +179,8 @@ This project's own code and documentation are under the [GNU General Public Lice
 
 The game itself belongs to its owners (Electronic Arts, Fox Interactive, Radical Entertainment, and The Simpsons' rights holders) and is not covered by anything here: you need your own copy, and nothing built from it may be shared.
 
+This is an unofficial fan project. It is not affiliated with, authorised or endorsed by Electronic Arts, Fox Interactive, Radical Entertainment, 20th Century Studios, Gracie Films or Microsoft. The Simpsons, Xbox and the other names here are trademarks of their owners, used only to say which game and console this project works with.
+
 ## Design targets
 
 - **Efficiency and reliability come first.** Cheap to run on low-end hardware; fail loudly rather than misbehave quietly.
