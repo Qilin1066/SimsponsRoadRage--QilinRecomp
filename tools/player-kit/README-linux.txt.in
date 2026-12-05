@@ -17,6 +17,12 @@ xdvdfs). That gives a folder holding default.xbe, the .rcf files and the
 folders art, movies and sound. If you have the disc image (an .iso file), extract it first:
 the game reads its files from that folder while it runs.
 
+This is an unofficial fan project. It is not affiliated with, authorised or
+endorsed by Electronic Arts, Fox Interactive, Radical Entertainment, 20th
+Century Studios, Gracie Films or Microsoft. The Simpsons, Xbox and the other
+names here are trademarks of their owners, used only to say which game and
+console this works with.
+
 Changes: CHANGELOG.md on the project's page.
 
 
