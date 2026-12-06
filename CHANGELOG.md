@@ -9,11 +9,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Four more isolated Road Rage map routes for Springfield Dam, Nuclear Power Plant, Downtown, and Springfield Mountains. Each reaches frame 4,200 with Bart and zero clock warnings using the documented guest-RAM unlock fixture.
 - Two-process route support verifies named save files and independently records reload frames and audio with guest-RAM pokes cleared. The Road Rage fixture saves through the stock menus, reloads `A.SAV`, and drives in the restored Entertainment District.
 - A fresh-disk two-controller Head to Head route with Homer and Marge driving separate paths in Evergreen Terrace through frame 4,950, with zero clock warnings.
-- A separate Dark Summit First Cut diagnostic route through frame 6,400. Final images match across runs; sparse PCM differences remain unresolved, so this route is excluded from the combined frame/audio release gate.
+- A Dark Summit First Cut route through frame 6,400 with matching final images and complete stereo audio dumps across fresh-disk replays.
 
 ### Fixed
 
 - Release uploads use the workflow's scoped token with `contents: write`, avoiding an optional restricted personal token that rejected the 0.5.0 package uploads.
+- Gain ramps continue across short mix blocks and retarget from their current level instead of dropping the rest of the fade.
+- Rewritten ADPCM buffers invalidate stale decoded samples without discarding unchanged cached blocks. Stream flushes and restarts clear stale interpolation and decode history.
+- Native-rate audio reads the current source frame directly, avoiding unused interpolation-window staging and lookahead decoding. Buffer and stream voices cache their quantized step until the effective pitch changes.
+- Virtual-time GPU busy and visibility-result polling wait for completion without charging guest time. Dark Summit's GPU polling loop can no longer vary its sound updates and thread yields with host GPU load; its First Cut route now matches all 5,402,932 stereo audio frames across runs.
+- Scarface lifts three additional retail script callbacks for data-field updates, aiming, and dance-volume entry. All 830 audited script and wrapper registrations resolve in the generated dispatch table; gameplay encounters with the new callbacks remain unverified.
 
 ## [0.5.0] - 2026-12-06
 

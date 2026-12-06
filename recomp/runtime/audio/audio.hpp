@@ -224,7 +224,15 @@ private:
     Svf dls2_[2], peq_[2];          // per channel
     double i3dl2_[2] = {};          // a 3D voice's direct and room one-pole states
     std::vector<float> room_;       // process(): a 3D voice's room path (routes 5 and 7)
-    std::vector<float> route_gain_; // mix(): each route's gain at the end of the last block
+    static constexpr uint32_t kGainRampFrames = 32;
+    struct RouteGain {
+        float start = 0.0f, target = -1.0f;  // -1 marks a route with no previous gain
+        uint32_t elapsed = kGainRampFrames;
+        float at(uint32_t frame) const {
+            return start + (target - start) * float(frame) / float(kGainRampFrames);
+        }
+    };
+    std::vector<RouteGain> route_gain_;
     bool fresh_ = true;             // a new voice fades in over its first frame
     std::vector<float> scratch_;     // process(): channel rows
     std::vector<float> hrtf_history_;  // the last 30 + itd frames of a 3D voice's signal, for its filter
@@ -236,16 +244,18 @@ private:
     void decode_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, float* lr);
     // The last frames decoded, by index (direct-mapped): the resampler
     // reads 8 around each position, and a stream's are still wanted after
-    // their packet has been retired. A buffer's are forgotten each block
-    // (the game may rewrite its data), a stream's when it restarts.
+    // their packet has been retired. The history is cleared at a restart.
     struct RecentFrame {
         uint64_t frame = UINT64_MAX;
         float lr[2] = {};
     };
     std::array<RecentFrame, 16> recent_;
     void recent_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, float* lr);
-    void forget_recent() { for (RecentFrame& r : recent_) r.frame = UINT64_MAX; }
+    void reset_stream_cache();
     uint64_t region_end() const;
+    double resample_step();
+    int32_t resample_pitch_ = 0;
+    double resample_step_ = 1.0;
 
     Format format_;
     uint32_t data_ = 0, bytes_ = 0;
@@ -257,6 +267,10 @@ private:
     // The ADPCM block last decoded, per channel.
     uint64_t cached_block_ = UINT64_MAX;
     std::array<std::array<int16_t, 64>, 2> block_{};
+    // Ordinary buffers can be rewritten by the guest between mix calls.
+    uint64_t cached_block_addr_ = 0;
+    uint32_t cached_block_bytes_ = 0;
+    std::array<uint8_t, 72> cached_block_source_{};  // 36 bytes per channel
     // Streaming: the packets queued, each covering frames [first, first + frames).
     struct Packet {
         uint32_t addr, bytes, id;

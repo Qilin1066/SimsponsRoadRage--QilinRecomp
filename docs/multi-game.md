@@ -36,7 +36,7 @@ The counts cover functions selected by each build's current profile. A call-targ
 | The Simpsons: Road Rage | 12,322 of 12,322 | 73 |
 | Crash Tag Team Racing | 19,968 of 19,968 | 80 |
 | Dark Summit | 11,661 of 11,661 | 75 |
-| Scarface: The World Is Yours | 24,285 of 24,285 | 63 |
+| Scarface: The World Is Yours | 24,288 of 24,288 | 63 |
 | The Simpsons: Hit & Run | 19,012 of 19,012 | 77 |
 
 The counts can change as each build's code regions and entry points are established. Review the local `failures.txt` and coverage for each title.
@@ -88,7 +88,7 @@ The Windows headless test entered the title, ran the CRT initializers and starte
 
 On Windows, an optimized host-clock run entered First Cut at Lower Mountain East and completed 6,800 frames, including snowboarding farther down the slope. The 600-frame sample from frame 6,001 to 6,601 averaged about 38 FPS in headless mode on a GTX 1080 Ti. That run exposed duplicate performance-counter samples. The 480-frame startup check after fixing the counter reported zero clock warnings. Bink and its blitters use lifted guest code, the renderer reuses the RGB565 movie upload buffer, and the DirectSound mixer produced audio during playback.
 
-The diagnostic script in `tools/regression/dark-summit-routes.json` reaches the First Cut descent through frame 6,400 under virtual time. Two fresh-disk runs completed with zero clock warnings and identical final frames. Their equally sized audio dumps differed at 53 individual channel samples out of 10,805,864, with a maximum difference of 18. This sparse audio difference remains unresolved, so the combined frame/audio baseline is excluded from the release gate.
+The script in `tools/regression/dark-summit-routes.json` reaches the First Cut descent through frame 6,400 under virtual time. After correcting virtual GPU completion polling and gain ramps across short mix blocks, two fresh-disk runs matched the final image and all 5,402,932 stereo audio frames with zero clock warnings. The earlier sparse PCM differences are resolved for this route.
 
 Periodic spikes just after screenshots in the older logs include capture work that was attributed to the next frame. Frame dumps now compress on the existing PNG worker, and long-frame logs report capture time separately from game time.
 
@@ -102,13 +102,21 @@ Set `QILIN_CRASH_TAG_TEAM_RACING_GEN_DIR` to the output of a complete experiment
 
 Crash's XAPI fiber switches use Win32 fibers on Windows, `ucontext` on glibc Linux (x86-64 and ARM64) and Intel macOS, and an ARM64 context-switch shim on Apple Silicon macOS. The Windows fiber lifecycle passed a local smoke test. Native Linux and macOS fiber execution remains to be verified.
 
+A retail registration audit checked 1,641 calls across Crash's two script registrar variants; their candidate code callbacks already resolve in the current dispatch table. The audit found no omitted gameplay switch sites. A fresh virtual-time run completed the hard-disk check and reached new-game setup by frame 17,500 with zero clock warnings. A kart race and battle still need verified routes.
+
 ### The Simpsons: Hit & Run and Scarface
 
 Configure `QILIN_HIT_AND_RUN_GEN_DIR` or `QILIN_SCARFACE_GEN_DIR` with the corresponding complete experimental lift, then build `hit_and_run` or `scarface`. Both Windows headless runners created a 640×480 Vulkan device. Hit & Run reached Talk to Marge and moved Homer around the house using scripted controller input in a 7,800-frame run. It initialized I3DL2 reverb from its original effects image and reads Vulkan occlusion counts during world rendering.
 
+A later 8,700-frame PAL host-clock run entered the Family Sedan and activated the first driving objective, `Drive to the Kwik-E-Mart`, with zero clock warnings. It ended in the driveway; road driving and mission completion remain unverified.
+
 The PAL lifter discovers the array-entry destructor before trying heuristic code boundaries, so cleanup callers can reach its lifted body from the game's destructor thunk. It also includes the registered `SetCompletionDialog` mission-command handler and PDDI's fallback shader factory. The engine reaches both through indirect calls.
 
+The retail callback audit resolves all 245 checked Hit & Run script registrations and all 1,179 slots across 165 identified mission/frontend vtables. Road Rage resolves all 55 checked mission, vehicle, and character script registrations, including `setmission`, and all 763 slots across 124 identified mission/frontend vtables. These audits cover registration targets; they do not establish that every mission has been played.
+
 The Crash and Hit & Run lifts include their CRT file-descriptor growth continuations. Crash also lifts four local XNET helpers used by its connection-menu code. Scarface lifts its off-center projection helpers, the guest surface-to-BMP routine, the unary hyperbolic math handlers, and the pixel-shader release routine used by PDDI cleanup.
+
+Scarface also lifts the registered `ScriptObject::SetDataField`, `AIBehavior::AimAt`, and `DanceState::EnterDanceVolume` callbacks. The current lift resolves all 830 audited script and wrapper registrations. The regenerated dispatch and three callback bodies are included in the local native runner; gameplay encounters with these callbacks remain unverified.
 
 Scarface played its opening movie and reached the 3D tutorial. Right-stick input moved Tony's camera and advanced the tutorial prompt. The runtime mirrors the game's direct NV2A vertex constant uploads for the Vulkan shaders and handles the movie shader's final combiner when fog is disabled. Its copy-swap back buffer can be sampled through a GPU snapshot. Packed color aliases can transfer depth and stencil through Vulkan without reading pixels back to the CPU. The shared `BlockUntilIdle` binding waits for outstanding GPU work, including the wait Scarface requests before presenting or reading an image.
 

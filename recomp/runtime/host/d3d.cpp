@@ -1343,7 +1343,15 @@ void kick_off_and_wait(rt::Context& c) {
 }
 
 // Dark Summit polls the submitted GPU queue before its blocking wait.
-void is_busy(rt::Context& c) { ret(c, g_device && g_device->renderer->busy() ? 1 : 0, 0); }
+void is_busy(rt::Context& c) {
+    // GPU fence completion depends on host load. In virtual time, finish the
+    // queue without charging guest time instead of exposing variable poll counts.
+    if (g_device && host::clock::is_virtual()) {
+        g_device->renderer->finish();
+        return ret(c, 0, 0);
+    }
+    ret(c, g_device && g_device->renderer->busy() ? 1 : 0, 0);
+}
 
 void begin_visibility_test(rt::Context& c) {
     constexpr const char* fn = "D3DDevice_BeginVisibilityTest";
@@ -1371,7 +1379,13 @@ void get_visibility_test_result(rt::Context& c) {
 
     uint64_t samples = 0;
     using Status = gfx::Renderer::VisibilityStatus;
-    switch (device(fn).renderer->visibility_test_result(index, samples)) {
+    auto& renderer = *device(fn).renderer;
+    auto status = renderer.visibility_test_result(index, samples);
+    if (status == Status::Pending && host::clock::is_virtual()) {
+        renderer.finish();
+        status = renderer.visibility_test_result(index, samples);
+    }
+    switch (status) {
         case Status::Missing: return ret(c, invalid_call, 12);
         case Status::Pending: return ret(c, incomplete, 12);
         case Status::Ready:

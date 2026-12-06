@@ -20,6 +20,9 @@ inline const std::vector<game::Range> kLibraries = {kBinkCode, kWmaDecoderCode, 
 inline const std::vector<uint32_t> kSecondaryEntries = {0x2FF98C, 0x2FF9CF, 0x311103, 0x31112C, 0x31113D};
 
 inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
+    // Retail script registrations pass these callbacks indirectly:
+    // ScriptObject::SetDataField, AIBehavior::AimAt, DanceState::EnterDanceVolume.
+    0x2E040, 0xF56C0, 0x177DE0,
     // Unsigned resource-key comparator passed to CRT bsearch and qsort.
     // Its entry follows the previous routine's inline jump table.
     0x1C7300,

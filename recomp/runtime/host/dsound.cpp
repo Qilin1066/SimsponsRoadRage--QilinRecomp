@@ -694,7 +694,8 @@ void direct_sound_create(rt::Context& c) {
                 d.wav.reset();
             }
         }
-        std::printf("qilin_run: DirectSound: %u Hz software mix on its own thread, to %s%s%s\n", audio::kOutputRate,
+        std::printf("qilin_run: DirectSound: %u Hz software mix %s, to %s%s%s\n", audio::kOutputRate,
+                    host::clock::is_virtual() ? "on guest threads" : "on its own thread",
                     d.out && d.out->channels() == 6 ? "5.1" : "stereo", d.wav ? ", written to " : "", d.wav ? d.dump_path.c_str() : "");
     }
     ++d.refs;
