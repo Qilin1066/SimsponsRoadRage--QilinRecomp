@@ -13,9 +13,9 @@
 //
 // Here the data is an extracted Xbox disc: a folder holding default.xbe and
 // the game's own folders. The XBE's certificate names the game (its title
-// ID) and its header's timestamp the build; the folders art, movies and
-// sound must be there too, since the runtime reads them from the folder
-// while the game runs. A folder holding a disc image instead (or the image itself) is
+// ID) and its header's timestamp the build. Each game has its own folder checks;
+// analysis profiles also match the exact executable by SHA-256.
+// A folder holding a disc image instead (or the image itself) is
 // told to be extracted first. Nothing is written, and only default.xbe (or
 // a disc image's first sectors) is read.
 #pragma once
@@ -26,6 +26,8 @@
 #include <string>
 #include <string_view>
 
+#include "game_builds.hpp"
+
 namespace qilin {
 
 struct Identity {
@@ -34,23 +36,9 @@ struct Identity {
     std::string title, id, version, message;
 };
 
-// The build a download supports.
-struct SupportedBuild {
-    std::string_view title;    // "The Simpsons: Road Rage (USA)", game.txt's `build`
-    std::string_view game;     // the game's name, for another release's message
-    std::string_view product;  // "EA-019", as the certificate's title ID reads
-    uint32_t title_id = 0;     // the certificate's
-    uint32_t timestamp = 0;    // the XBE header's (seconds since 1970, UTC)
-};
-
-// The one this port runs: the USA release (docs/xbe-analysis.md: title ID
-// 45410013, EA-019, built 2001-10-27 04:20:22 UTC).
-inline constexpr SupportedBuild kRoadRage{"The Simpsons: Road Rage (USA)", "The Simpsons: Road Rage", "EA-019", 0x45410013u,
-                                          1004156422u};
-
 // `input` is the extracted disc's folder (or its default.xbe); `want` a
-// build's title (empty: the supported one).
-Identity identify(const std::filesystem::path& input, std::string_view want = {}, const SupportedBuild& build = kRoadRage);
+// build's title or key (empty: detect the build).
+Identity identify(const std::filesystem::path& input, std::string_view want = {});
 
 // The same for an XBE's bytes, with the first of the disc's folders that
 // isn't there (identify() looks for them; empty: all are): the tests' entry

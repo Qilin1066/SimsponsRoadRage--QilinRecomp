@@ -835,6 +835,14 @@ int main() {
         CHECK(host::clock::system_time() == 126502560000000000LL + 10 * 10000);
         const uint64_t a = rt::rdtsc(0), b = rt::rdtsc(0);
         CHECK(b > a && b - a < 1000);  // 20 ns of work at 733 MHz: about 15 ticks
+
+        Guest g;
+        const auto performance_count = [&g] {
+            const uint32_t low = g.call("KeQueryPerformanceCounter", {});
+            return (uint64_t(g.c.edx) << 32) | low;
+        };
+        const uint64_t first = performance_count();
+        CHECK(performance_count() > first);
     }
 
 #if !defined(_WIN32)

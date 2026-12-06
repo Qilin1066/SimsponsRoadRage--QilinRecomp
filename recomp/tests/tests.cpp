@@ -410,6 +410,20 @@ void test_identify() {
     CHECK(i.code == 0 && i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.id == "EA-019" && i.version == "0");
     CHECK(i.message == "This is The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001): the right disc.");
 
+    // An analysis profile matches the exact executable as well as its certificate.
+    const auto dark_summit = with(kDarkSummit.title_id, kDarkSummit.timestamp, 1);
+    CHECK(find_game_build("dark-summit") == &kDarkSummit);
+    CHECK(find_game_build(kDarkSummit.title) == &kDarkSummit);
+    CHECK(find_game_hash(kDarkSummit.sha256) == &kDarkSummit);
+    CHECK(find_game_build("unknown") == nullptr);
+    CHECK(identify_xbe(dark_summit, "", kDarkSummit).code == 3);
+    auto profile = kDarkSummit;
+    const auto fixture_hash = sha256_hex(dark_summit);
+    profile.sha256 = fixture_hash;
+    i = identify_xbe(dark_summit, "", profile);
+    CHECK(i.code == 0 && i.ok && i.id == "TQ-004" && i.message.ends_with("recognised for analysis."));
+    CHECK(identify_xbe(dark_summit, "movies", profile).code == 2);
+
     // Another game, named from its certificate.
     i = identify_xbe(with(0x4D530053u, b.timestamp, 1), "");
     CHECK(i.code == 3 && !i.ok && i.id == "MS-083" && i.title == "T\xF0\x9F\x98\x80 (USA)");
@@ -1048,6 +1062,25 @@ int main(int argc, char** argv) {
             CHECK(r->contains("rt::st64(m, uint32_t(esp + 0xFFFFFFF8u), rt::fist64(fpcw, ST(0u)), 0x113D8u);"));
         }
     } else CHECK(false);
+    // A 32-bit title can explicitly branch on CX with the address-size prefix.
+    {
+        auto bytes = make_xbe();
+        constexpr std::array<uint8_t, 5> code = {0x67, 0xE3, 0x01, 0xC3, 0xC3};
+        std::copy(code.begin(), code.end(), bytes.begin() + 0x1000);
+        auto image = Xbe::parse(bytes);
+        CHECK(image.has_value());
+        if (image) {
+            Decoder cx_decoder(*image);
+            const Insn* branch = cx_decoder.decode(0x11000);
+            CHECK(branch && branch->mnem == ZYDIS_MNEMONIC_JCXZ && branch->implausible_reason() == nullptr &&
+                  branch->rel_target() == 0x11004u);
+            Function fn;
+            fn.start = 0x11000;
+            fn.insns = {0x11000, 0x11003, 0x11004};
+            auto lifted = Lifter(cx_decoder).lift(fn);
+            CHECK(lifted.has_value() && lifted->contains("if ((ecx & 0xFFFFu) == 0u) { goto L_00011004; }"));
+        }
+    }
     // The displacement form of the memory helpers is the 32-bit sum's access.
     {
         std::vector<uint8_t> mem(64);

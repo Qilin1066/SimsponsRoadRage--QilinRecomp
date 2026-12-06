@@ -178,6 +178,26 @@ void x_unmount_mu(rt::Context& c) { ret(c, kErrorDeviceNotConnected, 8); }
 
 }  // namespace
 
+void register_hit_and_run_xinput() {
+    register_hle(0x26A79C, "XInitDevices", x_init_devices);  // jump to the public entry
+    register_hle(0x269BD3, "XInitDevices", x_init_devices);
+}
+
+void register_dark_summit_xinput() {
+    // TQ-004 uses the same XInput ABI. The headless runner supplies input
+    // through the scripted ports, with no platform controller object.
+    g_input = nullptr;
+    g_gamepad = 0x1B309C;
+    g_set_last_error = 0x086AFE;
+    register_hle(0x1B3DFC, "XInitDevices", x_init_devices);  // jump to the public entry
+    register_hle(0x1B32C7, "XInitDevices", x_init_devices);
+    register_hle(0x1B3E01, "XGetDevices", x_get_devices);
+    register_hle(0x1B964A, "XInputOpen", x_input_open);
+    register_hle(0x1B96BF, "XInputClose", x_input_close);
+    register_hle(0x1B96CB, "XInputGetState", x_input_get_state);
+    register_hle(0x1B973C, "XInputSetState", x_input_set_state);
+}
+
 void register_xinput(platform::Input* input) {
     g_input = input;
     auto symbol = [](const char* name) {

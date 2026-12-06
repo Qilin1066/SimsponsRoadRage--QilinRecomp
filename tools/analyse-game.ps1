@@ -8,7 +8,7 @@
 # -Game is your copy: a disc image (.iso), an extracted disc's folder (the one
 # holding default.xbe) or default.xbe itself. With no -Game it uses the one it
 # used last (build\game-path.txt), else asks with a file picker. Everything it
-# writes goes to analysis-out\ (never committed): the disc's file list and
+# writes goes to analysis-out\<game-key>\ (never committed): the disc's file list and
 # default.xbe if your copy is an image, the executable's summary and SHA-256,
 # the kernel functions it imports, its functions and control flow, how its
 # functions are aligned, the byte accounting, and the instruction listings.
@@ -84,7 +84,7 @@ if (-not $Game -or -not (Test-Path $Game)) {
     if (-not $onWindows) { throw "give your copy of the game with -Game <path>" }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
-    $dialog.Title = "Choose your copy of The Simpsons: Road Rage (a disc image, or default.xbe in an extracted disc's folder)"
+    $dialog.Title = "Choose an Xbox disc image or default.xbe from an extracted disc"
     $dialog.Filter = "Xbox game (*.iso;*.xiso;*.xbe)|*.iso;*.xiso;*.xbe|All files (*.*)|*.*"
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { throw "no game chosen" }
     $Game = $dialog.FileName
@@ -100,7 +100,13 @@ $exe = if ($onWindows) { ".exe" } else { "" }
 $qilin = @((Join-Path $build "Release/qilin$exe"), (Join-Path $build "qilin$exe")) | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
 
+$info = & $qilin info $Game
+if ($LASTEXITCODE -ne 0) { throw "Reading the executable failed (exit code $LASTEXITCODE)" }
+$gameKey = $info | ForEach-Object { if ($_ -match '^game key: ([a-z0-9-]+)$') { $Matches[1] } }
+if (-not $gameKey) { throw "The executable did not match a registered game. Run qilin games for the list." }
+$out = Join-Path $out $gameKey
 New-Item -ItemType Directory -Force -Path $out | Out-Null
+Set-Content -LiteralPath (Join-Path $out "info.txt") -Value $info -Encoding UTF8
 $isFolder = Test-Path $Game -PathType Container
 if (-not $isFolder -and $Game -notmatch '\.xbe$') {
     # A disc image: its file list, and default.xbe out of it (a few megabytes;
@@ -108,7 +114,6 @@ if (-not $isFolder -and $Game -notmatch '\.xbe$') {
     Save-Output "What the disc holds" $qilin @("disc", $Game) (Join-Path $out "disc.txt")
     Invoke-Step "Extracting default.xbe" $qilin @("extract", $Game, "--out", (Join-Path $out "extracted"), "--only", "default.xbe")
 }
-Save-Output "The executable" $qilin @("info", $Game) (Join-Path $out "info.txt")
 Save-Output "Its kernel imports" $qilin @("imports", $Game) (Join-Path $out "imports.txt")
 Save-Output "Its functions and control flow (this one can take a few minutes)" $qilin @("cfg", $Game) (Join-Path $out "cfg.txt")
 Save-Output "How its functions are aligned" $qilin @("align", $Game) (Join-Path $out "align.txt")

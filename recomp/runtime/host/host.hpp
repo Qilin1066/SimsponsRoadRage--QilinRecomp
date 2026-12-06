@@ -159,6 +159,7 @@ struct D3dConfig {
     std::string settings_folder;             // where it's kept
 };
 void register_d3d(const D3dConfig& config);
+void register_dark_summit_d3d(const D3dConfig& config);
 const D3dConfig& d3d_config();
 // The Direct3D device destroyed (the menu, then the renderer: its worker
 // threads joined, the GPU idle, the pipeline cache saved, the surface gone
@@ -207,6 +208,7 @@ void pause_audio(bool paused);
 // writes everything mixed there (--dump-audio).
 void shutdown_dsound();
 void register_dsound(const std::string& dump_wav, platform::AudioOut* out);
+void register_dark_summit_dsound(const std::string& dump_wav);
 // Brings the mix up to now (DirectSound calls do this too); Swap calls it, so
 // sound keeps playing while the game doesn't reach DirectSound.
 void pump_audio(rt::Context& c);
@@ -228,12 +230,16 @@ void add_idle_hook(void (*hook)(rt::Context&));
 
 // This game's natively replaced functions (game_native.cpp), for the supported build only.
 void register_game_natives();
+void register_debug_output(uint32_t address);
+void register_crash_tag_team_racing_natives();
 // A file the game may ask for that the disc doesn't have, and the one in
 // the same folder that stands in for it (kernel_io.cpp).
 void add_disc_fallback(const std::string& missing, const std::string& stand_in);
 
 // XInput (xinput.cpp): the controller ports, over `input` (null: nothing plugged in).
 void register_xinput(platform::Input* input);
+void register_dark_summit_xinput();
+void register_hit_and_run_xinput();
 
 // Scripted controller presses (qilin_run --press), on port 1 over whatever
 // a real controller there does: comma-separated FRAME:BUTTONS[/FRAMES],

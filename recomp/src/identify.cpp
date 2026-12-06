@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "path.hpp"
+#include "sha256.hpp"
 #include "xbe.hpp"
 #include "xiso.hpp"
 
@@ -21,11 +22,6 @@ namespace qilin {
 namespace fs = std::filesystem;
 
 namespace {
-
-// The folders an extracted disc of the game holds beside default.xbe (the
-// runtime reads the game's art, its Bink movies and its sound from them; the
-// .rcf archives sit beside default.xbe).
-constexpr std::array<std::string_view, 3> kDiscFolders = {"art", "movies", "sound"};
 
 constexpr std::string_view kExtract =
     "Extract the whole disc image (with extract-xiso or xdvdfs, for example) and choose the folder that holds default.xbe.";
@@ -169,6 +165,12 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_f
                                 region.empty() ? std::string() : " (" + region + ")", xbe_date(xbe->timestamp), i.version, wanted);
         return i;
     }
+    if (!build.playable && sha256_hex(bytes) != build.sha256) {
+        i.code = 3;
+        i.ok = false;
+        i.message = std::format("The SHA-256 of this default.xbe differs from the recorded build of {}.", build.title);
+        return i;
+    }
     i.title = std::string(build.title);
     if (!missing_folder.empty()) {
         i.code = 2;
@@ -178,12 +180,14 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_f
                                 build.title, missing_folder);
         return i;
     }
-    i.message = std::format("This is {}, {} (built {}): the right disc.", build.title, i.id, xbe_date(xbe->timestamp));
+    i.message = std::format("This is {}, {} (built {}): {}.", build.title, i.id, xbe_date(xbe->timestamp),
+                            build.playable ? "the right disc" : "recognised for analysis");
     return i;
 }
 
-Identity identify(const fs::path& input, std::string_view want, const SupportedBuild& build) {
-    if (!want.empty() && want != build.title) return answer(2, "This recompiler knows no build called " + std::string(want) + ".");
+Identity identify(const fs::path& input, std::string_view want) {
+    const SupportedBuild* build = want.empty() ? nullptr : find_game_build(want);
+    if (!want.empty() && !build) return answer(2, "This recompiler knows no build called " + std::string(want) + ".");
     std::error_code ec;
     const fs::file_status status = fs::status(input, ec);
     if (ec || !fs::exists(status)) return answer(2, "Can't find " + utf8_path(input) + ": the folder may have been moved, renamed or removed.");
@@ -215,15 +219,31 @@ Identity identify(const fs::path& input, std::string_view want, const SupportedB
         bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         if (f.bad()) return answer(2, "Can't read this folder's default.xbe to the end.");
     }
+    if (!build) {
+        // Prefer the exact build when known. The certificate still supplies
+        // the expected game for a disc of another revision.
+        build = find_game_hash(sha256_hex(bytes));
+        if (!build) {
+            build = &kRoadRage;
+            if (const auto xbe = Xbe::parse(bytes))
+                for (const auto* candidate : kGameBuilds)
+                    if (candidate->title_id == xbe->cert.title_id) {
+                        build = candidate;
+                        break;
+                    }
+        }
+    }
+
     std::string_view missing;
-    for (const std::string_view needed : kDiscFolders) {
+    for (std::string_view needed : build->disc_folders) {
+        if (needed.empty()) continue;
         const auto entry = find_entry(folder, needed);
         if (!entry || !entry->is_directory(ec)) {
             missing = needed;
             break;
         }
     }
-    return identify_xbe(bytes, missing, build);
+    return identify_xbe(bytes, missing, *build);
 }
 
 std::string to_json(const Identity& i) {

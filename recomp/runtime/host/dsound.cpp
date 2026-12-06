@@ -84,13 +84,19 @@ constexpr uint32_t kDsOk = 0;
 // - the voice client's results as its constructor (0x17F3EC) and a
 //   disabled voice (0x17FC63) set them: 16 dwords from 0x183918 at +0xE8,
 //   6 from 0x183958 at +0x128.
-constexpr uint32_t kDefaultMixBins = 0x183878, kMixBins3d = 0x7C0;
-constexpr uint32_t kHrtfFunction = 0x1965F4, kFullHrtf = 0x1800CD;
+struct DsLayout {
+    uint32_t default_mix_bins, hrtf_function, full_hrtf, calculate_pitch;
+    bool voices_3d;
+};
+
+constexpr DsLayout kRoadRageLayout{0x183878, 0x1965F4, 0x1800CD, 0x18183E, true};
+constexpr DsLayout kDarkSummitLayout{0x185908, 0x198684, 0x182165, 0x1838CC, false};
+const DsLayout* g_layout = &kRoadRageLayout;
+constexpr uint32_t kMixBins3d = 0x7C0;
 constexpr uint32_t kResultTemplate = 0x183918, kI3dl2ResultTemplate = 0x183958;
 // Lifted functions the runtime calls (game.hpp: kStartupRoots).
-constexpr uint32_t kCalculatePitch = 0x18183E;  // XAudioCalculatePitch(dwFrequency)
 constexpr uint32_t kCalculate3d = 0x17FBE4;     // the voice client's 3D calculator (this, dirty flags)
-constexpr uint32_t kHrtfLookup = 0x17E325;      // (this, azimuth, elevation, fold, out left, out right), through kHrtfFunction
+constexpr uint32_t kHrtfLookup = 0x17E325;      // (this, azimuth, elevation, fold, out left, out right), through g_layout->hrtf_function
 constexpr uint32_t kDopplerPitch = 0x17E3A4;    // the pitch of the Doppler ratio at +0x124 (this)
 
 // ---------------------------------------------------------------- objects
@@ -189,7 +195,7 @@ uint32_t call_library(rt::Context& c, uint32_t fn, uint32_t self, std::initializ
 
 // XAudioCalculatePitch, the library's own: 4096 × log2(rate / 48000)
 // through the x87, rounded as the console rounds it.
-int32_t calculate_pitch(rt::Context& c, uint32_t rate) { return int32_t(call_library(c, kCalculatePitch, 0, {rate})); }
+int32_t calculate_pitch(rt::Context& c, uint32_t rate) { return int32_t(call_library(c, g_layout->calculate_pitch, 0, {rate})); }
 
 // The audio clock: 48 kHz frames since DirectSoundCreate, on the host's clock.
 uint64_t audio_now() {
@@ -313,7 +319,7 @@ audio::Format read_format(rt::Context& c, uint32_t wfx, const char* fn) {
 // otherwise the one given, or for 0 the default for its channel count.
 uint32_t effective_mask(rt::Context& c, const Buffer& b, uint32_t mask) {
     if (b.flags & 0x10) return kMixBins3d;
-    return mask ? mask : ld(c, kDefaultMixBins + 4 * b.voice.format().channels);
+    return mask ? mask : ld(c, g_layout->default_mix_bins + 4 * b.voice.format().channels);
 }
 
 // The voice's bins, from its mask and volume slots (the hardware takes at
@@ -447,7 +453,7 @@ void commit_voice(rt::Context& c, uint32_t a, uint32_t blk, uint32_t listener_fl
     } hrtf{};
     const bool new_hrtf = flags & 0x02;
     if (new_hrtf) {
-        if (!ld(c, kHrtfFunction)) unmodelled("Commit3dSettings", "3D before the game chose a head-related filter (DirectSoundUseFullHRTF)");
+        if (!ld(c, g_layout->hrtf_function)) unmodelled("Commit3dSettings", "3D before the game chose a head-related filter (DirectSoundUseFullHRTF)");
         const uint32_t speakers = ld(c, ld(c, ds().apu + kApuSpeakers) + 8);
         const uint32_t fold = (speakers & 0xFFFF) == 2 || (speakers & 0x80010000u) == 0x10000 ? 1 : 0;
         const uint32_t esp = c.esp;
@@ -589,7 +595,7 @@ void download_effects_image(rt::Context& c) {
 // VOID DirectSoundUseFullHRTF(): installs the full head-related filter
 // table's lookup for 3D voices, as the original does (0x17B2F9).
 void use_full_hrtf(rt::Context& c) {
-    st(c, kHrtfFunction, kFullHrtf);
+    st(c, g_layout->hrtf_function, g_layout->full_hrtf);
     ret(c, c.eax, 0);
 }
 
@@ -649,6 +655,7 @@ void create_sound_buffer(rt::Context& c) {
     const uint32_t desc = arg(c, 1), out = arg(c, 2);
     const uint32_t flags = ld(c, desc + 4), bytes = ld(c, desc + 8), wfx = ld(c, desc + 12), mask = ld(c, desc + 16);
     if (flags & 0x82000) unmodelled(fn, strf("a submix or effects-input buffer (flags %#x)", flags));
+    if ((flags & 0x10) && !g_layout->voices_3d) unmodelled(fn, "a 3D buffer in Dark Summit");
     if (!wfx) unmodelled(fn, "a buffer without a format");
     const int32_t pitch = calculate_pitch(c, ld(c, wfx + 4));  // guest code: before the lock
     Lock lock_(ds().m);
@@ -883,38 +890,39 @@ struct DsFn {
     const char* name;
     uint32_t arg_bytes;
     HleFn fn;
+    uint32_t dark_summit_address = 0;
 };
 // Every DirectSound function the game and Bink call (the C interface; the
 // library's C++ methods behind it are reached only from the library).
 constexpr DsFn kDs[] = {
-    {"DirectSoundCreate", 12, direct_sound_create},
-    {"IDirectSound_AddRef", 4, ds_add_ref},
-    {"IDirectSound_Release", 4, ds_release},
-    {"IDirectSound_DownloadEffectsImage", 20, download_effects_image},
-    {"DirectSoundUseFullHRTF", 0, use_full_hrtf},
-    {"DirectSoundDoWork", 0, do_work},
+    {"DirectSoundCreate", 12, direct_sound_create, 0x17EB21},
+    {"IDirectSound_AddRef", 4, ds_add_ref, 0x17D352},
+    {"IDirectSound_Release", 4, ds_release, 0x17D368},
+    {"IDirectSound_DownloadEffectsImage", 20, download_effects_image, 0x17DDCB},
+    {"DirectSoundUseFullHRTF", 0, use_full_hrtf, 0x17D399},
+    {"DirectSoundDoWork", 0, do_work, 0x17E155},
     {"IDirectSound_SetDistanceFactor", 12, set_distance_factor},
     {"IDirectSound_SetDopplerFactor", 12, set_doppler_factor},
     {"IDirectSound_SetRolloffFactor", 12, set_rolloff_factor},
     {"IDirectSound_SetOrientation", 32, set_orientation},
     {"IDirectSound_SetPosition", 20, set_listener_position},
     {"IDirectSound_SetVelocity", 20, set_listener_velocity},
-    {"IDirectSound_CommitDeferredSettings", 4, commit_deferred_settings},
-    {"IDirectSound_CreateSoundBuffer", 16, create_sound_buffer},
-    {"IDirectSoundBuffer_Release", 4, buffer_release},
-    {"IDirectSoundBuffer_SetBufferData", 12, set_buffer_data},
-    {"IDirectSoundBuffer_SetVolume", 8, set_volume},
-    {"IDirectSoundBuffer_SetHeadroom", 8, set_headroom},
-    {"IDirectSoundBuffer_SetMixBins", 8, set_mix_bins},
-    {"IDirectSoundBuffer_SetMixBinVolumes_12", 12, set_mix_bin_volumes_12},
-    {"IDirectSoundBuffer_SetFrequency", 8, set_frequency},
-    {"IDirectSoundBuffer_Play", 16, play},
-    {"IDirectSoundBuffer_Stop", 4, stop},
-    {"IDirectSoundBuffer_GetStatus", 8, get_status},
-    {"IDirectSoundBuffer_GetCurrentPosition", 12, get_current_position},
-    {"IDirectSoundBuffer_SetCurrentPosition", 8, set_current_position},
-    {"IDirectSoundBuffer_Lock", 32, lock_buffer},
-    {"IDirectSoundBuffer_Unlock", 20, unlock_buffer},
+    {"IDirectSound_CommitDeferredSettings", 4, commit_deferred_settings, 0x17DF12},
+    {"IDirectSound_CreateSoundBuffer", 16, create_sound_buffer, 0x17E9F1},
+    {"IDirectSoundBuffer_Release", 4, buffer_release, 0x17D383},
+    {"IDirectSoundBuffer_SetBufferData", 12, set_buffer_data, 0x17E6B7},
+    {"IDirectSoundBuffer_SetVolume", 8, set_volume, 0x17DF2A},
+    {"IDirectSoundBuffer_SetHeadroom", 8, set_headroom, 0x17DF46},
+    {"IDirectSoundBuffer_SetMixBins", 8, set_mix_bins, 0x17E65F},
+    {"IDirectSoundBuffer_SetMixBinVolumes_12", 12, set_mix_bin_volumes_12, 0x17DF62},
+    {"IDirectSoundBuffer_SetFrequency", 8, set_frequency, 0x17E643},
+    {"IDirectSoundBuffer_Play", 16, play, 0x17E67B},
+    {"IDirectSoundBuffer_Stop", 4, stop, 0x17E69F},
+    {"IDirectSoundBuffer_GetStatus", 8, get_status, 0x17E0AD},
+    {"IDirectSoundBuffer_GetCurrentPosition", 12, get_current_position, 0x17E0C9},
+    {"IDirectSoundBuffer_SetCurrentPosition", 8, set_current_position, 0x17E0E9},
+    {"IDirectSoundBuffer_Lock", 32, lock_buffer, 0x17E105},
+    {"IDirectSoundBuffer_Unlock", 20, unlock_buffer, 0x17D37E},
     {"IDirectSoundBuffer_SetPosition", 20, set_position_3d},
     {"IDirectSoundBuffer_SetVelocity", 20, set_velocity_3d},
     {"IDirectSoundBuffer_SetMinDistance", 12, set_min_distance},
@@ -990,10 +998,22 @@ void pump_audio(rt::Context&) {
 
 void shutdown_dsound() { ds().stop(); }
 
-void register_dsound(const std::string& dump_wav, platform::AudioOut* out) {
+static void init_dsound(const std::string& dump_wav, platform::AudioOut* out) {
     ds().dump_path = dump_wav;
     ds().out = out;
     add_idle_hook(pump_audio);
+}
+
+void register_dark_summit_dsound(const std::string& dump_wav) {
+    g_layout = &kDarkSummitLayout;
+    init_dsound(dump_wav, nullptr);
+    for (const DsFn& f : kDs)
+        if (f.dark_summit_address) register_hle(f.dark_summit_address, f.name, f.fn);
+}
+
+void register_dsound(const std::string& dump_wav, platform::AudioOut* out) {
+    g_layout = &kRoadRageLayout;
+    init_dsound(dump_wav, out);
     // By name, at this build's addresses. A replacement whose argument size
     // differs from what this build's function pops would unbalance the
     // stack, so that stops here; one this build doesn't have (or

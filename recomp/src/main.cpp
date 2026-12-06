@@ -53,6 +53,10 @@
 #include "game.hpp"
 #include "game_file.hpp"
 #include "identify.hpp"
+#include "dark_summit.hpp"
+#include "crash_tag_team_racing.hpp"
+#include "hit_and_run.hpp"
+#include "scarface.hpp"
 #include "json.hpp"
 #include "lifter.hpp"
 #include "sha256.hpp"
@@ -69,20 +73,56 @@ using game::Replaced;
 
 namespace {
 
-// Everything specific to the game's build is in game.hpp, and applies only
-// to that build: another executable (--any-build) gets none of it.
-bool g_supported = false;
+// Only a matching executable hash selects game-specific addresses.
+const SupportedBuild* g_build = nullptr;
+bool is_road_rage() { return g_build == &kRoadRage; }
 template <typename T>
 const std::vector<T>& only_supported(const std::vector<T>& v) {
     static const std::vector<T> none;
-    return g_supported ? v : none;
+    return is_road_rage() ? v : none;
 }
 const std::vector<Range>& libraries() { return only_supported(game::kLibraries); }
-const std::vector<Replaced>& natives() { return only_supported(game::kNative); }
-const std::vector<Replaced>& replaced_functions() { return only_supported(game::kReplaced); }
-const std::vector<uint32_t>& startup_roots() { return only_supported(game::kStartupRoots); }
-const std::vector<uint32_t>& lifted_library_functions() { return only_supported(game::kLiftedLibraryFunctions); }
+const std::vector<Replaced>& natives() {
+    if (g_build == &kDarkSummit) return dark_summit::kNative;
+    if (g_build == &kHitAndRun) return hit_and_run::kNative;
+    if (g_build == &kScarface) return scarface::kNative;
+    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kNative;
+    return only_supported(game::kNative);
+}
+const std::vector<Replaced>& replaced_functions() {
+    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kReplaced;
+    return only_supported(game::kReplaced);
+}
+const std::vector<uint32_t>& profile_roots() {
+    if (g_build == &kDarkSummit) return dark_summit::kLiftedLibraryFunctions;
+    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kStartupRoots;
+    if (g_build == &kHitAndRun) return hit_and_run::kStartupRoots;
+    if (g_build == &kScarface) return scarface::kStartupRoots;
+    static const std::vector<uint32_t> none;
+    return none;
+}
+const std::vector<uint32_t>& startup_roots() {
+    return is_road_rage() ? game::kStartupRoots : profile_roots();
+}
+const std::vector<uint32_t>& lifted_library_functions() {
+    return is_road_rage() ? game::kLiftedLibraryFunctions : profile_roots();
+}
 const std::vector<Range>& lifted_regions() { return only_supported(game::kLiftedRegions); }
+
+Conventions conventions() {
+    if (is_road_rage()) return game::conventions();
+    if (g_build == &kDarkSummit) return dark_summit::conventions();
+    if (g_build == &kHitAndRun) return hit_and_run::conventions();
+    if (g_build == &kScarface) return scarface::conventions();
+    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::conventions();
+    return {};
+}
+
+CfgConfig cfg_config(const Xbe& xbe) {
+    auto config = game::cfg_config(xbe, is_road_rage());
+    if (!is_road_rage()) config.entries = profile_roots();
+    return config;
+}
 
 bool is_native(uint32_t a) { return std::ranges::any_of(natives(), [&](const Replaced& r) { return r.addr == a; }); }
 
@@ -121,9 +161,10 @@ int usage() {
                "  qilin lift     <game> --out <dir> [--range lo-hi] [--only addr] [--inline n]\n"
                "  qilin image    <game> <out.bin>\n"
                "  qilin coverage <game> [--list]   (exit 3 while any lifted byte is unaccounted for)\n"
-               "  qilin identify <disc folder> --json [--build <title>]\n"
+               "  qilin identify <disc folder> --json [--build <title or key>]\n"
+               "  qilin games\n"
                "  qilin --version\n"
-               "  --any-build: read an executable that is not the supported build\n");
+               "  --any-build: inspect an unrecognised executable or attempt an experimental lift\n");
     return 2;
 }
 
@@ -183,12 +224,12 @@ void emit(FILE* out, const Decoder& dec, const Insn& i) {
 // tail call, or its address as an immediate or displacement (a function
 // pointer for an indirect call). A data section holding the address could
 // feed an indirect call from anywhere, so that counts too.
-std::vector<std::string> check_replaced(const Xbe& xbe, Decoder& dec, const Cfg& cfg, std::span<const uint32_t> lifted) {
+std::vector<std::string> check_replaced(const Xbe& xbe, Decoder& dec, const Cfg& cfg, std::span<const Function> lifted) {
     std::vector<std::string> out;
     for (const Replaced& r : replaced_functions()) {
         if (!cfg.functions().contains(r.addr)) out.push_back(std::format("{:08X} is no longer a function", r.addr));
-        for (uint32_t a : lifted) {
-            const Function& fn = cfg.functions().at(a);
+        for (const Function& fn : lifted) {
+            const uint32_t a = fn.start;
             if (fn.calls.contains(r.addr) || fn.tails.contains(r.addr))
                 out.push_back(std::format("{:08X} calls or tail-calls {:08X}", a, r.addr));
             for (uint32_t ia : fn.insns) {
@@ -297,10 +338,11 @@ std::vector<uint32_t> library_closure(const Xbe& xbe, Decoder& dec, const Cfg& c
         return std::ranges::any_of(libraries(), [&](const Range& r) { return a >= r.lo && a < r.hi; }) ||
                std::ranges::contains(lifted_library_functions(), a);
     };
+    const std::set<uint32_t> already_lifted(from.begin(), from.end());
     std::set<uint32_t> seen;
     std::vector<uint32_t> work;
     auto add = [&](uint32_t t) {
-        if (in_lib(t) && !is_native(t) && fns.contains(t) && seen.insert(t).second) work.push_back(t);
+        if (in_lib(t) && !already_lifted.contains(t) && !is_native(t) && fns.contains(t) && seen.insert(t).second) work.push_back(t);
     };
     add(xbe.entry);  // qilin_run starts there
     for (uint32_t r : startup_roots()) add(r);
@@ -354,16 +396,18 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         return !replaced(a) && !is_native(a) && std::ranges::any_of(ranges, [&](const Range& r) { return a >= r.lo && a < r.hi; });
     };
 
-    Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
+    Cfg cfg(xbe, dec, cfg_config(xbe));
     cfg.run();
     if (auto bad = check_declared_entries(cfg); !bad.empty()) {
         for (auto& b : bad) std::println(stderr, "qilin: error: {}", b);
         return 3;
     }
-    const Conventions conv = g_supported ? game::conventions() : Conventions{};
+    const Conventions conv = conventions();
     Lifter lifter(dec, &conv);
     const std::filesystem::path dir = native_path(*outdir);
     std::filesystem::create_directories(dir);
+    const auto build_marker = dir / "lift-game.txt";
+    std::filesystem::remove(build_marker);
 
     std::vector<uint32_t> done;
     std::set<uint32_t> called;  // direct call and tail-call targets of lifted code
@@ -598,7 +642,7 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         for (const Replaced& r : replaced_functions())
             n += std::ranges::any_of(ranges, [&](const Range& g) { return r.addr >= g.lo && r.addr < g.hi; });
         if (n) std::println("  {} functions in these regions belong to a replaced library and aren't lifted", n);
-        if (auto bad = check_replaced(xbe, dec, cfg, done); !bad.empty()) {
+        if (auto bad = check_replaced(xbe, dec, cfg, lifted); !bad.empty()) {
             for (auto& b : bad) std::println(stderr, "qilin: error: a replaced function is reachable from lifted code: {}", b);
             return 3;
         }
@@ -607,6 +651,8 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     for (auto& [w, n] : buckets) rs.emplace_back(n, w);
     std::ranges::sort(rs, std::greater{});
     for (auto& [n, w] : rs | std::views::take(25)) std::println("  {:5}  {}", n, w);
+    if (g_build && !only && !opt(args, "--range") && failures.empty() && std::ranges::binary_search(done, xbe.entry))
+        write_file(build_marker, std::string(g_build->key) + '\n');
     return 0;
 }
 
@@ -708,14 +754,19 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
     }
     const Xbe& xbe = *loaded;
     const std::string hash = sha256_hex(file);
-    const bool recorded = !game::kSha256.empty(), supported = recorded && hash == game::kSha256;
-    g_supported = supported;
-    if (recorded && !supported && !flag(args, "--any-build")) {
+    const SupportedBuild* build = find_game_hash(hash);
+    g_build = build;
+    const bool any_build = flag(args, "--any-build");
+    if (!build && !any_build) {
         std::println(stderr,
                      "qilin: error: this is not the supported build of {} (USA).\n"
                      "  its SHA-256:  {}\n  supported:    {}\n"
-                     "  (--any-build reads it all the same; nothing the project records is valid for it)",
+                     "  Run qilin games to see the recognised builds, or use --any-build to inspect this executable.",
                      game::kTitle, hash, game::kSha256);
+        return 4;
+    }
+    if (build && !build->playable && cmd == "lift" && !any_build) {
+        std::println(stderr, "qilin: error: {} is registered for analysis. Use --any-build to attempt a research lift.", build->title);
         return 4;
     }
     if (cmd == "info") {
@@ -724,7 +775,8 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
         std::println("{}", js);
         std::println("file size: {} bytes", file.size());
         std::println("sha256: {}", hash);
-        std::println("build: {}", supported ? "the supported build" : recorded ? "NOT the supported build" : "no supported build is recorded yet (game.hpp)");
+        std::println("build: {}", is_road_rage() ? "the supported build" : build ? build->title : "NOT the supported build");
+        if (build) std::println("game key: {}", build->key);
         return 0;
     }
     if (cmd == "imports") {
@@ -754,7 +806,7 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
     if (cmd == "align") {
         // Where directly-called functions start, modulo 16, per code section:
         // what game.hpp's aligned regions are drawn from.
-        Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
+        Cfg cfg(xbe, dec, cfg_config(xbe));
         cfg.run();
         std::set<uint32_t> called;
         for (auto& [a, fn] : cfg.functions()) called.insert(fn.calls.begin(), fn.calls.end());
@@ -776,14 +828,14 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
         return 0;
     }
     if (cmd == "cfg") {
-        Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
+        Cfg cfg(xbe, dec, cfg_config(xbe));
         cfg.run();
         std::print("{}", cfg.summary());
         if (auto p = opt(args, "--json")) write_file(native_path(*p), cfg.to_json());
         return 0;
     }
     if (cmd == "suspects") {
-        Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
+        Cfg cfg(xbe, dec, cfg_config(xbe));
         cfg.run();
         for (auto& s : cfg.suspects()) {
             const XbeSection* sec = xbe.code_section_at(s.start);
@@ -813,14 +865,14 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
                 }
             }
         } else {
-            Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
+            Cfg cfg(xbe, dec, cfg_config(xbe));
             cfg.run();
             for (uint32_t a : cfg.all_instructions()) emit(out.get(), dec, *dec.decode(a));
         }
         return 0;
     }
     if (cmd == "coverage") {
-        Cfg cfg(xbe, dec, game::cfg_config(xbe, g_supported));
+        Cfg cfg(xbe, dec, cfg_config(xbe));
         cfg.run();
         const bool list = flag(args, "--list");
         std::println("{:<12} {:>7} {:>9} {:>8} {:>8} {:>8}  {:>8}", "region", "lifted", "code", "tables", "padding", "UNKNOWN", "accounted");
@@ -851,6 +903,11 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc >= 2 && std::string_view(argv[1]) == "identify") return cmd_identify(argc, argv);
+    if (argc == 2 && std::string_view(argv[1]) == "games") {
+        for (const auto* build : kGameBuilds)
+            std::println("{}\t{}\t{}\t{}", build->key, build->title, build->product, build->playable ? "playable" : "analysis");
+        return 0;
+    }
     if (argc < 3) return usage();
     const std::vector<std::string_view> args(argv + 3, argv + argc);
     try {

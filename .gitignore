@@ -16,6 +16,7 @@
 *.wma
 *.wmv
 /game/
+/ROMS/
 /disc/
 /dump/
 /extracted/

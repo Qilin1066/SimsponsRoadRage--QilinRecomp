@@ -704,10 +704,12 @@ void ke_raise_irql_to_dpc_level(rt::Context& c) {
 // console's ACPI timer, 3.375 MHz; every caller divides by the frequency, so
 // only the two agreeing matters. It runs off the time-stamp counter, so the
 // time the game stood still under the settings menu is taken off it too, and
-// with virtual time each read is a little work (a loop waiting on it ends).
+// with virtual time each read costs at least one ACPI tick after TSC rounding.
+// This keeps successive reads distinct for games that require the count to advance.
 constexpr uint64_t kPerformanceHz = 3375000, kTscHz = 733333333;
+constexpr std::chrono::nanoseconds kPerformanceCounterCost{300};
 void ke_query_performance_counter(rt::Context& c) {
-    clock::spend(clock::kRdtscCost);
+    clock::spend(kPerformanceCounterCost);
     const uint64_t t = tsc_now();
     const uint64_t n = t / kTscHz * kPerformanceHz + t % kTscHz * kPerformanceHz / kTscHz;
     c.edx = uint32_t(n >> 32);

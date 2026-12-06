@@ -1,0 +1,66 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <string_view>
+
+namespace qilin {
+
+// Each entry describes one original Xbox executable. A build can be
+// recognised for analysis before its game-specific runtime is ready.
+struct SupportedBuild {
+    std::string_view title;    // the player kit's `build` value
+    std::string_view game;
+    std::string_view product;
+    uint32_t title_id;
+    uint32_t timestamp;
+    std::string_view key;
+    std::string_view sha256;
+    bool playable;
+    std::array<std::string_view, 3> disc_folders;
+};
+
+inline constexpr SupportedBuild kRoadRage{
+    "The Simpsons: Road Rage (USA)", "The Simpsons: Road Rage", "EA-019", 0x45410013u, 1004156422u,
+    "roadrage", "ffd49eb830977e2dad636792626e31da44718b68385ee3cf22d0c73e9b459410", true, {"art", "movies", "sound"},
+};
+
+inline constexpr SupportedBuild kCrashTagTeamRacing{
+    "Crash Tag Team Racing (USA)", "Crash Tag Team Racing", "VU-065", 0x56550041u, 1124407854u,
+    "crash-tag-team-racing", "5d3959120fbe079e12e0fdcb9afbaddcc9284af2a9102dd474bf6d6fa46c8578", false, {"art", "common", "sound"},
+};
+inline constexpr SupportedBuild kDarkSummit{
+    "Dark Summit (USA)", "Dark Summit", "TQ-004", 0x54510004u, 1004062595u,
+    "dark-summit", "3950b85036ca13338ff3aabcf62f337b866b9995feba0f201a2a7853640a91f3", false, {"movies"},
+};
+inline constexpr SupportedBuild kScarface{
+    "Scarface: The World Is Yours (USA, Europe)", "Scarface: The World Is Yours", "VU-063", 0x5655003Fu, 1154658598u,
+    "scarface", "dbcf8a3df01f94b879a4a3e642a9f6c3ab5027cc31bdb0229f10e0c6d140b0d6", false, {"img"},
+};
+inline constexpr SupportedBuild kHitAndRun{
+    "The Simpsons: Hit & Run (PAL)", "The Simpsons: Hit & Run", "VU-021", 0x56550015u, 1062548680u,
+    "hit-and-run", "7fdc528054d78dc47bf67b435563cf3f9b91f841074a872b6ee9bb3c7d7117e9", false, {"art", "scripts", "sound"},
+};
+
+inline constexpr std::array kGameBuilds{
+    &kRoadRage,
+    // The title and region labels describe the copies used to establish the profiles.
+    &kCrashTagTeamRacing,
+    &kDarkSummit,
+    &kScarface,
+    &kHitAndRun,
+};
+
+inline const SupportedBuild* find_game_build(std::string_view key) {
+    for (const auto* build : kGameBuilds)
+        if (key == build->key || key == build->title) return build;
+    return nullptr;
+}
+
+inline const SupportedBuild* find_game_hash(std::string_view sha256) {
+    for (const auto* build : kGameBuilds)
+        if (sha256 == build->sha256) return build;
+    return nullptr;
+}
+
+}  // namespace qilin

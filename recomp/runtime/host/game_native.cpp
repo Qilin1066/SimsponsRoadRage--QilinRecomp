@@ -6,11 +6,13 @@
 #include <string>
 
 #include "host.hpp"
+#include "crash_tag_team_racing_build.hpp"
+#include "xapi_startup.hpp"
 
 namespace qilin::host {
 namespace {
 
-// 0x137BD0, VOID OutputDebugStringA(LPCSTR): XAPI hands the string to the
+// VOID OutputDebugStringA(LPCSTR): XAPI hands the string to the
 // kernel debugger (int 0x2D, BREAKPOINT_PRINT). The runtime prints it.
 void output_debug_string_a(rt::Context& c) {
     const rt::Mem m{c.mem, c.mem_size};
@@ -31,6 +33,26 @@ void output_debug_string_a(rt::Context& c) {
 // are lifted like the rest.
 void bink_has_mmx(rt::Context& c) { ret(c, 1, 0); }
 
+void crash_bink_probe(rt::Context& c) {
+    using namespace crash_tag_team_racing;
+    const rt::Mem m{c.mem, c.mem_size};
+    uint32_t has_mmx = rt::ld32(m, kBinkHasMmx, 0);
+    if (has_mmx & 0x80000000u) {
+        has_mmx = 1;  // the guest Pentium III supports MMX
+        rt::st32(m, kBinkHasMmx, has_mmx, 0);
+    }
+    rt::st32(m, kBinkUseMmx, has_mmx != 0 && !(arg(c, 0) & 0x40000u), 0);
+    ret(c, has_mmx, 0);
+}
+
+void crash_patch_kernel(rt::Context& c) {
+    xapi_flat_startup<0x370BE0>(c);
+}
+
+void crash_change_descriptor(rt::Context&) {
+    rt::trap(crash_tag_team_racing::kChangeKernelDescriptor, "Crash Tag Team Racing: Xbox kernel descriptor change is unsupported");
+}
+
 // 0x0D3F10, Pure3D's debug break: int3; ret. Its debug hooks (0x1F8E5C:
 // the print function 0xD3F00, which calls OutputDebugStringA, this, and
 // an enabled byte) call it after a failed check, whose message has been
@@ -40,9 +62,19 @@ void debug_break(rt::Context&) { rt::trap(0x0D3F10, "Pure3D's debug break (int3)
 
 }  // namespace
 
+void register_debug_output(uint32_t address) { register_hle(address, "OutputDebugStringA", output_debug_string_a); }
+
+void register_crash_tag_team_racing_natives() {
+    using namespace crash_tag_team_racing;
+    register_debug_output(kOutputDebugString);
+    register_hle(kBinkMmxProbe, "Bink MMX probe", crash_bink_probe);
+    register_hle(kPatchKernelCode, "Xbox kernel code patch", crash_patch_kernel);
+    register_hle(kChangeKernelDescriptor, "Xbox kernel descriptor change", crash_change_descriptor);
+}
+
 void register_game_natives() {
     register_hle(0x0D3F10, "Pure3D's debug break", debug_break);
-    register_hle(0x137BD0, "OutputDebugStringA", output_debug_string_a);
+    register_debug_output(0x137BD0);
     register_hle(0x1A5210, "Bink's MMX probe", bink_has_mmx);
 }
 

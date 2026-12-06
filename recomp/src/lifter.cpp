@@ -1202,11 +1202,13 @@ void FnEmitter::emit(const Insn& i, uint8_t live_out, uint8_t check_out) {
             line("}");
             return;
         }
+        case ZYDIS_MNEMONIC_JCXZ:
         case ZYDIS_MNEMONIC_JECXZ: {  // flags untouched
             use(ECX);
             const uint32_t t = *i.rel_target();
-            if (idx_.contains(t)) line(std::format("if (ecx == 0u) {{ {}goto L_{:08X}; }}", tick(i, t), t));
-            else line(std::format("if (ecx == 0u) {{ QILIN_TAIL(); {} }}  // conditional tail call", tail_call(i, t)));
+            const char* counter = M == ZYDIS_MNEMONIC_JCXZ ? "(ecx & 0xFFFFu)" : "ecx";
+            if (idx_.contains(t)) line(std::format("if ({} == 0u) {{ {}goto L_{:08X}; }}", counter, tick(i, t), t));
+            else line(std::format("if ({} == 0u) {{ QILIN_TAIL(); {} }}  // conditional tail call", counter, tail_call(i, t)));
             return;
         }
         case ZYDIS_MNEMONIC_SHLD: case ZYDIS_MNEMONIC_SHRD: {

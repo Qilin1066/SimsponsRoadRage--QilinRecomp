@@ -29,7 +29,8 @@ const char* Insn::implausible_reason() const {
     if (too_many_operands) return "more than three operands (VEX/EVEX)";
     if (branch == ZYDIS_BRANCH_TYPE_FAR) return "far control transfer";
     if (attributes & ZYDIS_ATTRIB_IS_PRIVILEGED) return "privileged instruction";
-    if (address_width == 16) return "16-bit addressing";
+    // JCXZ uses the address-size prefix to select CX. It has no memory operand.
+    if (address_width == 16 && mnem != ZYDIS_MNEMONIC_JCXZ) return "16-bit addressing";
     switch (mnem) {
         case ZYDIS_MNEMONIC_INT1: case ZYDIS_MNEMONIC_INTO: case ZYDIS_MNEMONIC_INT:
         case ZYDIS_MNEMONIC_IRET: case ZYDIS_MNEMONIC_IRETD:

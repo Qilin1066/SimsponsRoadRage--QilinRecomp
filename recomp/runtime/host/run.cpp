@@ -29,8 +29,10 @@
 #include "build.hpp"
 #include "clock.hpp"
 #include "command_line.hpp"
+#include "dark_summit_build.hpp"
 #include "game_file.hpp"
 #include "host.hpp"
+#include "xapi_startup.hpp"
 #include "input.hpp"
 #include "sched.hpp"
 #include "settings.hpp"
@@ -54,6 +56,22 @@ int qilin_run_main(int argc, char** argv);
 using namespace qilin;
 
 namespace {
+
+#ifdef QILIN_DARK_SUMMIT_BRINGUP
+constexpr const SupportedBuild& kRunnerBuild = kDarkSummit;
+#elif defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP)
+constexpr const SupportedBuild& kRunnerBuild = kCrashTagTeamRacing;
+#elif defined(QILIN_HIT_AND_RUN_BRINGUP)
+constexpr const SupportedBuild& kRunnerBuild = kHitAndRun;
+#elif defined(QILIN_SCARFACE_BRINGUP)
+constexpr const SupportedBuild& kRunnerBuild = kScarface;
+#else
+constexpr const SupportedBuild& kRunnerBuild = kRoadRage;
+#endif
+
+std::filesystem::path runner_data_folder() {
+    return platform::default_data_folder().parent_path() / native_path(kRunnerBuild.key);
+}
 
 void push(rt::Context& c, uint32_t v) {
     c.esp -= 4;
@@ -162,8 +180,8 @@ int main(int argc, char** argv) {
                      "  --virtual-time   time moves as the game runs, not by the host's clock: a run goes the same way\n"
                      "                   every time, however fast the host (for --press scripts; no sound device)\n"
                      "  --gpu N          the Vulkan device to draw with, by index (default: the best)\n"
-                     "  --any-build      run an executable that is not the supported build\n",
-                     host::kRetailRamMb, qilin::utf8_path(platform::default_data_folder()).c_str());
+                     "  --any-build      allow other XBEs in the Road Rage developer runner\n",
+                     host::kRetailRamMb, qilin::utf8_path(runner_data_folder()).c_str());
         return 2;
     }
     // The executable, and that it is the one the lifted code was made from.
@@ -176,10 +194,12 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "qilin_run: %s\n", file.error().c_str());
         return 2;
     }
-    const bool supported = !game::kSha256.empty() && sha256_hex(*file) == game::kSha256;
-    if (!game::kSha256.empty() && !supported && !any_build) {
-        std::fprintf(stderr, "qilin_run: this is not the supported build of %s (USA): its SHA-256 is %s, not %s\n",
-                     std::string(game::kTitle).c_str(), sha256_hex(*file).c_str(), game::kSha256.c_str());
+    const std::string sha256 = sha256_hex(*file);
+    const bool matches = sha256 == kRunnerBuild.sha256;
+    const bool supported = matches && kRunnerBuild.key == kRoadRage.key;
+    if (!matches && (!any_build || kRunnerBuild.key != kRoadRage.key)) {
+        std::fprintf(stderr, "qilin_run: expected %s (%s), found XBE SHA-256 %s\n",
+                     std::string(kRunnerBuild.title).c_str(), std::string(kRunnerBuild.sha256).c_str(), sha256.c_str());
         return 4;
     }
     auto loaded = Xbe::parse(*file);
@@ -278,6 +298,25 @@ int main(int argc, char** argv) {
     host::virtual_memory().init(c.mem, mm.ram_size, rt::kVirtualLimit, true);
 
     host::register_kernel();
+#ifdef QILIN_DARK_SUMMIT_BRINGUP
+    headless = true;
+    host::register_debug_output(dark_summit::kOutputDebugString);
+    host::register_dark_summit_d3d(d3d);
+    host::register_dark_summit_xinput();
+    host::register_dark_summit_dsound(dump_audio);
+#elif defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP)
+    headless = true;
+    host::register_crash_tag_team_racing_natives();
+#elif defined(QILIN_HIT_AND_RUN_BRINGUP)
+    headless = true;
+    host::register_hle(0x126B7A, "XAPI flat startup", host::xapi_flat_startup<0x35DAE0>);
+    host::register_debug_output(0x20B17E);
+    host::register_hit_and_run_xinput();
+#elif defined(QILIN_SCARFACE_BRINGUP)
+    headless = true;
+    host::register_hle(0x235B8C, "XAPI flat startup", host::xapi_flat_startup<0x4C5ED8>);
+    host::register_debug_output(0x309380);
+#endif
     if (supported) {
         host::register_game_natives();
         // The settings (roadrage.ini in the data folder): written with the defaults the first time.
@@ -328,7 +367,7 @@ int main(int argc, char** argv) {
                                  : std::filesystem::is_directory(qilin::native_path(path)) ? qilin::native_path(path)
                                                                                        : qilin::native_path(path).parent_path();
     if (disc.empty()) disc = ".";
-    std::filesystem::path data = data_dir ? qilin::native_path(data_dir) : platform::default_data_folder();
+    std::filesystem::path data = data_dir ? qilin::native_path(data_dir) : runner_data_folder();
     // A test run (selftest.txt, which the Direct3D side plays) gets a hard
     // disk of its own, empty each time: the player's saves aren't touched,
     // and the run starts the same way every time.

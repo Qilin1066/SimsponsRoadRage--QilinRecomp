@@ -1,14 +1,26 @@
 # SimsponsRoadRage--QilinRecomp
 
-**Plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
+**Road Rage plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
 
-A static recompilation of **The Simpsons: Road Rage** (Radical Entertainment / Electronic Arts / Fox Interactive, original Xbox, 2001) into portable C++23 with a Vulkan 1.3 renderer, for 64-bit Windows, Linux and macOS on x86-64 or ARM64. Any GPU with a Vulkan 1.3 driver is in scope, down to the Raspberry Pi 4 (Mesa 24.3+). Macs run it through MoltenVK. Efficiency is the first priority: a Raspberry Pi 4–class board is the reference for low-end hardware, not a floor.
+One original Xbox static recompilation project for five Radical Entertainment games. **The Simpsons: Road Rage** is the playable port. The shared tools recognise and analyse the other four titles. The project targets portable C++23 with a Vulkan 1.3 renderer for x86-64 and ARM64. Macs run it through MoltenVK. The reference for low-end hardware is a Raspberry Pi 4–class board.
 
 It has the same requirements and scope as its sister projects, down to the same settings menu: [GBTGhoulies--QilinRecomp](https://github.com/Qilin1066/GBTGhoulies--QilinRecomp) and [BarbieWildHorseRescue--QilinRecomp](https://github.com/Qilin1066/BarbieWildHorseRescue--QilinRecomp) (the same console, and the models: this repository was seeded from Barbie's), [ToyCommander--QilinRecomp](https://github.com/Qilin1066/ToyCommander--QilinRecomp) (whose launcher the downloads share) and the other QilinRecomp projects. ("Simspons" is the repository's spelling; the game is The Simpsons.)
 
-> **No game data is included, and none ever will be.** You need your own copy of the game: the USA release (EA-019). The tools read your disc image, or the files extracted from it, from a path you give them. `.gitignore` keeps game files, and anything generated from them, out of the repo.
+> **No game data is included, and none ever will be.** You need your own copy of each game. The Road Rage player kit uses the USA release (EA-019). The tools read your disc image, or the files extracted from it, from a path you give them. `.gitignore` keeps game files and generated output out of the repo.
 
-## Features
+## Games
+
+| Game | Xbox build | Progress |
+|---|---|---|
+| The Simpsons: Road Rage | USA, EA-019 | Playable into a race |
+| Crash Tag Team Racing | USA dump, VU-065 | Static lift and headless startup diagnostics |
+| Dark Summit | USA, TQ-004 | Headless startup renders |
+| Scarface: The World Is Yours | USA/Europe dump, VU-063 | Static lift and headless startup diagnostics |
+| The Simpsons: Hit & Run | PAL, VU-021 | Static lift and headless startup diagnostics |
+
+Run `qilin games` for build keys. The tool selects the matching build from `default.xbe` by SHA-256. On Windows, **Analyse game.bat** accepts any registered disc and writes to `analysis-out/<game-key>/`. See [multi-game development](docs/multi-game.md) for commands and lift results.
+
+## Road Rage features
 
 The settings are in the game's own menu (F1 or Esc; on a controller, Back and Start together).
 
@@ -34,7 +46,7 @@ The settings are in the game's own menu (F1 or Esc; on a controller, Back and St
 - **Sound** — 5.1 surround or stereo, on the sound device you choose.
 - **Windows, Linux, Raspberry Pi and macOS** — downloads with a launcher that builds the game from your copy; the Mac app can also build it for an iPad or iPhone.
 
-## Status
+## Road Rage status
 
 **It plays from start-up into a race.** The game runs without a stop from power-on through the Bink movies, the title screen, the front end's menus (driver, starting location) and the loading screen into a race, which plays with pictures and sound. Widescreen reaches every camera, the F1 settings menu acts on this game, and F9 writes a capture of the next frames for bug reports.
 

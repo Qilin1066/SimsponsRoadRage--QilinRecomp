@@ -7,18 +7,19 @@
 #include <string_view>
 #include <vector>
 
+#include "game_builds.hpp"
 #include "regions.hpp"
 
 namespace qilin::game {
 
-inline constexpr std::string_view kTitle = "The Simpsons: Road Rage";
+inline constexpr std::string_view kTitle = kRoadRage.game;
 
 // SHA-256 of the supported default.xbe (USA), lower-case hex. Empty: not
 // recorded yet. `qilin info` prints a file's; once recorded, every command
 // refuses another build unless given --any-build.
 // (Not constexpr: code that asks whether it is recorded must not be a
 // constant condition to the compiler.)
-inline const std::string kSha256 = "ffd49eb830977e2dad636792626e31da44718b68385ee3cf22d0c73e9b459410";
+inline const std::string kSha256{kRoadRage.sha256};
 
 // .text by region (game code, XAPI, the C runtime, middleware...).
 // Evidence for each boundary: docs/code-analysis.md.
