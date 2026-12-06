@@ -40,6 +40,10 @@ Lifted (`game.hpp`, the `dsound` blocks of `kLiftedLibraryFunctions` and `kStart
 
 The newer XDKs used by Hit & Run, Crash, and Scarface also honor `FROMSTART` (2) and synchronized arming (4), with a combined cap of 29 hardware voice slots. Armed buffers report paused (2), plus looping (4) when requested. Scarface's linked `SynchronizePlayback` wrapper starts the armed buffers together. No synchronization wrapper was found in the supplied Hit & Run or Crash executable; their audited direct Play callers use flags 0 or 1.
 
+Every public sound buffer retains one device reference until its final release; adding buffer references does not add parent references. Releasing the last public device interface therefore preserves the singleton while a buffer remains, and `DirectSoundCreate` can acquire it again. Nonfinal device counts include the retail library's internal reference bias: one for Road Rage and Dark Summit, five for Hit & Run, Crash, and Scarface. The older Release bodies are `0x17C65B` and `0x17E6FB`; the newer ones are `0x24E7C8`, `0x281C6D`, and `0x35F1DC`. Hit & Run's buffer setup at `0x1AC36B`-`0x1AC41A` uses this parent hold when releasing its temporary device interface.
+
+When both public device and buffer holds reach zero, the runtime catches up audio and releases its guest object pages, 3D pages, listener, and spare sample allocations. Failed buffer construction rolls back newly allocated storage. A fresh device starts with a new listener and mix epoch. The process mixer sleeps while no device exists and wakes on recreation; the speaker output and WAV capture stay open, so recreation appends to the existing capture. `DirectSoundDoWork` without a device does nothing. A failed device creation returns `E_OUTOFMEMORY` without changing the caller's output pointer.
+
 ## 3D sound
 
 In 3936 the 3D calculation belongs to the voice client (`CMcpxVoiceClient`), working from its own fields and the device's (`CMcpxAPU`) listener; there is no separate calculator and no 3D voice data. `dsound.cpp` keeps both in guest memory in the library's layout, the fields the lifted calculator reads and writes:

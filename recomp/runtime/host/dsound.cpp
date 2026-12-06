@@ -101,16 +101,17 @@ struct DsLayout {
     const SpatialLayout* spatial;
     bool ordered_mix_bins = false;
     bool zero_replacement_data = true;
+    uint32_t internal_device_refs = 1;
 };
 
 constexpr SpatialLayout kRoadRageSpatial{0x0C, 0x183918, 0x183958, 0x17FBE4, 0x17E325, 0x17E3A4};
 constexpr SpatialLayout kDarkSummitSpatial{0x08, 0x1859A8, 0x1859E8, 0x181C7C, 0x1803D1, 0x180450};
 constexpr DsLayout kRoadRageLayout{0x183878, 0x1965F4, 0x1800CD, 0x18183E, &kRoadRageSpatial};
 constexpr DsLayout kDarkSummitLayout{0x185908, 0x198684, 0x182165, 0x1838CC, &kDarkSummitSpatial};
-constexpr DsLayout kHitAndRunLayout{0x2563E4, 0, 0, 0x24D2E7, nullptr, true, false};
+constexpr DsLayout kHitAndRunLayout{0x2563E4, 0, 0, 0x24D2E7, nullptr, true, false, 5};
 constexpr DsLayout kCrashLayout{crash_tag_team_racing::kAudioDefaultMixBins, 0, 0,
-                                crash_tag_team_racing::kAudioCalculatePitch, nullptr, true, false};
-constexpr DsLayout kScarfaceLayout{scarface::kAudioDefaultMixBins, 0, 0, scarface::kAudioCalculatePitch, nullptr, true, false};
+                                crash_tag_team_racing::kAudioCalculatePitch, nullptr, true, false, 5};
+constexpr DsLayout kScarfaceLayout{scarface::kAudioDefaultMixBins, 0, 0, scarface::kAudioCalculatePitch, nullptr, true, false, 5};
 const DsLayout* g_layout = &kRoadRageLayout;
 constexpr uint32_t kMixBins3d = 0x7C0;
 constexpr uint32_t kPalMixBins3d = 0x256544;
@@ -140,6 +141,7 @@ struct DirectSound {
     std::map<uint32_t, std::unique_ptr<Buffer>> buffers;  // by guest address
     std::vector<uint32_t> spare_objects;                  // guest slots for object headers, free
     std::vector<uint32_t> spare_3d;                       // guest slots for 3D voices' blocks, free
+    std::vector<uint32_t> object_pages, spatial_pages;   // reservations behind the slot pools
     std::multimap<uint32_t, uint32_t> spare_memory;       // buffers' own memory, free: bytes -> address
     uint32_t apu = 0;  // the listener's block (CMcpxAPU's fields, see 3D)
     std::chrono::steady_clock::time_point epoch;
@@ -147,6 +149,7 @@ struct DirectSound {
     uint64_t mixed = 0;  // output frames mixed so far
     std::unique_ptr<audio::WavWriter> wav;
     std::string dump_path;
+    bool capture_started = false;
     uint8_t* mem = nullptr;  // guest RAM, for the mixer thread
     size_t mem_size = 0;
     audio::Bins bins;
@@ -180,13 +183,23 @@ DirectSound& ds() {
 }
 using Lock = std::unique_lock<std::mutex>;
 
+void free_spare_samples(DirectSound& d) {
+    for (const auto& entry : d.spare_memory) vm().release(entry.second);
+    d.spare_memory.clear();
+}
+
 // Guest memory carved into slots from pages of contiguous memory, a freed
 // slot used again (the lock held): 64-byte object headers, so the game and
 // Bink hold real pointers, and 512-byte blocks for 3D voices.
-uint32_t guest_slot(rt::Context& c, std::vector<uint32_t>& spare, uint32_t bytes, const char* what) {
+uint32_t guest_slot(rt::Context& c, std::vector<uint32_t>& spare, std::vector<uint32_t>& pages, uint32_t bytes) {
     if (spare.empty()) {
-        const uint32_t page = contiguous(0x1000, 0, kPhysicalLimit - 1, 0x1000, 4);
-        if (!page) rt::trap(0, strf("DirectSound: out of guest memory for %s", what).c_str());
+        uint32_t page = contiguous(0x1000, 0, kPhysicalLimit - 1, 0x1000, 4, ds().spare_memory.empty());
+        if (!page && !ds().spare_memory.empty()) {
+            free_spare_samples(ds());
+            page = contiguous(0x1000, 0, kPhysicalLimit - 1, 0x1000, 4);
+        }
+        if (!page) return 0;
+        pages.push_back(page);
         for (uint32_t at = 0x1000; at >= bytes; at -= bytes) spare.push_back(page + at - bytes);
     }
     const uint32_t a = spare.back();
@@ -195,6 +208,18 @@ uint32_t guest_slot(rt::Context& c, std::vector<uint32_t>& spare, uint32_t bytes
     return a;
 }
 constexpr uint32_t kObjectBytes = 64, k3dBlockBytes = 0x200;
+
+void free_guest_storage(DirectSound& d) {
+    free_spare_samples(d);
+    for (uint32_t page : d.object_pages) vm().release(page);
+    for (uint32_t page : d.spatial_pages) vm().release(page);
+    if (d.apu) vm().release(d.apu);
+    d.spare_objects.clear();
+    d.spare_3d.clear();
+    d.object_pages.clear();
+    d.spatial_pages.clear();
+    d.object = d.apu = 0;
+}
 
 struct SampleStorage {
     uint32_t address = 0, capacity = 0;
@@ -214,8 +239,7 @@ SampleStorage allocate_samples(rt::Context& c, uint32_t bytes, bool clear) {
         storage = {contiguous(bytes, 0, 0xFFFFFFFFu, 0, 4, spare.empty()), bytes};
         if (!storage.address && !spare.empty()) {
             // Cached, unused buffers must not prevent a larger allocation.
-            for (const auto& [capacity, address] : spare) vm().release(address);
-            spare.clear();
+            free_spare_samples(ds());
             storage.address = contiguous(bytes, 0, 0xFFFFFFFFu, 0, 4);
         }
     }
@@ -342,6 +366,10 @@ void mixer_thread() {
     DirectSound& d = ds();
     Lock l(d.m);
     while (!d.quit) {
+        if (!d.object) {
+            d.wake.wait(l, [&] { return d.quit || d.object; });
+            continue;
+        }
         catch_up();
         d.wake.wait_for(l, std::chrono::milliseconds(4));
     }
@@ -511,9 +539,10 @@ void make_listener(rt::Context& c, uint32_t apu) {
 // the voice at the origin, still, cone angles 360°, facing +z, distances 1
 // to 1e9, the I3DL2 source's defaults (occlusion LF ratio 0.25), every
 // field dirty, the results the templates'.
-void make_3d(rt::Context& c, Buffer& b) {
-    if (!(b.flags & 0x10)) return;
-    const uint32_t blk = guest_slot(c, ds().spare_3d, k3dBlockBytes, "3D voices");
+bool make_3d(rt::Context& c, Buffer& b) {
+    if (!(b.flags & 0x10)) return true;
+    const uint32_t blk = guest_slot(c, ds().spare_3d, ds().spatial_pages, k3dBlockBytes);
+    if (!blk) return false;
     b.block3d = blk;
     if (g_layout == &kHitAndRunLayout) {
         // The PAL constructor (0x24EE89) copies 18 geometry and nine I3DL2
@@ -524,7 +553,7 @@ void make_3d(rt::Context& c, Buffer& b) {
         st(c, blk + kPalSourceI3dl2, 0x007F0000);
         // The native voice constructor sets the surround and mute-at-max flags.
         st(c, blk + 0x58, (audio_surround() ? 1u : 0u) | ((b.flags & 0x20000) ? 4u : 0u));
-        return;
+        return true;
     }
     const SpatialLayout& layout = *g_layout->spatial;
     st(c, blk + layout.apu_pointer_offset, ds().apu);
@@ -536,6 +565,7 @@ void make_3d(rt::Context& c, Buffer& b) {
     st(c, blk + kVoiceFlags, 0xFF);
     for (uint32_t k = 0; k < 16; ++k) st(c, blk + 0xE8 + 4 * k, ld(c, layout.result_template + 4 * k));
     for (uint32_t k = 0; k < 6; ++k) st(c, blk + 0x128 + 4 * k, ld(c, layout.i3dl2_result_template + 4 * k));
+    return true;
 }
 
 // The pitch the voice processor gets: the settings' pitch plus a 3D
@@ -704,6 +734,26 @@ void commit_all(rt::Context& c) {
 }
 
 // ---------------------------------------------------------------- DirectSound
+// Buffers each retain one parent reference. The SDK's hidden buffers add
+// one (older SDKs) or five (newer SDKs) to observable nonfinal counts.
+uint32_t device_references(const DirectSound& d) {
+    const uint32_t holds = d.refs + uint32_t(d.buffers.size());
+    return holds ? holds + g_layout->internal_device_refs : 0;
+}
+
+void release_idle_device(DirectSound& d) {
+    if (d.refs || !d.buffers.empty()) return;
+    catch_up();
+    free_guest_storage(d);
+    d.reverb.reset();
+    d.pending_i3dl2_listener.reset();
+    d.i3dl2_listener = {};
+    d.mem = nullptr;
+    d.mem_size = 0;
+    // The process mixer sleeps with no guest device. Its output and capture
+    // remain available for a later DirectSoundCreate, without joining under m.
+}
+
 // HRESULT DirectSoundCreate(LPGUID, LPDIRECTSOUND*, LPUNKNOWN): the one
 // device; a second create returns it with another reference, as on the
 // Xbox (the game makes it, then Bink asks for it again).
@@ -711,23 +761,35 @@ void direct_sound_create(rt::Context& c) {
     Lock lock_(ds().m);
     DirectSound& d = ds();
     if (!d.object) {
-        d.object = guest_slot(c, d.spare_objects, kObjectBytes, "objects");
-        d.apu = contiguous(0x1000, 0, kPhysicalLimit - 1, 0x1000, 4);
-        if (!d.apu) rt::trap(0, "DirectSound: out of guest memory for the listener");
+        d.object = guest_slot(c, d.spare_objects, d.object_pages, kObjectBytes);
+        d.apu = d.object ? contiguous(0x1000, 0, kPhysicalLimit - 1, 0x1000, 4) : 0;
+        if (!d.apu) {
+            free_guest_storage(d);
+            return ret(c, kDsOutOfMemory, 12);
+        }
         std::memset(c.mem + d.apu, 0, kApuBytes);
         make_listener(c, d.apu);
         d.epoch = host::clock::now();
+        d.mixed = 0;
+        d.limiter = audio::Limiter{};
+        d.paused = false;
+        d.peak = 0;
         d.mem = c.mem, d.mem_size = c.mem_size;
         // With virtual time the mix is brought up to the clock only from the
         // game's own threads (pump_audio, the calls).
-        if (!host::clock::is_virtual()) d.mixer = std::thread(mixer_thread);
-        if (!d.dump_path.empty()) {
+        if (!host::clock::is_virtual() && !d.mixer.joinable()) {
+            d.quit = false;
+            d.mixer = std::thread(mixer_thread);
+        }
+        if (!d.dump_path.empty() && !d.capture_started) {
+            d.capture_started = true;
             d.wav = std::make_unique<audio::WavWriter>(d.dump_path);
             if (!d.wav->ok()) {
                 std::fprintf(stderr, "qilin: %s: %s\n", d.dump_path.c_str(), d.wav->error().c_str());
                 d.wav.reset();
             }
         }
+        d.wake.notify_all();
         std::printf("qilin_run: DirectSound: %u Hz software mix %s, to %s%s%s\n", audio::kOutputRate,
                     host::clock::is_virtual() ? "on guest threads" : "on its own thread",
                     d.out && d.out->channels() == 6 ? "5.1" : "stereo", d.wav ? ", written to " : "", d.wav ? d.dump_path.c_str() : "");
@@ -745,15 +807,18 @@ DirectSound& device(rt::Context& c, const char* fn) {
 
 void ds_add_ref(rt::Context& c) {
     Lock lock_(ds().m);
-    ret(c, ++device(c, "IDirectSound_AddRef").refs, 4);
+    DirectSound& d = device(c, "IDirectSound_AddRef");
+    ++d.refs;
+    ret(c, device_references(d), 4);
 }
 
 void ds_release(rt::Context& c) {
     Lock lock_(ds().m);
     DirectSound& d = device(c, "IDirectSound_Release");
     if (d.refs == 0) unmodelled("IDirectSound_Release", "releasing the device more often than it was made");
-    --d.refs;  // the device stays: freeing it isn't modelled (the game keeps it to the end)
-    ret(c, d.refs, 4);
+    --d.refs;
+    release_idle_device(d);
+    ret(c, device_references(d), 4);
 }
 
 // HRESULT IDirectSound_DownloadEffectsImage(LPDIRECTSOUND, LPCVOID pvImageBuffer,
@@ -954,8 +1019,23 @@ void create_sound_buffer(rt::Context& c) {
         b->data = storage.address, b->bytes = bytes;
         b->voice.set_data(storage.address, bytes);
     }
-    make_3d(c, *b);
-    const uint32_t obj = guest_slot(c, ds().spare_objects, kObjectBytes, "objects");
+    const size_t spatial_checkpoint = ds().spatial_pages.size();
+    const bool spatial_ready = make_3d(c, *b);
+    const uint32_t obj = spatial_ready ? guest_slot(c, ds().spare_objects, ds().object_pages, kObjectBytes) : 0;
+    if (!obj) {
+        if (b->block3d) ds().spare_3d.push_back(b->block3d);
+        // Failed construction must not hold RAM needed by the next request.
+        // Recycle existing slots, but roll back pages allocated by this call.
+        while (ds().spatial_pages.size() > spatial_checkpoint) {
+            const uint32_t page = ds().spatial_pages.back();
+            std::erase_if(ds().spare_3d, [page](uint32_t slot) { return slot >= page && slot < page + 0x1000; });
+            ds().spatial_pages.pop_back();
+            vm().release(page);
+        }
+        if (b->own) vm().release(b->own);
+        st(c, out, 0);
+        return ret(c, kDsOutOfMemory, 16);
+    }
     ds().buffers[obj] = std::move(b);
     st(c, out, obj);
     ret(c, kDsOk, 16);
@@ -972,6 +1052,7 @@ void buffer_release(rt::Context& c) {
         if (b.own) ds().spare_memory.emplace(b.own_bytes, b.own);
         ds().buffers.erase(a);
         ds().spare_objects.push_back(a);
+        release_idle_device(ds());
     }
     ret(c, refs, 4);
 }

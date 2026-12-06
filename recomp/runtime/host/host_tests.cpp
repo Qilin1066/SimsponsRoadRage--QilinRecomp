@@ -947,14 +947,62 @@ int main() {
             guest.put32(desc + 8, too_large);
             guest.put32(result, 0x12345678);
             CHECK(guest.call_xdk("IDirectSound_CreateSoundBuffer", {device, desc, result, 0}) == 0x8007000E && guest.u32(result) == 0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
-            host::pump_audio(guest.c);
+            // A live buffer retains its parent independently of both public
+            // reference counts. Recreating that interface must reuse it.
+            guest.put32(desc + 8, 64); guest.put32(desc + 16, 3);
+            CHECK(guest.call_xdk("IDirectSound_CreateSoundBuffer", {device, desc, result, 0}) == 0);
+            uint32_t live = guest.u32(result);
+            CHECK(guest.call_xdk("IDirectSound_AddRef", {device}) == 4);
+            CHECK(guest.call_xdk("IDirectSound_Release", {device}) == 3);
+            CHECK(guest.call_xdk("IDirectSound_Release", {device}) == 2);
+            CHECK(guest.call_xdk("DirectSoundCreate", {0, device_out, 0}) == 0 && guest.u32(device_out) == device);
+            CHECK(guest.call_xdk("IDirectSound_Release", {device}) == 2);
+            auto play_level = [&](uint32_t handle, uint8_t level) {
+                CHECK(guest.call_xdk("IDirectSoundBuffer_Lock", {handle, 0, 64, pointer, length, 0, 0, 2}) == 0);
+                CHECK(guest.u32(length) == 64);
+                std::memset(guest.ram.get() + guest.u32(pointer), level, 64);
+                CHECK(guest.call_xdk("IDirectSoundBuffer_Play", {handle, 0, 0, 1}) == 0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                host::pump_audio(guest.c);
+            };
+            play_level(live, 0xC0);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_Release", {live}) == 0);
+            CHECK(host::vm().reserved_bytes() == 0);
+            CHECK(guest.call_xdk("DirectSoundDoWork", {}) == 0);
+
+            // An allocation failure leaves the caller's output untouched,
+            // and a later create wakes the existing process mixer.
+            const uint32_t occupied = host::vm().reserve(0x10000, 0x70000, 4, false);
+            CHECK(occupied == 0x10000);
+            guest.put32(device_out, 0x12345678);
+            CHECK(guest.call_xdk("DirectSoundCreate", {0, device_out, 0}) == 0x8007000E && guest.u32(device_out) == 0x12345678);
+            CHECK(host::vm().release(occupied));
+            CHECK(guest.call_xdk("DirectSoundCreate", {0, device_out, 0}) == 0);
+            const uint32_t recreated = guest.u32(device_out);
+            const auto device_bytes = host::vm().reserved_bytes();
+            guest.put32(desc + 4, 0x10); guest.put32(desc + 8, 0x6E000);
+            CHECK(guest.call_xdk("IDirectSound_CreateSoundBuffer", {recreated, desc, result, 0}) == 0x8007000E && guest.u32(result) == 0);
+            CHECK(host::vm().reserved_bytes() == device_bytes);
+            guest.put32(desc + 4, 0); guest.put32(desc + 8, 64);
+            CHECK(guest.call_xdk("IDirectSound_CreateSoundBuffer", {recreated, desc, result, 0}) == 0);
+            live = guest.u32(result);
+            play_level(live, 0x40);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_Release", {live}) == 0);
+            CHECK(guest.call_xdk("IDirectSound_Release", {recreated}) == 0);
+            CHECK(host::vm().reserved_bytes() == 0);
         }
         host::shutdown_dsound(); host::shutdown_dsound();
         CHECK(std::filesystem::file_size(wav_path) > 44);
         std::ifstream wave(wav_path, std::ios::binary);
         char riff[4]{}; wave.read(riff, 4);
         CHECK(std::memcmp(riff, "RIFF", 4) == 0);
+        wave.seekg(44);
+        bool positive = false, negative = false;
+        for (int16_t sample; wave.read(reinterpret_cast<char*>(&sample), sizeof sample);) {
+            positive |= sample > 64;
+            negative |= sample < -64;
+        }
+        CHECK(positive && negative);  // the second device didn't truncate the capture
         wave.close();
         std::filesystem::remove(wav_path);
     }
