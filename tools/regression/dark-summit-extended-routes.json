@@ -1,0 +1,12 @@
+{
+  "routes": [
+    {
+      "name": "dark-summit-first-cut-extended",
+      "game": "dark-summit",
+      "runner": "dark_summit",
+      "frames": 12000,
+      "timeout": 150,
+      "press": "45:a+start/5,110:a+start/5,175:a+start/5,240:a+start/5,305:a+start/5,370:a+start/5,435:a+start/5,500:a+start/5,565:a+start/5,630:a+start/5,695:a+start/5,760:a+start/5,825:a+start/5,890:a+start/5,955:a+start/5,1020:a+start/5,1085:a+start/5,1150:a+start/5,1215:a+start/5,1280:a+start/5,1345:a+start/5,1410:a+start/5,1475:a+start/5,1540:a+start/5,1605:a+start/5,1670:a+start/5,1735:a+start/5,1800:a+start/5,1865:a+start/5,1930:a+start/5,1995:a+start/5,2060:a+start/5,2125:a+start/5,2190:a+start/5,2255:a+start/5,3900:a/8,3995:a/8,4090:a/8,4185:a/8,4280:a/8,4375:a/8,4470:a/8,4565:a/8,4660:a/8,4755:a/8,4850:a/8,4945:a/8,5040:a/8,5135:a/8,5230:a/8,5325:a/8,5420:a/8,5515:a/8,5610:a/8,6500:lr/12,8100:a/8,9000:a/8,9900:a/8,10800:a/8,11700:a/8"
+    }
+  ]
+}

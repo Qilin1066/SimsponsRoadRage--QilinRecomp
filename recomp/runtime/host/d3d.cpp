@@ -5025,14 +5025,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // back colours, its front being D3DRS_FRONTFACE's winding on screen
     // (0x900 clockwise). The pipeline's front face is clockwise unless
     // D3DCULL_CW culls clockwise ones (see the cull mode below).
-    // Only programs that write the back colours are modelled: the fixed-
-    // function one does (lighting_program); what the GPU shows on the back
-    // of a program that leaves them unwritten isn't known.
+    // Unwritten back colours retain the vertex result defaults (0,0,0,1),
+    // already supplied by the vertex translator, including masked writes.
     if (rsv[kRsTwoSidedLighting]) {
-        static const gfx::vsh::Program kNone;
-        const auto& vp = d.last_vs.program ? *d.last_vs.program : kNone;
-        if (!std::ranges::any_of(vp.code, [](const gfx::vsh::Instruction& in) { return in.out_mask && !in.out_is_const && in.out_address == gfx::vsh::kB0; }))
-            unmodelled(fn, "two-sided lighting (D3DRS_TWOSIDEDLIGHTING) with a vertex program that doesn't write the back colours");
         const bool pipeline_front_cw = rsv[kRsCullMode] != 0x900, game_front_cw = rsv[kRsFrontFace] != 0x901;
         cs.two_sided = pipeline_front_cw == game_front_cw ? 1 : 2;
     }

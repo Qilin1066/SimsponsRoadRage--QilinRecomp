@@ -90,6 +90,8 @@ On Windows, an optimized host-clock run entered First Cut at Lower Mountain East
 
 The script in `tools/regression/dark-summit-routes.json` reaches the First Cut descent through frame 6,400 under virtual time. After correcting virtual GPU completion polling and gain ramps across short mix blocks, two fresh-disk runs matched the final image and all 5,402,932 stereo audio frames with zero clock warnings. The earlier sparse PCM differences are resolved for this route.
 
+The separate `tools/regression/dark-summit-extended-routes.json` descent first stopped between frames 11,200 and 11,600 when a draw enabled two-sided lighting without writing back-face colors. After permitting the translator's existing default result values, the script completed all 12,000 frames with zero clock warnings or runtime stops. Its regression reference recording also passed and matched the independent native run's final image. Captures show continued snowboarding and in-game dialogue; challenge completion remains unverified.
+
 Periodic spikes just after screenshots in the older logs include capture work that was attributed to the next frame. Frame dumps now compress on the existing PNG worker, and long-frame logs report capture time separately from game time.
 
 The lift includes Dark Summit's alternate PDDI texture upload and readback routines and the fallback branch of its event callback. PDDI visibility tests call the Vulkan query backend and submit the report on End, matching the title's XDK submission point.
@@ -108,7 +110,7 @@ A retail registration audit checked 1,641 calls across Crash's two script regist
 
 Configure `QILIN_HIT_AND_RUN_GEN_DIR` or `QILIN_SCARFACE_GEN_DIR` with the corresponding complete experimental lift, then build `hit_and_run` or `scarface`. Both Windows headless runners created a 640×480 Vulkan device. Hit & Run reached Talk to Marge and moved Homer around the house using scripted controller input in a 7,800-frame run. It initialized I3DL2 reverb from its original effects image and reads Vulkan occlusion counts during world rendering.
 
-A later 8,700-frame PAL host-clock run entered the Family Sedan and activated the first driving objective, `Drive to the Kwik-E-Mart`, with zero clock warnings. It ended in the driveway; road driving and mission completion remain unverified.
+A 9,600-frame PAL host-clock run activated `Drive to the Kwik-E-Mart`, drove the Family Sedan out of the driveway, steered, braked, and exited beside a residential fence, with zero clock warnings. The Kwik-E-Mart checkpoint and interior load remain unverified. The PAL title passes refresh rate zero on its device creation and reset paths. The current runner's NTSC-M console settings imply nominal 60 Hz output, consistent with its 59.94 Hz cadence; selectable PAL50/PAL60 encoder modes are not exposed.
 
 The PAL lifter discovers the array-entry destructor before trying heuristic code boundaries, so cleanup callers can reach its lifted body from the game's destructor thunk. It also includes the registered `SetCompletionDialog` mission-command handler and PDDI's fallback shader factory. The engine reaches both through indirect calls.
 
