@@ -39,6 +39,8 @@ inline const std::vector<uint32_t> kLiftedLibraryFunctions = [] {
         0x282BBC, 0x282BC7, 0x284CC3, 0x284CCE,
         // XNET's local status, last-error, fd-set membership, and port byte order.
         0x242EE2, 0x247E0E, 0x247E13, 0x248677,
+        // XNetGetTitleXnAddr and its stock local-address query paths.
+        0x242EF6, 0x242E90, 0x243B34,
         0x2B07C0,  // BINKDATA's YUY2 blitter callback, with its full saved-register frame
         // Texture uploads use XGraphics' CPU swizzle for both surfaces and volumes.
         kXgIsSwizzledFormat, kXgSwizzleRect, kXgSwizzleBox,

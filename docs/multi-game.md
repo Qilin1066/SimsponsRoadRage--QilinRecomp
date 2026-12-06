@@ -34,7 +34,7 @@ The counts cover functions selected by each build's current profile. A call-targ
 | Game | Functions lifted | Call-target stubs |
 |---|---:|---:|
 | The Simpsons: Road Rage | 12,322 of 12,322 | 73 |
-| Crash Tag Team Racing | 19,968 of 19,968 | 80 |
+| Crash Tag Team Racing | 19,971 of 19,971 | 79 |
 | Dark Summit | 11,661 of 11,661 | 75 |
 | Scarface: The World Is Yours | 24,288 of 24,288 | 63 |
 | The Simpsons: Hit & Run | 19,012 of 19,012 | 77 |
@@ -116,7 +116,7 @@ The PAL lifter discovers the array-entry destructor before trying heuristic code
 
 The retail callback audit resolves all 245 checked Hit & Run script registrations and all 1,179 slots across 165 identified mission/frontend vtables. Road Rage resolves all 55 checked mission, vehicle, and character script registrations, including `setmission`, and all 763 slots across 124 identified mission/frontend vtables. These audits cover registration targets; they do not establish that every mission has been played.
 
-The Crash and Hit & Run lifts include their CRT file-descriptor growth continuations. Crash also lifts four local XNET helpers used by its connection-menu code. Scarface lifts its off-center projection helpers, the guest surface-to-BMP routine, the unary hyperbolic math handlers, and the pixel-shader release routine used by PDDI cleanup.
+The Crash and Hit & Run lifts include their CRT file-descriptor growth continuations. Crash also lifts seven local XNET routines used by its connection-menu code. These include `XNetGetTitleXnAddr` (`0x242EF6`) and its query paths (`0x242E90`, `0x243B34`), preserving the retail pending status without a network object and the 36-byte address copy with initialized state. Both query paths passed a checked-memory harness with the existing IRQL imports; this does not establish socket or System Link support. Scarface lifts its off-center projection helpers, the guest surface-to-BMP routine, the unary hyperbolic math handlers, and the pixel-shader release routine used by PDDI cleanup.
 
 Scarface also lifts the registered `ScriptObject::SetDataField`, `AIBehavior::AimAt`, and `DanceState::EnterDanceVolume` callbacks. The current lift resolves all 830 audited script and wrapper registrations. The regenerated dispatch and three callback bodies are included in the local native runner; gameplay encounters with these callbacks remain unverified.
 

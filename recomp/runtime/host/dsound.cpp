@@ -167,7 +167,10 @@ struct DirectSound {
     std::condition_variable wake;
     void stop() {
         if (mixer.joinable()) {
-            quit = true;
+            {
+                std::lock_guard lock(m);
+                quit = true;  // synchronize with the idle worker's wait predicate
+            }
             wake.notify_all();
             mixer.join();
         }

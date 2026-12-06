@@ -13,6 +13,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Crash lifts the retail `XNetGetTitleXnAddr` entry and both local query paths, removing its unresolved query stub while preserving the library's address and status behavior.
 - Sound buffers retain their parent device across public interface releases in all five profiles. Final teardown reclaims guest object, listener, 3D, and spare sample memory; recreation wakes the existing mixer and preserves an ongoing audio capture. Failed buffer construction rolls back its allocations.
 - Dark Summit's later First Cut draws can enable two-sided lighting without writing back-face colors; the renderer uses its existing vertex-result defaults instead of stopping. The extended descent now completes 12,000 frames with zero clock warnings.
 - Pitched offscreen color and depth surfaces track all pixel rows without hashing padding, validate their complete address span, and invalidate cached views when the pitch changes.
