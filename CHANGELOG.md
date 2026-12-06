@@ -20,6 +20,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Virtual-time GPU busy and visibility-result polling wait for completion without charging guest time. Dark Summit's GPU polling loop can no longer vary its sound updates and thread yields with host GPU load; its First Cut route now matches all 5,402,932 stereo audio frames across runs.
 - Scarface lifts three additional retail script callbacks for data-field updates, aiming, and dance-volume entry. All 830 audited script and wrapper registrations resolve in the generated dispatch table; gameplay encounters with the new callbacks remain unverified.
 - `SetBufferData` supports library-owned sample-memory allocation and replacement, including SDK-specific clearing and retail out-of-memory state. The shared sound-buffer allocator reuses sufficient cached capacity and releases unused allocations under pressure before reporting failure.
+- Hit & Run and Crash accept the retail XDK's synchronized playback flag with the existing 29-slot queue limit and paused status. Spare sample-buffer reuse stays within the requested page footprint.
 
 ## [0.5.0] - 2026-12-06
 

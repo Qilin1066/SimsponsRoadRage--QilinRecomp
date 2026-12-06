@@ -204,7 +204,10 @@ SampleStorage allocate_samples(rt::Context& c, uint32_t bytes, bool clear) {
     if (!bytes || bytes > c.mem_size) return {};
     auto& spare = ds().spare_memory;
     SampleStorage storage;
-    if (const auto it = spare.lower_bound(bytes); it != spare.end()) {
+    const auto pages = [](uint32_t size) { return (uint64_t(size) + VirtualMemory::kPage - 1) / VirtualMemory::kPage; };
+    // Reuse spare capacity only within the same physical footprint: a tiny
+    // sound must not keep an otherwise reclaimable movie allocation alive.
+    if (const auto it = spare.lower_bound(bytes); it != spare.end() && pages(it->first) == pages(bytes)) {
         storage = {it->second, it->first};
         spare.erase(it);
     } else {
@@ -1092,7 +1095,7 @@ void play(rt::Context& c) {
     Buffer& b = buffer(a, "IDirectSoundBuffer_Play");
     const uint32_t flags = arg(c, 3);
     if (g_layout->ordered_mix_bins) {
-        const uint32_t supported = g_layout == &kScarfaceLayout ? 7u : 3u;
+        const uint32_t supported = 7u;  // all three newer XDKs support synchronized arming
         if (flags & ~supported) unmodelled("IDirectSoundBuffer_Play", strf("play flags %#x", flags));
         // The 0x4 flag arms an inactive voice. Once armed, further Play calls
         // update its looping state and it still waits for SynchronizePlayback.
@@ -1132,7 +1135,7 @@ void get_status(rt::Context& c) {
     Lock lock_(ds().m);
     catch_up();
     Buffer& b = buffer(arg(c, 0), "IDirectSoundBuffer_GetStatus");
-    // Scarface reports PAUSED (2) while armed and preserves LOOPING (4).
+    // The newer XDKs report PAUSED (2) while armed and preserve LOOPING (4).
     const uint32_t status = b.synchronized_loop ? (*b.synchronized_loop ? 6u : 2u)
                                                : (b.voice.playing() ? (b.voice.looping() ? 5u : 1u) : 0u);
     st(c, arg(c, 1), status);
