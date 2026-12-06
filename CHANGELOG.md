@@ -4,6 +4,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Four more isolated Road Rage map routes for Springfield Dam, Nuclear Power Plant, Downtown, and Springfield Mountains. Each reaches frame 4,200 with Bart and zero clock warnings using the documented guest-RAM unlock fixture.
+- Two-process route support verifies named save files and independently records reload frames and audio with guest-RAM pokes cleared. The Road Rage fixture saves through the stock menus, reloads `A.SAV`, and drives in the restored Entertainment District.
+- A fresh-disk two-controller Head to Head route with Homer and Marge driving separate paths in Evergreen Terrace through frame 4,950, with zero clock warnings.
+- A separate Dark Summit First Cut diagnostic route through frame 6,400. Final images match across runs; sparse PCM differences remain unresolved, so this route is excluded from the combined frame/audio release gate.
+
+### Fixed
+
+- Release uploads use the workflow's scoped token with `contents: write`, avoiding an optional restricted personal token that rejected the 0.5.0 package uploads.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

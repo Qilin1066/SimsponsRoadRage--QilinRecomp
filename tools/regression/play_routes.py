@@ -28,6 +28,50 @@ def save_files(folder):
     return hashes
 
 
+def run_phase(executable, disc, disk, folder, phase, debug_poke=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    frames = folder / "frames"
+    frames.mkdir()
+    audio, log = folder / "audio.wav", folder / "run.log"
+    frame_count = int(phase["frames"])
+    command = [
+        str(executable), "--headless", "--virtual-time",
+        "--data-dir", str(disk), "--frames", str(frame_count),
+        "--dump-frames", str(frames), "--dump-every", str(frame_count),
+        "--dump-audio", str(audio),
+    ]
+    if phase.get("press"):
+        command.extend(["--press", phase["press"]])
+    if phase.get("press_port_2"):
+        command.extend(["--press-port", "2", phase["press_port_2"]])
+    command.append(str(disc))
+    environment = os.environ.copy()
+    environment.pop("QILIN_POKE", None)
+    if debug_poke:
+        environment["QILIN_POKE"] = debug_poke
+    with log.open("wb") as stream:
+        completed = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
+                                   timeout=float(phase["timeout"]), env=environment)
+    if completed.returncode:
+        raise RuntimeError(f"runner exited {completed.returncode}, log {log}")
+    output = log.read_text(encoding="utf-8", errors="replace")
+    if re.search(r"time going backwards|clock warnings?:\s*[1-9]", output, re.IGNORECASE):
+        raise RuntimeError(f"clock warnings, log {log}")
+    if f"{frame_count} frames presented" not in output:
+        raise RuntimeError(f"runner exited before the final frame, log {log}")
+    final_frame = frames / f"frame_{frame_count:05}.png"
+    if not final_frame.is_file() or not audio.is_file() or audio.stat().st_size <= 44:
+        raise RuntimeError(f"final frame or audio missing, log {log}")
+    result = {"frame_sha256": sha256(final_frame), "audio_sha256": sha256(audio)}
+    if phase.get("check_saves") or phase.get("require_saves"):
+        hashes = save_files(disk / "partition1")
+        missing = set(phase.get("require_saves", [])) - hashes.keys()
+        if missing:
+            raise RuntimeError("required saves missing: " + ", ".join(sorted(missing)))
+        result["save_files_sha256"] = hashes
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--routes", type=Path, default=Path(__file__).with_name("routes.json"))
@@ -83,8 +127,14 @@ def main():
         if not executable.is_file():
             parser.error("runner missing: " + str(executable))
         route["executable"] = executable.resolve()
-        if int(route["frames"]) <= 0 or float(route["timeout"]) <= 0:
-            parser.error("frame and timeout limits must be positive")
+        for phase in [route] + ([route["reload"]] if "reload" in route else []):
+            if int(phase["frames"]) <= 0 or float(phase["timeout"]) <= 0:
+                parser.error("frame and timeout limits must be positive")
+            required = phase.get("require_saves", [])
+            if not isinstance(required, list) or any(not isinstance(path, str) for path in required):
+                parser.error("require_saves must be a list of partition1-relative filenames")
+        if "reload" in route and "debug_poke" in route["reload"]:
+            parser.error("reload phases cannot use debug_poke")
 
     args.output.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="routes-", dir=args.output)).resolve()
@@ -92,58 +142,29 @@ def main():
     failed = False
     for index, route in enumerate(routes):
         folder = run / str(index)
-        disk, frames = folder / "disk", folder / "frames"
+        disk = folder / "disk"
         disk.mkdir(parents=True)
-        frames.mkdir()
-        audio, log = folder / "audio.wav", folder / "run.log"
-        frame_count = int(route["frames"])
-        command = [
-            str(route["executable"]), "--headless", "--virtual-time",
-            "--data-dir", str(disk), "--frames", str(frame_count),
-            "--dump-frames", str(frames), "--dump-every", str(frame_count),
-            "--dump-audio", str(audio),
-        ]
-        if route.get("press"):
-            command.extend(["--press", route["press"]])
-        if route.get("press_port_2"):
-            command.extend(["--press-port", "2", route["press_port_2"]])
-        command.append(str(discs[route["game"]]))
-        environment = os.environ.copy()
-        if route.get("debug_poke"):
-            environment["QILIN_POKE"] = route["debug_poke"]
         try:
             if route["game"] in seeds:
                 shutil.copytree(seeds[route["game"]], disk / "partition1")
                 if save_files(disk / "partition1") != seed_hashes[route["game"]]:
                     raise RuntimeError("seed saves changed while copying")
-            with log.open("wb") as stream:
-                completed = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, timeout=float(route["timeout"]),
-                                           env=environment)
-            if completed.returncode:
-                raise RuntimeError("runner exited " + str(completed.returncode))
-            output = log.read_text(encoding="utf-8", errors="replace")
-            if re.search(r"time going backwards|clock warnings?:\s*[1-9]", output, re.IGNORECASE):
-                raise RuntimeError("clock warnings")
-            if f"{frame_count} frames presented" not in output:
-                raise RuntimeError("runner exited before the final frame")
-            final_frame = frames / f"frame_{frame_count:05}.png"
-            if not final_frame.is_file() or not audio.is_file() or audio.stat().st_size <= 44:
-                raise RuntimeError("final frame or audio missing")
             result = {
                 "route": {key: value for key, value in route.items() if key != "executable"},
-                "frame_sha256": sha256(final_frame),
-                "audio_sha256": sha256(audio),
+                **run_phase(route["executable"], discs[route["game"]], disk, folder,
+                            route, route.get("debug_poke")),
             }
             if route["game"] in seeds:
                 result["seed_saves_sha256"] = seed_hashes[route["game"]]
-            if route.get("check_saves"):
-                result["save_files_sha256"] = save_files(disk / "partition1")
+            if "reload" in route:
+                result["reload"] = run_phase(route["executable"], discs[route["game"]], disk,
+                                             folder / "reload", route["reload"])
             results[route["name"]] = result
             if not args.record and baseline[route["name"]] != result:
                 raise RuntimeError("route definition, frame, or audio differs from baseline")
             print(route["name"] + ": passed", flush=True)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-            print(f"{route['name']}: FAILED ({error}), log {log}", flush=True)
+            print(f"{route['name']}: FAILED ({error}), artifacts {folder}", flush=True)
             failed = True
     if args.record and not failed:
         baseline.update(results)

@@ -1,0 +1,22 @@
+{
+  "routes": [
+    {
+      "name": "roadrage-stock-save-reload-entertainment",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 11300,
+      "timeout": 90,
+      "debug_poke": "1500:207A58=00000002",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,9300:a,9450:a,9600:a,9750:a,9900:a,10050:a,10200:a,10400:a,10510:down,10620:down,10730:down,10840:right,10950:a,11100:a",
+      "check_saves": true,
+      "require_saves": ["UDATA/45410013/000000000041/A.SAV"],
+      "reload": {
+        "frames": 4800,
+        "timeout": 45,
+        "press": "300:start,600:start,900:start,1200:start,1500:start,1850:down,2030:a,2200:a,2380:a,2510:down,2690:a,3300:a/10,3480:down,3660:a,4250:a/450",
+        "check_saves": true,
+        "require_saves": ["UDATA/45410013/000000000041/A.SAV"]
+      }
+    }
+  ]
+}

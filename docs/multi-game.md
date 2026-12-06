@@ -27,7 +27,7 @@ After a build, the launcher gives the verified disc build's shader warm-up route
 
 ## Current lift results
 
-The local regression manifests now include Road Rage's Homer race and Bart's Sunday Drive in Evergreen Terrace, plus a separate PAL Hit & Run title-screen checkpoint at virtual frame 1,500. Sunday Drive completed with zero clock warnings, and Hit & Run's title checkpoint matched its frame and audio hashes on a fresh replay. Further maps need unlocked save progression, which the regression tool can copy into a private disk with `--seed-saves`.
+The local regression manifests now include Road Rage's Homer race and Bart's Sunday Drive in Evergreen Terrace, plus a separate PAL Hit & Run title-screen checkpoint at virtual frame 1,500. Sunday Drive completed with zero clock warnings, and Hit & Run's title checkpoint matched its frame and audio hashes on a fresh replay. Separate guest-RAM unlock fixtures reach frame 4,200 with Bart in Entertainment District, Springfield Dam, Nuclear Power Plant, Downtown, and Springfield Mountains, all with zero clock warnings. A two-process fixture saves through the original menus and restores a second-neighborhood unlock from `A.SAV` with no reload RAM poke, then drives in Entertainment District. The save hash remains unchanged. Earning unlocks through normal progression remains open.
 
 The counts cover functions selected by each build's current profile. A call-target stub dispatches through a native runtime replacement when one is registered and reports the missing address otherwise. These counts do not measure coverage of every function in the original executable.
 
@@ -87,6 +87,8 @@ The generated directory contains a build marker written after a complete lift. T
 The Windows headless test entered the title, ran the CRT initializers and started its worker thread. The shared `Direct3D_CreateDevice` creates a 640×480 Vulkan device with two back buffers and D24S8 depth using Dark Summit's D3D globals and startup routines. Guest framebuffer transfers preserve the RGB565 layout requested by Dark Summit. The renderer uses its existing RGBA8 images internally.
 
 On Windows, an optimized host-clock run entered First Cut at Lower Mountain East and completed 6,800 frames, including snowboarding farther down the slope. The 600-frame sample from frame 6,001 to 6,601 averaged about 38 FPS in headless mode on a GTX 1080 Ti. That run exposed duplicate performance-counter samples. The 480-frame startup check after fixing the counter reported zero clock warnings. Bink and its blitters use lifted guest code, the renderer reuses the RGB565 movie upload buffer, and the DirectSound mixer produced audio during playback.
+
+The diagnostic script in `tools/regression/dark-summit-routes.json` reaches the First Cut descent through frame 6,400 under virtual time. Two fresh-disk runs completed with zero clock warnings and identical final frames. Their equally sized audio dumps differed at 53 individual channel samples out of 10,805,864, with a maximum difference of 18. This sparse audio difference remains unresolved, so the combined frame/audio baseline is excluded from the release gate.
 
 Periodic spikes just after screenshots in the older logs include capture work that was attributed to the next frame. Frame dumps now compress on the existing PNG worker, and long-frame logs report capture time separately from game time.
 

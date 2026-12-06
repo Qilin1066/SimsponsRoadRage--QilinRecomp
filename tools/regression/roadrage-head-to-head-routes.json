@@ -1,0 +1,13 @@
+{
+  "routes": [
+    {
+      "name": "roadrage-head-to-head-evergreen-homer-marge",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 4950,
+      "timeout": 60,
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1680:down,1740:down,1800:down,1900:a,2140:a,2420:a,2850:a,3920:a/980",
+      "press_port_2": "2520:right,2590:a,4060:a+lr/32,4095:a/835"
+    }
+  ]
+}
