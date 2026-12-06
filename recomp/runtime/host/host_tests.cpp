@@ -178,8 +178,11 @@ int main() {
         CHECK(!host::set_input_script("5:", &why));
         CHECK(host::set_input_script("", &why));  // none: no scripted controller
     }
-    host::set_regions({{0x11000, 0x14A840, "game"}});
+    host::set_regions({{0x11000, 0x14A840, "game"}}, true);
     CHECK(host::describe(0x12345) == "game code at 00012345");
+    host::set_regions({{0x150000, 0x160000, "XDK"}}, false);
+    CHECK(host::describe(0x15B0C0) == "XDK code at 0015B0C0");
+    host::set_regions({{0x11000, 0x14A840, "game"}}, true);
 
     // A registered replacement runs through rt::call_unlifted with stdcall
     // conventions: arguments from the stack, ret pops them and the return address.
@@ -366,6 +369,35 @@ int main() {
         CHECK(guest.call("NtAllocateVirtualMemory", {base, 0, size, 0x3000, 4}) == 0xC0000017);  // STATUS_NO_MEMORY
         CHECK(host::virtual_memory().reserved_bytes() == 0);
         CHECK(guest.u32(base) == 0 && guest.u32(size) == 0x80000);
+
+        const uint32_t contiguous = guest.call("MmAllocateContiguousMemory", {0x1001});
+        CHECK(contiguous != 0);
+        CHECK(guest.call("MmQueryAllocationSize", {contiguous}) == 0x2000);
+        CHECK(guest.call("MmQueryAllocationSize", {contiguous | rt::kRamCachedAlias}) == 0x2000);
+        CHECK(guest.call("MmQueryAllocationSize", {contiguous | rt::kRamWriteCombinedAlias}) == 0x2000);
+        const uint32_t physical = contiguous + 0x123;
+        CHECK(guest.call("MmGetPhysicalAddress", {physical}) == physical);
+        CHECK(guest.call("MmGetPhysicalAddress", {physical | rt::kRamCachedAlias}) == physical);
+        CHECK(guest.call("MmGetPhysicalAddress", {physical | rt::kRamWriteCombinedAlias}) == physical);
+        guest.call("MmFreeContiguousMemory", {contiguous});
+        CHECK(guest.call("MmQueryAllocationSize", {contiguous}) == 0);
+        CHECK(guest.call("MmGetPhysicalAddress", {physical}) == 0);
+        const uint32_t sys = guest.call("MmAllocateSystemMemory", {0x2500, 4});
+        CHECK(sys != 0 && guest.call("MmQueryAllocationSize", {sys}) == 0x3000);
+        CHECK(guest.call("MmFreeSystemMemory", {sys, 0x2500}) == 3);
+
+        CHECK(guest.call("MmCreateKernelStack", {0, 0}) == 0);
+        CHECK(guest.call("MmCreateKernelStack", {0x3000, 1}) == 0);
+        const uint32_t stack_top = guest.call("MmCreateKernelStack", {0x3000, 0});
+        CHECK(stack_top > 0x3000);
+        const uint32_t stack_limit = stack_top - 0x3000;
+        CHECK(host::virtual_memory().query(stack_limit - 1)->state == host::VirtualMemory::kMemReserve);
+        CHECK(host::virtual_memory().query(stack_limit)->state == host::VirtualMemory::kMemCommit);
+        CHECK(host::virtual_memory().committed_bytes() == 0x3000);
+        CHECK(guest.call("MmQueryAllocationSize", {stack_limit}) == 0x3000);
+        guest.call("MmDeleteKernelStack", {stack_top, stack_limit});
+        CHECK(guest.call("MmQueryAllocationSize", {stack_limit}) == 0);
+        CHECK(host::virtual_memory().reserved_bytes() == 0);
         host::vm().init(nullptr, 0, 0);
         host::virtual_memory().init(nullptr, 0, 0);
     }
@@ -416,6 +448,20 @@ int main() {
         CHECK(g.call("NtQueryInformationFile", {other, iosb, buf, 8, 6}) == 0 && (uint64_t(g.u32(buf + 4)) << 32 | g.u32(buf)) != file_index);
         CHECK(g.call("NtClose", {other}) == 0);
         CHECK(g.call("NtClose", {h}) == 0 && g.call("NtClose", {h}) == 0xC0000008);
+
+        // A streamed payload spans the end of the RCF read-ahead window.
+        std::string archive(0x8000 + 73, '\0');
+        for (size_t i = 0; i < archive.size(); ++i) archive[i] = char((i * 37 + i / 256) & 0x7F);
+        std::ofstream(root / "disc" / "Bundles" / "voice.rcf", std::ios::binary).write(archive.data(), std::streamsize(archive.size()));
+        CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("D:\\bundles\\voice.rcf", kDos), iosb, 1, 0x60}) == 0);
+        const uint32_t voice = g.u32(handle);
+        CHECK(g.call("NtReadFile", {voice, 0, 0, 0, iosb, buf, 4, 0}) == 0 && g.u32(iosb + 4) == 4);
+        g.put32(off, 0x7FE0);
+        CHECK(g.call("NtReadFile", {voice, 0, 0, 0, iosb, buf, 80, off}) == 0 && g.u32(iosb + 4) == 80);
+        CHECK(std::memcmp(g.ram.get() + buf, archive.data() + 0x7FE0, 80) == 0);
+        CHECK(g.call("NtReadFile", {voice, 0, 0, 0, iosb, buf, 100, 0}) == 0 && g.u32(iosb + 4) == 25);
+        CHECK(std::memcmp(g.ram.get() + buf, archive.data() + 0x8030, 25) == 0);
+        CHECK(g.call("NtClose", {voice}) == 0);
 
         // The disc is read-only; names can't climb out of a device.
         CHECK(g.call("NtOpenFile", {handle, 0x40100000, g.attributes("D:\\bundles\\common.dat", kDos), iosb, 0, 0x60}) == 0xC00000A2);
@@ -834,7 +880,7 @@ int main() {
         CHECK(host::clock::now() - t0 == std::chrono::milliseconds(10));
         CHECK(host::clock::system_time() == 126502560000000000LL + 10 * 10000);
         const uint64_t a = rt::rdtsc(0), b = rt::rdtsc(0);
-        CHECK(b > a && b - a < 1000);  // 20 ns of work at 733 MHz: about 15 ticks
+        CHECK(a > 0 && b > a && b - a < 1000);  // 20 ns of work at 733 MHz: about 15 ticks
 
         Guest g;
         const auto performance_count = [&g] {
@@ -843,6 +889,8 @@ int main() {
         };
         const uint64_t first = performance_count();
         CHECK(performance_count() > first);
+        const uint32_t interrupt_low = g.call("KeQueryInterruptTime", {});
+        CHECK(((uint64_t(g.c.edx) << 32) | interrupt_low) == host::sched::interrupt_time());
     }
 
 #if !defined(_WIN32)
@@ -966,6 +1014,67 @@ int main() {
             CHECK(!packs.update() && !packs.ready(name) && packs.replacement(name, false) == nullptr);
         }
         std::filesystem::remove_all(dir, ec);
+    }
+
+    // A virtual-time scheduler lets immediate waits exercise dispatcher state without a clock thread.
+    {
+        Guest g;
+        const host::MemoryMap map{uint32_t(g.c.mem_size)};
+        host::set_memory_map(map);
+        host::vm().init(g.ram.get(), 0x10000, 0x80000);
+        host::init_main_thread(g.c, map.kpcr(), map.kthread(), map.stack_top(), 0x10000, 0);
+        host::sched::init_main(g.c, map.kthread(), nullptr);
+
+        const uint32_t out = g.alloc(4), previous = g.alloc(4), immediate = g.alloc(8);
+        CHECK(g.call("NtCreateSemaphore", {out, 0, 2, 1}) == 0xC000000D);
+        CHECK(g.call("NtCreateSemaphore", {out, 0, 0, 1}) == 0);
+        const uint32_t empty = g.u32(out);
+        CHECK(g.call("NtCreateEvent", {out, 0, 0, 1}) == 0);
+        const uint32_t event = g.u32(out);
+        CHECK(g.call("NtWaitForSingleObject", {event, 0, immediate}) == 0);
+        CHECK(g.call("NtClearEvent", {event}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {event, 0, immediate}) == 0x102);
+        CHECK(g.call("NtClearEvent", {empty}) == 0xC0000024);
+        CHECK(g.call("NtClose", {event}) == 0);
+        CHECK(g.call("NtClearEvent", {event}) == 0xC0000008);
+        CHECK(g.call("NtCreateSemaphore", {out, g.attributes("SemaphoreTest"), 1, 2}) == 0);
+        const uint32_t handle = g.u32(out);
+        CHECK(g.call("NtCreateSemaphore", {out, g.attributes("semaphoretest"), 0, 1}) == 0x40000000);
+        const uint32_t reopened = g.u32(out);
+        CHECK(reopened != handle);
+
+        const uint32_t handles = g.alloc(8);
+        g.put32(handles, handle);
+        g.put32(handles + 4, empty);
+        CHECK(g.call("NtWaitForMultipleObjectsEx", {2, handles, 0, 0, 0, immediate}) == 0x102);
+        CHECK(g.call("NtWaitForSingleObject", {reopened, 0, immediate}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {handle, 0, immediate}) == 0x102);
+
+        CHECK(g.call("NtReleaseSemaphore", {reopened, 2, previous}) == 0);
+        CHECK(g.u32(previous) == 0);
+        g.put32(previous, 0x1234);
+        CHECK(g.call("NtReleaseSemaphore", {handle, 0x7FFFFFFF, previous}) == 0xC0000047);
+        CHECK(g.u32(previous) == 0x1234);
+        CHECK(g.call("NtReleaseSemaphore", {handle, 0, 0}) == 0xC000000D);
+        CHECK(g.call("NtWaitForSingleObject", {handle, 0, immediate}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {reopened, 0, immediate}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {handle, 0, immediate}) == 0x102);
+        const uint32_t objects = g.alloc(8);
+        g.put32(objects, host::sched::handle_object(empty));
+        g.put32(objects + 4, host::sched::handle_object(handle));
+        CHECK(g.call("KeWaitForMultipleObjects", {2, objects, 1, 6, 1, 0, immediate, 0}) == 0x102);
+        CHECK(g.call("NtReleaseSemaphore", {handle, 1, 0}) == 0);
+        CHECK(g.call("KeWaitForMultipleObjects", {2, objects, 0, 6, 1, 0, immediate, 0}) == 0x102);
+        CHECK(g.call("KeWaitForMultipleObjects", {2, objects, 1, 6, 1, 0, immediate, 0}) == 1);
+        CHECK(g.call("NtReleaseSemaphore", {empty, 1, 0}) == 0);
+        CHECK(g.call("NtReleaseSemaphore", {handle, 1, 0}) == 0);
+        CHECK(g.call("KeWaitForMultipleObjects", {2, objects, 0, 6, 1, 0, immediate, 0}) == 0);
+        CHECK(g.call("KeWaitForMultipleObjects", {4, objects, 1, 6, 1, 0, immediate, 0}) == 0xC000000D);
+        CHECK(g.call("NtClose", {reopened}) == 0);
+        CHECK(g.call("NtReleaseSemaphore", {reopened, 1, 0}) == 0xC0000008);
+        CHECK(g.call("NtReleaseSemaphore", {handle, 1, 0}) == 0);
+        CHECK(g.call("NtClose", {handle}) == 0);
+        CHECK(g.call("NtClose", {empty}) == 0);
     }
 
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);

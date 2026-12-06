@@ -3,6 +3,7 @@
 // platform_*.cpp's.
 #include "kit.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <iterator>
@@ -27,6 +28,12 @@ bool plain_name(std::string_view s) {
     return true;
 }
 
+bool profile_key(std::string_view s) {
+    return !s.empty() && std::ranges::all_of(s, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+    });
+}
+
 // What game.txt says when it has none of the data keys: a Dreamcast disc
 // image, as the first downloads (Toy Commander's) had it.
 constexpr std::string_view kDefaultExtensions = "cue;gdi;chd";
@@ -35,13 +42,10 @@ constexpr std::string_view kDefaultIdentify = "{qilin} identify {input} --json -
 constexpr std::string_view kDefaultStep = "{qilin} lift {input} --out {gen} --files 64";
 constexpr int kMaxSteps = 9;
 
-std::unexpected<std::string> bad_kit(std::string_view why) {
-    return std::unexpected("kit/game.txt " + std::string(why) + ". Unpack the download again.");
-}
-
 }  // namespace
 
 fs::path Kit::game_exe() const { return work / from_utf8(exe); }
+fs::path Kit::game_file() const { return profile.empty() ? kit / "game.txt" : kit / "games" / from_utf8(profile + ".txt"); }
 fs::path Kit::qilin() const { return kit_tool("qilin"); }
 fs::path Kit::kit_tool(std::string_view name) const { return kit / from_utf8(std::string(name) + std::string(executable_suffix())); }
 
@@ -90,25 +94,14 @@ std::expected<std::vector<std::string>, std::string> expand_command(const Kit& k
     return out;
 }
 
-std::expected<Kit, std::string> load_kit(const fs::path& launcher) { return load_kit(launcher, {}); }
+namespace {
 
-std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::path& user) {
-    Kit k;
-    k.launcher = launcher;
-    k.top = launcher.parent_path();
-    k.kit = k.top / "kit";
-    // A macOS app: <Title>.app/Contents/MacOS/<launcher>, the kit in
-    // Contents/Resources/kit. The app may be read-only (or moved aside by
-    // Gatekeeper's translocation), so the build goes to the data folder.
-    const bool app_bundle = k.top.filename() == "MacOS" && k.top.parent_path().filename() == "Contents" &&
-                            k.top.parent_path().parent_path().extension() == ".app";
-    if (app_bundle) {
-        k.top = k.top.parent_path().parent_path();
-        k.kit = k.top / "Contents" / "Resources" / "kit";
-    }
-    const auto about_text = read_file(k.kit / "game.txt");
-    if (!about_text) return std::unexpected(std::string("This download has no kit/game.txt. Unpack the whole download, then start Play from its folder."));
-    k.about = parse_settings(*about_text);
+std::unexpected<std::string> bad_kit(const Kit& k, std::string_view why) {
+    const std::string file = k.profile.empty() ? "kit/game.txt" : "kit/games/" + k.profile + ".txt";
+    return std::unexpected(file + " " + std::string(why) + ". Unpack the download again.");
+}
+
+std::expected<void, std::string> configure_kit(Kit& k) {
     const auto has = [&](std::string_view key) { return k.about.find(key) != k.about.end(); };
     const auto get = [&](std::string_view key, std::string_view fallback = {}) {
         const auto it = k.about.find(key);
@@ -128,18 +121,37 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
     k.compiler_path = get("compiler", "toolchain/bin/x86_64-w64-mingw32-clang++.exe");
     k.compiler_args = split_flags(get("compiler_args"), "");
     if (!plain_name(k.game) || k.title.empty() || !plain_name(k.exe) || k.build.empty())
-        return bad_kit("is incomplete (it needs game, title, exe and build)");
+        return bad_kit(k, "is incomplete (it needs game, title, exe and build)");
+    if (!k.profile.empty() && k.game != k.profile)
+        return bad_kit(k, "has a game key that differs from its filename");
+    if (has("runner_lib")) {
+        const std::string archive = get("runner_lib");
+        constexpr std::string_view lib = "lib/";
+        if (!archive.starts_with(lib) || !plain_name(std::string_view(archive).substr(lib.size())) || !archive.ends_with(".a"))
+            return bad_kit(k, "must name a runner_lib archive directly inside lib/");
+        k.runner_library = from_utf8(archive);
+    }
 
     // The player's data.
     const std::string input = get("input", "file");
     if (input == "file") k.input = InputKind::File;
     else if (input == "folder") k.input = InputKind::Folder;
-    else return bad_kit("says input = " + input + " (file or folder)");
-    if (k.input == InputKind::File) k.input_extensions = split_extensions(get("input_extensions", kDefaultExtensions));
-    k.input_noun = get("input_noun", k.input == InputKind::File ? "disc" : "game folder");
-    if (k.input_noun.empty()) return bad_kit("has an empty input_noun");
+    else if (input == "either") k.input = InputKind::Either;
+    else return bad_kit(k, "says input = " + input + " (file, folder, or either)");
+    const std::string extract = get("extract_disc_images", "0");
+    if (extract != "0" && extract != "1") return bad_kit(k, "must set extract_disc_images to 0 or 1");
+    k.extract_disc_images = extract == "1";
+    if (k.extract_disc_images && k.input != InputKind::Either)
+        return bad_kit(k, "must use input=either to prepare disc images");
+    if (k.input != InputKind::Folder) k.input_extensions = split_extensions(get("input_extensions", kDefaultExtensions));
+    k.input_noun = get("input_noun", k.input == InputKind::Folder ? "game folder" : "disc");
+    if (k.input_noun.empty()) return bad_kit(k, "has an empty input_noun");
     std::string hint;
     if (k.input == InputKind::Folder) hint = "Choose the folder that holds your " + k.input_noun + ".";
+    else if (k.input == InputKind::Either) {
+        hint = "Choose your " + k.input_noun + " folder or ";
+        hint += k.input_extensions.empty() ? "file." : list_extensions(k.input_extensions) + " file.";
+    }
     else if (k.input_extensions == split_extensions(kDefaultExtensions)) hint = kDefaultDiscHint;
     else if (k.input_extensions.empty()) hint = "Choose your " + k.input_noun + "'s file.";
     else hint = "Choose your " + k.input_noun + "'s " + list_extensions(k.input_extensions) + " file.";
@@ -150,7 +162,7 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
     for (int n = 1; n <= kMaxSteps; ++n) {
         const std::string key = "step." + std::to_string(n);
         if (has(key)) {
-            if (static_cast<int>(k.steps.size()) != n - 1) return bad_kit("has " + key + " without step." + std::to_string(n - 1));
+            if (static_cast<int>(k.steps.size()) != n - 1) return bad_kit(k, "has " + key + " without step." + std::to_string(n - 1));
             k.steps.push_back(get(key));
         }
     }
@@ -160,7 +172,7 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
             int number = 0;
             const auto [p, ec] = std::from_chars(n.data(), n.data() + n.size(), number);
             if (ec != std::errc{} || p != n.data() + n.size() || number < 1 || number > kMaxSteps)
-                return bad_kit("has " + key + " (steps are step.1 to step." + std::to_string(kMaxSteps) + ")");
+                return bad_kit(k, "has " + key + " (steps are step.1 to step." + std::to_string(kMaxSteps) + ")");
         }
     if (k.steps.empty()) k.steps.push_back(std::string(kDefaultStep));
     k.run_args = get("run_args", "{input}");
@@ -198,7 +210,47 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
     for (const auto& [key, into] : {std::pair<std::string_view, std::uint64_t*>{"compile_memory_mb", &k.compile_memory_mb},
                                     {"build_space_mb", &k.build_space_mb},
                                     {"cache_mb", &k.cache_mb}})
-        if (!number(key, *into)) return bad_kit("says " + std::string(key) + " = " + get(key) + " (a number of megabytes)");
+        if (!number(key, *into)) return bad_kit(k, "says " + std::string(key) + " = " + get(key) + " (a number of megabytes)");
+
+    return {};
+}
+
+std::expected<void, std::string> prepare_kit(const Kit& k) {
+    // Every command must expand now, before the launcher starts a build.
+    std::vector<std::pair<std::string, std::string>> commands = {{"identify", k.identify}, {"run_args", "game " + k.run_args}};
+    for (std::size_t i = 0; i < k.steps.size(); ++i) commands.emplace_back("step." + std::to_string(i + 1), k.steps[i]);
+    for (const auto& [key, text] : commands)
+        if (const auto words = expand_command(k, text, "input"); !words)
+            return bad_kit(k, "has a " + key + " that can't be used (" + words.error() + ")");
+
+    std::error_code ec;
+    fs::create_directories(k.user, ec);
+    if (ec) return std::unexpected("Can't make the folder " + show(k.user) + ": " + ec.message());
+    return {};
+}
+
+}  // namespace
+
+std::expected<Kit, std::string> load_kit(const fs::path& launcher) { return load_kit(launcher, {}); }
+
+std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::path& user) {
+    Kit k;
+    k.launcher = launcher;
+    k.top = launcher.parent_path();
+    k.kit = k.top / "kit";
+    // A macOS app: <Title>.app/Contents/MacOS/<launcher>, the kit in
+    // Contents/Resources/kit. The app may be read-only (or moved aside by
+    // Gatekeeper's translocation), so the build goes to the data folder.
+    const bool app_bundle = k.top.filename() == "MacOS" && k.top.parent_path().filename() == "Contents" &&
+                            k.top.parent_path().parent_path().extension() == ".app";
+    if (app_bundle) {
+        k.top = k.top.parent_path().parent_path();
+        k.kit = k.top / "Contents" / "Resources" / "kit";
+    }
+    const auto about_text = read_file(k.game_file());
+    if (!about_text) return std::unexpected(std::string("This download has no kit/game.txt. Unpack the whole download, then start Play from its folder."));
+    k.about = parse_settings(*about_text);
+    if (const auto configured = configure_kit(k); !configured) return std::unexpected(configured.error());
 
     const auto version = read_file(k.kit / "VERSION");
     if (!version) return std::unexpected(std::string("This download has no kit/VERSION. Unpack the download again."));
@@ -215,16 +267,46 @@ std::expected<Kit, std::string> load_kit(const fs::path& launcher, const fs::pat
     }
     k.work = app_bundle ? k.user / "work" : k.top / "work";
 
-    // Every command must expand now, not halfway through a build.
-    std::vector<std::pair<std::string, std::string>> commands = {{"identify", k.identify}, {"run_args", "game " + k.run_args}};
-    for (std::size_t i = 0; i < k.steps.size(); ++i) commands.emplace_back("step." + std::to_string(i + 1), k.steps[i]);
-    for (const auto& [key, text] : commands)
-        if (const auto words = expand_command(k, text, "input"); !words) return bad_kit("has a " + key + " that can't be used (" + words.error() + ")");
-
-    std::error_code ec;
-    fs::create_directories(k.user, ec);
-    if (ec) return std::unexpected("Can't make the folder " + show(k.user) + ": " + ec.message());
+    if (const auto prepared = prepare_kit(k); !prepared) return std::unexpected(prepared.error());
     return k;
+}
+
+std::expected<std::vector<Kit>, std::string> load_game_profiles(const Kit& default_kit) {
+    const fs::path dir = default_kit.kit / "games";
+    std::error_code ec;
+    const auto status = fs::status(dir, ec);
+    if (ec == std::errc::no_such_file_or_directory || (!ec && !fs::exists(status))) return std::vector<Kit>{};
+    if (ec) return std::unexpected("Can't read " + show(dir) + ": " + ec.message());
+
+    std::vector<fs::path> files;
+    const fs::directory_iterator end;
+    for (fs::directory_iterator it(dir, ec); !ec && it != end; it.increment(ec)) {
+        const auto& entry = *it;
+        if (entry.path().extension() == ".txt" && entry.is_regular_file(ec)) files.push_back(entry.path());
+    }
+    if (ec) return std::unexpected("Can't read " + show(dir) + ": " + ec.message());
+    std::ranges::sort(files);
+
+    std::vector<Kit> games;
+    for (const fs::path& file : files) {
+        Kit k;
+        k.profile = show(file.stem());
+        if (!profile_key(k.profile)) return std::unexpected("Invalid game key in " + show(file) + ".");
+        k.top = default_kit.top;
+        k.kit = default_kit.kit;
+        k.launcher = default_kit.launcher;
+        k.user = default_kit.user / "games" / file.stem();
+        k.work = default_kit.work / file.stem();
+        k.version = default_kit.version;
+        k.about = default_kit.about;
+        const auto metadata = read_file(file);
+        if (!metadata) return std::unexpected(metadata.error());
+        for (const auto& [key, value] : parse_settings(*metadata)) k.about.insert_or_assign(key, value);
+        if (const auto configured = configure_kit(k); !configured) return std::unexpected(configured.error());
+        if (const auto prepared = prepare_kit(k); !prepared) return std::unexpected(prepared.error());
+        games.push_back(std::move(k));
+    }
+    return games;
 }
 
 std::expected<std::string, std::string> read_file(const fs::path& path) {

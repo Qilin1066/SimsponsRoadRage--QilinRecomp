@@ -95,6 +95,9 @@ struct CfgConfig {
     // candidate code pointers.
     uint32_t dataptr_lo = 0;
     uint32_t dataptr_hi = 0;
+    // Known data values that happen to equal a code address. Control-flow
+    // discovery still follows branches to these addresses within functions.
+    std::vector<uint32_t> data_pointer_exclusions;
     // A library's own data section holding tables of its functions, and the
     // range those point into ("" for none).
     std::string lib_data_section;
@@ -116,6 +119,11 @@ struct CfgConfig {
     // (Direct3D's complex render-state setters). One that turns out to be
     // inside another function is left alone, for the caller to report.
     std::vector<uint32_t> entries;
+    // Verified independent functions in entries that need to be discovered
+    // before heuristic seeds can split their bodies.
+    std::vector<uint32_t> early_entries;
+    // Verified dispatch targets that enter an already discovered function.
+    std::vector<uint32_t> secondary_entries;
     // Unaligned library code (the C runtime): a pointer in .rdata/.data into
     // one of these ranges, beside another such pointer (a table: fmod's
     // dispatch table), that starts right after another function's end and

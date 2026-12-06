@@ -3,7 +3,17 @@
 // enhancement adjusts what the game's code passes or computed. Each is added
 // from a reading of this game's code (docs/runtime.md).
 #include "host.hpp"
+#include "clock.hpp"
 #include "sched.hpp"
+#include "crash_tag_team_racing_build.hpp"
+#include "dark_summit_build.hpp"
+#include "scarface_build.hpp"
+
+namespace qilin::host::guest_fibers {
+void before_switch(rt::Context& c, uint32_t fn);
+void after_switch(rt::Context& c, uint32_t fn);
+void before_delete(rt::Context& c, uint32_t fn);
+}  // namespace qilin::host::guest_fibers
 
 namespace qilin::host {
 namespace {
@@ -33,6 +43,22 @@ uint32_t game_language(uint32_t console_language) {
 
 void language_set(rt::Context& c) { rt::st32(rt::Mem{c.mem, c.mem_size}, kLanguageIndex, game_language(console_language()), 0); }
 
+void yield_for_dark_summit_opening(rt::Context& c) {
+    if (!clock::is_virtual()) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.ecx + 0x84, 0) != 1) return;
+    // The retail opening adds 5,000 ms at 0x62A1B and checks the result
+    // at 0x3DE75. During that state the game repeatedly polls RadTime.
+    // Yield for one timer tick, keeping the guest's deadline and update code.
+    const uint64_t frequency = rt::ld64(m, 0x21D220, 0);
+    if (!frequency) return;
+    const uint64_t last = rt::ld64(m, 0x21D228, 0);
+    const uint32_t elapsed = uint32_t(last / frequency * 1000 + (last % frequency) * 1000 / frequency);
+    const uint32_t deadline = rt::ld32(m, 0x217250, 0);
+    if (elapsed < deadline && deadline - elapsed <= 5000)
+        sched::sleep_until(clock::now() + std::chrono::milliseconds(1));
+}
+
 }  // namespace
 }  // namespace qilin::host
 
@@ -40,6 +66,8 @@ namespace qilin::rt {
 
 void after_return(Context& c, uint32_t fn) {
     switch (fn) {
+        case crash_tag_team_racing::kSwitchToFiber:
+        case scarface::kSwitchToFiber: return host::guest_fibers::after_switch(c, fn);
         case 0x14C40:  // the game's settings reset
         case 0x15170:  // the game's settings loaded from a save
             return host::language_set(c);
@@ -49,8 +77,13 @@ void after_return(Context& c, uint32_t fn) {
 
 void before_entry(Context& c, uint32_t fn) {
     switch (fn) {
+        case crash_tag_team_racing::kSwitchToFiber:
+        case scarface::kSwitchToFiber: return host::guest_fibers::before_switch(c, fn);
+        case crash_tag_team_racing::kDeleteFiber:
+        case scarface::kDeleteFiber: return host::guest_fibers::before_delete(c, fn);
         case 0xD39D0: return host::projection_built(c);  // the cameras' SetFOV
         case 0x960B2: return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock
+        case dark_summit::kOpeningScreenUpdate: return host::yield_for_dark_summit_opening(c);
         default: break;
     }
     trap(fn, "a function marked before_entry that has no hook (host/game_hooks.cpp)");

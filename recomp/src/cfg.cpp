@@ -605,6 +605,7 @@ void Cfg::linear_seeds() {
         if (s.name != ".rdata" && s.name != ".data") continue;
         for (uint32_t k = 0; k + 3 < s.rsize; k += 4) {
             const uint32_t v = xbe_.u32(s.va + k);
+            if (std::ranges::contains(cfg_.data_pointer_exclusions, v)) continue;
             auto i = find(v);
             if (!i) continue;
             const bool prev_ok = *i == 0 || (lin[*i - 1].kind & (Pad | Ret));
@@ -1197,6 +1198,9 @@ void Cfg::run() {
     scan_seh_tables();
     known_.insert(strong_.begin(), strong_.end());
     cand_.insert(strong_.begin(), strong_.end());
+    known_.insert(cfg_.early_entries.begin(), cfg_.early_entries.end());
+    cand_.insert(cfg_.early_entries.begin(), cfg_.early_entries.end());
+    run_queue({cfg_.early_entries.rbegin(), cfg_.early_entries.rend()}, Origin::Reachable);
     cand_.insert(weak_.begin(), weak_.end());
 
     // Aligned code pointers stored in data sections (vtables, callback tables).
@@ -1207,6 +1211,7 @@ void Cfg::run() {
         const uint32_t lo = lib ? cfg_.lib_dataptr_lo : cfg_.dataptr_lo, hi = lib ? cfg_.lib_dataptr_hi : cfg_.dataptr_hi;
         for (uint32_t k = 0; k + 3 < s.rsize; k += 4) {
             const uint32_t v = xbe_.u32(s.va + k);
+            if (std::ranges::contains(cfg_.data_pointer_exclusions, v)) continue;
             if (v >= lo && v < hi && v % 16 == 0 && dec_.decode(v) && entry_ok(v) && !eh_roots_.contains(v)) {
                 dptr.insert(v);
                 dptr_at_[v].push_back(s.va + k);
@@ -1376,6 +1381,9 @@ void Cfg::run() {
                 if (owned_.contains(v) && !funcs_.contains(v) && !eh_roots_.contains(v) && in_library_table(d, v)) table_labels_.insert(v);
             }
         }
+    for (uint32_t entry : cfg_.secondary_entries)
+        if (owned_.contains(entry) && !funcs_.contains(entry) && !eh_roots_.contains(entry))
+            table_labels_.insert(entry);
 }
 
 // Re-explore every function with boundaries taken only from the functions

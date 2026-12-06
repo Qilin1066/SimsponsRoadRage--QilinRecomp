@@ -101,6 +101,11 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
     d.blend = true; d.src_color = gfx::BlendFactor::SrcAlpha; d.dst_color = gfx::BlendFactor::OneMinusSrcAlpha;
     check(cs, 0, 0, 0, 0); d.blend = false;
     cs.final_efgh = 0x20201F00; check(cs, 255, 255, 255, 0);
+    // A pixel shader's fog mux still selects its original colour with fog disabled.
+    cs = {}; cs.final_abcd = 0x13040300; cs.final_efgh = 0x1400;
+    fsu[gfx::nv2a::kFsFogColor * 4] = 1;
+    front0[0] = 0; check(cs, 0, 255, 255, 255); front0[0] = 1;
+    fsu[gfx::nv2a::kFsFogColor * 4] = 0;
     cs = {}; cs.two_sided = 1; cs.final_abcd = 4; cs.final_efgh = 0x1400;
     front0[1] = front0[2] = 0;
     check(cs, 255, 0, 0, 255);
@@ -653,6 +658,27 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
     front = r->read_front_buffer();
     CHECK(pixel_is(front, 10, 10, 128, 128, 128, 255) || pixel_is(front, 10, 10, 127, 127, 127, 255));
 
+    const uint32_t copied_back = r->back_index(), copied_front = r->front_index();
+    r->clear(nullptr, 0, gfx::kClearColor, blue, 0, 0);
+    r->copy_back_to_front();
+    r->present(false);
+    CHECK(r->back_index() == copied_back && r->front_index() == copied_front);
+    CHECK(pixel_is(r->read_front_buffer(), 10, 10, 0, 0, 255, 255));
+    CHECK(pixel_is(r->read_back_buffer(), 10, 10, 0, 0, 255, 255));
+
+    // Four raw backbuffer samples cover the first two resolved pixels.
+    {
+        const gfx::Rect first_pixel{0, 0, 1, 1};
+        r->clear(&first_pixel, 1, gfx::kClearColor, red, 0, 0);
+        const uint32_t target = r->create_render_target(4, 1);
+        const gfx::Renderer::CopyRegion region{0, 0, 4, 1, 0, 0};
+        r->copy_frame_to_target(r->back_index(), target, {&region, 1}, 2, 1);
+        const gfx::Image samples = r->read_render_target(target);
+        CHECK(pixel_is(samples, 0, 0, 255, 0, 0, 255) && pixel_is(samples, 1, 0, 255, 0, 0, 255));
+        CHECK(pixel_is(samples, 2, 0, 0, 0, 255, 255) && pixel_is(samples, 3, 0, 0, 0, 255, 255));
+        r->destroy_texture(target);
+    }
+
     // Part of a frame buffer written from the CPU (CopyRects into the back
     // buffer): the rectangle only, the rest left as drawn, at 1x and at the
     // render scale 2x (the rectangle's pixels each 2x2 of the image's).
@@ -718,6 +744,37 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         const gfx::Image im = r->read_back_buffer();
         CHECK(pixel_is(im, 5, 5, 0, 255, 0, 255));      // inside the triangle
         CHECK(pixel_is(im, 60, 40, 0, 0, 0, 255));      // outside
+        {
+            using Status = gfx::Renderer::VisibilityStatus;
+            constexpr uint32_t index = 7;
+            uint64_t samples = 0;
+            CHECK(r->visibility_test_result(index, samples) == Status::Missing);
+            CHECK(!r->end_visibility_test(index));
+            gfx::DrawCmd query_draw = d;
+            query_draw.write_mask = 0;
+            query_draw.scissor = {3, 3, 8, 8};  // wholly inside the triangle
+            r->draw(query_draw);  // exclude draws before Begin
+            if (r->begin_visibility_test()) {
+                CHECK(!r->begin_visibility_test());
+                r->draw(query_draw);
+                r->flush();  // one report can span multiple rendering passes and submissions
+                r->draw(query_draw);
+                query_draw.depth_test = true;
+                query_draw.depth_compare = gfx::Compare::Never;
+                r->draw(query_draw);
+                CHECK(r->end_visibility_test(index));
+                r->draw(d);  // exclude draws after End
+                CHECK(r->visibility_test_result(index, samples) != Status::Missing);
+                r->read_back_buffer();
+                CHECK(r->visibility_test_result(index, samples) == Status::Ready && samples == 128);
+                CHECK(r->begin_visibility_test());
+                CHECK(r->end_visibility_test(index));
+                CHECK(r->visibility_test_result(index, samples) == Status::Ready && samples == 0);
+                CHECK(r->validation_errors() == 0);
+            } else {
+                std::puts("precise visibility queries unsupported on this device");
+            }
+        }
         // The vertex unit's 0 × rsq(0) is 0, not NaN: oD0 = v3.x × rsq(v3.x)
         // + v3.y with v3 = (0, 0.5, 0, 0) is 0.5 (IEEE's NaN is no grey).
         {
@@ -1063,6 +1120,10 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
             r->clear(nullptr, 0, gfx::kClearDepth | gfx::kClearStencil, none, 1.0f, 0);
             CHECK(r->pack_depth(depth, packed));
             CHECK(pixel_is(r->read_render_target(packed), 12, 4, 0xFF, 0xFF, 0, 0xFF));
+            r->set_render_target(0, gfx::Renderer::kDeviceDepth);
+            r->clear(nullptr, 0, gfx::kClearDepth | gfx::kClearStencil, none, 0.25f, 0x5A);
+            CHECK(r->pack_depth(gfx::Renderer::kDeviceDepth, packed));
+            CHECK(pixel_is(r->read_render_target(packed), 12, 4, 0, 0, 0x5A, 0x40));
             std::printf("depth target packed as D24S8 words\n");
         } else {
             std::printf("depth targets can't be sampled on this device: packing skipped\n");
@@ -1071,6 +1132,82 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         r->destroy_texture(packed);
         r->destroy_texture(depth);
         r->destroy_texture(target);
+        CHECK(r->validation_errors() == 0);
+    }
+
+    // The reverse alias interprets every channel of a rendered color image
+    // as a depth or stencil byte. Odd dimensions exercise the padded rows.
+    {
+        constexpr uint32_t width = 13, height = 9;
+        const uint32_t packed = r->create_render_target(width, height), depth = r->create_depth_target(width, height);
+        const uint32_t first = r->create_render_target(width, height), second = r->create_render_target(width, height);
+        gfx::Image words{width, height, std::vector<uint8_t>(width * height * 4)};
+        for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                uint8_t* rgba = &words.rgba[(y * width + x) * 4];
+                rgba[0] = uint8_t(13 * x + 3);
+                rgba[1] = uint8_t(17 * y + 1);
+                rgba[2] = uint8_t(33 * y + 11 * x);
+                rgba[3] = uint8_t(16 + x + y);
+            }
+        }
+        r->write_render_target(packed, words);
+        if (r->unpack_depth(packed, depth) && r->pack_depth(depth, first)) {
+            const auto original = words.rgba;
+            for (size_t p = 2; p < words.rgba.size(); p += 4) words.rgba[p] ^= 0xFF;
+            r->write_render_target(packed, words);
+            CHECK(r->unpack_depth(packed, depth));
+            CHECK(r->pack_depth(depth, second));
+            CHECK(r->read_render_target(first).rgba == original);
+            CHECK(r->read_render_target(second).rgba == words.rgba);
+            std::puts("packed D24S8 color aliases imported into depth targets");
+        } else {
+            std::puts("depth alias round trip unsupported on this device");
+        }
+        for (uint32_t id : {first, second, depth, packed}) r->destroy_texture(id);
+        CHECK(r->validation_errors() == 0);
+    }
+
+    // Xbox 1.0 Convolution2DKernel captures give 128 for a white center
+    // impulse and 32 for each of the four neighboring raw taps.
+    {
+        constexpr uint32_t width = 6, height = 4;
+        using Status = gfx::Renderer::FrameBufferStatus;
+        if (r->reconfigure_frame_buffers(width, height, 2, false, true, true) != Status::Ready) return 1;
+        const uint32_t packed_index = r->back_index(), display_index = r->front_index();
+        gfx::Image raw{width * 2, height, std::vector<uint8_t>(width * 2 * height * 4)};
+        const auto paint = [&](uint32_t x, uint32_t y, const std::array<uint8_t, 4>& rgba) {
+            std::ranges::copy(rgba, &raw.rgba[(size_t(y) * raw.width + x) * 4]);
+        };
+        paint(3, 2, {255, 0, 0, 0});
+        paint(4, 2, {0, 255, 0, 0});
+        paint(11, 3, {0, 0, 255, 0});
+        r->write_back_buffer_samples(0, 0, raw);
+        r->copy_back_to_front();
+        const auto resolved = r->read_front_buffer();
+        CHECK(pixel_is(resolved, 1, 2, 128, 32, 0, 0));
+        CHECK(pixel_is(resolved, 1, 1, 0, 32, 0, 0));
+        CHECK(pixel_is(resolved, 2, 1, 0, 32, 0, 0));
+        CHECK(pixel_is(resolved, 3, 2, 0, 0, 0, 0));
+        CHECK(pixel_is(resolved, 5, 3, 0, 0, 191, 0));
+
+        // The second rectangle wins at an overlapping destination. Raw odd
+        // addresses keep their phase in both directions without resolving.
+        const gfx::Renderer::CopyRegion to_display[] = {{4, 2, 1, 1, 0, 0}, {3, 2, 1, 1, 0, 0}, {4, 2, 1, 1, 1, 0}};
+        CHECK(r->copy_between_frame_buffers(packed_index, display_index, to_display));
+        const auto displayed = r->read_front_buffer();
+        CHECK(pixel_is(displayed, 0, 0, 255, 0, 0, 0));
+        CHECK(pixel_is(displayed, 1, 0, 0, 255, 0, 0));
+        const gfx::Renderer::CopyRegion to_samples[] = {{0, 0, 2, 1, 7, 0}};
+        CHECK(r->copy_between_frame_buffers(display_index, packed_index, to_samples));
+        const auto samples = r->read_back_buffer_samples();
+        CHECK(pixel_is(samples, 7, 0, 255, 0, 0, 0));
+        CHECK(pixel_is(samples, 8, 0, 0, 255, 0, 0));
+        const uint32_t feedback = r->create_render_target(raw.width, raw.height);
+        const gfx::Renderer::CopyRegion snapshot[] = {{0, 0, raw.width, raw.height, 0, 0}};
+        r->copy_frame_to_target(packed_index, feedback, snapshot, 2);
+        CHECK(r->read_render_target(feedback).rgba == samples.rgba);
+        r->destroy_texture(feedback);
         CHECK(r->validation_errors() == 0);
     }
 

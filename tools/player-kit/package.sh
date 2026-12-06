@@ -6,10 +6,11 @@
 # Cross-compiles on Linux with llvm-mingw, then lays out:
 #   SimsponsRoadRage--QilinRecomp/Play Road Rage.exe, README.txt, LICENSES/
 #   SimsponsRoadRage--QilinRecomp/kit/  qilin.exe, lib/libroadrage_kit.a, lib/icon.o,
-#                   include/, build-flags.txt, game.txt, files.txt, VERSION,
+#                   lib/lib*_runner.a, include/, build-flags.txt, game.txt,
+#                   games/*.txt, files.txt, VERSION,
 #                   toolchain/ (llvm-mingw, trimmed)
-# Nothing in it is made from the game: the player's PC lifts default.xbe
-# from their own extracted disc and compiles that code with the bundled
+# Nothing in it is made from the game: the player's PC prepares their disc,
+# lifts default.xbe, and compiles that code with the bundled
 # compiler (Play Road Rage.exe, the launcher:
 # tools/player-kit/launcher, which reads kit/game.txt).
 #
@@ -36,9 +37,10 @@ cmake --install "$build" --component player --prefix "$pkg"
 
 "$here/trim-toolchain.sh" "$LLVM_MINGW_WINDOWS" "$pkg/kit/toolchain"
 cp "$build/qilin_launcher.exe" "$pkg/Play $TITLE.exe"
-# What the launcher needs to know about the game (games.sh), and the
-# compiler: the bundled llvm-mingw.
-GAME_TXT_CRLF=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "toolchain/bin/x86_64-w64-mingw32-clang++.exe"
+# What the launcher needs for Road Rage and the selectable Windows profiles.
+compiler="toolchain/bin/x86_64-w64-mingw32-clang++.exe"
+GAME_TXT_CRLF=1 GAME_TXT_XBOX_IMAGES=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "$compiler"
+GAME_TXT_CRLF=1 write_windows_game_profiles "$pkg/kit"
 fill "$here/README.txt.in" | sed 's/$/\r/' > "$pkg/README.txt"
 printf '%s\n' "$version" > "$pkg/kit/VERSION"
 

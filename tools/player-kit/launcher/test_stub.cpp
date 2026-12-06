@@ -127,6 +127,13 @@ int main(int argc, char** argv) {
     const std::string self = args.empty() ? std::string() : args[0];
     if (args.size() >= 2 && args[1] == "c++") args.erase(args.begin() + 1);  // zig c++
     const std::size_t n = args.size();
+    if (n >= 4 && args[1] == "--prepare-shaders") {
+        std::error_code ec;
+        const auto disk = native(args[2]);
+        if (!fs::is_directory(disk, ec) || !fs::is_empty(disk, ec) || ec || !fs::exists(native(args[3]), ec)) return 7;
+        std::printf("stub: empty shader disk and disc received\n");
+        return 2;  // emulate a runner that cannot prepare shaders
+    }
     if (n == 2 && args[1] == "--version") {
         // The test changes the "compiler" by changing what it says it is.
         const char* version = std::getenv("QILIN_STUB_COMPILER");

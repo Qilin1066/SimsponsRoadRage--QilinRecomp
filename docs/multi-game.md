@@ -15,24 +15,59 @@ qilin lift "<disc>" --any-build --out "analysis-out/hit-and-run/gen"
 
 The `--build` argument accepts the game key or full build title. Existing Road Rage kits pass the full title. An exact XBE hash permits analysis of each registered build. An experimental lift for an analysis profile needs `--any-build`. The profiles record verified calling conventions and declare Xbox services that still need native bindings. Keep generated code, listings and disc contents local.
 
+Full experimental lifts group functions by fixed guest address ranges. Adding a function leaves unrelated source files in place, and each file declares only the guest functions it calls. Repeating the same lift preserves the timestamps of unchanged files.
+
+## Windows player kit
+
+The Windows package includes the Road Rage kit and four selectable game profiles. Selecting a game changes its disc validation, lift, runner archive and build directory. The launcher remembers the last selection and each title’s disc independently. Each runner uses its own save location.
+
+All five Windows profiles accept an extracted disc or Xbox ISO/XISO. Use **Scan disc library** to find exact build matches under a ROMs folder, including extracted folders with `.xiso` in the name. Scanning only reads disc data. Select a matched disc to prepare that game. The launcher extracts actual ISO/XISO files into the game's work directory on first use and runs from the extracted copy. Generated C++, executables and logs for the additional titles go under `work/<game-key>`.
+
+After a build, the launcher gives the verified disc build's shader warm-up route up to 18 seconds with a temporary Xbox hard disk. Each route has a frame limit and can use scripted controller input to advance past the intro. The runner normally stops drawing at the next frame after 14 seconds and saves the pipelines it found to the title's local cache. It records the route for reuse on later builds, while ordinary Play loads the cache and compiles additional shaders as needed.
+
 ## Current lift results
 
-The counts cover functions selected by each build's current profile. Call-target stubs record dependencies that still need a body or runtime binding. A successful lift is a step toward a runnable build.
+The counts cover functions selected by each build's current profile. A call-target stub dispatches through a native runtime replacement when one is registered and reports the missing address otherwise. These counts do not measure coverage of every function in the original executable.
 
 | Game | Functions lifted | Call-target stubs |
 |---|---:|---:|
-| Crash Tag Team Racing | 18,920 of 18,920 | 171 |
-| Dark Summit | 11,349 of 11,349 | 100 |
-| Scarface: The World Is Yours | 23,081 of 23,081 | 160 |
-| The Simpsons: Hit & Run | 18,568 of 18,568 | 145 |
+| The Simpsons: Road Rage | 12,322 of 12,322 | 73 |
+| Crash Tag Team Racing | 19,968 of 19,968 | 80 |
+| Dark Summit | 11,661 of 11,661 | 75 |
+| Scarface: The World Is Yours | 24,285 of 24,285 | 63 |
+| The Simpsons: Hit & Run | 19,012 of 19,012 | 77 |
 
 The counts can change as each build's code regions and entry points are established. Review the local `failures.txt` and coverage for each title.
 
+The five host profiles implement the XDK's empty-slot mount and unmount results for memory units. Controller feedback can signal an event on completion. When SDL replaces a controller between polls, XInput reports both removal and insertion on that port. The game can open the replacement before closing the old handle. A display reset rebuilds the implicit guest surfaces and Vulkan framebuffers. It can change dimensions, back-buffer count, depth configuration, supported sample modes and color formats while preserving offscreen targets and textures. The final device release runs the original guest resource cleanup and then reclaims the host push buffer and Vulkan device. The stock cleanup's Xbox hardware paths require inactive display queues in the host runtime.
+
+The shared file bindings return stable 100-nanosecond timestamps and apply explicit last-write times on writable Xbox drives. Road Rage uses these timestamps to validate utility-drive cache copies. An open RCF archive can keep two read-ahead windows for interleaved audio headers. When a payload extends beyond a cached window, the runtime reuses the prefix and reads the remainder from the disc stream.
+
+The shared Xbox kernel reports page-rounded allocation sizes through `MmQueryAllocationSize`. Crash's stock DirectSound wrappers use this size to clear and account for contiguous buffers, and use `MmGetPhysicalAddress` to resolve their audio memory. `KeQueryInterruptTime` returns the scheduler's elapsed 100-nanosecond ticks for guest deadlines.
+
+Each runner rejected an invalid mode, switched to a wider back buffer with a different buffer count and depth disabled, restored its original layout, and recreated its device after releasing the final reference. All five then presented 12 frames. Crash also switched out of packed multisampling and Scarface switched out of copy-swap during the layout change.
+
+CreateDevice and Reset accept a complete set of caller-owned color surfaces and an optional depth surface. Road Rage and Dark Summit retain the supplied headers. The newer SDKs clone them into the device, and the runtime recognizes the caller's original headers by their backing storage. The supplied single-sample layout and the `0x1021` and `0x1121` packed 2× layouts preserve color and depth contents. Both 2× modes keep raw color and depth at double width and rotate the resolved display buffers independently. `CopyRects` keeps transfers between distinct framebuffer images on the GPU, including rectangle lists and copies between raw and resolved images. Linear resolve averages the two samples. Quincunx selects raw texel `(2x+1, y)` at half weight and the adjacent even texels in rows `y` and `y+1` at an eighth each. This follows the retail resolve coordinates and an [Xbox 1.0 convolution capture](https://github.com/abaire/nxdk_pgraph_tests). Edge taps clamp in packed texture space. The capture establishes white-impulse results of 128 and 32. Ties and fractional contributions from other channel values still need hardware measurements.
+
+Short probes on all five XBEs exercised both supplied 2× modes, copied individual samples between raw and resolved surfaces, checked adjacent color and depth samples, and confirmed that only the display buffers rotated. The probes also checked that the caller retained its allocations after device release. Each runner then presented 12 frames.
+
+A linear ARGB texture backed by a caller-owned packed back buffer uses a GPU snapshot at raw width. It preserves the original sample phases when the same storage is used for rendering and texture input.
+
 ## Runtime bring-up
+
+### The Simpsons: Road Rage
+
+The 4,200-frame virtual-time script in [the runtime guide](runtime.md) reached an in-game race with Homer in Evergreen Terrace. On a GTX 1080 Ti, the Windows `/O2` build reported 278–308 frames per wall-clock second in the late race in headless mode. The `/Od` bring-up build reported roughly 32–35 FPS over the same stretch. Both issued 292,190 draw calls in the final 300 frames, and their final frame PNGs had the same SHA-256. These are headless measurements with the guest clock in virtual time.
+
+Independent scripted controller input entered a Head to Head race with Homer and Bart and drove both cars. The 4,800-frame run with the aspect set to 16:9 rendered both camera views and recorded zero clock warnings. `--press-port 2 SCRIPT` drives the second controller, alongside `--press SCRIPT` for the first.
+
+The Road Rage PDDI visibility-test entry points use Vulkan occlusion counts, with the indexed report submitted when the guest ends the test.
+
+The Road Rage and Dark Summit `DrawRectPatch` paths evaluate the control vertices on the CPU and submit the resulting mesh through the existing vertex and pixel pipelines. Discrete and fractional-even tessellation support independent edge factors and generated normals and UVs. The discrete path transposes and reflects the parameter axes using the retail SDK's edge-factor comparisons before choosing diagonals with [NVIDIA's published accumulator](https://doi.org/10.2312/EGGH/EGGH01/025-032). Fractional transitions share internal span vertices and follow [NVIDIA's published alternating edge sequence](https://patents.google.com/patent/US6504537B1/en). Both paths evaluate span-edge positions in a canonical direction to eliminate rounding differences caused by reversed or transposed host patches. Exact Xbox triangle emission and forward-difference rounding still need hardware captures. Both paths can reuse evaluated meshes on draws by handle and release them through `DeletePatch`. Neither supplied stock disc contained a Pure3D rectangular patch group, so the fractional path was exercised with synthetic cubic B-splines. Both games' SDKs also use the host-clock scheduler for the native vertical-blank wait.
 
 ### Dark Summit
 
-The separate `dark_summit` target runs headlessly with the shared Xbox kernel and Vulkan renderer. Its default data directory is `qilin/dark-summit` under the platform's per-user data directory.
+The separate `dark_summit` target uses the shared Xbox kernel and Vulkan renderer. It opens a window with controller, keyboard and stereo audio support. Pass `--headless` for scripted input and captures. Its default data directory is `qilin/dark-summit` under the platform's per-user data directory.
 
 ```sh
 qilin lift "<extracted Dark Summit folder>" --any-build --out "$PWD/analysis-out/dark-summit/gen"
@@ -45,17 +80,31 @@ The generated directory contains a build marker written after a complete lift. T
 
 The Windows headless test entered the title, ran the CRT initializers and started its worker thread. The shared `Direct3D_CreateDevice` creates a 640×480 Vulkan device with two back buffers and D24S8 depth using Dark Summit's D3D globals and startup routines. Guest framebuffer transfers preserve the RGB565 layout requested by Dark Summit. The renderer uses its existing RGBA8 images internally.
 
-On Windows, the runner rendered the copyright screen and completed a 16-frame headless run on the default host clock. Startup now runs the guest texture swizzle and palette routines, initialises the shared DirectSound mixer and loads the game's effect image. A longer host-clock run passed frame 20 and stopped at `D3DDevice_SetRenderState_DoNotCullUncompressed` (`0x15B0C0`) before reaching the title screen. Dark Summit's 3D voice path still needs its own bindings.
+On Windows, an optimized host-clock run entered First Cut at Lower Mountain East and completed 6,800 frames, including snowboarding farther down the slope. The 600-frame sample from frame 6,001 to 6,601 averaged about 38 FPS in headless mode on a GTX 1080 Ti. That run exposed duplicate performance-counter samples. The 480-frame startup check after fixing the counter reported zero clock warnings. Bink and its blitters use lifted guest code, the renderer reuses the RGB565 movie upload buffer, and the DirectSound mixer produced audio during playback.
 
-Use the default host clock for startup past the copyright screen. Virtual performance-counter queries now advance by at least one ACPI timer tick per call, which removed the repeated clock warnings. The virtual-time probe still timed out after two frames.
+Periodic spikes just after screenshots in the older logs include capture work that was attributed to the next frame. Frame dumps now compress on the existing PNG worker, and long-frame logs report capture time separately from game time.
+
+The lift includes Dark Summit's alternate PDDI texture upload and readback routines and the fallback branch of its event callback. PDDI visibility tests call the Vulkan query backend and submit the report on End, matching the title's XDK submission point.
+
+The virtual-time scheduler yields in one-millisecond steps during the opening screen’s five-second wait. The guest still checks its original RadTime deadline and runs the normal update code. In the focused startup check, the third frame dropped from 9.8 seconds of wall time to about 1.5 seconds, and the runner reached 12 frames with zero clock warnings. The shared counter establishes its epoch before charging the first virtual read.
 
 ### Crash Tag Team Racing
 
-Set `QILIN_CRASH_TAG_TEAM_RACING_GEN_DIR` to the output of a complete experimental lift of the registered Crash XBE, then build the `crash_tag_team_racing` target. The runner accepts only the matching USA XBE. The Windows probe passed XAPI setup and the CRT initializers, then stopped at the `XInitDevices` entry at `0x2B2BDC`.
+Set `QILIN_CRASH_TAG_TEAM_RACING_GEN_DIR` to the output of a complete experimental lift of the registered Crash XBE, then build the `crash_tag_team_racing` target. The runner accepts only the matching USA XBE. On Windows it played the opening movies, created a test save, and rendered the 3D park after confirming Enter the Park in the Single Player menu. An 18,000-frame run used scripted controller input to move Crash in the park and streamed more on-foot scenery. Crash's XAPI fiber switches require Win32 fibers in this runner. The 2×1 back buffer retains distinct samples across raw copies and uploads and uses the five-tap quincunx resolve. Texture uploads use the title's lifted XGraphics swizzlers and host bindings for palette and vertex-buffer locks.
 
 ### The Simpsons: Hit & Run and Scarface
 
-Configure `QILIN_HIT_AND_RUN_GEN_DIR` or `QILIN_SCARFACE_GEN_DIR` with the corresponding complete experimental lift, then build `hit_and_run` or `scarface`. Both Windows headless runners passed the XPP static initializers. Hit & Run reached the Xbox kernel's `NtCreateSemaphore` (ordinal 193) after starting a worker thread. Scarface reached the D3D adapter-mode count query at `0x329550`.
+Configure `QILIN_HIT_AND_RUN_GEN_DIR` or `QILIN_SCARFACE_GEN_DIR` with the corresponding complete experimental lift, then build `hit_and_run` or `scarface`. Both Windows headless runners created a 640×480 Vulkan device. Hit & Run reached Talk to Marge and moved Homer around the house using scripted controller input in a 7,800-frame run. It initialized I3DL2 reverb from its original effects image and reads Vulkan occlusion counts during world rendering.
+
+The PAL lifter discovers the array-entry destructor before trying heuristic code boundaries, so cleanup callers can reach its lifted body from the game's destructor thunk. It also includes the registered `SetCompletionDialog` mission-command handler and PDDI's fallback shader factory. The engine reaches both through indirect calls.
+
+The Crash and Hit & Run lifts include their CRT file-descriptor growth continuations. Crash also lifts four local XNET helpers used by its connection-menu code. Scarface lifts its off-center projection helpers, the guest surface-to-BMP routine, the unary hyperbolic math handlers, and the pixel-shader release routine used by PDDI cleanup.
+
+Scarface played its opening movie and reached the 3D tutorial. Right-stick input moved Tony's camera and advanced the tutorial prompt. The runtime mirrors the game's direct NV2A vertex constant uploads for the Vulkan shaders and handles the movie shader's final combiner when fog is disabled. Its copy-swap back buffer can be sampled through a GPU snapshot. Packed color aliases can transfer depth and stencil through Vulkan without reading pixels back to the CPU. The shared `BlockUntilIdle` binding waits for outstanding GPU work, including the wait Scarface requests before presenting or reading an image.
+
+Across six traced tutorial frames, reusing unchanged GPU snapshots reduced the full-frame copies from six to four per frame. The campaign's WMA decoder is lifted from its executable range and reads its tables from the original XBE. In a 2,800-frame host-clock run, Scarface exited the tutorial, played the campaign intro, responded to movement input during the opening mansion firefight and rendered the following in-engine scenes. DirectSound buffers with an explicit empty route list continue to advance silently. The run reached its frame limit with zero clock warnings.
+
+A 4,750-frame campaign run went down the mansion's lower staircase, reached the Blind Rage tutorial, rendered its first-person view and reached the restart prompt after dying. The runtime now reads ahead when the game fetches a small header from a read-only RCF archive. Audio payload reads covered by that window can reuse the data even when the game skips metadata to reach the payload.
 
 ### Remaining game bindings
 

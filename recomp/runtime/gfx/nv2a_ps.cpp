@@ -210,7 +210,6 @@ std::vector<uint32_t> combiners(const CombinerSetup& s) {
     Builder& b = p.b;
 
     Id d0 = p.varying(kVaryD0), d1 = p.varying(kVaryD1);
-    const Id fog = p.varying(kVaryFog);
     if (s.two_sided) {  // the back colours on the game's back faces
         const Id ff_var = b.builtin_var(spv::Storage::Input, p.boolean, spv::builtin::FrontFacing);
         p.interface.push_back(ff_var);
@@ -365,8 +364,9 @@ std::vector<uint32_t> combiners(const CombinerSetup& s) {
     // parameters P0, P1: linear P0 + P1·c − 1; exp P0 + 2^(16·P1·c) − 1.5;
     // exp2 P0 + 2^(−32·(P1·c)²) − 1.5 (D3D's (end − c)/(end − start),
     // e^(−d·c) and e^(−(d·c)²) with the parameters it sets), clamped.
-    Id factor = p.comp(fog, 0);
+    Id factor = b.c_float(1);
     if (s.fog_mode) {
+        factor = p.comp(p.varying(kVaryFog), 0);
         const Id prm = p.uniform(kFsFogParams);
         const Id p0 = p.comp(prm, 0), p1c = b.op(op::FMul, p.f, {p.comp(prm, 1), factor});
         if (s.fog_mode == 0x800)

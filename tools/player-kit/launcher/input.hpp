@@ -1,7 +1,7 @@
 // Whether the player's data (a disc image, an extracted disc's folder, a ROM
 // set) is what this download builds from. The launcher checks only that it
-// is the right kind of thing (a file with one of game.txt's extensions, or a
-// folder); what it is, the project's recompiler says: game.txt's `identify`
+// is the right kind of thing (a file with one of the selected game's
+// extensions, or a folder); the project's recompiler runs its `identify`
 // command (by default `qilin identify <path> --json`), whose contract is in
 // ADOPTING.md. It prints one JSON object
 //
@@ -12,8 +12,10 @@
 // be read at all.
 #pragma once
 
+#include <expected>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "kit.hpp"
 
@@ -31,5 +33,16 @@ bool input_name_ok(const Kit& kit, const std::filesystem::path& path);
 // Runs game.txt's `identify` on `input` (in work/, its answer kept in
 // work/logs/identify.json).
 InputCheck check_input(const Kit& kit, const std::filesystem::path& input);
+
+// After a successful check, returns the path consumed by the builder and runner.
+std::expected<std::filesystem::path, std::string> prepare_input(const Kit& kit, const std::filesystem::path& input);
+
+struct LibraryDisc {
+    std::string game;
+    std::filesystem::path path;
+};
+
+// Finds supported discs inside the folder in one call to the recompiler.
+std::expected<std::vector<LibraryDisc>, std::string> scan_library(const Kit& default_kit, const std::filesystem::path& folder);
 
 }  // namespace qilin::launcher

@@ -5,6 +5,17 @@
 #include <fstream>
 #include <memory>
 #include <set>
+#include <system_error>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include "path.hpp"
 #include "strf.hpp"
@@ -12,6 +23,8 @@
 namespace qilin {
 
 namespace {
+
+namespace fs = std::filesystem;
 
 constexpr char kMagic[] = "MICROSOFT*XBOX*MEDIA";  // 20 bytes
 constexpr size_t kMagicLen = 20;
@@ -29,6 +42,102 @@ uint32_t rd32(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8) 
 char lower(char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; }
 bool same_name(std::string_view a, std::string_view b) {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return lower(x) == lower(y); });
+}
+
+bool extract_name_ok(std::string_view name) {
+    if (name.empty() || name.back() == '.' || name.back() == ' ' ||
+        name.find_first_of("<>:\"/\\|?*") != std::string_view::npos ||
+        std::ranges::any_of(name, [](unsigned char c) { return c < 32; }))
+        return false;
+    std::string device(name.substr(0, name.find('.')));
+    while (device.ends_with(' ')) device.pop_back();
+    std::ranges::transform(device, device.begin(), lower);
+    if (device == "con" || device == "prn" || device == "aux" || device == "nul" ||
+        device == "conin$" || device == "conout$")
+        return false;
+    if (device.starts_with("com") || device.starts_with("lpt")) {
+        const std::string_view digit = std::string_view(device).substr(3);
+        if ((digit.size() == 1 && digit[0] >= '1' && digit[0] <= '9') ||
+            digit == "\xC2\xB9" || digit == "\xC2\xB2" || digit == "\xC2\xB3")
+            return false;
+    }
+    return true;
+}
+
+std::expected<fs::path, std::string> extraction_path(std::string_view path) {
+    fs::path relative;
+    for (;;) {
+        const auto slash = path.find('/');
+        const std::string_view name = path.substr(0, slash);
+        if (!extract_name_ok(name)) return std::unexpected("the disc contains a name that cannot be extracted safely");
+        try {
+            const fs::path component = native_path(name);
+            if (component.has_root_path() || component.has_parent_path())
+                return std::unexpected("the disc contains a path that is not relative to the extraction folder");
+            relative /= component;
+        } catch (const fs::filesystem_error& e) {
+            return std::unexpected("cannot convert a disc file name: " + e.code().message());
+        }
+        if (slash == std::string_view::npos) return relative;
+        path.remove_prefix(slash + 1);
+    }
+}
+
+std::string path_error(const char* action, const fs::path& path, const std::error_code& error) {
+    return std::string(action) + " " + utf8_path(path) + ": " + error.message();
+}
+
+std::expected<fs::file_status, std::string> extraction_status(const fs::path& path) {
+    std::error_code ec;
+    const auto status = fs::symlink_status(path, ec);
+    if (ec == std::errc::no_such_file_or_directory) return fs::file_status(fs::file_type::not_found);
+    if (ec) return std::unexpected(path_error("cannot inspect", path, ec));
+    if (fs::is_symlink(status)) return std::unexpected("refusing to extract through the link " + utf8_path(path));
+#if defined(_WIN32)
+    if (fs::exists(status)) {
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            const std::error_code error(GetLastError(), std::system_category());
+            return std::unexpected(path_error("cannot inspect", path, error));
+        }
+        if (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            return std::unexpected("refusing to extract through the reparse point " + utf8_path(path));
+    }
+#endif
+    return status;
+}
+
+std::expected<void, std::string> extraction_directory(const fs::path& root, const fs::path& relative) {
+    fs::path dir = root;
+    for (const auto& part : relative) {
+        dir /= part;
+        const auto status = extraction_status(dir);
+        if (!status) return std::unexpected(status.error());
+        if (fs::is_directory(*status)) continue;
+        if (fs::exists(*status)) return std::unexpected("the extraction destination is not a directory: " + utf8_path(dir));
+        std::error_code ec;
+        if (!fs::create_directory(dir, ec)) {
+            if (ec) return std::unexpected(path_error("cannot create", dir, ec));
+            return std::unexpected("the extraction directory changed while opening it: " + utf8_path(dir));
+        }
+    }
+    return {};
+}
+
+// A file replaces its final destination only after both the image read and
+// the output close have succeeded. The staging directory is created exclusively.
+std::expected<fs::path, std::string> extraction_stage(const fs::path& dest) {
+    const fs::path parent = dest.parent_path();
+    const std::string filename = utf8_path(dest.filename());
+    for (unsigned n = 0; n < 256; ++n) {
+        const std::string name = ".qilin-extract-" + std::to_string(n);
+        if (same_name(name, filename)) continue;
+        const fs::path stage = parent / name;
+        std::error_code ec;
+        if (fs::create_directory(stage, ec)) return stage;
+        if (ec && ec != std::errc::file_exists) return std::unexpected(path_error("cannot create", stage, ec));
+    }
+    return std::unexpected("cannot make a temporary extraction directory in " + utf8_path(parent));
 }
 
 }  // namespace
@@ -150,6 +259,87 @@ std::expected<std::vector<uint8_t>, std::string> Xiso::read(const XisoFile& f) c
     std::vector<uint8_t> out(f.size);
     if (!out.empty() && !read_(f.offset, out)) return std::unexpected("cannot read " + f.path);
     return out;
+}
+
+std::expected<void, std::string> Xiso::copy(const XisoFile& f, std::ostream& out, std::span<uint8_t> buffer) const {
+    if (f.directory) return std::unexpected(f.path + " is a directory");
+    if (f.size && (f.offset > size_ || f.size > size_ - f.offset))
+        return std::unexpected(f.path + " extends outside the disc image");
+    if (f.size && buffer.empty()) return std::unexpected("no buffer available to copy " + f.path);
+    for (uint64_t pos = 0; pos < f.size;) {
+        const auto chunk = buffer.first(size_t(std::min<uint64_t>(buffer.size(), f.size - pos)));
+        if (!read_(f.offset + pos, chunk)) return std::unexpected("cannot read " + f.path);
+        out.write(reinterpret_cast<const char*>(chunk.data()), std::streamsize(chunk.size()));
+        if (!out) return std::unexpected("cannot write " + f.path);
+        pos += chunk.size();
+    }
+    return {};
+}
+
+std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const fs::path& image, const fs::path& root,
+                                                       std::string_view only) {
+    std::string want(only);
+    std::ranges::replace(want, '\\', '/');
+    while (want.ends_with('/')) want.pop_back();
+    const bool all = want.empty();
+
+    struct Entry {
+        const XisoFile* file;
+        fs::path relative;
+    };
+    std::vector<Entry> entries;
+    for (const auto& file : disc.files()) {
+        const std::string_view name(file.path);
+        const bool below = name.size() > want.size() && name[want.size()] == '/' && same_name(name.substr(0, want.size()), want);
+        if (!all && !below && !same_name(name, want)) continue;
+        auto relative = extraction_path(name);
+        if (!relative) return std::unexpected(relative.error());
+        entries.push_back({&file, std::move(*relative)});
+    }
+    if (entries.empty() && !all) return std::unexpected("nothing on the disc is named " + want);
+
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    if (ec) return std::unexpected(path_error("cannot create", root, ec));
+    if (const auto status = extraction_status(root); !status) return std::unexpected(status.error());
+    const fs::path output_root = fs::canonical(root, ec);
+    if (ec) return std::unexpected(path_error("cannot open", root, ec));
+    std::vector<uint8_t> buffer(1u << 20);
+    XisoExtraction result;
+    for (const auto& [file, relative] : entries) {
+        const auto made = extraction_directory(output_root, file->directory ? relative : relative.parent_path());
+        if (!made) return std::unexpected(made.error());
+        if (file->directory) continue;
+        const fs::path dest = output_root / relative;
+        const auto status = extraction_status(dest);
+        if (!status) return std::unexpected(status.error());
+        if (fs::exists(*status)) {
+            if (!fs::is_regular_file(*status)) return std::unexpected("the extraction destination is not a file: " + utf8_path(dest));
+            if (fs::equivalent(dest, image, ec)) return std::unexpected("refusing to overwrite the source disc image: " + utf8_path(dest));
+            if (ec) return std::unexpected(path_error("cannot check", dest, ec));
+        }
+        const auto stage = extraction_stage(dest);
+        if (!stage) return std::unexpected(stage.error());
+        struct StagedFile {
+            fs::path directory, file;
+            ~StagedFile() {
+                std::error_code error;
+                fs::remove(file, error);
+                fs::remove(directory, error);
+            }
+        } staged{*stage, *stage / "payload"};
+        std::ofstream stream(staged.file, std::ios::binary);
+        if (!stream) return std::unexpected("cannot open a temporary output file for " + utf8_path(dest));
+        if (const auto copied = disc.copy(*file, stream, buffer); !copied) return std::unexpected(copied.error());
+        stream.close();
+        if (!stream) return std::unexpected("cannot finish writing " + utf8_path(dest));
+        fs::rename(staged.file, dest, ec);
+        if (ec) return std::unexpected(path_error("cannot replace", dest, ec));
+        ++result.files;
+        result.bytes += file->size;
+    }
+    if (result.files == 0 && !all) return std::unexpected("nothing on the disc is named " + want);
+    return result;
 }
 
 }  // namespace qilin

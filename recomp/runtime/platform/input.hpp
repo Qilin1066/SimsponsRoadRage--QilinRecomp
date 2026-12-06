@@ -63,6 +63,9 @@ public:
 
     PadState state(uint32_t port) const;  // as of the last events handled
     uint32_t connected_ports() const;     // bit n: port n has a controller (or the keyboard)
+    // A stable identity until the device leaves the port, or zero when absent.
+    // Port 1 is always the virtual keyboard and controller combination.
+    uint64_t connection_id(uint32_t port) const;
 
     // Rumble, the two motors' speeds from 0 to 65535 (the Xbox's left motor
     // is the low-frequency one). Lasts until changed.

@@ -21,8 +21,8 @@
 // (launcher-disc.txt) and the compiled objects' cache (build-cache/), so a
 // new download folder knows both.
 //
-// Everything about the game is kit/game.txt's (ADOPTING.md lists its keys):
-// nothing in the launcher's code names a game.
+// Game metadata comes from kit/game.txt. A multi-game kit can add title
+// profiles under kit/games/ without changing the default kit.
 #pragma once
 
 #include <cstdint>
@@ -38,7 +38,7 @@ namespace qilin::launcher {
 
 // What the player gives the launcher: one file (a disc image) or a folder
 // (an extracted disc, a ROM set).
-enum class InputKind { File, Folder };
+enum class InputKind { File, Folder, Either };
 
 struct Kit {
     std::filesystem::path top;       // the download's folder (macOS: the .app)
@@ -46,6 +46,7 @@ struct Kit {
     std::filesystem::path work;      // top/work (macOS: in the data folder)
     std::filesystem::path launcher;  // this program
     std::filesystem::path user;      // the per-user data folder
+    std::string profile;             // empty for kit/game.txt, otherwise the profile filename stem
     // From kit/game.txt.
     std::string game;          // toycommander: the data folder's and the tags' name
     std::string title;         // Toy Commander
@@ -60,8 +61,10 @@ struct Kit {
     std::string release_asset_prefix;  // "ToyCommander--QilinRecomp-": the downloads' names, before X.Y.Z-<system>
     std::string compiler_path;               // in the kit, or absolute (macOS: Apple's clang++)
     std::vector<std::string> compiler_args;  // before every compiler call (zig's "c++")
+    std::optional<std::filesystem::path> runner_library;  // archive path relative to kit/
     // The player's data.
     InputKind input = InputKind::File;
+    bool extract_disc_images = false;  // prepare Xbox ISO/XISO files in work/ before running
     std::vector<std::string> input_extensions;  // a file's: cue, gdi, chd (lower case, no dot); empty: any
     std::string input_noun;    // "disc", "game folder", "ROM set": the player's word for it
     std::string input_hint;    // a sentence: how to choose it
@@ -81,6 +84,7 @@ struct Kit {
     std::string version;       // kit/VERSION
 
     std::filesystem::path game_exe() const;  // work/<exe>
+    std::filesystem::path game_file() const;
     std::filesystem::path flags_file() const { return kit / "build-flags.txt"; }
     std::filesystem::path run_log() const { return work / "run.log"; }
     std::filesystem::path run_errors() const { return work / "run-errors.log"; }
@@ -107,6 +111,8 @@ std::expected<std::vector<std::string>, std::string> expand_command(const Kit& k
 std::expected<Kit, std::string> load_kit(const std::filesystem::path& launcher);
 // The same, with the data folder given (the tests).
 std::expected<Kit, std::string> load_kit(const std::filesystem::path& launcher, const std::filesystem::path& user);
+// Optional title overlays, ordered by profile key. Each has separate work and user state.
+std::expected<std::vector<Kit>, std::string> load_game_profiles(const Kit& default_kit);
 
 // One launcher per folder at a time: false if another already has it.
 bool claim_folder(const Kit& kit);

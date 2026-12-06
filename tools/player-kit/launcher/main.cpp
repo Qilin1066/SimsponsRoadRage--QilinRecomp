@@ -16,6 +16,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <functional>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -71,24 +73,63 @@ public:
             fail_start(loaded.error());
             return;
         }
-        kit_ = std::move(*loaded);
+        if (!claim_folder(*loaded)) {
+            fail_start("This folder's launcher is already open.");
+            return;
+        }
+        clean_after_update(*loaded);
+        auto profiles = load_game_profiles(*loaded);
+        games_.push_back(std::move(*loaded));
+        if (profiles) {
+            for (auto& profile : *profiles) games_.push_back(std::move(profile));
+        } else {
+            profiles_error_ = profiles.error();
+        }
+        size_t initial = 0;
+        if (games_.size() > 1) {
+            if (const auto saved = read_file(games_.front().user / "launcher-game.txt")) {
+                const auto match = std::ranges::find(games_, trim(*saved), [](const Kit& game) { return std::string_view(game.game); });
+                if (match != games_.end()) initial = size_t(match - games_.begin());
+            }
+        }
+        select_game(initial);
+    }
+
+    void select_game(size_t index) {
+        // The worker and file dialog both use the current profile.
+        if (busy_ || dialog_open_ || screen_ == Screen::Playing) return;
+        {
+            const std::lock_guard lock(mutex_);
+            if (posted_) return;
+            chosen_.reset();
+        }
+        game_index_ = index;
+        kit_ = games_[index];
+        disc_.reset();
+        disc_source_.reset();
+#if defined(_WIN32)
+        remembered_library_disc_.reset();
+        if (const auto saved = read_file(kit_.user / "launcher-library-disc.txt"))
+            if (const auto line = trim(*saved); !line.empty()) remembered_library_disc_ = from_utf8(line);
+#endif
+        identity_.clear();
+        notice_.clear();
+        build_.shaders = ShaderPreparation::NotRequested;
+        failure_.clear();
+        errors_.clear();
+        typed_path_[0] = 0;
         SDL_SetWindowTitle(window_, (kit_.title + " QilinRecomp").c_str());
-        // The chooser's filter: game.txt's extensions (kept for the dialog's life).
+        // The chooser retains these strings until dialog_done.
         filter_name_ = capitalised(kit_.input_noun) + " (" + list_extensions(kit_.input_extensions) + ")";
         filter_pattern_.clear();
         for (const std::string& e : kit_.input_extensions) filter_pattern_ += (filter_pattern_.empty() ? "" : ";") + e;
         filter_ = {filter_name_.c_str(), filter_pattern_.c_str()};
-        if (!claim_folder(kit_)) {
-            fail_start("This folder's launcher is already open.");
-            return;
-        }
-        clean_after_update(kit_);
         screen_ = Screen::Starting;
         // The remembered disc, and whether the game is built from this kit.
-        run_task([this] {
-            // What older downloads unpacked over this one left behind.
-            (void)tidy_folder(kit_);
-            const bool shortcut = has_desktop_shortcut(kit_);
+        const bool tidy = std::exchange(tidy_pending_, false);
+        run_task([this, tidy] {
+            if (tidy) (void)tidy_folder(games_.front());
+            const bool shortcut = has_desktop_shortcut(games_.front());
             auto identity = build_identity(kit_);
             if (!identity) {
                 post([this, why = identity.error()] { fail_start(why); });
@@ -99,7 +140,16 @@ public:
                 if (const auto line = trim(*text); !line.empty()) disc = from_utf8(line);
             InputCheck check;
             if (disc) check = check_input(kit_, *disc);
-            post([this, built_from = *identity, disc, check, shortcut] {
+            std::optional<fs::path> prepared;
+            if (disc && check.ok) {
+                auto input = prepare_input(kit_, *disc);
+                if (input) prepared = std::move(*input);
+                else {
+                    check.ok = false;
+                    check.message = std::move(input.error());
+                }
+            }
+            post([this, built_from = *identity, disc, prepared, check, shortcut] {
                 identity_ = built_from;
                 shortcut_ = shortcut;
                 if (!disc) {
@@ -111,7 +161,8 @@ public:
                     notice_ = show(*disc) + ": " + check.message;
                     return;
                 }
-                disc_ = *disc;
+                disc_source_ = *disc;
+                disc_ = *prepared;
                 if (up_to_date(kit_, identity_)) {
                     screen_ = Screen::Ready;
                 } else {
@@ -127,15 +178,17 @@ public:
     // Called every frame on the main thread.
     void frame() {
         std::function<void()> next;
+        std::optional<fs::path> chosen;
         {
             const std::lock_guard lock(mutex_);
             next = std::exchange(posted_, nullptr);
-            if (chosen_) {
-                const fs::path disc = *std::exchange(chosen_, std::nullopt);
-                if (can_take_disc()) take_disc(disc);
-            }
+            chosen = std::exchange(chosen_, std::nullopt);
         }
         if (next) next();
+#if defined(_WIN32)
+        finish_library_dialog();
+#endif
+        if (chosen && can_take_disc()) take_disc(*chosen);
         if (screen_ == Screen::Playing) watch_game();
         if (worker_.joinable() && !busy_) worker_.join();
     }
@@ -172,10 +225,15 @@ public:
 private:
     SDL_Window* window_;
     Kit kit_;
+    std::vector<Kit> games_;
+    size_t game_index_ = 0;
+    std::string profiles_error_;
+    bool tidy_pending_ = true;
     Screen screen_ = Screen::Starting;
     Screen drawn_screen_ = Screen::Starting;
     std::string identity_;
     std::optional<fs::path> disc_;
+    std::optional<fs::path> disc_source_;
     std::string notice_;   // a line under the title: what the last disc check or step said
     std::string failure_;  // BuildFailed's or GameFailed's text
     std::string errors_;   // GameFailed: the end of run-errors.log
@@ -183,9 +241,28 @@ private:
     bool shortcut_ = false;        // a shortcut (or menu entry) to this launcher exists
     std::string shortcut_error_;
     std::atomic<bool> no_dialog_{false};  // the system has no file dialog: the path is typed or pasted
+    std::atomic<bool> dialog_open_{false};
     char typed_path_[2048] = {};
     std::string filter_name_, filter_pattern_;  // the file dialog's filter (game.txt's input_extensions)
     SDL_DialogFileFilter filter_{};
+
+#if defined(_WIN32)
+    struct LibraryDialog {
+        std::string start;
+        std::optional<fs::path> picked;
+        bool failed = false;
+        std::atomic<bool> done{false};
+    };
+    std::shared_ptr<LibraryDialog> library_dialog_;
+    std::vector<LibraryDisc> library_discs_;
+    std::optional<fs::path> remembered_library_disc_;
+    std::string library_notice_;
+    bool library_error_ = false;
+
+    void choose_library();
+    void finish_library_dialog();
+    void draw_library_matches();
+#endif
 
     BuildProgress build_;
     std::optional<Process> game_;
@@ -236,10 +313,19 @@ private:
 
     void take_disc(const fs::path& disc) {
         const Screen before = screen_;
-        notice_ = "Checking " + show(disc.filename()) + "...";
+        notice_ = "Checking and preparing " + show(disc.filename()) + "...";
         run_task([this, disc, before] {
-            const InputCheck check = check_input(kit_, disc);
-            post([this, disc, before, check] {
+            InputCheck check = check_input(kit_, disc);
+            std::optional<fs::path> prepared;
+            if (check.ok) {
+                auto input = prepare_input(kit_, disc);
+                if (input) prepared = std::move(*input);
+                else {
+                    check.ok = false;
+                    check.message = std::move(input.error());
+                }
+            }
+            post([this, disc, before, check, prepared] {
                 if (!check.ok) {
                     notice_ = check.message;
                     if (before != Screen::Ready) screen_ = Screen::NeedDisc;
@@ -250,7 +336,8 @@ private:
                 } else {
                     notice_ = check.message;
                 }
-                disc_ = disc;
+                disc_source_ = disc;
+                disc_ = *prepared;
                 if (up_to_date(kit_, identity_)) screen_ = Screen::Ready;
                 else start_build(true);
             });
@@ -275,6 +362,10 @@ private:
             }
             BuildOptions options;
             options.use_cache = use_cache;
+            options.prepare_shaders = true;
+#if defined(__APPLE__)
+            options.game_environment = apple_game_environment(kit_);
+#endif
             const auto built = build_game(kit_, disc, build_, cancel_, options);
             auto identity = build_identity(kit_);
             post([this, built, identity] {
@@ -323,7 +414,11 @@ private:
             // The new build runs: the one kept in case it didn't can go.
             std::error_code ec;
             fs::remove(fs::path(kit_.game_exe()).concat(L".previous"), ec);
-            quit_ = true;
+            if (games_.size() == 1) quit_ = true;
+            else {
+                SDL_ShowWindow(window_);
+                screen_ = Screen::Ready;
+            }
             return;
         }
         SDL_ShowWindow(window_);
@@ -337,7 +432,7 @@ private:
         update_ = UpdateState::Checking;
         update_message_ = "Asking GitHub...";
         run_task([this] {
-            auto checked = check_for_update(kit_);
+            auto checked = check_for_update(games_.front());
             post([this, checked] {
                 if (!checked) {
                     update_ = UpdateState::Failed;
@@ -359,7 +454,7 @@ private:
         download_.unpacking = false;
         cancel_ = false;
         run_task([this, release = *release_] {
-            auto installed = install_update(kit_, release, download_, cancel_);
+            auto installed = install_update(games_.front(), release, download_, cancel_);
             post([this, installed] {
                 if (!installed) {
                     update_ = UpdateState::Failed;
@@ -383,24 +478,99 @@ private:
         auto* app = static_cast<App*>(self);
         if (files && files[0]) app->offer_disc(path_from_utf8(files[0]));
         else if (!files) app->no_dialog_ = true;  // no file dialog here (some Linux desktops): a path box instead
+        app->dialog_open_ = false;
     }
 
-    void choose_disc() {
+    void choose_disc(bool folder_input) {
+        if (dialog_open_.exchange(true)) return;
         std::string folder;
-        if (disc_) folder = show(disc_->parent_path());
+        if (disc_source_) folder = show(disc_source_->parent_path());
         const char* start = folder.empty() ? nullptr : folder.c_str();
-        if (kit_.input == InputKind::Folder) SDL_ShowOpenFolderDialog(dialog_done, this, window_, start, false);
+        if (folder_input) SDL_ShowOpenFolderDialog(dialog_done, this, window_, start, false);
         else SDL_ShowOpenFileDialog(dialog_done, this, window_, kit_.input_extensions.empty() ? nullptr : &filter_,
                                     kit_.input_extensions.empty() ? 0 : 1, start, false);
     }
     // "Choose your disc", "Choose your game folder"
     std::string choose_label() const { return "Choose your " + kit_.input_noun; }
     std::string another_label() const { return "Choose another " + kit_.input_noun; }
-    const char* thing() const { return kit_.input == InputKind::Folder ? "folder" : "file"; }
+    const char* thing() const { return kit_.input == InputKind::Folder ? "folder" : kit_.input == InputKind::Either ? "file or folder" : "file"; }
 
     void draw_disc_prompt(bool focus = false);
+    void draw_disc_buttons(bool primary);
     void draw_update();
 };
+
+#if defined(_WIN32)
+void App::choose_library() {
+    if (dialog_open_.exchange(true)) return;
+    library_dialog_ = std::make_shared<LibraryDialog>();
+    if (const auto saved = read_file(games_.front().user / "launcher-library-folder.txt")) {
+        const std::string_view folder = trim(*saved);
+        if (!folder.empty()) {
+            std::error_code ec;
+            if (fs::is_directory(from_utf8(folder), ec)) library_dialog_->start = folder;
+        }
+    }
+    // The callback can run on another thread or after the app closes.
+    auto* result = new std::shared_ptr<LibraryDialog>(library_dialog_);
+    const char* start = library_dialog_->start.empty() ? nullptr : library_dialog_->start.c_str();
+    SDL_ShowOpenFolderDialog([](void* context, const char* const* files, int) {
+        const std::unique_ptr<std::shared_ptr<LibraryDialog>> result_owner(static_cast<std::shared_ptr<LibraryDialog>*>(context));
+        LibraryDialog& dialog = **result_owner;
+        if (files && files[0]) dialog.picked = path_from_utf8(files[0]);
+        dialog.failed = !files;
+        dialog.done = true;
+    }, result, window_, start, false);
+}
+
+void App::finish_library_dialog() {
+    if (!library_dialog_ || !library_dialog_->done) return;
+    const auto dialog = std::exchange(library_dialog_, nullptr);
+    dialog_open_ = false;
+    if (dialog->failed) {
+        library_notice_ = "The folder chooser couldn't open.";
+        library_error_ = true;
+        return;
+    }
+    if (!dialog->picked) return;
+    const fs::path folder = *dialog->picked;
+    library_notice_ = "Scanning " + show(folder) + "...";
+    library_error_ = false;
+    run_task([this, folder] {
+        auto found = scan_library(games_.front(), folder);
+        if (!found) {
+            post([this, why = std::move(found.error())] {
+                library_notice_ = why;
+                library_error_ = true;
+            });
+            return;
+        }
+        std::erase_if(*found, [this](const LibraryDisc& disc) {
+            return std::ranges::find(games_, disc.game, &Kit::game) == games_.end();
+        });
+        bool remembered = write_file(games_.front().user / "launcher-library-folder.txt", show(folder)).has_value();
+        for (const Kit& game : games_) {
+            const auto match = std::ranges::find(*found, game.game, &LibraryDisc::game);
+            const bool unique = match != found->end() &&
+                                std::ranges::find(std::next(match), found->end(), game.game, &LibraryDisc::game) == found->end();
+            if (!write_file(game.user / "launcher-library-disc.txt", unique ? show(match->path) : std::string{})) remembered = false;
+        }
+        post([this, discs = std::move(*found), remembered]() mutable {
+            library_discs_ = std::move(discs);
+            remembered_library_disc_.reset();
+            if (library_discs_.empty()) {
+                library_notice_ = "No supported discs found.";
+            } else if (library_discs_.size() == 1) {
+                library_notice_ = "Found 1 supported disc.";
+            } else {
+                library_notice_ = "Found " + std::to_string(library_discs_.size()) + " supported discs.";
+            }
+            if (!remembered) library_notice_ += " Some scan details couldn't be remembered.";
+            library_error_ = !remembered;
+        });
+    });
+}
+#endif
 
 bool big_button(const char* label, float width = 0) {
     const ImGuiStyle& style = ImGui::GetStyle();
@@ -422,11 +592,37 @@ const ImVec4 kWarning(1.0f, 0.75f, 0.35f, 1.0f);
 const ImVec4 kGood(0.55f, 0.9f, 0.55f, 1.0f);
 const ImVec4 kQuiet(0.7f, 0.7f, 0.7f, 1.0f);
 
+#if defined(_WIN32)
+void App::draw_library_matches() {
+    if (games_.size() <= 1 || disc_) return;
+    std::vector<const fs::path*> matches;
+    for (const LibraryDisc& disc : library_discs_)
+        if (disc.game == kit_.game) matches.push_back(&disc.path);
+    if (matches.empty() && remembered_library_disc_) matches.push_back(&*remembered_library_disc_);
+    if (matches.empty()) return;
+
+    ImGui::Spacing();
+    ImGui::BeginDisabled(dialog_open_);
+    if (matches.size() == 1) {
+        wrapped("Scanned disc: " + show(*matches.front()));
+        if (ImGui::Button("Use scanned disc")) take_disc(*matches.front());
+    } else if (ImGui::BeginCombo("Scanned discs", "Choose a matching disc")) {
+        for (size_t i = 0; i < matches.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            if (ImGui::Selectable(show(*matches[i]).c_str())) take_disc(*matches[i]);
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+}
+#endif
+
 void App::draw_disc_prompt(bool focus) {
     wrapped("This download builds the game from your own " + kit_.input_noun + ": " + kit_.wanted() + ". " + kit_.input_hint);
     ImGui::Spacing();
     if (focus) ImGui::SetKeyboardFocusHere();
-    if (big_button(choose_label().c_str())) choose_disc();
+    draw_disc_buttons(true);
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(kQuiet, "or drag the %s onto this window.", thing());
@@ -445,6 +641,23 @@ void App::draw_disc_prompt(bool focus) {
             offer_disc(from_utf8(typed));
         }
     }
+#if defined(_WIN32)
+    draw_library_matches();
+#endif
+}
+
+void App::draw_disc_buttons(bool primary) {
+    const auto button = [primary](const char* label) {
+        return primary ? big_button(label) : ImGui::Button(label);
+    };
+    if (kit_.input != InputKind::Either) {
+        const std::string label = primary ? choose_label() : another_label();
+        if (button(label.c_str())) choose_disc(kit_.input == InputKind::Folder);
+        return;
+    }
+    if (button("Choose disc image")) choose_disc(false);
+    ImGui::SameLine();
+    if (button("Choose disc folder")) choose_disc(true);
 }
 
 void App::draw_update() {
@@ -511,6 +724,34 @@ void App::draw() {
     }
     ImGui::Separator();
     ImGui::Spacing();
+    if (games_.size() > 1) {
+        ImGui::BeginDisabled(busy_ || dialog_open_ || screen_ == Screen::Starting || screen_ == Screen::Playing);
+        if (ImGui::BeginCombo("Game", kit_.title.c_str())) {
+            for (size_t i = 0; i < games_.size(); ++i) {
+                const bool selected = i == game_index_;
+                std::string label = games_[i].title;
+#if defined(_WIN32)
+                if (std::ranges::find(library_discs_, games_[i].game, &LibraryDisc::game) != library_discs_.end())
+                    label += " (disc found)";
+#endif
+                if (ImGui::Selectable(label.c_str(), selected) && !selected) {
+                    select_game(i);
+                    if (game_index_ == i) (void)write_file(games_.front().user / "launcher-game.txt", kit_.game);
+                }
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+#if defined(_WIN32)
+        ImGui::BeginDisabled(!can_take_disc() || dialog_open_);
+        if (ImGui::Button("Scan disc library")) choose_library();
+        ImGui::EndDisabled();
+        if (!library_notice_.empty()) coloured(library_error_ ? kWarning : kQuiet, library_notice_);
+#endif
+        ImGui::Spacing();
+    }
+    if (!profiles_error_.empty()) coloured(kWarning, profiles_error_);
 #if defined(__APPLE__)
     if ((screen_ != Screen::Broken && apple_tools_.draw(kit_)) || (screen_ == Screen::Ready && ios_.draw(kit_))) {
         ImGui::End();
@@ -563,6 +804,10 @@ void App::draw() {
                     label = "Linking";
                     fraction = 0.96f;
                     break;
+                case Stage::PreparingShaders:
+                    label = "Preparing shaders";
+                    fraction = 0.98f;
+                    break;
                 case Stage::Done:
                     label = "Done";
                     fraction = 1.0f;
@@ -592,7 +837,13 @@ void App::draw() {
             break;
         case Screen::Ready: {
             if (!notice_.empty()) coloured(kGood, notice_);
-            if (disc_) ImGui::TextColored(kQuiet, "%s: %s", capitalised(kit_.input_noun).c_str(), show(*disc_).c_str());
+            const auto shaders = build_.shaders.load();
+            if (shaders != ShaderPreparation::NotRequested) {
+                ImGui::TextColored(kQuiet, "%s", shaders == ShaderPreparation::Ready ? "Shader preparation finished." : "Shader preparation was skipped.");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Show build.log")) open_build_log();
+            }
+            if (disc_source_) ImGui::TextColored(kQuiet, "%s: %s", capitalised(kit_.input_noun).c_str(), show(*disc_source_).c_str());
             ImGui::Spacing();
             ImGui::BeginDisabled(busy_);
             ImGui::PushFont(nullptr, style.FontSizeBase * 1.4f);
@@ -600,7 +851,7 @@ void App::draw() {
             if (big_button("  Play  ")) play();
             ImGui::PopFont();
             ImGui::Spacing();
-            if (ImGui::Button(another_label().c_str())) choose_disc();
+            draw_disc_buttons(false);
             ImGui::SameLine();
             if (ImGui::Button("Build again from scratch")) {
                 notice_.clear();
@@ -609,7 +860,7 @@ void App::draw() {
             if (!shortcut_ && shortcut_label()) {
                 ImGui::SameLine();
                 if (ImGui::Button(shortcut_label())) {
-                    const auto made = make_desktop_shortcut(kit_);
+                    const auto made = make_desktop_shortcut(games_.front());
                     shortcut_ = made.has_value();
                     shortcut_error_ = made ? std::string() : "The shortcut couldn't be made: " + made.error() + ".";
                 }
@@ -640,7 +891,7 @@ void App::draw() {
             if (focus_primary) ImGui::SetKeyboardFocusHere();
             if (big_button("Play again")) play();
             ImGui::SameLine();
-            if (big_button(another_label().c_str())) choose_disc();
+            draw_disc_buttons(false);
             ImGui::SameLine();
             if (big_button("Quit")) quit_ = true;
             ImGui::EndDisabled();

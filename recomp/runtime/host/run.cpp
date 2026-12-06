@@ -29,8 +29,8 @@
 #include "build.hpp"
 #include "clock.hpp"
 #include "command_line.hpp"
-#include "dark_summit_build.hpp"
 #include "game_file.hpp"
+#include "gfx.hpp"
 #include "host.hpp"
 #include "xapi_startup.hpp"
 #include "input.hpp"
@@ -47,7 +47,6 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <exception>
-#include "gfx.hpp"
 #include "ios.hpp"
 #include "path.hpp"
 int qilin_run_main(int argc, char** argv);
@@ -68,6 +67,37 @@ constexpr const SupportedBuild& kRunnerBuild = kScarface;
 #else
 constexpr const SupportedBuild& kRunnerBuild = kRoadRage;
 #endif
+
+struct ShaderWarmup {
+    const SupportedBuild& build;
+    uint64_t frames;
+    std::string_view input;
+    bool virtual_time;
+};
+
+// Each route is tied to the exact executable checked before running it.
+// Change the revision when the routes change so existing installs can warm them once.
+constexpr std::string_view kShaderWarmupRevision = "1";
+constexpr ShaderWarmup kShaderWarmups[] = {
+    {kRoadRage, 4200, "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,"
+                     "2400:a,2700:a,3000:a,3300:a,3400:a/700", true},
+    {kDarkSummit, 900, "45:a+start,85:a+start,125:a+start,170:a+start,225:a+start,270:a+start,315:a+start,"
+                       "360:a+start,405:a+start,460:a/20,510:a/20,560:a/20,610:a/20,650:start/30,710:start/15,"
+                       "760:a/20,810:a/20", false},
+    {kCrashTagTeamRacing, 400, "", false},
+    {kHitAndRun, 3200, "500:start+a/5,590:start+a/5,680:start+a/5,770:start+a/5,860:start+a/5,950:start+a/5,"
+                       "1040:start+a/5,1130:start+a/5,1220:start+a/5,1310:start+a/5,1400:start+a/5,1490:start+a/5,"
+                       "1580:start+a/5,1670:start+a/5,1760:start+a/5,1850:start+a/5,1940:start+a/5,2030:start+a/5,"
+                       "2120:start+a/5,2210:start+a/5,2300:start+a/5,2390:start+a/5,2480:start+a/5,2570:start+a/5,"
+                       "2660:start+a/5,2750:start+a/5,2840:start+a/5,2930:start+a/5,3020:start+a/5,3110:start+a/5", true},
+    {kScarface, 525, "80:a/15,150:a/15,225:a/15,300:a+start/15,415:a/15,520:a/15", false},
+};
+
+constexpr ShaderWarmup shader_warmup(std::string_view sha256) {
+    for (const auto& route : kShaderWarmups)
+        if (route.build.sha256 == sha256) return route;
+    return {kRunnerBuild, 120, "", false};
+}
 
 std::filesystem::path runner_data_folder() {
     return platform::default_data_folder().parent_path() / native_path(kRunnerBuild.key);
@@ -103,6 +133,7 @@ int main(int argc, char** argv) {
     const char* path = nullptr;
     const char* game_dir = nullptr;
     const char* data_dir = nullptr;
+    const char* shader_disk = nullptr;
     bool any_build = false, mute = false, headless = false, fullscreen = false;
     host::D3dConfig d3d;
     std::string dump_audio;
@@ -120,6 +151,8 @@ int main(int argc, char** argv) {
             game_dir = argv[++k];
         } else if (a == "--data-dir" && k + 1 < argc) {
             data_dir = argv[++k];
+        } else if (a == "--prepare-shaders" && k + 1 < argc) {
+            shader_disk = argv[++k];
         } else if (a == "--dump-audio" && k + 1 < argc) {
             dump_audio = argv[++k];
         } else if (a == "--mute") {
@@ -130,10 +163,23 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "qilin_run: --audio-channels takes 2 or 6\n");
                 return 2;
             }
-        } else if (a == "--press" && k + 1 < argc) {
+        } else if (a == "--press" || a == "--press-port") {
+            uint32_t port = 0;
+            if (a == "--press-port") {
+                const std::string_view value = k + 1 < argc ? std::string_view(argv[++k]) : std::string_view();
+                if (value.size() != 1 || value.front() < '1' || value.front() > '4') {
+                    std::fprintf(stderr, "qilin_run: --press-port takes a controller port from 1 to 4\n");
+                    return 2;
+                }
+                port = uint32_t(value.front() - '1');
+            }
+            if (k + 1 >= argc) {
+                std::fprintf(stderr, "qilin_run: controller presses require a script\n");
+                return 2;
+            }
             std::string why;
-            if (!host::set_input_script(argv[++k], &why)) {
-                std::fprintf(stderr, "qilin_run: --press: %s\n", why.c_str());
+            if (!host::set_input_script(argv[++k], &why, port)) {
+                std::fprintf(stderr, "qilin_run: controller script on port %u: %s\n", port + 1, why.c_str());
                 return 2;
             }
         } else if (a == "--headless") {
@@ -176,7 +222,9 @@ int main(int argc, char** argv) {
                      "  --dump-frames DIR  write each frame shown there as frame_NNNNN.png\n"
                      "  --dump-every N   with --dump-frames, only every Nth frame\n"
                      "  --frames N       stop after N frames\n"
+                     "  --prepare-shaders DIR  warm the game's startup shaders headlessly using an empty temporary hard disk\n"
                      "  --press SCRIPT   controller presses on port 1 by frame: FRAME:BUTTONS[/FRAMES],... (e.g. 2100:start/8,2400:lu/60)\n"
+                     "  --press-port N SCRIPT  use the same format for controller port N (1 through 4)\n"
                      "  --virtual-time   time moves as the game runs, not by the host's clock: a run goes the same way\n"
                      "                   every time, however fast the host (for --press scripts; no sound device)\n"
                      "  --gpu N          the Vulkan device to draw with, by index (default: the best)\n"
@@ -197,10 +245,55 @@ int main(int argc, char** argv) {
     const std::string sha256 = sha256_hex(*file);
     const bool matches = sha256 == kRunnerBuild.sha256;
     const bool supported = matches && kRunnerBuild.key == kRoadRage.key;
-    if (!matches && (!any_build || kRunnerBuild.key != kRoadRage.key)) {
+    if (!matches && (shader_disk || !any_build || kRunnerBuild.key != kRoadRage.key)) {
         std::fprintf(stderr, "qilin_run: expected %s (%s), found XBE SHA-256 %s\n",
                      std::string(kRunnerBuild.title).c_str(), std::string(kRunnerBuild.sha256).c_str(), sha256.c_str());
         return 4;
+    }
+    namespace fs = std::filesystem;
+    const fs::path player_data = data_dir ? native_path(data_dir) : runner_data_folder();
+    fs::path data = player_data;
+    if (matches) d3d.pipeline_cache = utf8_path(player_data / "vulkan_pipelines.cache");
+    if (shader_disk) {
+        data = native_path(shader_disk);
+        std::error_code ec;
+        if (!fs::is_directory(data, ec) || !fs::is_empty(data, ec) || ec) {
+            std::fprintf(stderr, "qilin_run: --prepare-shaders requires an existing empty hard disk directory\n");
+            return 2;
+        }
+        if (fs::exists(player_data, ec) && fs::equivalent(data, player_data, ec)) {
+            std::fprintf(stderr, "qilin_run: --prepare-shaders requires a separate hard disk directory\n");
+            return 2;
+        }
+        if (ec) {
+            std::fprintf(stderr, "qilin_run: could not check shader preparation paths: %s\n", ec.message().c_str());
+            return 2;
+        }
+        const auto stamp = player_data / native_path("shader-warmup-" + std::string(kShaderWarmupRevision) + "-" + sha256 + ".done");
+        if (fs::is_regular_file(stamp, ec) && gfx::has_pipeline_library(d3d.pipeline_cache)) {
+            std::printf("qilin_run: this startup shader profile already ran\n");
+            return 0;
+        }
+        fs::create_directories(player_data, ec);
+        if (ec) {
+            std::fprintf(stderr, "qilin_run: could not create shader cache directory: %s\n", ec.message().c_str());
+            return 2;
+        }
+        constexpr ShaderWarmup warmup = shader_warmup(kRunnerBuild.sha256);
+        if (!warmup.input.empty()) {
+            std::string why;
+            if (!host::set_input_script(warmup.input, &why, 0)) {
+                std::fprintf(stderr, "qilin_run: invalid shader warm-up input: %s\n", why.c_str());
+                return 2;
+            }
+        }
+        if (warmup.virtual_time) host::clock::use_virtual();
+        mute = headless = true;
+        // Leave time to flush the caches before the launcher's 18-second cap.
+        d3d.shader_warmup = host::D3dConfig::ShaderWarmup{stamp, std::chrono::steady_clock::now() + std::chrono::seconds(14)};
+        d3d.max_frames = warmup.frames;
+        d3d.dump_dir.clear();
+        dump_audio.clear();
     }
     auto loaded = Xbe::parse(*file);
     if (!loaded) {
@@ -290,7 +383,7 @@ int main(int argc, char** argv) {
         for (const auto& r : game::kTextRegions) regions.push_back({r.lo, r.hi, r.name});
     for (const auto& s : xbe.sections)
         if (s.code && (s.name != ".text" || !supported || game::kTextRegions.empty())) regions.push_back({s.va, s.va + s.vsize, s.name});
-    host::set_regions(std::move(regions));
+    host::set_regions(std::move(regions), supported);
 
     // RAM between the image and the main stack, for contiguous memory.
     host::vm().init(c.mem, (xbe.image_end() + 0xFFFFu) & ~0xFFFFu, mm.stack_bottom() & ~0xFFFFu);
@@ -298,30 +391,72 @@ int main(int argc, char** argv) {
     host::virtual_memory().init(c.mem, mm.ram_size, rt::kVirtualLimit, true);
 
     host::register_kernel();
+#if defined(QILIN_DARK_SUMMIT_BRINGUP) || defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP) || \
+    defined(QILIN_HIT_AND_RUN_BRINGUP) || defined(QILIN_SCARFACE_BRINGUP)
+    static std::unique_ptr<platform::Window> runner_window;
+    static std::unique_ptr<platform::Input> runner_input;
+    if (!headless) {
+        std::string why;
+        runner_window = platform::Window::create(std::string(kRunnerBuild.game), 640, 480, fullscreen, &why);
+        if (!runner_window) {
+            std::printf("qilin_run: no window (%s); running headless\n", why.c_str());
+            headless = true;
+        }
+    }
+    if (runner_window) {
+        runner_input = std::make_unique<platform::Input>();
+        runner_input->start();
+        runner_input->set_keys(platform::default_settings().keys);
+        d3d.window = runner_window.get();
+        d3d.input = runner_input.get();
+        // Keep the window responsive while the guest waits without swapping.
+        host::add_idle_hook([](rt::Context&) {
+            if (!host::sched::on_main_thread()) return;
+            runner_window->pump(runner_input.get());
+            if (runner_window->quit_requested()) {
+                host::shutdown_player();
+                std::exit(0);
+            }
+        });
+    }
+#endif
+#if defined(QILIN_DARK_SUMMIT_BRINGUP) || defined(QILIN_HIT_AND_RUN_BRINGUP) || \
+    defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP) || defined(QILIN_SCARFACE_BRINGUP)
+    static std::unique_ptr<platform::AudioOut> runner_sound;
+    if (!headless && !mute) {
+        runner_sound = std::make_unique<platform::AudioOut>();
+        runner_sound->start(audio::kOutputRate, 2);
+    }
+#endif
 #ifdef QILIN_DARK_SUMMIT_BRINGUP
-    headless = true;
-    host::register_debug_output(dark_summit::kOutputDebugString);
+    host::register_dark_summit_natives();
     host::register_dark_summit_d3d(d3d);
-    host::register_dark_summit_xinput();
-    host::register_dark_summit_dsound(dump_audio);
+    host::register_dark_summit_xinput(runner_input.get());
+    host::register_dark_summit_dsound(dump_audio, runner_sound.get());
 #elif defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP)
-    headless = true;
     host::register_crash_tag_team_racing_natives();
+    host::register_crash_tag_team_racing_xinput(runner_input.get());
+    host::register_crash_tag_team_racing_d3d(d3d);
+    host::register_crash_dsound(dump_audio, runner_sound.get());
 #elif defined(QILIN_HIT_AND_RUN_BRINGUP)
-    headless = true;
     host::register_hle(0x126B7A, "XAPI flat startup", host::xapi_flat_startup<0x35DAE0>);
     host::register_debug_output(0x20B17E);
-    host::register_hit_and_run_xinput();
+    host::register_hit_and_run_bink();
+    host::register_hit_and_run_xinput(runner_input.get());
+    host::register_hit_and_run_dsound(dump_audio, runner_sound.get());
+    host::register_hit_and_run_d3d(d3d);
 #elif defined(QILIN_SCARFACE_BRINGUP)
-    headless = true;
     host::register_hle(0x235B8C, "XAPI flat startup", host::xapi_flat_startup<0x4C5ED8>);
     host::register_debug_output(0x309380);
+    host::register_scarface_bink();
+    host::register_scarface_d3d(d3d);
+    host::register_scarface_xinput(runner_input.get());
+    host::register_scarface_dsound(dump_audio, runner_sound.get());
 #endif
     if (supported) {
         host::register_game_natives();
         // The settings (roadrage.ini in the data folder): written with the defaults the first time.
-        const std::filesystem::path data_folder = data_dir ? qilin::native_path(data_dir) : platform::default_data_folder();
-        static platform::Settings settings = platform::load_settings(data_folder);
+        static platform::Settings settings = shader_disk ? platform::default_settings() : platform::load_settings(player_data);
         fullscreen = fullscreen || settings.fullscreen;
         if (!audio_channels) audio_channels = settings.channels;
         // The game's text language (game_hooks.cpp), and the console's.
@@ -330,7 +465,7 @@ int main(int argc, char** argv) {
         const float aspect = host::game_aspect_ratio(platform::aspect_ratio(settings, headless ? 0.0f : platform::Window::main_screen_aspect()));
         host::set_game_aspect(m, aspect, false);
         d3d.settings = &settings;
-        d3d.settings_folder = qilin::utf8_path(data_folder);
+        d3d.settings_folder = utf8_path(data);
         // The window: where there's no display, the game still runs and draws.
         static std::unique_ptr<platform::Window> window;
         if (!headless) {
@@ -349,8 +484,6 @@ int main(int argc, char** argv) {
         d3d.window = window.get();
         d3d.input = input.get();
         host::register_xinput(input.get());
-        // Outside the partitions, so the game's disk never sees it.
-        d3d.pipeline_cache = qilin::utf8_path(data_folder / "vulkan_pipelines.cache");
         host::register_d3d(d3d);
         // Sound: the mixer's output to the playback device the settings name
         // (or the system's default), unless asked not to. A device that fails
@@ -367,11 +500,10 @@ int main(int argc, char** argv) {
                                  : std::filesystem::is_directory(qilin::native_path(path)) ? qilin::native_path(path)
                                                                                        : qilin::native_path(path).parent_path();
     if (disc.empty()) disc = ".";
-    std::filesystem::path data = data_dir ? qilin::native_path(data_dir) : runner_data_folder();
     // A test run (selftest.txt, which the Direct3D side plays) gets a hard
     // disk of its own, empty each time: the player's saves aren't touched,
     // and the run starts the same way every time.
-    if (std::error_code ec; std::filesystem::exists(data / "selftest.txt", ec)) {
+    if (std::error_code ec; !shader_disk && std::filesystem::exists(data / "selftest.txt", ec)) {
         data /= "selftest-disk";
         std::filesystem::remove_all(data, ec);
         std::filesystem::create_directories(data, ec);

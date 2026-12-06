@@ -251,9 +251,26 @@ add_library(qilin_file_store STATIC recomp/runtime/platform/file_store.cpp)
 target_include_directories(qilin_file_store PUBLIC recomp/runtime/platform)
 target_link_libraries(qilin_file_store PRIVATE qilin_warnings)
 add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/capture.cpp recomp/runtime/gfx/vsh.cpp
-    recomp/runtime/gfx/spirv.cpp recomp/runtime/gfx/nv2a_vs.cpp recomp/runtime/gfx/nv2a_ps.cpp recomp/runtime/gfx/texture.cpp)
+    recomp/runtime/gfx/spirv.cpp recomp/runtime/gfx/nv2a_vs.cpp recomp/runtime/gfx/nv2a_ps.cpp recomp/runtime/gfx/shader_cache.cpp recomp/runtime/gfx/texture.cpp)
 target_include_directories(qilin_gfx PUBLIC recomp/runtime/gfx PRIVATE recomp/runtime)
 target_link_libraries(qilin_gfx PUBLIC qilin_volk qilin_file_store PRIVATE qilin_warnings)
+# An update to the translation inputs or SPIR-V builder invalidates only the
+# translated sidecar. The original pipeline library still has the instructions.
+set(qilin_shader_translator_sources nv2a_vs.cpp nv2a_ps.cpp nv2a_shaders.hpp spirv.cpp spirv.hpp vsh.hpp)
+set(qilin_shader_translator_hashes "")
+foreach(source IN LISTS qilin_shader_translator_sources)
+    set(path "${CMAKE_CURRENT_SOURCE_DIR}/recomp/runtime/gfx/${source}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+    file(SHA256 "${path}" hash)
+    string(APPEND qilin_shader_translator_hashes "${hash}")
+endforeach()
+string(SHA256 qilin_shader_translator_id "${qilin_shader_translator_hashes}")
+target_compile_definitions(qilin_gfx PRIVATE QILIN_SHADER_TRANSLATOR_ID="${qilin_shader_translator_id}")
+# Developer tool for regenerating the checked-in fixed runtime shaders.
+add_executable(qilin_generate_runtime_spirv EXCLUDE_FROM_ALL
+    tools/gen/runtime_spirv.cpp recomp/runtime/gfx/spirv.cpp)
+target_include_directories(qilin_generate_runtime_spirv PRIVATE recomp/runtime/gfx)
+target_link_libraries(qilin_generate_runtime_spirv PRIVATE qilin_warnings)
 add_executable(qilin_gfx_tests recomp/runtime/gfx/gfx_tests.cpp)
 target_link_libraries(qilin_gfx_tests PRIVATE qilin_gfx qilin_warnings)
 add_test(NAME qilin_gfx_tests COMMAND qilin_gfx_tests)
@@ -398,7 +415,7 @@ add_library(qilin_host STATIC recomp/runtime/host/host.cpp recomp/runtime/host/k
                               recomp/runtime/host/sched.cpp recomp/runtime/host/kernel_io.cpp recomp/runtime/host/call_guest.cpp
                               recomp/runtime/host/guest_ram.cpp recomp/runtime/host/tsc.cpp recomp/runtime/host/clock.cpp recomp/runtime/host/game_native.cpp recomp/runtime/host/xinput.cpp recomp/runtime/host/input_script.cpp recomp/runtime/host/dsound.cpp
                               recomp/runtime/host/d3d.cpp recomp/runtime/host/aspect.cpp recomp/runtime/host/texture_packs.cpp
-                              recomp/runtime/host/game_hooks.cpp)
+                              recomp/runtime/host/game_hooks.cpp recomp/runtime/host/crash_fibers.cpp)
 target_include_directories(qilin_host PUBLIC recomp/runtime/host PRIVATE recomp/src)
 target_link_libraries(qilin_host PUBLIC qilin_runtime qilin_gfx qilin_audio qilin_platform qilin_ui PRIVATE qilin_warnings)
 add_executable(qilin_host_tests recomp/runtime/host/host_tests.cpp recomp/runtime/dispatch.cpp tools/player-kit/link_check.cpp)
@@ -450,7 +467,7 @@ endif()
 function(qilin_bringup_runner target game_key title)
     string(TOUPPER "${target}" game_suffix)
     set(game_option "QILIN_${game_suffix}_GEN_DIR")
-    set(${game_option} "" CACHE PATH "Complete ${title} lift for the headless bring-up runner")
+    set(${game_option} "" CACHE PATH "Complete ${title} lift for its runtime target")
     set(game_dir "${${game_option}}")
     if(NOT game_dir)
         return()
@@ -583,6 +600,31 @@ if(QILIN_PLAYER_KIT)
         target_link_options(roadrage_kit_link_check PRIVATE ${kit_link_options})
         add_dependencies(roadrage_kit_link_check roadrage_kit)
         if(WIN32)
+            # Each optional profile links its own entry point ahead of the
+            # shared kit. The selected entry point replaces Road Rage's main
+            # while dispatch and the runtime still come from the shared kit.
+            foreach(game IN ITEMS dark_summit crash_tag_team_racing hit_and_run scarface)
+                set(runner "${game}_runner")
+                string(TOUPPER "${game}" game_suffix)
+                add_library(${runner} STATIC recomp/runtime/host/run.cpp)
+                target_include_directories(${runner} PRIVATE recomp/src)
+                target_compile_definitions(${runner} PRIVATE QILIN_${game_suffix}_BRINGUP)
+                if(QILIN_CHECKED_MEMORY)
+                    target_compile_definitions(${runner} PRIVATE QILIN_CHECKED_MEMORY)
+                endif()
+                target_link_libraries(${runner} PRIVATE qilin_host qilin_xbe qilin_warnings)
+                add_dependencies(roadrage_kit ${runner})
+                install(TARGETS ${runner} ARCHIVE DESTINATION kit/lib COMPONENT player)
+
+                # Link the same archive order the launcher uses, without game data.
+                set(check "${runner}_link_check")
+                add_executable(${check} EXCLUDE_FROM_ALL tools/player-kit/link_check.cpp)
+                target_include_directories(${check} PRIVATE recomp/runtime)
+                target_link_libraries(${check} PRIVATE "$<TARGET_FILE:${runner}>" "${kit_archive}" ${kit_system_libraries})
+                target_link_options(${check} PRIVATE ${kit_link_options})
+                add_dependencies(${check} roadrage_kit)
+                add_dependencies(roadrage_kit_link_check ${check})
+            endforeach()
             # The game's icon (the launcher's), linked into it on the player's PC.
             add_dependencies(roadrage_kit qilin_game_icon)
             install(FILES $<TARGET_OBJECTS:qilin_game_icon> DESTINATION kit/lib RENAME icon.o COMPONENT player)

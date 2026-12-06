@@ -48,6 +48,8 @@ inline const std::vector<Range> kLibraries = {
 // Single functions of natively replaced libraries that are lifted all the
 // same (pure computation whose exact results matter).
 inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
+    0x1592B0,  // frees the bound and implicit display surfaces
+    kD3dReleaseGuestResources, 0x15FDF0,  // final guest resource release and pending-report query
     // bringup: static initializers of the replaced libraries, in the C
     // runtime's initializer table (0x1EECF0-0x1F0710), which _cinit calls
     // (0x9BE2B). Plain copies into their library's data; lifted so start-up
@@ -97,6 +99,7 @@ inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
 };
 // Entry points the runtime calls itself.
 inline const std::vector<uint32_t> kStartupRoots = {
+    kD3dReleaseGuestResources, 0x15FDF0,  // stock shutdown and its display report check
     // dsound: what runtime/host/dsound.cpp calls (the full table's lookup is
     // reached only through the pointer DirectSoundUseFullHRTF sets).
     0x17FBE4, 0x17E325, 0x1800CD, 0x17E3A4, 0x18183E,
@@ -104,7 +107,7 @@ inline const std::vector<uint32_t> kStartupRoots = {
     // (recomp/runtime/host/d3d.cpp): the GPU's initial state,
     // CDevice_InitializeFrameBuffers, the default state, SetVertexShader,
     // SetRenderTarget.
-    0x159110, 0x1593D0, 0x1591F0, 0x15D780, 0x15B7B0,
+    0x159110, 0x1593D0, 0x1592B0, 0x1591F0, 0x15D780, 0x15B7B0,
     // d3d: the complex render-state setters, which D3D reaches only through
     // its table at 0x17459C (in its code section, which the closure doesn't
     // scan): SetRenderStateNotInline calls them for states 117-145.
@@ -119,6 +122,8 @@ inline const std::vector<Replaced> kReplaced = {};
 // Functions the runtime replaces natively: never lifted, each needs a
 // registered replacement.
 inline const std::vector<Replaced> kNative = {
+    {0x166C30, "DrawRectPatch evaluates the SDK control grid and draws its tessellated mesh"},
+    {0x1673E0, "DeletePatch removes the runtime's rectangular patch cache entry"},
     {0x137BD0, "OutputDebugStringA: int 0x2D, the kernel debugger's print service; the runtime prints the string"},
     {0x0D3F10, "Pure3D's debug break (int3; ret), its debug hooks' (0x1F8E5C: print 0xD3F00, break, enabled) after a failed check: the runtime stops, naming it"},
     // boot:

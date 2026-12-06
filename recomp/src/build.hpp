@@ -3,6 +3,7 @@
 // Empty until the first analysis (docs/xbe-analysis.md).
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,6 +14,13 @@
 namespace qilin::game {
 
 inline constexpr std::string_view kTitle = kRoadRage.game;
+
+inline constexpr uint32_t kD3dReleaseGuestResources = 0x159E10;
+inline constexpr uint32_t kD3dDeviceStorageBytes = 0x2C60;
+inline constexpr uint32_t kD3dHardwareApertureOffset = 0x23E8;
+inline constexpr uint32_t kD3dPendingBlankReportsOffset = 0x2598;
+inline constexpr uint32_t kD3dPendingBlankReportSlotBytes = 8;
+inline constexpr uint32_t kD3dPrivateDataList = 0x178898;
 
 // SHA-256 of the supported default.xbe (USA), lower-case hex. Empty: not
 // recorded yet. `qilin info` prints a file's; once recorded, every command

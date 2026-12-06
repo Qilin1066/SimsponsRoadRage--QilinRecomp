@@ -113,6 +113,14 @@ int main() {
     out = stereo(v, 1);
     CHECK(near(out[0], 0.0f) && near(out[1], 0.5f));
 
+    // An explicit empty route list leaves the voice playing silently.
+    v.mix_bins.clear();
+    v.mix_bins_explicit = true;
+    v.set_position(0);
+    v.play(false);
+    out = stereo(v, 1);
+    CHECK(near(out[0], 0.0f) && near(out[1], 0.0f) && v.position_bytes() > 0);
+
     // Xbox ADPCM: the header seeds the predictor; nibble 4 adds the step and
     // moves the index up 2 (steps 7, 9, 11 …).
     uint8_t block[36] = {};

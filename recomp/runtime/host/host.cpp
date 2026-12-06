@@ -266,11 +266,15 @@ VirtualMemory& virtual_memory() {
 
 namespace {
 MemoryMap g_map{kRetailRamMb << 20};
+bool g_describe_with_road_rage_symbols = false;
 }
 const MemoryMap& memory_map() { return g_map; }
 void set_memory_map(MemoryMap m) { g_map = m; }
 
-void set_regions(std::vector<Region> r) { regions() = std::move(r); }
+void set_regions(std::vector<Region> r, bool use_road_rage_symbols) {
+    regions() = std::move(r);
+    g_describe_with_road_rage_symbols = use_road_rage_symbols;
+}
 void set_current(rt::Context* c) { g_current = c; }
 rt::Context* current_context() { return g_current; }
 
@@ -323,7 +327,8 @@ std::string describe(uint32_t a) {
         const KernelExport* e = kernel_export(a & 0xFFFu);
         return e ? strf("kernel %s (ordinal %u)", e->name, unsigned(e->ordinal)) : strf("kernel ordinal %u", a & 0xFFFu);
     }
-    if (const XdkSymbol* s = xdk_symbol(a)) return strf("%s %s (%08X)", s->library, s->name, a);
+    if (g_describe_with_road_rage_symbols)
+        if (const XdkSymbol* s = xdk_symbol(a)) return strf("%s %s (%08X)", s->library, s->name, a);
     for (const Region& r : regions())
         if (a >= r.lo && a < r.hi) return strf("%s code at %08X", r.name.c_str(), a);
     return strf("%08X", a);

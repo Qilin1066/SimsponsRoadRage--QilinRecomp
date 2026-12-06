@@ -427,7 +427,7 @@ void Voice::mix(const uint8_t* mem, size_t mem_size, Bins& out, uint32_t frames,
     // canceller's left inputs, then its right); the room path (I3DL2) on 5 and 7.
     const uint32_t ch = format_.channels;
     static const std::vector<MixBinVolume> kFront = {{kFrontLeft, 0}, {kFrontRight, 0}};
-    const std::vector<MixBinVolume>& bins = mix_bins.empty() ? kFront : mix_bins;
+    const std::vector<MixBinVolume>& bins = mix_bins.empty() && !mix_bins_explicit ? kFront : mix_bins;
     const bool hrtf = three_d.active && three_d.hrtf && ch == 1 && !hrtf_out_.empty();
     const bool by_route = hrtf && bins.size() >= 4;
     if (route_gain_.size() != bins.size()) route_gain_.assign(bins.size(), -1.0f);  // -1: no ramp (unless fresh)

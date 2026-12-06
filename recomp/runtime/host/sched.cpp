@@ -29,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -56,14 +57,15 @@ void st(const rt::Context& c, uint32_t a, uint32_t v) { rt::st32(mem(c), a, v, 0
 
 constexpr uint32_t kStatusSuccess = 0, kStatusTimeout = 0x102, kStatusAbandoned = 0x80, kStatusNoYield = 0x40000024,
                    kStatusInvalidHandle = 0xC0000008, kStatusInvalidParameter = 0xC000000D, kStatusNoMemory = 0xC0000017,
-                   kStatusTypeMismatch = 0xC0000024, kStatusMutantNotOwned = 0xC0000046, kStatusSuspendCountExceeded = 0xC000004A,
-                   kStatusUserApc = 0xC0;
+                   kStatusTypeMismatch = 0xC0000024, kStatusMutantNotOwned = 0xC0000046, kStatusSemaphoreLimitExceeded = 0xC0000047,
+                   kStatusSuspendCountExceeded = 0xC000004A, kStatusUserApc = 0xC0;
 
 // DISPATCHER_HEADER.Type
 enum : uint8_t { kNotificationEvent = 0, kSynchronizationEvent = 1, kMutant = 2, kSemaphore = 5, kThreadObject = 6,
                  kNotificationTimer = 8, kSynchronizationTimer = 9 };
 
-constexpr uint32_t kMutantOwner = 0x18;  // (the game imports no semaphore calls: no limit to keep)
+constexpr uint32_t kMutantOwner = 0x18;
+constexpr uint32_t kSemaphoreLimit = 0x10;
 // KTHREAD/ETHREAD fields this keeps: the header, StackBase (+0x1C),
 // StackLimit (+0x20), TlsData (+0x28), Priority (+0x8C, the kernel's byte),
 // and ETHREAD.UniqueThread (+0x12C), which GetCurrentThreadId reads.
@@ -73,6 +75,7 @@ constexpr uint8_t kDispatchLevel = 2;
 // The quantum: 20 ms, the Xbox kernel's (60 quantum units, 3 a clock tick
 // of 1 ms).
 constexpr auto kQuantum = std::chrono::milliseconds(20);
+constexpr uint32_t kMaxWaitObjects = 64;
 
 // A guest thread's host thread, detached. Lifted calls nest as deeply as
 // the guest's, so on iPadOS and iOS, whose threads get 512 KB, it has a
@@ -116,7 +119,8 @@ struct Thread {
     std::condition_variable cv;
     // A wait: the objects, any or all, until when; the status it ends with.
     bool waiting = false, wait_all = false;
-    std::vector<uint32_t> objects;
+    std::array<uint32_t, kMaxWaitObjects> objects;
+    size_t object_count = 0;
     Clock::time_point deadline = Clock::time_point::max();
     uint32_t result = 0;
     // User-mode APCs queued to it (NtQueueApcThread): {routine, context, two
@@ -271,15 +275,16 @@ uint32_t acquire(uint32_t o, const Thread* t) {
 }
 // A wait is satisfied: any, the first signalled (STATUS_WAIT_0 + index); all, every one.
 std::optional<uint32_t> try_satisfy(Thread* t) {
+    const auto objects = std::span(t->objects).first(t->object_count);
     if (t->wait_all) {
-        for (uint32_t o : t->objects)
+        for (uint32_t o : objects)
             if (!signalled(o, t)) return std::nullopt;
         uint32_t extra = 0;
-        for (uint32_t o : t->objects) extra |= acquire(o, t);
-        return t->objects.empty() ? std::nullopt : std::optional<uint32_t>(extra);
+        for (uint32_t o : objects) extra |= acquire(o, t);
+        return objects.empty() ? std::nullopt : std::optional<uint32_t>(extra);
     }
-    for (size_t i = 0; i < t->objects.size(); ++i)
-        if (signalled(t->objects[i], t)) return acquire(t->objects[i], t) + uint32_t(i);
+    for (size_t i = 0; i < objects.size(); ++i)
+        if (signalled(objects[i], t)) return acquire(objects[i], t) + uint32_t(i);
     return std::nullopt;
 }
 int priority_for(int increment);
@@ -329,13 +334,14 @@ void signalled_changed(int increment = 0) {
 // The calling guest thread waits (KeWaitForMultipleObjects's semantics).
 // An alertable user-mode wait ends with STATUS_USER_APC when an APC is
 // queued (or already is); the caller then runs them (deliver_apcs).
-uint32_t wait(std::vector<uint32_t> objects, bool all, std::optional<Clock::time_point> until, bool alertable = false) {
+uint32_t wait(std::span<const uint32_t> objects, bool all, std::optional<Clock::time_point> until, bool alertable = false) {
     Thread* me = t_self;
     if (!me) rt::trap(0, "a kernel wait outside a guest thread");
     std::unique_lock lk(s().mu);
     if (alertable && !me->apcs.empty()) return kStatusUserApc;
     me->alertable = alertable;
-    me->objects = std::move(objects);
+    std::ranges::copy(objects, me->objects.begin());
+    me->object_count = objects.size();
     me->wait_all = all;
     if (auto r = try_satisfy(me)) return *r;
     if (until && *until <= clock::now()) return kStatusTimeout;
@@ -347,6 +353,10 @@ uint32_t wait(std::vector<uint32_t> objects, bool all, std::optional<Clock::time
     switch_out(me, lk);
     me->alertable = false;
     return me->result;
+}
+
+uint32_t wait_single(uint32_t object, std::optional<Clock::time_point> until, bool alertable = false) {
+    return wait(std::span(&object, 1), false, until, alertable);
 }
 
 // The calling thread's queued APCs, run in order on its own registers (as
@@ -787,6 +797,54 @@ void nt_release_mutant(rt::Context& c) {
     ret(c, r, 8);
 }
 
+// NTSTATUS NtCreateSemaphore(PHANDLE, POBJECT_ATTRIBUTES, LONG InitialCount, LONG MaximumCount) (193)
+void nt_create_semaphore(rt::Context& c) {
+    const uint32_t ph = arg(c, 0), oa = arg(c, 1);
+    const int32_t initial = int32_t(arg(c, 2)), maximum = int32_t(arg(c, 3));
+    if (maximum <= 0 || initial < 0 || initial > maximum) return ret(c, kStatusInvalidParameter, 16);
+    const bool named = oa && ld(c, oa + 4);
+    const std::string key = named ? object_key(c, oa) : std::string();
+    uint32_t o = 0;
+    uint32_t status = kStatusSuccess;
+    {
+        std::lock_guard lk(s().mu);
+        if (named) {
+            if (const auto it = named_objects().find(key); it != named_objects().end()) {
+                o = it->second;
+                if (type_of(o) != kSemaphore) return ret(c, kStatusTypeMismatch, 16);
+                status = kStatusObjectNameExists;
+            }
+        }
+        if (!o) {
+            o = pool_alloc(kSemaphoreLimit + 4);
+            if (!o) return ret(c, kStatusNoMemory, 16);
+            init_header(o, kSemaphore, (kSemaphoreLimit + 4) / 4, initial);
+            st(c, o + kSemaphoreLimit, uint32_t(maximum));
+            if (named) named_objects()[key] = o;
+        }
+    }
+    st(c, ph, new_handle(o));
+    ret(c, status, 16);
+}
+
+// NTSTATUS NtReleaseSemaphore(HANDLE, LONG ReleaseCount, PLONG PreviousCount) (222)
+void nt_release_semaphore(rt::Context& c) {
+    const uint32_t h = arg(c, 0), pp = arg(c, 2);
+    const int32_t count = int32_t(arg(c, 1));
+    if (count <= 0) return ret(c, kStatusInvalidParameter, 12);
+    std::lock_guard lk(s().mu);
+    const uint32_t o = object_of(h);
+    if (!o) return ret(c, kStatusInvalidHandle, 12);
+    if (type_of(o) != kSemaphore) return ret(c, kStatusTypeMismatch, 12);
+    const int32_t previous = state_of(o);
+    const int64_t next = int64_t(previous) + count;
+    if (next > int32_t(ld(c, o + kSemaphoreLimit))) return ret(c, kStatusSemaphoreLimitExceeded, 12);
+    set_state(o, int32_t(next));
+    if (!previous) signalled_changed(1);  // SEMAPHORE_INCREMENT
+    if (pp) st(c, pp, uint32_t(previous));
+    ret(c, kStatusSuccess, 12);
+}
+
 // LONG KeSetEvent(PRKEVENT, KPRIORITY Increment, BOOLEAN Wait) (145)
 int32_t set_event_locked(uint32_t o, int increment) {
     const int32_t prev = state_of(o);
@@ -808,43 +866,90 @@ void nt_set_event(rt::Context& c) {
     ret(c, kStatusSuccess, 8);
 }
 
+// NTSTATUS NtClearEvent(HANDLE) (186)
+void nt_clear_event(rt::Context& c) {
+    std::lock_guard lk(s().mu);
+    const uint32_t o = object_of(arg(c, 0));
+    if (!o) return ret(c, kStatusInvalidHandle, 4);
+    const uint8_t type = type_of(o);
+    if (type != kNotificationEvent && type != kSynchronizationEvent) return ret(c, kStatusTypeMismatch, 4);
+    set_state(o, 0);
+    ret(c, kStatusSuccess, 4);
+}
+
 // NTSTATUS KeWaitForSingleObject(PVOID Object, KWAIT_REASON, KPROCESSOR_MODE,
 //     BOOLEAN Alertable, PLARGE_INTEGER Timeout) (159). Nothing queues APCs
 // (I/O completes at once), so an alertable wait is an ordinary one.
 void ke_wait_for_single_object(rt::Context& c) {
     const uint32_t o = arg(c, 0), timeout = arg(c, 4);
     const bool alertable = arg(c, 2) == 1 && (arg(c, 3) & 0xFF);
-    const uint32_t r = deliver_apcs(c, wait({o}, false, timeout_at(c, timeout), alertable));
+    const uint32_t r = deliver_apcs(c, wait_single(o, timeout_at(c, timeout), alertable));
     ret(c, r, 20);
+}
+
+// NTSTATUS KeWaitForMultipleObjects(ULONG Count, PVOID Object[], WAIT_TYPE,
+//     KWAIT_REASON, KPROCESSOR_MODE, BOOLEAN Alertable, PLARGE_INTEGER Timeout,
+//     PKWAIT_BLOCK WaitBlockArray) (158). Crash's XNET select passes three
+// objects without a wait block array, or allocates 24 bytes per object.
+void ke_wait_for_multiple_objects(rt::Context& c) {
+    constexpr uint32_t inline_wait_blocks = 3, wait_block_size = 24;
+    const uint32_t count = arg(c, 0), array = arg(c, 1), type = arg(c, 2), mode = arg(c, 4) & 0xFF;
+    const uint32_t timeout = arg(c, 6), blocks = arg(c, 7);
+    if (!count || count > kMaxWaitObjects || type > 1 || mode > 1 || !array || uint64_t(array) + 4 * count > c.mem_size ||
+        (timeout && uint64_t(timeout) + 8 > c.mem_size) || (!blocks && count > inline_wait_blocks) ||
+        (blocks && uint64_t(blocks) + wait_block_size * count > c.mem_size))
+        return ret(c, kStatusInvalidParameter, 32);
+
+    std::array<uint32_t, kMaxWaitObjects> objects;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t object = ld(c, array + 4 * i);
+        if (!object || uint64_t(object) + 8 > c.mem_size) return ret(c, kStatusInvalidParameter, 32);
+        switch (type_of(object)) {
+            case kMutant:
+                if (uint64_t(object) + 0x1D > c.mem_size) return ret(c, kStatusInvalidParameter, 32);
+                break;
+            case kNotificationEvent: case kSynchronizationEvent: case kSemaphore: case kThreadObject:
+            case kNotificationTimer: case kSynchronizationTimer: break;
+            default: return ret(c, kStatusTypeMismatch, 32);
+        }
+        const auto prior = std::span(objects).first(i);
+        if (type == 0 && std::ranges::find(prior, object) != prior.end()) return ret(c, kStatusInvalidParameter, 32);
+        objects[i] = object;
+    }
+    // The scheduler holds its own wait records. Only an alertable user
+    // wait can deliver the queued guest user APCs.
+    const bool alertable = mode == 1 && (arg(c, 5) & 0xFF);
+    const uint32_t status = deliver_apcs(c, wait(std::span(objects).first(count), type == 0, timeout_at(c, timeout), alertable));
+    ret(c, status, 32);
 }
 // NTSTATUS NtWaitForSingleObjectEx(HANDLE, KPROCESSOR_MODE, BOOLEAN Alertable, PLARGE_INTEGER) (235)
 void nt_wait_for_single_object_ex(rt::Context& c) {
     const uint32_t o = object_of(arg(c, 0));
     if (!o) return ret(c, kStatusInvalidHandle, 16);
     const bool alertable = arg(c, 1) == 1 && (arg(c, 2) & 0xFF);
-    const uint32_t r = deliver_apcs(c, wait({o}, false, timeout_at(c, arg(c, 3)), alertable));
+    const uint32_t r = deliver_apcs(c, wait_single(o, timeout_at(c, arg(c, 3)), alertable));
     ret(c, r, 16);
 }
 // NTSTATUS NtWaitForSingleObject(HANDLE, BOOLEAN Alertable, PLARGE_INTEGER) (234)
 void nt_wait_for_single_object(rt::Context& c) {
     const uint32_t o = object_of(arg(c, 0));
     if (!o) return ret(c, kStatusInvalidHandle, 12);
-    const uint32_t r = deliver_apcs(c, wait({o}, false, timeout_at(c, arg(c, 2)), (arg(c, 1) & 0xFF) != 0));  // user mode
+    const uint32_t r = deliver_apcs(c, wait_single(o, timeout_at(c, arg(c, 2)), (arg(c, 1) & 0xFF) != 0));  // user mode
     ret(c, r, 12);
 }
 // NTSTATUS NtWaitForMultipleObjectsEx(ULONG Count, HANDLE[], WAIT_TYPE (0 all,
 //     1 any), KPROCESSOR_MODE, BOOLEAN Alertable, PLARGE_INTEGER) (233)
 void nt_wait_for_multiple_objects_ex(rt::Context& c) {
     const uint32_t n = arg(c, 0), hs = arg(c, 1), type = arg(c, 2);
-    if (n == 0 || n > 64) return ret(c, kStatusInvalidParameter, 24);
-    std::vector<uint32_t> objs;
+    if (n == 0 || n > kMaxWaitObjects) return ret(c, kStatusInvalidParameter, 24);
+    std::array<uint32_t, kMaxWaitObjects> objects;
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t o = object_of(ld(c, hs + 4 * i));
         if (!o) return ret(c, kStatusInvalidHandle, 24);
-        objs.push_back(o);
+        objects[i] = o;
     }
     const bool alertable = arg(c, 3) == 1 && (arg(c, 4) & 0xFF);
-    const uint32_t r = deliver_apcs(c, wait(std::move(objs), type == 0, timeout_at(c, arg(c, 5)), alertable));
+    const uint32_t r = deliver_apcs(c, wait(std::span(objects).first(n), type == 0, timeout_at(c, arg(c, 5)), alertable));
     ret(c, r, 24);
 }
 
@@ -1055,9 +1160,13 @@ constexpr Fn kFns[] = {
     {"NtCreateEvent", 16, nt_create_event},
     {"NtCreateMutant", 12, nt_create_mutant},
     {"NtReleaseMutant", 8, nt_release_mutant},
+    {"NtCreateSemaphore", 16, nt_create_semaphore},
+    {"NtReleaseSemaphore", 12, nt_release_semaphore},
     {"NtSetEvent", 8, nt_set_event},
+    {"NtClearEvent", 4, nt_clear_event},
     {"KeSetEvent", 12, ke_set_event},
     {"KeWaitForSingleObject", 20, ke_wait_for_single_object},
+    {"KeWaitForMultipleObjects", 32, ke_wait_for_multiple_objects},
     {"NtWaitForSingleObject", 12, nt_wait_for_single_object},
     {"NtWaitForSingleObjectEx", 16, nt_wait_for_single_object_ex},
     {"NtWaitForMultipleObjectsEx", 24, nt_wait_for_multiple_objects_ex},
@@ -1140,7 +1249,17 @@ void set_event(uint32_t event, int increment) {
     set_event_locked(event, increment);
 }
 
-void wait_object(uint32_t object) { wait({object}, false, std::nullopt); }
+bool signal_event_handle(uint32_t handle) {
+    std::lock_guard lk(s().mu);
+    const uint32_t event = object_of(handle);
+    if (!event) return false;
+    const uint8_t type = type_of(event);
+    if (type != kNotificationEvent && type != kSynchronizationEvent) return false;
+    set_event_locked(event, 1);
+    return true;
+}
+
+void wait_object(uint32_t object) { wait_single(object, std::nullopt); }
 
 void call_guest(rt::Context& c, uint32_t fn, std::initializer_list<uint32_t> args) {
     if (!s().call) rt::trap(fn, "a guest call from the kernel before the scheduler started");

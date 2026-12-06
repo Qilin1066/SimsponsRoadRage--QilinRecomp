@@ -38,9 +38,13 @@ write_game_txt() {
         printf 'game=%s\ntitle=%s\nexe=%s\nboot=%s\n' "$game" "$TITLE" "$2" "$BOOT"
         printf 'build=%s\nproduct=%s\nrelease=%s\n' "$BUILD_TITLE" "$PRODUCT" "$RELEASE"
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
-        printf 'input=folder\ninput_noun=disc folder\n'
-        printf 'input_hint=Choose the folder you extracted your disc into (with extract-xiso or xdvdfs, for example): the one holding default.xbe, the .rcf files and the art, movies and sound folders.\n'
-        printf 'identify={qilin} identify {input} --json --build {game:build}\n'
+        if [ "${GAME_TXT_XBOX_IMAGES:-0}" = 1 ]; then
+            write_xbox_disc_input
+        else
+            printf 'input=folder\ninput_noun=disc folder\n'
+            printf 'input_hint=Choose the folder you extracted your disc into (with extract-xiso or xdvdfs, for example): the one holding default.xbe, the .rcf files and the art, movies and sound folders.\n'
+            printf 'identify={qilin} identify {input} --json --build {game:build}\n'
+        fi
         printf 'step.1={qilin} lift {input} --out {gen}\n'
         printf 'compile_memory_mb=800\nbuild_space_mb=2048\ncache_mb=2048\n'
         printf 'run_args={input}\n'
@@ -48,6 +52,38 @@ write_game_txt() {
         if [ -n "${4:-}" ]; then printf 'compiler_args=%s\n' "$4"; fi
     } | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$1"
 }
+
+write_xbox_disc_input() {
+    printf 'input=either\ninput_extensions=iso,xiso\ninput_noun=disc\nextract_disc_images=1\n'
+    printf 'input_hint=Choose your Xbox ISO or XISO, or the extracted folder containing default.xbe and the disc files. Disc images are extracted locally on first use.\n'
+    printf 'identify={qilin} identify {input} --json --build {game:build} --allow-disc-image\n'
+}
+
+# The Windows launcher overlays these profiles on the shared game.txt.
+write_windows_game_profile() (
+    profile_dir=$1 key=$2 title=$3 build=$4 product=$5 exe=$6 archive=$7
+    {
+        printf 'game=%s\ntitle=%s\nbuild=%s\nproduct=%s\nexe=%s\nrunner_lib=lib/%s\n' \
+               "$key" "$title" "$build" "$product" "$exe" "$archive"
+        printf 'release=%s, %s\n' "$build" "$product"
+        write_xbox_disc_input
+        printf 'step.1={qilin} lift {input} --any-build --out {gen}\n'
+        printf 'compile_memory_mb=1200\n'
+    } | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$profile_dir/$key.txt"
+)
+
+write_windows_game_profiles() (
+    profiles_dir=$1/games
+    mkdir -p "$profiles_dir"
+    write_windows_game_profile "$profiles_dir" crash-tag-team-racing 'Crash Tag Team Racing' \
+        'Crash Tag Team Racing (USA)' VU-065 CrashTagTeamRacing.exe libcrash_tag_team_racing_runner.a
+    write_windows_game_profile "$profiles_dir" dark-summit 'Dark Summit' \
+        'Dark Summit (USA)' TQ-004 DarkSummit.exe libdark_summit_runner.a
+    write_windows_game_profile "$profiles_dir" hit-and-run 'The Simpsons: Hit & Run' \
+        'The Simpsons: Hit & Run (PAL)' VU-021 SimpsonsHitAndRun.exe libhit_and_run_runner.a
+    write_windows_game_profile "$profiles_dir" scarface 'Scarface: The World Is Yours' \
+        'Scarface: The World Is Yours (USA, Europe)' VU-063 Scarface.exe libscarface_runner.a
+)
 # Copies the licences every download shares into <LICENSES folder>, by
 # component: this project's (GPL-3.0); SDL3 (fetched by CMake into <build>);
 # and the vendored third_party/ code the kit's library and the launcher are

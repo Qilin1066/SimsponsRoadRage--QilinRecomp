@@ -74,6 +74,13 @@ jobs:
                    LICENSES/llvm-mingw/LLVM-LICENSE.TXT LICENSES/nxdk/README.txt LICENSES/Zydis/LICENSE.txt; do
             [ -f "$top/$f" ] || { echo "missing: $f" >&2; exit 1; }
           done
+          for game in crash-tag-team-racing dark-summit hit-and-run scarface; do
+            profile="$top/kit/games/$game.txt"
+            archive="lib/lib${game//-/_}_runner.a"
+            [ -f "$profile" ] && [ -f "$top/kit/$archive" ] || { echo "missing Windows profile: $game" >&2; exit 1; }
+            tr -d '\r' < "$profile" | grep -Fxq "game=$game"
+            tr -d '\r' < "$profile" | grep -Fxq "runner_lib=$archive"
+          done
           (cd "$top" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > present.txt
           tr -d '\r' < "$top/kit/files.txt" | LC_ALL=C sort > listed.txt
           diff listed.txt present.txt

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,8 @@ struct Config {
     // these multiples of its size across and down (1-8), the game seeing
     // its own sizes (set_resolution_scale changes them).
     uint32_t scale_x = 1, scale_y = 1;
+    bool packed_2x_back_buffer = false;  // two horizontal samples per pixel, resolved into the display buffers
+    bool quincunx_resolve = false;
     bool depth_stencil = true;           // a 24-bit depth, 8-bit stencil buffer
     int gpu = -1;                        // index among the Vulkan devices; -1 picks the best one
     bool validation = false;             // Vulkan validation layers, if installed (also QILIN_VK_VALIDATION=1)
@@ -194,9 +197,10 @@ public:
     virtual void clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth,
                        uint32_t stencil) = 0;
 
-    // Ends the frame: the back buffer becomes the front buffer (a flip, as
-    // D3D's Swap), and the oldest buffer becomes the new back buffer.
-    virtual void present() = 0;
+    // Copies the completed back buffer into the distinct front buffer.
+    virtual void copy_back_to_front() = 0;
+    // Flip to the back buffer or present the existing front buffer.
+    virtual void present(bool flip = true) = 0;
     // Shows the front buffer again, with the overlay (a paused game's
     // frame under the menu); no flip.
     virtual void present_again() = 0;
@@ -228,8 +232,28 @@ public:
     // The frame buffers are numbered 0 … back_buffers; these say which is which now.
     virtual uint32_t back_index() const = 0;
     virtual uint32_t front_index() const = 0;
-    // Submits what's recorded and waits for the GPU to finish it.
+    // Rotate between the two resolved display buffers while a packed back buffer stays fixed.
+    virtual void rotate_packed_display() = 0;
+    enum class FrameBufferStatus { Ready, Unsupported, OutOfMemory };
+    virtual bool supports_frame_buffers(uint32_t width, uint32_t height, uint32_t back_buffers, bool packed_2x) const = 0;
+    // Rebuilds the implicit targets while retaining textures, offscreen
+    // surfaces, shaders and the device. Failure preserves the current targets.
+    virtual FrameBufferStatus reconfigure_frame_buffers(uint32_t width, uint32_t height, uint32_t back_buffers,
+                                                        bool depth_stencil, bool packed_2x, bool quincunx) = 0;
+    // Submits what's recorded without draining the submissions in flight.
     virtual void flush() = 0;
+    // Submits what's recorded and waits for all of this renderer's work.
+    virtual void finish() = 0;
+    // Reports whether an already submitted batch still runs on the GPU.
+    virtual bool busy() const = 0;
+
+    enum class VisibilityStatus { Missing, Pending, Ready };
+    // Counts samples that pass the raster tests between Begin and End.
+    // A test can span render passes and submissions. Results stay readable
+    // by index until the next test ends with that index.
+    virtual bool begin_visibility_test() = 0;
+    virtual bool end_visibility_test(uint32_t index) = 0;
+    virtual VisibilityStatus visibility_test_result(uint32_t index, uint64_t& samples) = 0;
 
     // Reads a frame buffer back: the front buffer (the last frame presented)
     // or the back buffer as drawn so far.
@@ -256,6 +280,10 @@ public:
     // render scale's block; the rest of the frame stays as it was drawn, at
     // the render resolution. Nothing for a rectangle not inside the frame.
     virtual void write_frame_buffer_rect(uint32_t index, uint32_t x, uint32_t y, const Image& image) = 0;
+    // Raw back-buffer transfer, in guest sample coordinates. The host's
+    // resolution scale is removed on read and applied on write.
+    virtual Image read_back_buffer_samples() = 0;
+    virtual void write_back_buffer_samples(uint32_t x, uint32_t y, const Image& image) = 0;
     virtual void show_front() = 0;
     // The display's gamma ramp (D3D's SetGammaRamp): red, green and blue
     // tables every frame shown goes through on its way to the window.
@@ -291,6 +319,8 @@ public:
 
     // Draws into the back buffer.
     virtual void draw(const DrawCmd& cmd) = 0;
+    virtual std::vector<uint32_t> vertex_shader(const vsh::Program& program, uint32_t inputs) = 0;
+    virtual std::vector<uint32_t> fragment_shader(const nv2a::CombinerSetup& setup) = 0;
 
     // Rendering into textures: a texture (an id like create_texture's, which
     // draws can sample and destroy_texture frees) that draws and clears go to
@@ -311,6 +341,9 @@ public:
     // stencil. For a draw that reads a depth surface as a colour texture.
     // False where the device can't sample its depth format.
     virtual bool pack_depth(uint32_t depth_target, uint32_t render_target) = 0;
+    // Inverse of pack_depth for a color surface that aliases a D24S8
+    // attachment. Both targets have the same dimensions.
+    virtual bool unpack_depth(uint32_t render_target, uint32_t depth_target) = 0;
     // A render target's pixels read back, or written from the CPU (an image
     // of its size): its texels as the guest's memory has them.
     virtual Image read_render_target(uint32_t id) = 0;
@@ -318,11 +351,14 @@ public:
     // Rectangles of a frame buffer (by index, as back_index and front_index
     // number them) copied into a render target, unscaled, on the GPU: after
     // what was drawn into the frame buffer, before what's drawn after. Each
-    // rectangle must lie inside both.
+    // rectangle must lie inside both. Source sample factors select the
+    // packed back buffer when available, or expand resolved pixels otherwise.
     struct CopyRegion {
         uint32_t sx = 0, sy = 0, width = 0, height = 0, dx = 0, dy = 0;
     };
-    virtual void copy_frame_to_target(uint32_t frame_index, uint32_t target_id, const std::vector<CopyRegion>& regions) = 0;
+    virtual bool copy_between_frame_buffers(uint32_t source, uint32_t destination, std::span<const CopyRegion> regions) = 0;
+    virtual void copy_frame_to_target(uint32_t frame_index, uint32_t target_id, std::span<const CopyRegion> regions,
+                                      uint32_t samples_x = 1, uint32_t samples_y = 1) = 0;
 
     // What the draws have bound so far, for measuring (QILIN_DRAW_STATS=1
     // prints them): the draws recorded, the pipeline and descriptor-set
@@ -355,6 +391,9 @@ public:
     virtual uint32_t resolution_scale_x() const = 0;
     virtual uint32_t resolution_scale_y() const = 0;
 };
+
+// Whether the cache's companion library starts with a usable pipeline entry.
+bool has_pipeline_library(const std::string& pipeline_cache);
 
 // Writes an image as a PNG (deflated). False if the file can't be written.
 bool write_png(const std::string& path, const Image& image);

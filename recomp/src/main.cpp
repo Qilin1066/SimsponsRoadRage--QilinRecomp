@@ -81,7 +81,21 @@ const std::vector<T>& only_supported(const std::vector<T>& v) {
     static const std::vector<T> none;
     return is_road_rage() ? v : none;
 }
-const std::vector<Range>& libraries() { return only_supported(game::kLibraries); }
+const std::vector<Range>& libraries() {
+    if (g_build == &kDarkSummit) return dark_summit::kLibraries;
+    if (g_build == &kHitAndRun) return hit_and_run::kLibraries;
+    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kLibraries;
+    if (g_build == &kScarface) return scarface::kLibraries;
+    return only_supported(game::kLibraries);
+}
+
+std::string_view bink_data_section() {
+    if (g_build == &kDarkSummit) return dark_summit::kBinkDataSection;
+    if (g_build == &kHitAndRun) return hit_and_run::kBinkDataSection;
+    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kBinkDataSection;
+    if (g_build == &kScarface) return scarface::kBinkDataSection;
+    return {};
+}
 const std::vector<Replaced>& natives() {
     if (g_build == &kDarkSummit) return dark_summit::kNative;
     if (g_build == &kHitAndRun) return hit_and_run::kNative;
@@ -95,9 +109,9 @@ const std::vector<Replaced>& replaced_functions() {
 }
 const std::vector<uint32_t>& profile_roots() {
     if (g_build == &kDarkSummit) return dark_summit::kLiftedLibraryFunctions;
-    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kStartupRoots;
+    if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kLiftedLibraryFunctions;
     if (g_build == &kHitAndRun) return hit_and_run::kStartupRoots;
-    if (g_build == &kScarface) return scarface::kStartupRoots;
+    if (g_build == &kScarface) return scarface::kLiftedLibraryFunctions;
     static const std::vector<uint32_t> none;
     return none;
 }
@@ -118,9 +132,34 @@ Conventions conventions() {
     return {};
 }
 
+void configure_bink_callbacks(CfgConfig& config, const Range& code, std::string_view section) {
+    config.lib_data_section = section;
+    config.lib_dataptr_lo = code.lo;
+    config.lib_dataptr_hi = code.hi;
+}
+
 CfgConfig cfg_config(const Xbe& xbe) {
     auto config = game::cfg_config(xbe, is_road_rage());
     if (!is_road_rage()) config.entries = profile_roots();
+    if (g_build == &kDarkSummit) {
+        configure_bink_callbacks(config, dark_summit::kBinkCode, dark_summit::kBinkDataSection);
+        config.secondary_entries = dark_summit::kSecondaryEntries;
+    }
+    if (g_build == &kHitAndRun) {
+        configure_bink_callbacks(config, hit_and_run::kBinkCode, hit_and_run::kBinkDataSection);
+        config.data_pointer_exclusions = hit_and_run::kDataPointerExclusions;
+        config.early_entries = {hit_and_run::kArrayEntryDestructor};
+        config.secondary_entries = hit_and_run::kSecondaryEntries;
+    }
+    if (g_build == &kCrashTagTeamRacing) {
+        configure_bink_callbacks(config, crash_tag_team_racing::kBinkCode, crash_tag_team_racing::kBinkDataSection);
+        config.data_pointer_exclusions = crash_tag_team_racing::kDataPointerExclusions;
+        config.secondary_entries = crash_tag_team_racing::kSecondaryEntries;
+    }
+    if (g_build == &kScarface) {
+        configure_bink_callbacks(config, scarface::kBinkCode, scarface::kBinkDataSection);
+        config.secondary_entries = scarface::kSecondaryEntries;
+    }
     return config;
 }
 
@@ -161,7 +200,8 @@ int usage() {
                "  qilin lift     <game> --out <dir> [--range lo-hi] [--only addr] [--inline n]\n"
                "  qilin image    <game> <out.bin>\n"
                "  qilin coverage <game> [--list]   (exit 3 while any lifted byte is unaccounted for)\n"
-               "  qilin identify <disc folder> --json [--build <title or key>]\n"
+               "  qilin identify <disc> --json [--build <title or key>] [--allow-disc-image]\n"
+               "  qilin library  <folder> --json\n"
                "  qilin games\n"
                "  qilin --version\n"
                "  --any-build: inspect an unrecognised executable or attempt an experimental lift\n");
@@ -190,12 +230,35 @@ std::optional<uint32_t> parse_dec(std::string_view s) {
     return v;
 }
 
+bool generated_shard_name(std::string_view name) {
+    if (!name.starts_with("lifted_") || !name.ends_with(".cpp")) return false;
+    name.remove_prefix(7);
+    name.remove_suffix(4);
+    if (name.starts_with("at_")) {
+        name.remove_prefix(3);
+        return name.size() == 8 && name.find_first_not_of("0123456789ABCDEF") == std::string_view::npos;
+    }
+    return name.size() >= 3 && parse_dec(name).has_value();
+}
+
 // A file whose text is unchanged is left alone, so a build after an update
 // recompiles only what the update changed.
 void write_file(const std::filesystem::path& path, std::string_view s) {
     {
-        std::ifstream old(path, std::ios::binary);
-        if (old && std::string(std::istreambuf_iterator<char>(old), {}) == s) return;
+        std::ifstream old(path, std::ios::binary | std::ios::ate);
+        if (old && old.tellg() == std::streamoff(s.size())) {
+            old.seekg(0);
+            std::array<char, 16384> bytes;
+            std::string_view remaining = s;
+            while (!remaining.empty()) {
+                const size_t size = std::min(bytes.size(), remaining.size());
+                if (!old.read(bytes.data(), std::streamsize(size)) ||
+                    std::string_view(bytes.data(), size) != remaining.substr(0, size))
+                    break;
+                remaining.remove_prefix(size);
+            }
+            if (remaining.empty() && old) return;
+        }
     }
     std::ofstream f(path, std::ios::binary);
     if (!f || !f.write(s.data(), std::streamsize(s.size()))) throw Failure{"cannot write " + utf8_path(path)};
@@ -359,7 +422,13 @@ std::vector<uint32_t> library_closure(const Xbe& xbe, Decoder& dec, const Cfg& c
         }
     };
     for (uint32_t a : from) refs(fns.at(a));
+    const std::string_view bink_data = bink_data_section();
     for (const XbeSection& s : xbe.sections) {
+        // Some retail XBEs mark the decoder's data tables executable.
+        if (!bink_data.empty() && s.name == bink_data) {
+            for (uint32_t va = s.va; va + 4 <= s.file_end(); va += 4) add(xbe.u32(va));
+            continue;
+        }
         if (s.code) continue;
         for (uint32_t va = s.va; va + 4 <= s.file_end(); ++va) add(xbe.u32(va));
     }
@@ -379,7 +448,8 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     if (ranges.empty())
         for (const XbeSection& sec : xbe.sections)
             if (sec.name == ".text") ranges.push_back({sec.va, sec.file_end()});
-    if (auto r = opt(args, "--range")) {
+    const auto requested_range = opt(args, "--range");
+    if (auto r = requested_range) {
         auto dash = r->find('-');
         auto lo = parse_hex(r->substr(0, dash)), hi = dash == std::string_view::npos ? std::nullopt : parse_hex(r->substr(dash + 1));
         if (!lo || !hi) return usage();
@@ -390,6 +460,7 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         only = parse_hex(*o);
         if (!only) return usage();
     }
+    const bool stable_shards = g_build && !is_road_rage() && !only && !requested_range;
     auto replaced = [](uint32_t a) { return std::ranges::any_of(replaced_functions(), [&](const Replaced& r) { return r.addr == a; }); };
     auto wanted = [&](uint32_t a) {
         if (only) return a == *only;
@@ -412,17 +483,8 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     std::vector<uint32_t> done;
     std::set<uint32_t> called;  // direct call and tail-call targets of lifted code
     std::map<std::string, int> buckets;
-    std::string failures, chunk;
-    int nchunk = 0, in_chunk = 0, total = 0;
-    auto flush = [&] {
-        if (chunk.empty()) return;
-        write_file(dir / std::format("lifted_{:03}.cpp", nchunk++),
-                   "// Generated by qilin lift. Do not edit, do not commit.\n"
-                   "#include \"guest.hpp\"\n#include \"functions.hpp\"\n\n"
-                   "namespace qilin::gen {\nnamespace rt = qilin::rt;\n\n" + chunk + "}  // namespace qilin::gen\n");
-        chunk.clear();
-        in_chunk = 0;
-    };
+    std::string failures;
+    int total = 0;
     int lib_failed = 0;
     // For the difftest, one address per line: entries inside a lifted
     // function (secondary.txt), and targets only ever jumped to
@@ -458,7 +520,7 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         if (wanted(a)) lift_one(a, fn);
     // The library (CRT, XAPI) functions lifted code can reach, transitively (default run only).
     size_t lib_n = 0;
-    if (!only && !opt(args, "--range")) {
+    if (!only && !requested_range) {
         std::vector<uint32_t> lib = library_closure(xbe, dec, cfg, done);
         lib_n = lib.size();
         for (uint32_t a : lib)
@@ -527,18 +589,46 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         inl.emplace(fn.start, std::move(*r));
     }
     lifter.set_inline(&inl);
-    std::set<uint32_t> chunk_inl;
+    // Keep each experimental function in the same 16 KiB guest address
+    // range when a lift adds or removes functions from the profile.
+    constexpr uint32_t kShardBytes = 16 * 1024;
+    if (stable_shards) std::ranges::sort(lifted, {}, &Function::start);
+    std::set<std::string> written_shards;
+    std::string chunk;
+    int nchunk = 0, in_chunk = 0;
+    uint32_t shard_base = 0;
+    std::set<uint32_t> chunk_inl, chunk_callees;
     size_t inline_sites = 0;
     std::set<uint32_t> inlined_any;
     auto flush_fns = [&] {
         if (chunk.empty()) return;
-        std::string copies;
-        for (const uint32_t a : chunk_inl) copies += inl.at(a).text + '\n';
-        chunk = copies + chunk;
+        const std::string name = stable_shards ? std::format("lifted_at_{:08X}.cpp", shard_base) :
+                                                 std::format("lifted_{:03}.cpp", nchunk++);
+        std::string src = "// Generated by qilin lift. Do not edit, do not commit.\n#include \"guest.hpp\"\n";
+        if (!stable_shards) src += "#include \"functions.hpp\"\n";
+        src += "\nnamespace qilin::gen {\nnamespace rt = qilin::rt;\n\n";
+        // Inline copies are leaves. The second pass records every other
+        // direct call or tail call it emits, including calls within this file.
+        for (const uint32_t a : chunk_callees) src += std::format("void {}(qilin::rt::Context&);\n", Lifter::name(a));
+        if (!chunk_callees.empty()) src += '\n';
+        for (const uint32_t a : chunk_inl) src += inl.at(a).text + '\n';
+        src += chunk;
+        src += "}  // namespace qilin::gen\n";
+        write_file(dir / name, src);
+        written_shards.insert(name);
+        chunk.clear();
         chunk_inl.clear();
-        flush();
+        chunk_callees.clear();
+        in_chunk = 0;
     };
     for (const Function& fn : lifted) {
+        if (stable_shards) {
+            const uint32_t base = fn.start & ~(kShardBytes - 1);
+            if (base != shard_base) {
+                flush_fns();
+                shard_base = base;
+            }
+        }
         Lifter::Refs used;
         auto r = lifter.lift(fn, &used);
         if (!r) {
@@ -546,24 +636,22 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
             return 3;
         }
         chunk_inl.insert(used.inlined.begin(), used.inlined.end());
+        if (stable_shards) chunk_callees.insert(used.callees.begin(), used.callees.end());
         inlined_any.insert(used.inlined.begin(), used.inlined.end());
         inline_sites += used.inlined.size();
         chunk += *r + '\n';
-        if (++in_chunk == 200) flush_fns();
+        if (!stable_shards && ++in_chunk == 200) flush_fns();
     }
     flush_fns();
     // Chunks a bigger lift wrote before (into the same folder) go, or they'd be built too.
     {
-        std::error_code ec;
         std::vector<std::filesystem::path> stale;
-        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        for (const auto& e : std::filesystem::directory_iterator(dir)) {
             const std::string name = e.path().filename().string();
-            int k = 0;
-            if (name.size() == 14 && name.starts_with("lifted_") && name.ends_with(".cpp") &&
-                std::from_chars(name.data() + 7, name.data() + 10, k).ec == std::errc{} && k >= nchunk)
+            if (generated_shard_name(name) && !written_shards.contains(name) && e.is_regular_file())
                 stale.push_back(e.path());
         }
-        for (const auto& path : stale) std::filesystem::remove(path, ec);
+        for (const auto& path : stale) std::filesystem::remove(path);
     }
 
     // Targets without a lifted body (library code, game code that doesn't
@@ -580,7 +668,9 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     for (uint32_t a : stubs) decls += std::format("void {}(qilin::rt::Context&);\n", Lifter::name(a));
     decls += "}  // namespace qilin::gen\n";
     write_file(dir / "functions.hpp", decls);
-    std::string stub_src = "// Generated by qilin lift.\n#include \"functions.hpp\"\n\nnamespace qilin::gen {\n";
+    std::string stub_src = "// Generated by qilin lift.\n";
+    stub_src += stable_shards ? "#include \"guest.hpp\"\n" : "#include \"functions.hpp\"\n";
+    stub_src += "\nnamespace qilin::gen {\n";
     for (uint32_t a : stubs)
         stub_src += std::format("void {}(qilin::rt::Context& c) {{ qilin::rt::call_unlifted(c, 0x{:08X}u); }}\n", Lifter::name(a), a);
     stub_src += "}  // namespace qilin::gen\n";
@@ -679,34 +769,10 @@ int cmd_extract(const std::string& path, std::span<const std::string_view> args)
     if (!outdir) return usage();
     auto iso = Xiso::open(path);
     if (!iso) throw Failure{path + ": " + iso.error()};
-    std::string only(opt(args, "--only").value_or(""));
-    std::ranges::replace(only, '\\', '/');
-    while (only.ends_with('/')) only.pop_back();
-    auto lower = [](std::string t) {
-        std::ranges::transform(t, t.begin(), [](char ch) { return ch >= 'A' && ch <= 'Z' ? char(ch - 'A' + 'a') : ch; });
-        return t;
-    };
-    const std::string want = lower(only);
     const std::filesystem::path root = native_path(*outdir);
-    size_t n = 0;
-    uint64_t bytes = 0;
-    for (const XisoFile& f : iso->files()) {
-        const std::string lp = lower(f.path);
-        if (!want.empty() && lp != want && !lp.starts_with(want + "/")) continue;
-        const std::filesystem::path dest = root / native_path(f.path);
-        if (f.directory) {
-            std::filesystem::create_directories(dest);
-            continue;
-        }
-        std::filesystem::create_directories(dest.parent_path());
-        auto data = iso->read(f);
-        if (!data) throw Failure{path + ": " + data.error()};
-        write_file(dest, std::string_view(reinterpret_cast<const char*>(data->data()), data->size()));
-        ++n;
-        bytes += f.size;
-    }
-    if (n == 0 && !want.empty()) throw Failure{std::format("{}: nothing on the disc is named {}", path, only)};
-    std::println("extracted {} files, {} bytes, to {}", n, bytes, utf8_path(root));
+    const auto extracted = extract_xiso(*iso, native_path(path), root, opt(args, "--only").value_or(""));
+    if (!extracted) throw Failure{path + ": " + extracted.error()};
+    std::println("extracted {} files, {} bytes, to {}", extracted->files, extracted->bytes, utf8_path(root));
     return 0;
 }
 
@@ -714,23 +780,24 @@ int cmd_extract(const std::string& path, std::span<const std::string_view> args)
 // exit codes 0, 3 and 2.
 int cmd_identify(int argc, char** argv) {
     std::optional<std::string> path, build;
-    bool json = false;
+    bool json = false, allow_disc_image = false;
     std::string problem;
     for (int i = 2; i < argc; ++i) {
         const std::string_view a = argv[i];
         if (a == "--json") json = true;
+        else if (a == "--allow-disc-image") allow_disc_image = true;
         else if (a == "--build" && i + 1 < argc) build = argv[++i];
         else if (!a.starts_with("-") && !path) path = std::string(a);
         else problem = std::format("identify: unexpected argument {}", a);
     }
-    if (!path) problem = "identify takes one folder";
+    if (!path) problem = allow_disc_image ? "identify takes one disc image or folder" : "identify takes one folder";
     if (!json) problem = "identify needs --json";
     Identity id;
     if (!problem.empty()) {
         id.message = problem;
     } else {
         try {
-            id = identify(native_path(*path), build.value_or(""));
+            id = identify(native_path(*path), build.value_or(""), allow_disc_image);
         } catch (const std::exception& e) {
             id = Identity{};
             id.message = std::format("The recompiler failed: {}.", e.what());
@@ -739,6 +806,24 @@ int cmd_identify(int argc, char** argv) {
     std::print("{}", to_json(id));
     std::fflush(stdout);
     return id.code;
+}
+
+int cmd_library(int argc, char** argv) {
+    if (argc != 4 || std::string_view(argv[3]) != "--json") {
+        std::print("{}", library_json({}, "Usage: qilin library <folder> --json"));
+        return 2;
+    }
+    try {
+        const auto matches = scan_disc_library(native_path(argv[2]));
+        if (matches) {
+            std::print("{}", library_json(*matches));
+            return 0;
+        }
+        std::print("{}", library_json({}, matches.error()));
+    } catch (const std::exception& e) {
+        std::print("{}", library_json({}, std::format("The disc scan failed: {}", e.what())));
+    }
+    return 2;
 }
 
 int run(std::string_view cmd, const std::string& path, std::span<const std::string_view> args) {
@@ -903,6 +988,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (argc >= 2 && std::string_view(argv[1]) == "identify") return cmd_identify(argc, argv);
+    if (argc >= 2 && std::string_view(argv[1]) == "library") return cmd_library(argc, argv);
     if (argc == 2 && std::string_view(argv[1]) == "games") {
         for (const auto* build : kGameBuilds)
             std::println("{}\t{}\t{}\t{}", build->key, build->title, build->product, build->playable ? "playable" : "analysis");

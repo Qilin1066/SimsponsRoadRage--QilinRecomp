@@ -209,9 +209,23 @@ int main(int argc, char** argv) {
     std::string hash = file_hash(kit.game_exe());
 
     // Built again, unchanged: everything from the cache, linked again.
+    // Simulated shader preparation failure must leave the new build playable
+    // and preserve unrelated scratch files.
+    const fs::path old_scratch = kit.work / "shader-prep-leftover";
+    fs::create_directory(old_scratch);
+    put(old_scratch / "keep.txt", "earlier run");
+    options.prepare_shaders = true;
     CHECK(build());
+    options.prepare_shaders = false;
     CHECK_CALLS(2, 2);
     CHECK(progress.cached == 2);
+    CHECK(progress.stage == Stage::Done && progress.shaders == ShaderPreparation::Skipped && up_to_date(kit, *identity));
+    const std::string shader_log = read_file(kit.build_log()).value_or("");
+    CHECK(shader_log.find("empty shader disk and disc received") != std::string::npos);
+    CHECK(shader_log.find("Shader preparation skipped: exit code 2") != std::string::npos);
+    CHECK(read_file(old_scratch / "keep.txt").value_or("") == "earlier run");
+    for (const auto& entry : fs::directory_iterator(kit.work))
+        CHECK(!show(entry.path().filename()).starts_with("shader-prep-") || entry.path() == old_scratch);
 
     // A new download folder (no work\ at all) knows the cache.
     fs::remove_all(kit.work);

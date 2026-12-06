@@ -48,7 +48,9 @@ Id Builder::t_int() { return type_or_const(op::TypeInt, {0, 32, 1}); }
 Id Builder::t_uint() { return type_or_const(op::TypeInt, {0, 32, 0}); }
 Id Builder::t_vec(uint32_t n) { return type_or_const(op::TypeVector, {0, t_float(), n}); }
 Id Builder::t_bvec(uint32_t n) { return type_or_const(op::TypeVector, {0, t_bool(), n}); }
+Id Builder::t_uvec(uint32_t n) { return type_or_const(op::TypeVector, {0, t_uint(), n}); }
 Id Builder::t_array(Id element, uint32_t count) { return type_or_const(op::TypeArray, {0, element, c_uint(count)}); }
+Id Builder::t_runtime_array(Id element) { return type_or_const(op::TypeRuntimeArray, {0, element}); }
 Id Builder::t_struct(std::initializer_list<Id> members) {
     std::vector<uint32_t> ops{0};
     ops.insert(ops.end(), members.begin(), members.end());
@@ -60,10 +62,8 @@ Id Builder::t_struct(std::initializer_list<Id> members) {
 }
 Id Builder::t_ptr(Storage s, Id type) { return type_or_const(op::TypePointer, {0, uint32_t(s), type}); }
 Id Builder::t_func(Id ret) { return type_or_const(op::TypeFunction, {0, ret}); }
-Id Builder::t_sampler2d() {
-    const Id image = type_or_const(op::TypeImage, {0, t_float(), 1, 0, 0, 0, 1, 0});  // 2D, sampled, format unknown
-    return type_or_const(op::TypeSampledImage, {0, image});
-}
+Id Builder::t_image2d() { return type_or_const(op::TypeImage, {0, t_float(), 1, 0, 0, 0, 1, 0}); }  // sampled, format unknown
+Id Builder::t_sampler2d() { return type_or_const(op::TypeSampledImage, {0, t_image2d()}); }
 Id Builder::t_sampler3d() {
     const Id image = type_or_const(op::TypeImage, {0, t_float(), 2, 0, 0, 0, 1, 0});
     return type_or_const(op::TypeSampledImage, {0, image});
@@ -93,6 +93,9 @@ void Builder::decorate(Id target, uint32_t decoration, std::initializer_list<uin
     ops.insert(ops.end(), args.begin(), args.end());
     emit(annotations_, op::Decorate, ops);
 }
+void Builder::member_offset(Id block, uint32_t member, uint32_t offset) {
+    emit(annotations_, op::MemberDecorate, {block, member, deco::Offset, offset});
+}
 Id Builder::input(Id type, uint32_t location) {
     const Id v = var(Storage::Input, type);
     decorate(v, deco::Location, {location});
@@ -119,7 +122,7 @@ Id Builder::uniform_vec4_array(uint32_t count, uint32_t set, uint32_t binding) {
     }
     const Id block = t_struct({arr});
     decorate(block, deco::Block);
-    emit(annotations_, op::MemberDecorate, {block, 0, deco::Offset, 0});
+    member_offset(block, 0, 0);
     const Id v = var(Storage::Uniform, block);
     decorate(v, deco::DescriptorSet, {set});
     decorate(v, deco::Binding, {binding});
@@ -210,7 +213,7 @@ void Builder::kill_if(Id cond) {
     emit(code_, op::Label, {merge});
 }
 
-std::vector<uint32_t> Builder::finish(const std::vector<Id>& interface) {
+std::vector<uint32_t> Builder::finish(const std::vector<Id>& interface, uint32_t local_x, uint32_t local_y) {
     if (!merges_.empty()) throw std::logic_error("spirv: an if left open");
     const Id fn_type = t_func(t_void());
     Words out{kMagic, kVersion, 0, 0, 0};
@@ -233,6 +236,7 @@ std::vector<uint32_t> Builder::finish(const std::vector<Id>& interface) {
         emit(out, op::EntryPoint, ops);
     }
     if (stage_ == Stage::Fragment) emit(out, op::ExecutionMode, {main_, 7});  // OriginUpperLeft
+    if (stage_ == Stage::Compute) emit(out, op::ExecutionMode, {main_, 17, local_x, local_y, 1});  // LocalSize
     if (depth_replacing_) emit(out, op::ExecutionMode, {main_, 12});  // DepthReplacing
     out.insert(out.end(), annotations_.begin(), annotations_.end());
     out.insert(out.end(), globals_.begin(), globals_.end());

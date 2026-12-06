@@ -251,6 +251,28 @@ void mm_free_contiguous_memory(rt::Context& c) {
     }
     ret(c, c.eax, 4);
 }
+// ULONG_PTR MmGetPhysicalAddress(PVOID BaseAddress) (173). The contiguous
+// memory used by DirectSound's scatter/gather lists is backed by the same
+// guest RAM at the flat address and in the two kernel memory windows.
+void mm_get_physical_address(rt::Context& c) {
+    const uint32_t addr = arg(c, 0);
+    const uint64_t ram_size = std::min<uint64_t>(c.mem_size, memory_map().ram_size);
+    uint32_t physical = addr;
+    if (addr - rt::kRamCachedAlias < ram_size) {
+        physical = addr - rt::kRamCachedAlias;
+    } else if (addr >= rt::kRamWriteCombinedAlias && addr < rt::kMmioLo) {
+        physical = addr - rt::kRamWriteCombinedAlias;
+    }
+    if (physical >= ram_size) {
+        const auto page = virtual_memory().query(addr);
+        if (page && page->state == VirtualMemory::kMemCommit)
+            rt::trap(kernel_addr(173), "MmGetPhysicalAddress: committed virtual pages have no physical RAM mapping");
+        return ret(c, 0, 4);
+    }
+    const auto page = vm().query(physical);
+    ret(c, page && page->state != VirtualMemory::kMemCommit ? 0 : physical, 4);
+}
+
 // VOID MmPersistContiguousMemory(PVOID, SIZE_T, BOOLEAN) (178): keeps memory
 // across a reboot into another title. Nothing to do.
 void mm_persist_contiguous_memory(rt::Context& c) { ret(c, c.eax, 12); }
@@ -539,6 +561,13 @@ void rtl_raise_exception(rt::Context& c) {
     rt::trap(0, why.c_str());
 }
 
+// ULONGLONG KeQueryInterruptTime(void) (125): 100 ns ticks since boot.
+void ke_query_interrupt_time(rt::Context& c) {
+    const uint64_t ticks = sched::interrupt_time();
+    c.edx = uint32_t(ticks >> 32);
+    ret(c, uint32_t(ticks), 0);
+}
+
 // VOID KeQuerySystemTime(PLARGE_INTEGER) (128): 100 ns since 1601, UTC.
 void ke_query_system_time(rt::Context& c) {
     rt::st64(mem(c), arg(c, 0), uint64_t(clock::system_time()), 0);
@@ -705,13 +734,27 @@ void ke_raise_irql_to_dpc_level(rt::Context& c) {
 // only the two agreeing matters. It runs off the time-stamp counter, so the
 // time the game stood still under the settings menu is taken off it too, and
 // with virtual time each read costs at least one ACPI tick after TSC rounding.
-// This keeps successive reads distinct for games that require the count to advance.
+// Dark Summit expects strictly advancing samples. If two host reads fit
+// inside one ACPI tick, wait for its next real tick. Bound the wait so a
+// paused game clock can still return the same value.
 constexpr uint64_t kPerformanceHz = 3375000, kTscHz = 733333333;
 constexpr std::chrono::nanoseconds kPerformanceCounterCost{300};
+uint64_t performance_counter_ticks(std::chrono::nanoseconds work = {}) {
+    const uint64_t t = tsc_now(work);
+    return t / kTscHz * kPerformanceHz + t % kTscHz * kPerformanceHz / kTscHz;
+}
 void ke_query_performance_counter(rt::Context& c) {
-    clock::spend(kPerformanceCounterCost);
-    const uint64_t t = tsc_now();
-    const uint64_t n = t / kTscHz * kPerformanceHz + t % kTscHz * kPerformanceHz / kTscHz;
+    const bool virt = clock::is_virtual();
+    uint64_t n = performance_counter_ticks(virt ? kPerformanceCounterCost : std::chrono::nanoseconds{});
+    if (!virt) {
+        static thread_local uint64_t previous = 0;
+        if (n == previous) {
+            const auto deadline = clock::Clock::now() + kPerformanceCounterCost;
+            while (n == previous && clock::Clock::now() < deadline) n = performance_counter_ticks();
+            if (n == previous) n = performance_counter_ticks();
+        }
+        previous = n;
+    }
     c.edx = uint32_t(n >> 32);
     ret(c, uint32_t(n), 0);
 }
@@ -736,6 +779,67 @@ void mm_free_system_memory(rt::Context& c) {
     }
     vm().release(base);
     ret(c, bytes / VirtualMemory::kPage, 8);
+}
+
+std::map<uint32_t, uint32_t> g_kernel_stacks;  // StackLimit -> StackBase
+
+// ULONG MmQueryAllocationSize(PVOID BaseAddress) (180): the byte size of
+// a page allocation. DirectSound uses it to account for and clear the full
+// allocation made by MmAllocateContiguousMemoryEx, including page padding.
+void mm_query_allocation_size(rt::Context& c) {
+    const uint32_t addr = arg(c, 0);
+    uint32_t base = addr;
+    if (addr - rt::kRamCachedAlias < kPhysicalLimit) {
+        base -= rt::kRamCachedAlias;
+    } else if (addr >= rt::kRamWriteCombinedAlias && addr < rt::kMmioLo) {
+        base -= rt::kRamWriteCombinedAlias;
+    }
+
+    uint32_t size = vm().region_size(base);
+    if (!size && addr == base && g_kernel_stacks.contains(base)) {
+        const uint32_t reservation = virtual_memory().region_size(base - VirtualMemory::kPage);
+        if (reservation) size = reservation - VirtualMemory::kPage;
+    }
+    ret(c, size, 4);
+}
+
+// PVOID MmCreateKernelStack(ULONG NumberOfBytes, BOOLEAN DebuggerThread) (169)
+// Crash's fiber allocator (0x20634B) subtracts its requested size from the
+// returned top to recover StackLimit. The page below that limit has no backing.
+void mm_create_kernel_stack(rt::Context& c) {
+    constexpr uint32_t page = VirtualMemory::kPage, read_write = 4;
+    const uint32_t bytes = arg(c, 0);
+    // Debugger stacks draw from devkit memory, which retail titles do not have.
+    if (bytes == 0 || (arg(c, 1) & 0xFF)) return ret(c, 0, 8);
+
+    const uint64_t committed = (uint64_t(bytes) + page - 1) & ~uint64_t(page - 1);
+    VirtualMemory& v = virtual_memory();
+    const uint32_t reservation = committed + page <= UINT32_MAX && physical_room(committed)
+                                     ? v.reserve(0, uint32_t(committed + page), read_write, true)
+                                     : 0;
+    const uint32_t limit = reservation + page;
+    if (!reservation || !v.commit(limit, uint32_t(committed), read_write)) {
+        if (reservation) v.release(reservation);
+        out_of_memory("MmCreateKernelStack", bytes);
+        return ret(c, 0, 8);
+    }
+
+    const uint32_t top = limit + bytes;
+    g_kernel_stacks.emplace(limit, top);
+    ret(c, top, 8);
+}
+
+// VOID MmDeleteKernelStack(PVOID StackBase, PVOID StackLimit) (170)
+void mm_delete_kernel_stack(rt::Context& c) {
+    const uint32_t top = arg(c, 0), limit = arg(c, 1);
+    const auto stack = g_kernel_stacks.find(limit);
+    if (stack == g_kernel_stacks.end() || stack->second != top || !virtual_memory().release(limit - VirtualMemory::kPage)) {
+        static std::string why;
+        why = strf("MmDeleteKernelStack: %08X..%08X is not a live kernel stack", limit, top);
+        rt::trap(kernel_addr(170), why.c_str());
+    }
+    g_kernel_stacks.erase(stack);
+    ret(c, c.eax, 8);
 }
 
 // NTSTATUS RtlAnsiStringToUnicodeString(PUNICODE_STRING Dest, PSTRING Src,
@@ -772,10 +876,29 @@ void hal_return_to_firmware(rt::Context& c) {
     std::exit(routine == 4 ? 1 : 0);
 }
 
+uint32_t g_saved_display_data = 0;
+void av_get_saved_data_address(rt::Context& c) { ret(c, g_saved_display_data, 0); }
+void av_set_saved_data_address(rt::Context& c) {
+    g_saved_display_data = arg(c, 0);
+    ret(c, c.eax, 4);
+}
+void av_send_tv_encoder_option(rt::Context& c) {
+    const uint32_t option = arg(c, 1);
+    // The framebuffer cleanup routines adjust the analog encoder. Vulkan
+    // controls the host display, so these writes have no output here.
+    if (option != 9 || arg(c, 3)) rt::trap(0, "AvSendTVEncoderOption: unsupported command");
+    ret(c, c.eax, 16);
+}
+
 constexpr KernelFn kKernel[] = {
+    {"AvGetSavedDataAddress", 0, av_get_saved_data_address},
+    {"AvSetSavedDataAddress", 4, av_set_saved_data_address},
+    {"AvSendTVEncoderOption", 16, av_send_tv_encoder_option},
     {"KeQueryPerformanceCounter", 0, ke_query_performance_counter},
     {"KeQueryPerformanceFrequency", 0, ke_query_performance_frequency},
     {"MmAllocateSystemMemory", 8, mm_allocate_system_memory},
+    {"MmCreateKernelStack", 8, mm_create_kernel_stack},
+    {"MmDeleteKernelStack", 8, mm_delete_kernel_stack},
     {"MmFreeSystemMemory", 8, mm_free_system_memory},
     {"RtlAnsiStringToUnicodeString", 12, rtl_ansi_string_to_unicode_string},
     {"HalReturnToFirmware", 4, hal_return_to_firmware},
@@ -789,6 +912,7 @@ constexpr KernelFn kKernel[] = {
     {"RtlUnicodeStringToAnsiString", 12, rtl_unicode_string_to_ansi_string},
     {"RtlCompareMemoryUlong", 12, rtl_compare_memory_ulong},
     {"RtlRaiseException", 4, rtl_raise_exception},
+    {"KeQueryInterruptTime", 0, ke_query_interrupt_time},
     {"KeQuerySystemTime", 4, ke_query_system_time},
     {"RtlTimeToTimeFields", 8, rtl_time_to_time_fields},
     {"RtlTimeFieldsToTime", 8, rtl_time_fields_to_time},
@@ -802,7 +926,9 @@ constexpr KernelFn kKernel[] = {
     {"MmAllocateContiguousMemoryEx", 20, mm_allocate_contiguous_memory_ex},
     {"MmAllocateContiguousMemory", 4, mm_allocate_contiguous_memory},
     {"MmFreeContiguousMemory", 4, mm_free_contiguous_memory},
+    {"MmGetPhysicalAddress", 4, mm_get_physical_address},
     {"MmPersistContiguousMemory", 12, mm_persist_contiguous_memory},
+    {"MmQueryAllocationSize", 4, mm_query_allocation_size},
     {"MmQueryStatistics", 4, mm_query_statistics},
     {"HalRegisterShutdownNotification", 8, hal_register_shutdown_notification},
     {"KeInitializeDpc", 12, ke_initialize_dpc},

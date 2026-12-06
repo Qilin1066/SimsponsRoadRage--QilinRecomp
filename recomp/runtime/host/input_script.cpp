@@ -1,7 +1,8 @@
-// Scripted controller presses (qilin_run --press), on port 1, for runs with
-// no one at the controls: headless runs and tests. See host.hpp.
+// Scripted controller presses on the Xbox's four ports, for headless runs.
 #include <algorithm>
+#include <array>
 #include <charconv>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -19,16 +20,15 @@ struct Press {
     uint8_t analog = 0;  // bit n: analog button n fully pressed
     int16_t thumbs[4] = {};  // full deflections: left x, y, right x, y (y positive up)
 };
-std::vector<Press> g_script;
+std::array<std::vector<Press>, platform::Input::kPorts> g_scripts;
 
 }  // namespace
 
-// Port 0's state with the script's presses for the frame now shown.
 platform::PadState with_script(uint32_t port, platform::PadState s) {
-    if (port != 0 || g_script.empty()) return s;
+    if (port >= g_scripts.size() || g_scripts[port].empty()) return s;
     s.connected = true;
     const uint64_t now = frames_shown();
-    for (const Press& p : g_script)
+    for (const Press& p : g_scripts[port])
         if (now >= p.from && now < p.until) {
             s.buttons |= p.buttons;
             for (uint32_t i = 0; i < 8; ++i)
@@ -39,9 +39,18 @@ platform::PadState with_script(uint32_t port, platform::PadState s) {
     return s;
 }
 
-uint32_t scripted_ports() { return g_script.empty() ? 0u : 1u; }
+uint32_t scripted_ports() {
+    uint32_t active = 0;
+    for (uint32_t port = 0; port < g_scripts.size(); ++port)
+        if (!g_scripts[port].empty()) active |= 1u << port;
+    return active;
+}
 
-bool set_input_script(std::string_view script, std::string* why) {
+bool set_input_script(std::string_view script, std::string* why, uint32_t port) {
+    if (port >= g_scripts.size()) {
+        *why = "controller port must be 1 through 4";
+        return false;
+    }
     struct Name {
         std::string_view name;
         uint16_t button;
@@ -73,6 +82,10 @@ bool set_input_script(std::string_view script, std::string* why) {
             *why = strf("\"%.*s\" isn't FRAME:BUTTONS[/FRAMES]", int(item.size()), item.data());
             return false;
         }
+        if (hold > std::numeric_limits<uint64_t>::max() - p.from) {
+            *why = "the controller press extends past the last representable frame";
+            return false;
+        }
         std::string_view names = item.substr(colon + 1, slash == std::string_view::npos ? std::string_view::npos : slash - colon - 1);
         while (!names.empty()) {
             const size_t plus = names.find('+');
@@ -94,7 +107,7 @@ bool set_input_script(std::string_view script, std::string* why) {
         p.until = p.from + hold;
         out.push_back(p);
     }
-    g_script = std::move(out);
+    g_scripts[port] = std::move(out);
     return true;
 }
 

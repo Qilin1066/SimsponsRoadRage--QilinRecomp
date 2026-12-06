@@ -14,9 +14,12 @@
 // place named, never a short read.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <functional>
+#include <iosfwd>
 #include <span>
 #include <string>
 #include <vector>
@@ -28,6 +31,11 @@ struct XisoFile {
     uint64_t offset = 0;   // byte offset in the image
     uint32_t size = 0;
     bool directory = false;
+};
+
+struct XisoExtraction {
+    std::size_t files = 0;
+    uint64_t bytes = 0;
 };
 
 class Xiso {
@@ -45,6 +53,8 @@ public:
     // By path, ignoring ASCII case as the Xbox does. nullptr if absent.
     const XisoFile* find(std::string_view path) const;
     std::expected<std::vector<uint8_t>, std::string> read(const XisoFile& f) const;
+    // Copies a file in chunks, using the caller's reusable buffer.
+    std::expected<void, std::string> copy(const XisoFile& f, std::ostream& out, std::span<uint8_t> buffer) const;
 
     static constexpr uint32_t kSector = 2048;
 
@@ -55,5 +65,9 @@ private:
     uint64_t size_ = 0, partition_ = 0;
     std::vector<XisoFile> files_;
 };
+
+// Extracts whole files below root; optional "only" matches a disc file or directory.
+std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const std::filesystem::path& image,
+                                                       const std::filesystem::path& root, std::string_view only);
 
 }  // namespace qilin

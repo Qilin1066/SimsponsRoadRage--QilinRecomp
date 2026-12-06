@@ -1,8 +1,13 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <limits>
+#include <vector>
 
 namespace qilin::host::file_io {
 
@@ -28,5 +33,60 @@ inline bool write(std::iostream& stream, uint64_t& offset, const char* bytes, ui
     stream.write(bytes, length);
     return flush(stream);
 }
+
+// RCF streams read a small header and then seek past its metadata to the
+// payload. Keep a second window for another voice's header on the same file.
+class ArchiveReadAhead {
+public:
+    uint32_t read(std::istream& stream, uint64_t& stream_position, uint64_t offset, uint64_t size,
+                  char* output, uint32_t length) {
+        if (!length || offset >= size) return 0;
+
+        const unsigned older = recent_ ^ 1;
+        const uint32_t recent_bytes = windows_[recent_].available(offset, length);
+        const uint32_t older_bytes = windows_[older].available(offset, length);
+        if (recent_bytes || older_bytes) {
+            if (older_bytes > recent_bytes) recent_ = older;
+            return windows_[recent_].copy(offset, output, length);
+        }
+        if (length > 8) return 0;
+
+        if (stream_position != offset || !stream.good()) {
+            stream.clear();
+            stream.seekg(std::streamoff(offset));
+        }
+        constexpr size_t window_bytes = 32 * 1024;
+        Window& window = windows_[older];
+        window.data.resize(window_bytes);
+        window.offset = offset;
+        stream.read(window.data.data(), std::streamsize(std::min<uint64_t>(size - offset, window_bytes)));
+        window.bytes = size_t(stream.gcount());
+        stream_position = offset + window.bytes;
+        if (stream.bad() || (stream.fail() && !stream.eof())) window.bytes = 0;
+        if (!window.bytes) return 0;
+        recent_ = older;
+        return window.copy(offset, output, length);
+    }
+
+private:
+    struct Window {
+        std::vector<char> data;
+        uint64_t offset = 0;
+        size_t bytes = 0;
+
+        uint32_t available(uint64_t start, uint32_t length) const {
+            if (start < offset || start - offset >= bytes) return 0;
+            return uint32_t(std::min<uint64_t>(length, bytes - (start - offset)));
+        }
+
+        uint32_t copy(uint64_t start, char* output, uint32_t length) const {
+            const uint32_t copied = available(start, length);
+            if (copied) std::memcpy(output, data.data() + size_t(start - offset), copied);
+            return copied;
+        }
+    };
+    std::array<Window, 2> windows_;
+    unsigned recent_ = 0;
+};
 
 }  // namespace qilin::host::file_io

@@ -7,6 +7,9 @@
 
 #include "host.hpp"
 #include "crash_tag_team_racing_build.hpp"
+#include "dark_summit_build.hpp"
+#include "hit_and_run_build.hpp"
+#include "scarface_build.hpp"
 #include "xapi_startup.hpp"
 
 namespace qilin::host {
@@ -33,15 +36,15 @@ void output_debug_string_a(rt::Context& c) {
 // are lifted like the rest.
 void bink_has_mmx(rt::Context& c) { ret(c, 1, 0); }
 
-void crash_bink_probe(rt::Context& c) {
-    using namespace crash_tag_team_racing;
+template <uint32_t HasMmx, uint32_t UseMmx>
+void cached_bink_probe(rt::Context& c) {
     const rt::Mem m{c.mem, c.mem_size};
-    uint32_t has_mmx = rt::ld32(m, kBinkHasMmx, 0);
+    uint32_t has_mmx = rt::ld32(m, HasMmx, 0);
     if (has_mmx & 0x80000000u) {
         has_mmx = 1;  // the guest Pentium III supports MMX
-        rt::st32(m, kBinkHasMmx, has_mmx, 0);
+        rt::st32(m, HasMmx, has_mmx, 0);
     }
-    rt::st32(m, kBinkUseMmx, has_mmx != 0 && !(arg(c, 0) & 0x40000u), 0);
+    rt::st32(m, UseMmx, has_mmx != 0 && !(arg(c, 0) & 0x40000u), 0);
     ret(c, has_mmx, 0);
 }
 
@@ -64,12 +67,27 @@ void debug_break(rt::Context&) { rt::trap(0x0D3F10, "Pure3D's debug break (int3)
 
 void register_debug_output(uint32_t address) { register_hle(address, "OutputDebugStringA", output_debug_string_a); }
 
+void register_dark_summit_natives() {
+    register_debug_output(dark_summit::kOutputDebugString);
+    register_hle(dark_summit::kBinkMmxProbe, "Bink's MMX probe", bink_has_mmx);
+}
+
 void register_crash_tag_team_racing_natives() {
     using namespace crash_tag_team_racing;
     register_debug_output(kOutputDebugString);
-    register_hle(kBinkMmxProbe, "Bink MMX probe", crash_bink_probe);
+    register_hle(kBinkMmxProbe, "Bink MMX probe", cached_bink_probe<kBinkHasMmx, kBinkUseMmx>);
     register_hle(kPatchKernelCode, "Xbox kernel code patch", crash_patch_kernel);
     register_hle(kChangeKernelDescriptor, "Xbox kernel descriptor change", crash_change_descriptor);
+}
+
+void register_hit_and_run_bink() {
+    using namespace hit_and_run;
+    register_hle(kBinkMmxProbe, "Bink MMX probe", cached_bink_probe<kBinkHasMmx, kBinkUseMmx>);
+}
+
+void register_scarface_bink() {
+    using namespace scarface;
+    register_hle(kBinkMmxProbe, "Bink MMX probe", cached_bink_probe<kBinkHasMmx, kBinkUseMmx>);
 }
 
 void register_game_natives() {

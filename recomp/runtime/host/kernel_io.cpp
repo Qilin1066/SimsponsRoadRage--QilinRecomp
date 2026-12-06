@@ -15,6 +15,7 @@
 #include <set>
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -238,7 +239,9 @@ struct Handle {
     // A file on a read-only device (the disc): its size, asked of the host
     // at its first read (two calls to the file system for every read before).
     std::optional<uint64_t> fixed_size;
-    bool writable = false, delete_on_close = false;
+    uint64_t disc_stream_position = 0;
+    std::optional<file_io::ArchiveReadAhead> archive_read_ahead;
+    bool writable = false, write_attributes = false, delete_on_close = false;
     // write_failed: a write or flush failed, and every write, flush and the
     // close after it fail too; history_saved: the file's save history has
     // its copy from before this handle changed it (preserve_save).
@@ -324,15 +327,38 @@ std::optional<Resolved> resolve_attributes(const rt::Context& c, uint32_t oa, ui
 }
 
 // ---------------------------------------------------------------- times and attributes
+using FileTime = fs::file_time_type;
+using FileTicks = std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>;
+constexpr int64_t kFileTimeUnixEpoch = 116444736000000000LL;
+
 uint64_t filetime(const fs::path& p) {  // 100 ns since 1601
     std::error_code ec;
     const auto t = fs::last_write_time(p, ec);
     if (ec) return 0;
-    // file_clock to system_clock (clock_cast isn't in every supported libc++).
-    const auto sys = std::chrono::system_clock::now() +
-                     std::chrono::duration_cast<std::chrono::system_clock::duration>(t - fs::file_time_type::clock::now());
-    const int64_t unix_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(sys.time_since_epoch()).count() / 100;
-    return uint64_t(unix_100ns + 116444736000000000LL);
+#ifdef _MSVC_STL_VERSION
+    // MSVC's file clock uses the FILETIME epoch and unit.
+    const int64_t ticks = t.time_since_epoch().count();
+    return ticks > 0 ? uint64_t(ticks) : 0;
+#else
+    using HostTicks = std::chrono::duration<FileTime::rep, FileTicks::period>;
+    const auto sys = FileTime::clock::to_sys(std::chrono::time_point_cast<HostTicks>(t));
+    const auto ticks = sys.time_since_epoch().count();
+    if (ticks < -kFileTimeUnixEpoch || ticks > std::numeric_limits<int64_t>::max() - kFileTimeUnixEpoch) return 0;
+    return uint64_t(ticks + kFileTimeUnixEpoch);
+#endif
+}
+
+std::optional<FileTime> host_filetime(int64_t stamp) {
+#ifdef _MSVC_STL_VERSION
+    return FileTime{FileTicks{stamp}};
+#else
+    const std::chrono::sys_time<FileTicks> sys{FileTicks{stamp - kFileTimeUnixEpoch}};
+    const auto t = FileTime::clock::from_sys(sys);
+    using NativeTicks = std::chrono::duration<long double, FileTime::period>;
+    const NativeTicks native = t.time_since_epoch();
+    if (native < NativeTicks{FileTime::duration::min()} || native > NativeTicks{FileTime::duration::max()}) return std::nullopt;
+    return std::chrono::time_point_cast<FileTime::duration>(t);
+#endif
 }
 uint32_t attributes(const fs::path& p, bool device_writable) {
     std::error_code ec;
@@ -364,6 +390,7 @@ void io_status(const rt::Context& c, uint32_t iosb, uint32_t status, uint32_t in
 
 // ---------------------------------------------------------------- NtCreateFile / NtOpenFile
 constexpr uint32_t kGenericWrite = 0x40000000, kGenericAll = 0x10000000, kFileWriteData = 0x2, kFileAppendData = 0x4,
+                   kFileWriteAttributes = 0x100,
                    kDelete = 0x10000;
 constexpr uint32_t kSupersede = 0, kOpen = 1, kCreate = 2, kOpenIf = 3, kOverwrite = 4, kOverwriteIf = 5;
 constexpr uint32_t kDirectoryFile = 0x1, kNonDirectoryFile = 0x40, kDeleteOnClose = 0x1000;
@@ -375,6 +402,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     if (!r) return status;
     const bool want_write = (access & (kGenericWrite | kGenericAll | kFileWriteData | kFileAppendData | kDelete)) != 0 ||
                             disposition != kOpen;
+    const bool write_attributes = (access & (kGenericWrite | kGenericAll | kFileWriteAttributes)) != 0;
     if (r->host.empty()) {  // the device itself (\Device\CdRom0): raw volume access
         if (want_write && !r->device->writable) return kWriteProtected;
         Handle h{Handle::Kind::Device};
@@ -406,6 +434,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         h.device = r->device;
         h.host = r->host;
         h.object = r->object;
+        h.write_attributes = write_attributes;
         st(c, phandle, new_handle(std::move(h)));
         io_status(c, iosb, kSuccess, info);
         return kSuccess;
@@ -417,6 +446,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         h.device = r->device;
         h.host = r->host;
         h.object = r->object;
+        h.write_attributes = write_attributes;
         st(c, phandle, new_handle(std::move(h)));
         io_status(c, iosb, kSuccess, 1);
         return kSuccess;
@@ -445,8 +475,10 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     h.host = r->host;
     h.object = r->object;
     h.file = std::move(f);
+    if (!r->device->writable && lower(utf8_path(h.host.extension())) == ".rcf") h.archive_read_ahead.emplace();
     h.history_saved = truncate;  // kept just now, or nothing to keep
     h.writable = want_write;
+    h.write_attributes = write_attributes;
     h.delete_on_close = (options & kDeleteOnClose) != 0;
     st(c, phandle, new_handle(std::move(h)));
     io_status(c, iosb, kSuccess, info);
@@ -647,9 +679,23 @@ void transfer(rt::Context& c, bool write, const char* fn) {
         } else {
             const auto io0 = std::chrono::steady_clock::now();
             g_game_reads.fetch_add(1, std::memory_order_relaxed);  // the warm-up stands aside
-            h->file->clear();
-            h->file->seekg(std::streamoff(off));
-            h->file->read(reinterpret_cast<char*>(c.mem + buf), len);
+            char* const data = reinterpret_cast<char*>(c.mem + buf);
+            if (h->archive_read_ahead) done = h->archive_read_ahead->read(*h->file, h->disc_stream_position, off, size, data, len);
+            const uint64_t tail = off + done;
+            if (done < len && tail < size) {
+                // Keep buffered input across consecutive disc reads. A writable
+                // stream can also be repositioned by a write or flush. A
+                // payload that spans a read-ahead window resumes at its end.
+                if (h->device->writable || h->disc_stream_position != tail || !h->file->good()) {
+                    h->file->clear();
+                    h->file->seekg(std::streamoff(tail));
+                }
+                h->file->read(data + done, len - done);
+                done += uint32_t(h->file->gcount());
+                h->disc_stream_position = off + done;
+                if (h->file->bad() || (h->file->fail() && !h->file->eof())) status = kAccessDenied, done = 0;
+            }
+            if (status == kSuccess && !done && len) status = kEndOfFile;
             const auto io1 = std::chrono::steady_clock::now();
             g_last_game_read.store(io1.time_since_epoch().count(), std::memory_order_relaxed);
             g_game_reads.fetch_sub(1, std::memory_order_relaxed);
@@ -660,9 +706,6 @@ void transfer(rt::Context& c, bool write, const char* fn) {
             if (ns > 3'000'000 && slow < 300)
                 ++slow, std::fprintf(stderr, "qilin: reading %u bytes at %llu of %s took %.1f ms\n", len, static_cast<unsigned long long>(off),
                                      utf8_path(h->host.filename()).c_str(), double(ns) / 1e6);
-            done = uint32_t(h->file->gcount());
-            if (h->file->bad() || (h->file->fail() && !h->file->eof())) status = kAccessDenied, done = 0;
-            else if (!done && len) status = kEndOfFile;
         }
     }
     if (status == kSuccess) h->position = off + done;
@@ -795,8 +838,24 @@ void nt_set_information_file(rt::Context& c) {
             }
             h->delete_on_close = rt::ld8(mem(c), in, 0) != 0;
             break;
-        case 4:  // FileBasicInformation: times and attributes; the host keeps its own
+        case 4: {  // FileBasicInformation: the timestamp callers compare when copying and caching a file
+            const int64_t stamp = std::bit_cast<int64_t>(rt::ld64(mem(c), in + 16, 0));
+            if (stamp == 0 || stamp == -1 || stamp == -2) break;
+            if (stamp < 0) { status = kInvalidParameter; break; }
+            if (!h->device->writable) { status = kWriteProtected; break; }
+            if (!h->write_attributes) { status = kAccessDenied; break; }
+            const auto time = host_filetime(stamp);
+            if (!time) { status = kInvalidParameter; break; }
+            // Write buffers must reach the file before applying the caller's timestamp.
+            if (h->file && h->writable && (h->write_failed || !file_io::flush(*h->file))) {
+                h->write_failed = true;
+                status = kAccessDenied;
+                break;
+            }
+            fs::last_write_time(h->host, *time, ec);
+            if (ec) status = kAccessDenied;
             break;
+        }
         default:
             unmodelled("NtSetInformationFile", strf("information class %u", cls));
     }

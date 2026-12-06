@@ -153,6 +153,11 @@ struct D3dConfig {
     uint64_t dump_every = 1;  // with dump_dir, only every this many frames (--dump-every)
     int gpu = -1;             // Vulkan device index, -1 for the best one (--gpu)
     std::string pipeline_cache;  // the renderer's compiled pipelines between runs, in the data directory
+    struct ShaderWarmup {
+        std::filesystem::path stamp;
+        std::chrono::steady_clock::time_point deadline;
+    };
+    std::optional<ShaderWarmup> shader_warmup;
     platform::Window* window = nullptr;  // where frames are shown; none with --headless
     platform::Input* input = nullptr;    // controllers, whose events the window's pump passes on
     platform::Settings* settings = nullptr;  // roadrage.ini (the settings menu changes and saves it)
@@ -160,6 +165,9 @@ struct D3dConfig {
 };
 void register_d3d(const D3dConfig& config);
 void register_dark_summit_d3d(const D3dConfig& config);
+void register_crash_tag_team_racing_d3d(const D3dConfig& config);
+void register_hit_and_run_d3d(const D3dConfig& config);
+void register_scarface_d3d(const D3dConfig& config);
 const D3dConfig& d3d_config();
 // The Direct3D device destroyed (the menu, then the renderer: its worker
 // threads joined, the GPU idle, the pipeline cache saved, the surface gone
@@ -208,7 +216,10 @@ void pause_audio(bool paused);
 // writes everything mixed there (--dump-audio).
 void shutdown_dsound();
 void register_dsound(const std::string& dump_wav, platform::AudioOut* out);
-void register_dark_summit_dsound(const std::string& dump_wav);
+void register_dark_summit_dsound(const std::string& dump_wav, platform::AudioOut* out);
+void register_hit_and_run_dsound(const std::string& dump_wav, platform::AudioOut* out);
+void register_crash_dsound(const std::string& dump_wav, platform::AudioOut* out);
+void register_scarface_dsound(const std::string& dump_wav, platform::AudioOut* out);
 // Brings the mix up to now (DirectSound calls do this too); Swap calls it, so
 // sound keeps playing while the game doesn't reach DirectSound.
 void pump_audio(rt::Context& c);
@@ -218,7 +229,7 @@ void pump_audio(rt::Context& c);
 void idle(rt::Context& c);
 // The Xbox's time-stamp counter (rdtsc, 733 MHz), from the host's clock: what
 // XAPI's QueryPerformanceCounter reads.
-uint64_t tsc_now();
+uint64_t tsc_now(std::chrono::nanoseconds work = {});
 // The game's clock stands still while the settings menu is open: the
 // time-stamp counter and KeTickCount (GetTickCount, by which this game times
 // its frames) leave out the time from game_clock_pause(true) to (false), so
@@ -231,6 +242,9 @@ void add_idle_hook(void (*hook)(rt::Context&));
 // This game's natively replaced functions (game_native.cpp), for the supported build only.
 void register_game_natives();
 void register_debug_output(uint32_t address);
+void register_dark_summit_natives();
+void register_hit_and_run_bink();
+void register_scarface_bink();
 void register_crash_tag_team_racing_natives();
 // A file the game may ask for that the disc doesn't have, and the one in
 // the same folder that stands in for it (kernel_io.cpp).
@@ -238,8 +252,10 @@ void add_disc_fallback(const std::string& missing, const std::string& stand_in);
 
 // XInput (xinput.cpp): the controller ports, over `input` (null: nothing plugged in).
 void register_xinput(platform::Input* input);
-void register_dark_summit_xinput();
-void register_hit_and_run_xinput();
+void register_crash_tag_team_racing_xinput(platform::Input* input);
+void register_dark_summit_xinput(platform::Input* input);
+void register_hit_and_run_xinput(platform::Input* input);
+void register_scarface_xinput(platform::Input* input);
 
 // Scripted controller presses (qilin_run --press), on port 1 over whatever
 // a real controller there does: comma-separated FRAME:BUTTONS[/FRAMES],
@@ -247,7 +263,7 @@ void register_hit_and_run_xinput();
 // start back ls rs, or a thumbstick pushed fully (lu ld ll lr, ru rd rl
 // rr), joined by +, held from frame FRAME (counted as frames
 // are shown) for FRAMES (default 6). False, with why, if it doesn't parse.
-bool set_input_script(std::string_view script, std::string* why);
+bool set_input_script(std::string_view script, std::string* why, uint32_t port = 0);
 // Port `port`'s state with the script's presses for the frame now shown
 // added, and the ports the script plugs in (bit n: port n).
 platform::PadState with_script(uint32_t port, platform::PadState s);
@@ -332,7 +348,7 @@ struct Region {
     uint32_t lo, hi;
     std::string name;
 };
-void set_regions(std::vector<Region> regions);  // the loader's map of code regions, for describe()
+void set_regions(std::vector<Region> regions, bool use_road_rage_symbols);  // for describe()
 std::string describe(uint32_t guest_addr);      // "kernel NtCreateFile (ordinal 190)", "D3D8 D3DDevice_Clear (00176970)", "XAPI code at ..."
 rt::Context* current_context();
 void set_current(rt::Context* c);               // the context trap() reports registers from

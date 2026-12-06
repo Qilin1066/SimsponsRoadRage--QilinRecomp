@@ -146,6 +146,7 @@ public:
     // starts a voice with 600, or 0 for a 3D or submix voice (dsound.cpp).
     int32_t volume = 0, pitch = 0, headroom = 0;
     std::vector<MixBinVolume> mix_bins;  // which bins each channel feeds, in channel order
+    bool mix_bins_explicit = false;  // an explicitly empty list routes to no outputs
     Voice3d three_d;
 
     const Format& format() const { return format_; }

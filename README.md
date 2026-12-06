@@ -2,7 +2,7 @@
 
 **Road Rage plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
 
-One original Xbox static recompilation project for five Radical Entertainment games. **The Simpsons: Road Rage** is the playable port. The shared tools recognise and analyse the other four titles. The project targets portable C++23 with a Vulkan 1.3 renderer for x86-64 and ARM64. Macs run it through MoltenVK. The reference for low-end hardware is a Raspberry Pi 4–class board.
+One original Xbox static recompilation project for five Radical Entertainment games. The Windows player kit can build and launch **The Simpsons: Road Rage** and the four experimental titles from a game selector. The project targets portable C++23 with a Vulkan 1.3 renderer for x86-64 and ARM64. Macs run Road Rage through MoltenVK. The reference for low-end hardware is a Raspberry Pi 4–class board.
 
 It has the same requirements and scope as its sister projects, down to the same settings menu: [GBTGhoulies--QilinRecomp](https://github.com/Qilin1066/GBTGhoulies--QilinRecomp) and [BarbieWildHorseRescue--QilinRecomp](https://github.com/Qilin1066/BarbieWildHorseRescue--QilinRecomp) (the same console, and the models: this repository was seeded from Barbie's), [ToyCommander--QilinRecomp](https://github.com/Qilin1066/ToyCommander--QilinRecomp) (whose launcher the downloads share) and the other QilinRecomp projects. ("Simspons" is the repository's spelling; the game is The Simpsons.)
 
@@ -13,10 +13,10 @@ It has the same requirements and scope as its sister projects, down to the same 
 | Game | Xbox build | Progress |
 |---|---|---|
 | The Simpsons: Road Rage | USA, EA-019 | Playable into a race |
-| Crash Tag Team Racing | USA dump, VU-065 | Static lift and headless startup diagnostics |
-| Dark Summit | USA, TQ-004 | Headless startup renders |
-| Scarface: The World Is Yours | USA/Europe dump, VU-063 | Static lift and headless startup diagnostics |
-| The Simpsons: Hit & Run | PAL, VU-021 | Static lift and headless startup diagnostics |
+| Crash Tag Team Racing | USA dump, VU-065 | Entered the 3D park and moved Crash on foot |
+| Dark Summit | USA, TQ-004 | Reached First Cut campaign gameplay on Windows |
+| Scarface: The World Is Yours | USA/Europe dump, VU-063 | Reached the opening mansion firefight and moved Tony |
+| The Simpsons: Hit & Run | PAL, VU-021 | Entered Springfield and moved Homer during Talk to Marge |
 
 Run `qilin games` for build keys. The tool selects the matching build from `default.xbe` by SHA-256. On Windows, **Analyse game.bat** accepts any registered disc and writes to `analysis-out/<game-key>/`. See [multi-game development](docs/multi-game.md) for commands and lift results.
 

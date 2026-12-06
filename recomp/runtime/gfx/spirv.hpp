@@ -21,13 +21,13 @@ namespace op {
 enum : uint16_t {
     Undef = 1, ExtInstImport = 11, ExtInst = 12, MemoryModel = 14, EntryPoint = 15, ExecutionMode = 16, Capability = 17,
     TypeVoid = 19, TypeBool = 20, TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeImage = 25, TypeSampledImage = 27,
-    TypeArray = 28, TypeStruct = 30, TypePointer = 32, TypeFunction = 33, ConstantTrue = 41, ConstantFalse = 42,
+    TypeArray = 28, TypeRuntimeArray = 29, TypeStruct = 30, TypePointer = 32, TypeFunction = 33, ConstantTrue = 41, ConstantFalse = 42,
     Constant = 43, ConstantComposite = 44, Function = 54, FunctionEnd = 56, Variable = 59, Load = 61, Store = 62,
     AccessChain = 65, Decorate = 71, MemberDecorate = 72, VectorExtractDynamic = 77, VectorShuffle = 79,
     CompositeConstruct = 80, CompositeExtract = 81, CompositeInsert = 82, ImageSampleImplicitLod = 87,
-    ImageSampleProjImplicitLod = 91, ConvertFToU = 109, ConvertFToS = 110, ConvertSToF = 111, ConvertUToF = 112,
+    ImageSampleProjImplicitLod = 91, ImageFetch = 95, Image = 100, ConvertFToU = 109, ConvertFToS = 110, ConvertSToF = 111, ConvertUToF = 112,
     Bitcast = 124, SNegate = 126, FNegate = 127, IAdd = 128, FAdd = 129, ISub = 130, FSub = 131, IMul = 132, FMul = 133,
-    FDiv = 136, VectorTimesScalar = 142, Dot = 148, Any = 154, All = 155, LogicalOr = 166, LogicalAnd = 167,
+    UDiv = 134, FDiv = 136, VectorTimesScalar = 142, Dot = 148, Any = 154, All = 155, LogicalOr = 166, LogicalAnd = 167,
     LogicalNot = 168, Select = 169, IEqual = 170, INotEqual = 171, ULessThan = 176, SLessThan = 177, FOrdEqual = 180,
     FOrdNotEqual = 182, FOrdLessThan = 184, FOrdGreaterThan = 186, FOrdLessThanEqual = 188, FOrdGreaterThanEqual = 190,
     ShiftRightLogical = 194, ShiftLeftLogical = 196, BitwiseOr = 197, BitwiseAnd = 199, SelectionMerge = 247,
@@ -43,13 +43,13 @@ enum : uint32_t {
 }  // namespace glsl
 
 enum class Storage : uint32_t { UniformConstant = 0, Input = 1, Uniform = 2, Output = 3, Function = 7, PushConstant = 9 };
-enum class Stage : uint32_t { Vertex = 0, Fragment = 4 };
+enum class Stage : uint32_t { Vertex = 0, Fragment = 4, Compute = 5 };
 
 namespace deco {
-enum : uint32_t { Block = 2, ArrayStride = 6, BuiltIn = 11, NoPerspective = 13, Flat = 14, Invariant = 18, Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35, NoContraction = 42 };
+enum : uint32_t { Block = 2, BufferBlock = 3, ArrayStride = 6, BuiltIn = 11, NoPerspective = 13, Flat = 14, Invariant = 18, Location = 30, Binding = 33, DescriptorSet = 34, Offset = 35, NoContraction = 42 };
 }
 namespace builtin {
-enum : uint32_t { Position = 0, PointSize = 1, FragCoord = 15, PointCoord = 16, FrontFacing = 17, FragDepth = 22 };
+enum : uint32_t { Position = 0, PointSize = 1, FragCoord = 15, PointCoord = 16, FrontFacing = 17, FragDepth = 22, GlobalInvocationId = 28 };
 }
 
 class Builder {
@@ -66,10 +66,13 @@ public:
     Id t_uint();
     Id t_vec(uint32_t n);   // float vector, n 2..4
     Id t_bvec(uint32_t n);  // bool vector
+    Id t_uvec(uint32_t n);  // unsigned integer vector
     Id t_array(Id element, uint32_t count);
+    Id t_runtime_array(Id element);
     Id t_struct(std::initializer_list<Id> members);
     Id t_ptr(Storage s, Id type);
     Id t_func(Id ret);
+    Id t_image2d();
     Id t_sampler2d();  // a combined image sampler, 2D float
     Id t_sampler3d();
     Id t_sampler_cube();
@@ -91,6 +94,7 @@ public:
     Id uniform_vec4_array(uint32_t count, uint32_t set, uint32_t binding);
     Id sampler(Id sampler_type, uint32_t set, uint32_t binding);
     void decorate(Id target, uint32_t decoration, std::initializer_list<uint32_t> args = {});
+    void member_offset(Id block, uint32_t member, uint32_t offset);
 
     // The body: instructions go into main() in order.
     // Floating-point arithmetic from here on exactly as written: no fused
@@ -118,7 +122,7 @@ public:
 
     // Finishes main() and returns the module; `interface` are the entry
     // point's input and output variables.
-    std::vector<uint32_t> finish(const std::vector<Id>& interface);
+    std::vector<uint32_t> finish(const std::vector<Id>& interface, uint32_t local_x = 1, uint32_t local_y = 1);
 
 private:
     bool exact_ = false;
