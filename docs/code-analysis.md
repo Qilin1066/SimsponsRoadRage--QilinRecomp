@@ -41,7 +41,9 @@ The other code sections: `D3D`, `DSOUND` and `XPP` are replaced natively (only p
 **Indirect jumps:** 285 in the lifted regions, all run-time targets, sent through the dispatcher: 276 through a pointer in an object (C++ virtual calls made as tail calls), 5 to a register (callbacks tail-called: libpng's error and I/O hooks at `0x0FA7DF`, `0x0FAA52`, `0x0FAA92`, `0x0E4BCF`), 4 through a global pointer (`0x0D3300`, `0x0D331C`, `0x11DFB0`, `0x13C7C9`).
 
 ## What is lifted
-`qilin lift`: **12,314 functions, all of them lift** (game 3,192, radical 4,276, pddi 556, eh-funclets 1,510, static-init 1,726; by reach XAPI 145, the C runtime 485, Bink 247, XGraphics 18; and 159 functions of Direct3D (134), DirectSound (24) and XPP (1) lifted one by one, `kLiftedLibraryFunctions`; the counts include the 12 secondary entries inside lifted functions). 69 call targets have no lifted body and get stubs that stop the runtime, named: DirectSound (37), Direct3D (21) and XPP (9), which their native replacements provide, and two of the natives below; "What lifted code can reach" (below) accounts for each of them. Every address in `kStartupRoots` and `kLiftedLibraryFunctions` must be a function's entry, or `qilin lift` stops (`recompiler-core.md`): Direct3D's complex render-state setters are reached only through their table at `0x17459C`, in D3D's code, and are found because they are listed. Since then fmod's table into the C runtime is read too (`recompiler-core.md`, library tables): 12,315 functions with `_CIfmod` native, 12,319 when it is lifted again; the differential test (`recompiler-core.md`) ran before that change.
+The current Road Rage profile lifts all **12,322 selected functions** and emits **73 call-target stubs**. Those stubs route through the runtime dispatcher, which uses a native replacement when one is registered. See [current lift results](multi-game.md#current-lift-results) for all five profiles.
+
+The original lift audit counted **12,314 functions** (game 3,192, radical 4,276, pddi 556, eh-funclets 1,510, static-init 1,726; by reach XAPI 145, the C runtime 485, Bink 247, XGraphics 18; and 159 functions of Direct3D (134), DirectSound (24) and XPP (1) lifted one by one, `kLiftedLibraryFunctions`; the counts include the 12 secondary entries inside lifted functions). It recorded 69 call targets with no lifted body: DirectSound (37), Direct3D (21), XPP (9), and two of the natives below. Every address in `kStartupRoots` and `kLiftedLibraryFunctions` must be a function's entry, or `qilin lift` stops (`recompiler-core.md`): Direct3D's complex render-state setters are reached only through their table at `0x17459C`, in D3D's code, and are found because they are listed. Reading fmod's table into the C runtime raised the count to 12,315 with `_CIfmod` native and 12,319 with it lifted again.
 
 The lifter gained, for this game: `bt`, `bts`, `btr`, `btc` (register and immediate bit offsets; a register offset into memory addresses a bit string, its signed high bits choosing the dword). The C runtime's `strpbrk` and `strcspn` build a 256-bit table on the stack with `bts [esp], eax` and test it with `bt`.
 
@@ -76,18 +78,19 @@ The `static-init` region is lifted whole: the C runtime's start-up runs its init
 ## What lifted code can reach (round 8's audit)
 Only start-up, the front end and one race on Evergreen Terrace have been run. So that the rest of the game (other levels, characters and modes, two players, the options, saves, the results, the credits) doesn't stop on something missing, everything lifted code can reach outside itself was listed from the executable, without running it: the call graph from `qilin cfg` (direct calls and tail calls), every pointer in `.rdata`, `.data`, `BINKDATA` and `DOLBY` to a function entry, every immediate in lifted code naming one, the kernel's thunks, and the values the game's own code passes where the runtime's behaviour depends on them. The scripts live outside the repository (game-derived); what they found is here. Status: **native** (a registered replacement), **lifted**, **implemented now** (added by this audit), **unreachable** (with the proof), **stops by design** (the console would fail there too).
 
-### The 69 stubs (`qilin lift`'s "call targets without a lifted body")
+### Call-target stubs from the round 8 audit
+
+This table documents the 69 targets identified in the original audit, with current statuses for visibility tests and rectangular patches. The current lift also emits stubs for `CDevice_KickOff` (`0x15DE70`), `D3D_KickOffAndWaitForIdle` (`0x15E310`) and the D3D addresses `0x15DC90` and `0x15FC48`.
+
 | Item | Reached from | Status |
 |---|---|---|
 | Direct3D: `Direct3D_CreateDevice`, `SetGammaRamp`, `Release`, `BlockUntilIdle` (`0x15B530`), `Reset`, `CopyRects`, `SetTile`, `Clear`, `MakeSpace`, the reservation `0x15E2D0`, `D3D_BlockOnResource`, `Swap`, `D3DPalette_Lock`, `D3DVertexBuffer_Lock`, `DrawVertices`, `DrawIndexedVertices` (16) | PDDI (`0x137E30`–`0x1471A0`), the game's one call (`0x68585`), lifted D3D | native (`d3d.cpp`) |
-| Direct3D: `BeginVisibilityTest`, `EndVisibilityTest`, `GetVisibilityTestResult` (3) | PDDI's thunks `0x13A870`–`0x13A890`, slots 5-7 of the extension vtable `0x1D48AC` | unreachable: that extension (`0x500002`) is never asked for (graphics.md) |
-| Direct3D: `DrawRectPatch`, `DeletePatch` (2) | Pure3D's prim buffer, primitive type 5 only | unreachable: the disc's 1,381 prim groups are all types 0 and 1 (graphics.md) |
+| Direct3D: `BeginVisibilityTest`, `EndVisibilityTest`, `GetVisibilityTestResult` (3) | PDDI's thunks `0x13A870`–`0x13A890`, slots 5-7 of the extension vtable `0x1D48AC` | native, using Vulkan occlusion queries. The original audit found no request for extension `0x500002` on the stock disc ([graphics](graphics.md)) |
+| Direct3D: `DrawRectPatch`, `DeletePatch` (2) | Pure3D's prim buffer, primitive type 5 only | native, using CPU tessellation and the Vulkan draw path. The original scan found only types 0 and 1 among the disc's 1,381 prim groups ([graphics](graphics.md)) |
 | DirectSound: the 36 functions of `audio.md`'s table | Radical's sound layer (`0x121000`–`0x125700`), Bink's sound driver (`0x1A4270`–`0x1A4AF8`) | native (`dsound.cpp`) |
 | DirectSound `0x17D9C0` (a scalar deleting destructor) | the adjustor thunk `0x137E1E` (`sub ecx, 8; jmp`), lifted because the vtable at `0x1CF7D0` points at it | unreachable: that vtable is stored only by DirectSound's own code (`0x17D53F`, `0x17D6AA`), which is replaced; no lifted code stores it or any of DirectSound's vtables (below) |
 | XPP: `XInitDevices` (and its jump `0x1B0F7C`), `XGetDevices`, `XGetDeviceChanges`, `XInputOpen`, `XInputClose`, `XInputGetState`, `XInputSetState`, `XMountMUA`, `XUnmountMU` (9) | the game's input (`0x117530`, `0x117010`) and memory-unit code (`0x94EB0`) | native (`xinput.cpp`) |
 | `OutputDebugStringA` `0x137BD0`, Bink's MMX probe `0x1A5210` | the C runtime, Bink | native (`game_native.cpp`) |
-
-Totals: **63 native, 6 unreachable**, none missing.
 
 ### Indirect calls and pointers
 | Item | Reached from | Status |
@@ -142,7 +145,7 @@ PDDI builds every state from a shader named in the data, so what the game can se
 | `Clear` (whole target, depth and stencil), `Swap(0)`, the device (640×480, A8R8G8B8, D24S8, set up once at `0x6859E`) | PDDI `0x139629`, `0x1382A9`, `0x13824F` | native |
 | Render targets: a texture's top level or the back buffer; `CopyRects` back buffer ↔ a linear A8R8G8B8 image (one rectangle at 0,0) | PDDI `0x139B60`, display slots `0x38`/`0x3C` (`0x138641`, `0x1386D4`) | native (32-bit only, which is all PDDI asks for) |
 | Texture formats PDDI can create (its table, `0x138B07`–`0x138FD2`) | Pure3D's image loader | native for all but three: YUY2 (`0x24`), UYVY (`0x25`) and `0x33`, which no image on the disc is (its images are 4- and 8-bit palettized, 24- and 32-bit) and which only the unreachable bump shaders would sample; a texture of them would stop, named |
-| `DrawRectPatch`, the visibility tests | — | unreachable (above) |
+| `DrawRectPatch`, `DeletePatch`, the visibility tests | Pure3D's prim buffer and visibility extension | native (see the stub audit above) |
 
 ### What is left uncertain
 - **Two players with a picture wider than 4:3.** Each player's view is a half-height viewport (`SetViewport` from `0x1392B9`, `0x13991F`, `0x139F06`); nothing in `d3d.cpp` stops on a viewport, but the widescreen rule that tells a view's perspective from 2D laid out in 3D (graphics.md) stops on a perspective that is neither, and only a run reaching a split screen can show whether its cameras' aspects all come through `SetFOV`. At 4:3 nothing is placed and that check can't fire.

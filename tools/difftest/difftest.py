@@ -38,6 +38,7 @@ import argparse
 import concurrent.futures as cf
 import ctypes as C
 import fractions
+import hashlib
 import math
 import mmap
 import os
@@ -47,7 +48,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 
 try:
     import resource  # POSIX: the workers' peak memory in the log
@@ -737,6 +738,8 @@ class Runner:
         self.fixups = EmuFixups(insns_path or os.path.join(os.path.dirname(lib_path), "insns.txt"))
         self.fix_uc = self.fixups.install(self.uc)
         self.fix_uc2 = self.fixups.install(self.uc2)
+        self.bink_probe_flags = {}
+        self.install_bink_probe_flags()
         self.unlifted_calls = 0
         self.fpcw = 0x007F
         self.wide_reg = self.wide_from_unlifted = False
@@ -750,6 +753,39 @@ class Runner:
         reset_fp(self.uc2)
         self.uc_clean = self.uc.context_save()
         self.uc2_clean = self.uc2.context_save()
+
+    def install_bink_probe_flags(self):
+        """Supply only the caller's undefined arithmetic flags to Road Rage's original Bink probe."""
+        probe, end = 0x1A5210, 0x1A524D
+        caller, ret = 0x19B175, 0x19B17A
+        if not CODE_LO <= caller < ret <= probe < end <= CODE_HI:
+            return
+        signature = hashlib.sha256(self.uc.mem_read(probe, end - probe)).hexdigest()
+        if (signature != "97eb582459d48af65d4d395f7c1cebd6a32d6e62c97dddfd1ac727636cb16bba"
+                or self.uc.mem_read(caller, ret - caller) != bytes.fromhex("e8 96 a0 00 00")):
+            return
+
+        # The probe toggles ID with pushfd/popfd and tests the CPU's MMX bit.
+        # The final push saves the incoming flags in a popped stack slot. The
+        # lifted call ABI doesn't carry arithmetic flags, but the test compares
+        # that slot too. Replay just CF/PF/AF/ZF/SF/OF from the matching original
+        # call, leaving the reference, probe's actual instructions, and every
+        # memory comparison intact. ID and the other control bits stay local.
+        arithmetic_flags = 0x8D5
+        return_slot = struct.pack("<I", ret)
+
+        def on_probe(uc, address, size, reference):
+            esp = uc.reg_read(UC_X86_REG_ESP)
+            if esp > MEM_SIZE - 4 or uc.mem_read(esp, 4) != return_slot:
+                return
+            flags = uc.reg_read(UC_X86_REG_EFLAGS)
+            if reference:
+                self.bink_probe_flags.setdefault(esp, deque()).append(flags & arithmetic_flags)
+            elif recorded := self.bink_probe_flags.get(esp):
+                uc.reg_write(UC_X86_REG_EFLAGS, (flags & ~arithmetic_flags) | recorded.popleft())
+
+        self.uc.hook_add(UC_HOOK_CODE, on_probe, True, probe, probe)
+        self.uc2.hook_add(UC_HOOK_CODE, on_probe, False, probe, probe)
 
     def watch_range(self, lo, hi):
         """Check, after each x87 instruction in [lo, hi) (the function under
@@ -899,6 +935,7 @@ class Runner:
         self.fixups.quirk = ""
         self.uc_writes = []
         self.uc2_writes = []
+        self.bink_probe_flags.clear()
         self.unlifted_fault = ""
         self.intr = None
         status, why = "ok", ""

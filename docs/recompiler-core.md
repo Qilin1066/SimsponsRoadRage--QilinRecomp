@@ -55,6 +55,8 @@ These are in the code as they were. Each is a property of that game's build that
 - `tools/difftest/difftest.py`: every lifted function against the original x86 under Unicorn (below). Needs the game.
 
 ## Differential test (`tools/difftest/`, v0.12.0)
+The full `--trials 8` run completed 73,914 trials. All 8 mismatches involved a saved flags byte below the stack in two Bink functions (`0x196C70` and `0x19ACC0`). The run is recorded under [Speed](#speed).
+
 The sister project's, brought over with this build's addresses; its `docs/recompiler-core.md` describes the method in full (random guest states, the original's whole call tree in Unicorn, the lifted code on an identical copy, registers, x87 state, xmm lanes and every written byte compared bit for bit, the emulator corrections, the runaway guards). It lifts everything into a shared library built at `-O2` with warnings as errors, bounds-checked and write-traced memory. It needs Python's `unicorn` (2.1) and `mpmath`, a C++23 compiler and the game:
 
 ```

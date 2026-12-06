@@ -77,3 +77,11 @@ jobs:
           else
             ctest --test-dir build -C Release --output-on-failure
           fi
+      - name: Check lifted guest memory accesses
+        if: matrix.name == 'linux-x64-gcc14'
+        shell: bash
+        run: |
+          cmake -S . -B build-checked -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON \
+            -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DQILIN_CHECKED_MEMORY=ON
+          cmake --build build-checked --target qilin_program_files --parallel
+          ctest --test-dir build-checked -R '^qilin_program_files$' --output-on-failure

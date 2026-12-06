@@ -4,6 +4,20 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Multi-game Xbox profiles and runners for Crash Tag Team Racing, Dark Summit, The Simpsons: Hit & Run, and Scarface, introduced in `049b4f5`.
+- Local startup shader preparation, embedded shared renderer shaders, and a persistent translated SPIR-V cache, included with the multi-game runtime updates in `1027f6c`.
+- Portable guest fiber implementations for Linux glibc and macOS, plus desktop packaging and link checks for the four additional runners. Native execution verification on Linux and macOS remains pending.
+- A local route regression tool that checks successful completion, clock warnings, final-frame hashes, and audio hashes. The initial verified route covers Homer's Evergreen Terrace race.
+- A CI check that recompiles and runs the synthetic file-I/O program with checked guest memory accesses.
+
+### Fixed
+
+- Directory, disk-control, and volume-dismount operations complete optional events and queue user APC callbacks for the next alertable wait.
+- The differential-test driver supplies matching incoming arithmetic flags to Road Rage's Bink MMX probe. Targeted expanded checks match without masking output bytes. The full current-lifter sweep remains pending a rebuilt differential-test library.
+- Stale Road Rage lift counts and graphics support claims in the README and technical documentation.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added

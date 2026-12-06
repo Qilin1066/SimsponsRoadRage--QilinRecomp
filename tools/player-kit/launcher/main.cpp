@@ -753,7 +753,8 @@ void App::draw() {
     }
     if (!profiles_error_.empty()) coloured(kWarning, profiles_error_);
 #if defined(__APPLE__)
-    if ((screen_ != Screen::Broken && apple_tools_.draw(kit_)) || (screen_ == Screen::Ready && ios_.draw(kit_))) {
+    if ((screen_ != Screen::Broken && apple_tools_.draw(kit_)) ||
+        (screen_ == Screen::Ready && kit_.game == "roadrage" && ios_.draw(kit_))) {
         ImGui::End();
         return;
     }

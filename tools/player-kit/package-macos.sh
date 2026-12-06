@@ -114,6 +114,7 @@ plutil -lint "$contents/Info.plist"
 # What the launcher needs to know about the game (games.sh), and the
 # compiler: Apple's, from the Command Line Tools.
 write_game_txt "$kit/game.txt" "$EXE" "/usr/bin/clang++"
+write_desktop_game_profiles "$kit"
 fill "$here/README-macos.txt.in" > "$image/README.txt"
 printf '%s\n' "$version" > "$kit/VERSION"
 

@@ -108,6 +108,7 @@ struct Guest {
 };
 
 uint32_t g_seen = 0;
+std::vector<uint32_t> g_io_completion;
 // XAudioCalculatePitch (DSOUND 0x18183E, stdcall, one argument): lifted in
 // the game, so absent here; the DirectSound test below creates buffers, which
 // ask it for their pitch. 4096 x log2(rate / 48000), as the library computes it.
@@ -1023,7 +1024,11 @@ int main() {
         host::set_memory_map(map);
         host::vm().init(g.ram.get(), 0x10000, 0x80000);
         host::init_main_thread(g.c, map.kpcr(), map.kthread(), map.stack_top(), 0x10000, 0);
-        host::sched::init_main(g.c, map.kthread(), nullptr);
+        host::sched::init_main(g.c, map.kthread(),
+            [](rt::Context&, uint32_t fn, std::initializer_list<uint32_t> args) {
+                g_io_completion = {fn};
+                g_io_completion.insert(g_io_completion.end(), args);
+            });
 
         const uint32_t out = g.alloc(4), previous = g.alloc(4), immediate = g.alloc(8);
         CHECK(g.call("NtCreateSemaphore", {out, 0, 2, 1}) == 0xC000000D);
@@ -1075,6 +1080,45 @@ int main() {
         CHECK(g.call("NtReleaseSemaphore", {handle, 1, 0}) == 0);
         CHECK(g.call("NtClose", {handle}) == 0);
         CHECK(g.call("NtClose", {empty}) == 0);
+
+        // Directory and device completions signal events immediately and
+        // deliver their callbacks only when the calling thread waits alertably.
+        namespace fs = std::filesystem;
+        const auto root = fs::temp_directory_path() / "qilin_io_completion_tests";
+        fs::create_directories(root / "disc");
+        std::ofstream(root / "disc" / "entry.dat") << "test";
+        host::register_kernel_io({root / "disc", root / "disk"});
+        const uint32_t file_handle = g.alloc(4), iosb = g.alloc(8), buffer = g.alloc(128);
+        CHECK(g.call("NtOpenFile", {file_handle, 0x80100001, g.attributes("\\Device\\CdRom0\\"), iosb, 3, 0x21}) == 0);
+        const uint32_t directory = g.u32(file_handle), mask = g.object_string("*.dat");
+        CHECK(g.call("NtCreateEvent", {out, 0, 0, 0}) == 0);
+        const uint32_t completion_event = g.u32(out);
+        CHECK(g.call("NtQueryDirectoryFile", {directory, 0xFFFFFFFF, 0, 0, iosb, buffer, 128, 1, mask, 0}) == 0xC0000008);
+        CHECK(g.call("NtQueryDirectoryFile", {directory, completion_event, 0x12345, 0x54321, iosb, buffer, 128, 1, mask, 0}) == 0);
+        CHECK(g.u32(iosb + 4) == 73 && g_io_completion.empty());
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 0, immediate}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 1, immediate}) == 0xC0);
+        CHECK(g_io_completion == std::vector<uint32_t>({0x12345, 0x54321, iosb, 0}));
+        CHECK(g.call("NtClearEvent", {completion_event}) == 0);
+        CHECK(g.call("NtQueryDirectoryFile", {directory, completion_event, 0, 0, iosb, buffer, 128, 1, 0, 0}) == 0x80000006);
+        CHECK(g.u32(iosb) == 0x80000006 && g.u32(iosb + 4) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 0, immediate}) == 0);
+        CHECK(g.call("NtClose", {directory}) == 0);
+        CHECK(g.call("NtOpenFile", {file_handle, 0x80100000, g.attributes("\\Device\\Harddisk0\\Partition3"), iosb, 0, 0x18}) == 0);
+        const uint32_t device = g.u32(file_handle);
+        CHECK(g.call("NtClearEvent", {completion_event}) == 0);
+        g_io_completion.clear();
+        CHECK(g.call("NtDeviceIoControlFile", {device, completion_event, 0x12345, 0x54321, iosb, 0x74004, 0, 0, buffer, 32}) == 0);
+        CHECK(g.u32(iosb + 4) == 32);
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 0, immediate}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 1, immediate}) == 0xC0);
+        CHECK(g_io_completion == std::vector<uint32_t>({0x12345, 0x54321, iosb, 0}));
+        CHECK(g.call("NtClearEvent", {completion_event}) == 0);
+        CHECK(g.call("NtFsControlFile", {device, completion_event, 0, 0, iosb, 0x90020, 0, 0, 0, 0}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 0, immediate}) == 0);
+        CHECK(g.call("NtClose", {device}) == 0);
+        CHECK(g.call("NtClose", {completion_event}) == 0);
+        fs::remove(root / "disc" / "entry.dat");
     }
 
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);

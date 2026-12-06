@@ -10,8 +10,7 @@
 // Every Nt* function here follows the kernel's documented behaviour on the
 // guest's own structures (OBJECT_ATTRIBUTES, IO_STATUS_BLOCK, the
 // information classes), and I/O completes synchronously. Anything the game
-// asks for that isn't modelled yet (an APC routine, an event handle, an
-// information class) stops the runtime with its name.
+// asks for that isn't modelled yet stops the runtime with its name.
 #include <set>
 #include <algorithm>
 #include <atomic>
@@ -1006,6 +1005,27 @@ bool wildcard(std::string_view mask, std::string_view name) {  // * and ?, case-
     return m == mask.size();
 }
 
+// Synchronous I/O still completes an optional event and queues the user's APC
+// for the scheduler's next alertable wait, like NtReadFile and NtWriteFile.
+bool begin_io_completion(rt::Context& c, uint32_t& event_object) {
+    const uint32_t event = arg(c, 1);
+    event_object = event ? sched::handle_object(event) : 0;
+    if (event && !event_object) {
+        ret(c, kInvalidHandle, 40);
+        return false;
+    }
+    if (event_object) st(c, event_object + 4, 0);
+    return true;
+}
+
+void complete_io(rt::Context& c, uint32_t event_object, uint32_t status, uint32_t information) {
+    const uint32_t iosb = arg(c, 4);
+    io_status(c, iosb, status, information);
+    if (event_object) sched::set_event(event_object, 1);
+    if (const uint32_t apc = arg(c, 2)) sched::queue_apc_self(apc, arg(c, 3), iosb, 0);
+    ret(c, status, 40);
+}
+
 // NTSTATUS NtQueryDirectoryFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext,
 //     PIO_STATUS_BLOCK, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS,
 //     POBJECT_STRING FileMask, BOOLEAN RestartScan) (207)
@@ -1014,16 +1034,16 @@ bool wildcard(std::string_view mask, std::string_view name) {  // * and ?, case-
 // name in ANSI (the Xbox's form). One entry per call, as XAPI asks.
 void nt_query_directory_file(rt::Context& c) {
     Handle* h = find(arg(c, 0));
-    const uint32_t event = arg(c, 1), apc = arg(c, 2), iosb = arg(c, 4), out = arg(c, 5), len = arg(c, 6), cls = arg(c, 7),
+    const uint32_t out = arg(c, 5), len = arg(c, 6), cls = arg(c, 7),
                    mask = arg(c, 8);
     const bool restart = (arg(c, 9) & 0xFF) != 0;
-    if (event) unmodelled("NtQueryDirectoryFile", "an event handle");
-    if (apc) unmodelled("NtQueryDirectoryFile", "an APC routine");
     if (cls != 1) unmodelled("NtQueryDirectoryFile", strf("information class %u", cls));
     if (!h || h->kind != Handle::Kind::Directory) {
         ret(c, h ? kInvalidParameter : kInvalidHandle, 40);
         return;
     }
+    uint32_t event_object;
+    if (!begin_io_completion(c, event_object)) return;
     if (!h->scanned || restart) {
         h->entries.clear();
         std::error_code ec;
@@ -1041,15 +1061,14 @@ void nt_query_directory_file(rt::Context& c) {
         // ERROR_FILE_NOT_FOUND. A mask that skipped every entry used to
         // leave the cursor at the end and read as "no more files".
         const uint32_t status = h->returned ? kNoMoreFiles : kNoSuchFile;
-        io_status(c, iosb, status, 0);
-        ret(c, status, 40);
+        complete_io(c, event_object, status, 0);
         return;
     }
     const fs::path p = h->entries[h->cursor].path();
     const std::string name = qilin::utf8_path(p.filename());
     const uint32_t need = 64 + uint32_t(name.size());
     if (len < 64) {
-        ret(c, kInfoLengthMismatch, 40);
+        complete_io(c, event_object, kInfoLengthMismatch, 0);
         return;
     }
     const uint64_t t = filetime(p), n = host_size(p);
@@ -1065,8 +1084,7 @@ void nt_query_directory_file(rt::Context& c) {
     ++h->cursor;
     h->returned = true;
     const uint32_t status = fit < name.size() ? kBufferOverflow : kSuccess;
-    io_status(c, iosb, status, std::min(need, len));
-    ret(c, status, 40);
+    complete_io(c, event_object, status, std::min(need, len));
 }
 
 // ---------------------------------------------------------------- device control
@@ -1081,13 +1099,13 @@ void nt_query_directory_file(rt::Context& c) {
 // makes, from the retail partition table.
 void nt_device_io_control_file(rt::Context& c) {
     Handle* h = find(arg(c, 0));
-    const uint32_t iosb = arg(c, 4), code = arg(c, 5), out = arg(c, 8), out_len = arg(c, 9);
-    if (arg(c, 1)) unmodelled("NtDeviceIoControlFile", "an event handle");
-    if (arg(c, 2)) unmodelled("NtDeviceIoControlFile", "an APC routine");
+    const uint32_t code = arg(c, 5), out = arg(c, 8), out_len = arg(c, 9);
     if (!h) {
         ret(c, kInvalidHandle, 40);
         return;
     }
+    uint32_t event_object;
+    if (!begin_io_completion(c, event_object)) return;
     uint32_t status = kInvalidDeviceRequest, info = 0;
     const int part = h->kind == Handle::Kind::Device ? h->device->partition : -1;
     if (part >= 0 && code == 0x70000) {  // IOCTL_DISK_GET_DRIVE_GEOMETRY: the whole disk, one sector per "cylinder"
@@ -1123,8 +1141,7 @@ void nt_device_io_control_file(rt::Context& c) {
     }
     // The disc: no drive behind it, so SCSI pass-through (XAPI's DVD
     // authentication check, whose result it ignores) fails as on an empty drive.
-    io_status(c, iosb, status, info);
-    ret(c, status, 40);
+    complete_io(c, event_object, status, info);
 }
 
 // FSCTL_DISMOUNT_VOLUME, which XAPI's formatter sends when it's done: there's
@@ -1136,9 +1153,10 @@ void nt_fs_control_file(rt::Context& c) {
         ret(c, kInvalidHandle, 40);
         return;
     }
+    uint32_t event_object;
+    if (!begin_io_completion(c, event_object)) return;
     if (code != 0x90020) unmodelled("NtFsControlFile", strf("control code %#x", code));
-    io_status(c, arg(c, 4), kSuccess, 0);
-    ret(c, kSuccess, 40);
+    complete_io(c, event_object, kSuccess, 0);
 }
 
 // ---------------------------------------------------------------- symbolic links

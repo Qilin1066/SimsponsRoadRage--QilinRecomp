@@ -21,6 +21,9 @@
 /dump/
 /extracted/
 
+# Local regression captures, audio dumps, scratch disks and other disc-derived output.
+/work/
+
 # Anything derived from the game binary: listings, import lists, CFG dumps, lifted code.
 /analysis-out/
 /generated/

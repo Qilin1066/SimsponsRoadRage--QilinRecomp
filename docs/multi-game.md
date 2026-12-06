@@ -17,9 +17,9 @@ The `--build` argument accepts the game key or full build title. Existing Road R
 
 Full experimental lifts group functions by fixed guest address ranges. Adding a function leaves unrelated source files in place, and each file declares only the guest functions it calls. Repeating the same lift preserves the timestamps of unchanged files.
 
-## Windows player kit
+## Desktop player kits
 
-The Windows package includes the Road Rage kit and four selectable game profiles. Selecting a game changes its disc validation, lift, runner archive and build directory. The launcher remembers the last selection and each title’s disc independently. Each runner uses its own save location.
+The Windows, Linux and macOS packaging scripts use the shared CMake player kit. The desktop build produces a runner archive for each of the four extra profiles. The launcher links the selected runner with the shared Road Rage kit when it builds the game from your disc. Selecting a game changes its disc validation, lift, runner archive and build directory. The launcher remembers the last selection and each title’s disc independently. Each runner uses its own save location. Windows has local smoke coverage. Native Linux and macOS multi-game verification and the four extra iOS profiles remain pending.
 
 All five Windows profiles accept an extracted disc or Xbox ISO/XISO. Use **Scan disc library** to find exact build matches under a ROMs folder, including extracted folders with `.xiso` in the name. Scanning only reads disc data. Select a matched disc to prepare that game. The launcher extracts actual ISO/XISO files into the game's work directory on first use and runs from the extracted copy. Generated C++, executables and logs for the additional titles go under `work/<game-key>`.
 
@@ -57,6 +57,8 @@ A linear ARGB texture backed by a caller-owned packed back buffer uses a GPU sna
 
 ### The Simpsons: Road Rage
 
+The historical full `--trials 8` differential run reported 8 mismatches in 73,914 trials, all from a saved flags byte below the stack in Bink callers `0x196C70` and `0x19ACC0`. A targeted rerun after the harness began supplying the original caller's arithmetic flags to the matching MMX probe call turned all 8 mismatches into bit-for-bit passes. Of the 12 targeted trials, 3 faulted in both emulators and 1 hit the instruction budget. The harness still compares every written byte. The full and float-heavy suites after this change remain pending.
+
 The 4,200-frame virtual-time script in [the runtime guide](runtime.md) reached an in-game race with Homer in Evergreen Terrace. On a GTX 1080 Ti, the Windows `/O2` build reported 278–308 frames per wall-clock second in the late race in headless mode. The `/Od` bring-up build reported roughly 32–35 FPS over the same stretch. Both issued 292,190 draw calls in the final 300 frames, and their final frame PNGs had the same SHA-256. These are headless measurements with the guest clock in virtual time.
 
 Independent scripted controller input entered a Head to Head race with Homer and Bart and drove both cars. The 4,800-frame run with the aspect set to 16:9 rendered both camera views and recorded zero clock warnings. `--press-port 2 SCRIPT` drives the second controller, alongside `--press SCRIPT` for the first.
@@ -90,7 +92,9 @@ The virtual-time scheduler yields in one-millisecond steps during the opening sc
 
 ### Crash Tag Team Racing
 
-Set `QILIN_CRASH_TAG_TEAM_RACING_GEN_DIR` to the output of a complete experimental lift of the registered Crash XBE, then build the `crash_tag_team_racing` target. The runner accepts only the matching USA XBE. On Windows it played the opening movies, created a test save, and rendered the 3D park after confirming Enter the Park in the Single Player menu. An 18,000-frame run used scripted controller input to move Crash in the park and streamed more on-foot scenery. Crash's XAPI fiber switches require Win32 fibers in this runner. The 2×1 back buffer retains distinct samples across raw copies and uploads and uses the five-tap quincunx resolve. Texture uploads use the title's lifted XGraphics swizzlers and host bindings for palette and vertex-buffer locks.
+Set `QILIN_CRASH_TAG_TEAM_RACING_GEN_DIR` to the output of a complete experimental lift of the registered Crash XBE, then build the `crash_tag_team_racing` target. The runner accepts only the matching USA XBE. On Windows it played the opening movies, created a test save, and rendered the 3D park after confirming Enter the Park in the Single Player menu. An 18,000-frame run used scripted controller input to move Crash in the park and streamed more on-foot scenery. The 2×1 back buffer retains distinct samples across raw copies and uploads and uses the five-tap quincunx resolve. Texture uploads use the title's lifted XGraphics swizzlers and host bindings for palette and vertex-buffer locks.
+
+Crash's XAPI fiber switches use Win32 fibers on Windows, `ucontext` on glibc Linux (x86-64 and ARM64) and Intel macOS, and an ARM64 context-switch shim on Apple Silicon macOS. The Windows fiber lifecycle passed a local smoke test. Native Linux and macOS fiber execution remains to be verified.
 
 ### The Simpsons: Hit & Run and Scarface
 

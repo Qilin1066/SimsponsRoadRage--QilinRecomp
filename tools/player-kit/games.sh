@@ -59,7 +59,7 @@ write_xbox_disc_input() {
     printf 'identify={qilin} identify {input} --json --build {game:build} --allow-disc-image\n'
 }
 
-# The Windows launcher overlays these profiles on the shared game.txt.
+# The desktop launcher overlays these profiles on the shared game.txt.
 write_windows_game_profile() (
     profile_dir=$1 key=$2 title=$3 build=$4 product=$5 exe=$6 archive=$7
     {
@@ -83,6 +83,16 @@ write_windows_game_profiles() (
         'The Simpsons: Hit & Run (PAL)' VU-021 SimpsonsHitAndRun.exe libhit_and_run_runner.a
     write_windows_game_profile "$profiles_dir" scarface 'Scarface: The World Is Yours' \
         'Scarface: The World Is Yours (USA, Europe)' VU-063 Scarface.exe libscarface_runner.a
+)
+
+# Desktop packaging uses the same profile keys and runner libraries. Keep the
+# Windows functions for existing packaging callers and use native executable names.
+write_desktop_game_profiles() (
+    write_windows_game_profiles "$1"
+    for profile in "$1"/games/*.txt; do
+        sed 's/\.exe$//' "$profile" > "$profile.tmp"
+        mv "$profile.tmp" "$profile"
+    done
 )
 # Copies the licences every download shares into <LICENSES folder>, by
 # component: this project's (GPL-3.0); SDL3 (fetched by CMake into <build>);
