@@ -7,6 +7,14 @@
       "frames": 4200,
       "timeout": 90,
       "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,3300:a,3400:a/700"
+    },
+    {
+      "name": "roadrage-sunday-bart-evergreen",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 4200,
+      "timeout": 90,
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1750:down,1800:start,2000:right,2100:start,2400:a,2700:a,3000:a,3300:a,3400:a/700"
     }
   ]
 }

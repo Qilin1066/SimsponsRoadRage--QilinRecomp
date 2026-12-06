@@ -1,22 +1,31 @@
 # Changelog
 
-All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While the recompiler is being built, a minor bump (0.**x**) marks a milestone and a patch bump (0.x.**y**) a fix. 1.0.0 will be the first build that plays the game. Past entries are never rewritten.
+All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). While the recompiler is being built, a minor bump (0.**x**) marks a milestone and a patch bump (0.x.**y**) a fix. Version 1.0.0 targets complete Road Rage playability. Past entries are never rewritten.
 
 ## [Unreleased]
+
+## [0.5.0] - 2026-12-06
 
 ### Added
 
 - Multi-game Xbox profiles and runners for Crash Tag Team Racing, Dark Summit, The Simpsons: Hit & Run, and Scarface, introduced in `049b4f5`.
 - Local startup shader preparation, embedded shared renderer shaders, and a persistent translated SPIR-V cache, included with the multi-game runtime updates in `1027f6c`.
 - Portable guest fiber implementations for Linux glibc and macOS, plus desktop packaging and link checks for the four additional runners. Native execution verification on Linux and macOS remains pending.
-- A local route regression tool that checks successful completion, clock warnings, final-frame hashes, and audio hashes. The initial verified route covers Homer's Evergreen Terrace race.
+- A local route regression tool that checks successful completion, clock warnings, final-frame hashes, and audio hashes. Verified routes cover Homer's Evergreen Terrace race, Bart's Sunday Drive, the PAL Hit & Run title screen, and a separate debug fixture for Bart in Entertainment District.
 - A CI check that recompiles and runs the synthetic file-I/O program with checked guest memory accesses.
+- A local crash-report action in the launcher that archives recent logs, the runner fingerprint, and the latest available F9 capture.
 
 ### Fixed
 
 - Directory, disk-control, and volume-dismount operations complete optional events and queue user APC callbacks for the next alertable wait.
-- The differential-test driver supplies matching incoming arithmetic flags to Road Rage's Bink MMX probe. Targeted expanded checks match without masking output bytes. The full current-lifter sweep remains pending a rebuilt differential-test library.
+- The differential-test driver supplies matching incoming arithmetic flags to Road Rage's Bink MMX probe without masking output bytes. A fresh current-library float-heavy sweep completed 196,931 trials over 12,322 selected functions with zero mismatches. Of those functions, 8,642 had at least one ordinary completed match and 3,680 had none in this run.
 - Stale Road Rage lift counts and graphics support claims in the README and technical documentation.
+- PAL Hit & Run push-buffer recording reservations preserve the guest cursor and segment byte count.
+- File metadata queries report access masks, mode, alignment, and empty extended attributes. Raw-device I/O supports completion APCs.
+- Linear RGB565 movie transfers use specialized row conversion, and ordinary framebuffer uploads convert directly into the renderer's mapped submission buffer.
+- Shared runner initialization selects the verified build and its runtime bindings from profile tables.
+- Dark Summit delivers swap and vertical-blank callback payloads using the emulated refresh clock.
+- Back-buffer textures used by disjoint offscreen passes can sample the existing GPU image directly, retaining snapshots for feedback draws.
 
 ## [0.4.0] - 2026-12-05
 

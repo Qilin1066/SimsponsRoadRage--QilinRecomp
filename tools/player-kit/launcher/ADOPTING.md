@@ -1,12 +1,14 @@
 # Adopting the launcher in another project
 
-This folder, `tools/player-kit/launcher/`, is the players' launcher (`Play <Title>`) for Windows, Linux and macOS, with "Play on iPad" from the Mac. It names no game. Everything about the game is in the download's `kit/game.txt`, and what the game's data is, the project's recompiler says (`qilin identify`). So the folder is copied **unchanged** into each project. There is no shared repository: Toy Commander's copy (ToyCommander--QilinRecomp) is the master, and the other projects copy it again when it moves on.
+This folder, `tools/player-kit/launcher/`, is the players' launcher (`Play <Title>`) for Windows, Linux and macOS, with "Play on iPad" from the Mac. The upstream design obtains game configuration from the download's `kit/game.txt` and validates game data through the project's recompiler (`qilin identify`). Toy Commander's copy (ToyCommander--QilinRecomp) is the upstream master. Road Rage maintains the local differences described below and in `docs/platforms.md`.
 
 ## Keeping copies in step
 
-- **Copy the whole folder verbatim**, `tools/player-kit/launcher/` and everything in it, to the same path in the project. Don't edit a copy. A fix belongs in the master, and is then copied out again.
+- Upstream adopters copy the whole `tools/player-kit/launcher/` folder verbatim and contribute shared fixes to the master. Synchronizing Road Rage's local fork also requires reviewing its documented changes.
 - **`LAUNCHER_VERSION`** holds one number. It goes up by one with every change to this folder (code, tests, CMake or this file). A project knows how far behind it is by comparing its copy's number with the master's. The number is in every `build.log` ("launcher N") and is defined as `QILIN_LAUNCHER_VERSION` for the code.
 - A change that needs something new from projects (a new `game.txt` key with no default, a change to the identify contract) must say so here, under "Changes that need the projects".
+
+Road Rage keeps local launcher changes documented in `docs/platforms.md`. This copy also offers **Save crash report** when a desktop game exits with an error. The action creates a `.tar.gz` under the selected title's `work/crash-reports` with the last MiB of each available log, build identification including the runner's SHA-256, and the newest F9 capture when available. A capture can contain game frames and logs can contain local paths. The player chooses what to share. When syncing from Toy Commander, retain this local action or adopt equivalent upstream functionality.
 
 ## The identify contract
 

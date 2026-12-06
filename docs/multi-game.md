@@ -27,6 +27,8 @@ After a build, the launcher gives the verified disc build's shader warm-up route
 
 ## Current lift results
 
+The local regression manifests now include Road Rage's Homer race and Bart's Sunday Drive in Evergreen Terrace, plus a separate PAL Hit & Run title-screen checkpoint at virtual frame 1,500. Sunday Drive completed with zero clock warnings, and Hit & Run's title checkpoint matched its frame and audio hashes on a fresh replay. Further maps need unlocked save progression, which the regression tool can copy into a private disk with `--seed-saves`.
+
 The counts cover functions selected by each build's current profile. A call-target stub dispatches through a native runtime replacement when one is registered and reports the missing address otherwise. These counts do not measure coverage of every function in the original executable.
 
 | Game | Functions lifted | Call-target stubs |
@@ -57,7 +59,9 @@ A linear ARGB texture backed by a caller-owned packed back buffer uses a GPU sna
 
 ### The Simpsons: Road Rage
 
-The historical full `--trials 8` differential run reported 8 mismatches in 73,914 trials, all from a saved flags byte below the stack in Bink callers `0x196C70` and `0x19ACC0`. A targeted rerun after the harness began supplying the original caller's arithmetic flags to the matching MMX probe call turned all 8 mismatches into bit-for-bit passes. Of the 12 targeted trials, 3 faulted in both emulators and 1 hit the instruction budget. The harness still compares every written byte. The full and float-heavy suites after this change remain pending.
+The historical full `--trials 8` differential run reported 8 mismatches in 73,914 trials, all from a saved flags byte below the stack in Bink callers `0x196C70` and `0x19ACC0`. A targeted rerun after the harness began supplying the original caller's arithmetic flags to the matching MMX probe call turned all 8 mismatches into bit-for-bit passes. Of the 12 targeted trials, 3 faulted in both emulators and 1 hit the instruction budget. The harness still compares every written byte.
+
+The fresh current-library sweep with `--variants 4 --trials 16 --seed 2` completed 196,931 trials over 12,322 selected functions with zero mismatches. It recorded an ordinary completed match for 8,642 functions. The other 3,680 functions had no ordinary completed match in this run, so execution coverage remains limited by the supplied states, faults, and instruction budgets.
 
 The 4,200-frame virtual-time script in [the runtime guide](runtime.md) reached an in-game race with Homer in Evergreen Terrace. On a GTX 1080 Ti, the Windows `/O2` build reported 278–308 frames per wall-clock second in the late race in headless mode. The `/Od` bring-up build reported roughly 32–35 FPS over the same stretch. Both issued 292,190 draw calls in the final 300 frames, and their final frame PNGs had the same SHA-256. These are headless measurements with the guest clock in virtual time.
 

@@ -58,7 +58,7 @@ The settings are in the game's own menu (F1 or Esc; on a controller, Back and St
 | Function discovery, control flow and byte coverage | ✅ `.text` mapped into regions with evidence; no unknown byte in lifted code, every jump table in it proven ([`docs/code-analysis.md`](docs/code-analysis.md)) |
 | Lifter, x86 → C++ | ✅ all 12,322 functions selected by the Road Rage profile lift, including Bink |
 | XDK functions named (XbSymbolDatabase) | ✅ 315 (Direct3D 8, DirectSound, XAPI, XGraphics) |
-| Differential test against the original x86 | 🔨 73,914 trials, with 8 mismatches in 2 Bink functions that differ in a saved flags byte below the stack ([`docs/recompiler-core.md`](docs/recompiler-core.md)) |
+| Differential test against the original x86 | 196,931 trials, zero unexplained mismatches. Of 12,322 selected functions, 8,642 completed at least one ordinary matching trial ([`docs/recompiler-core.md`](docs/recompiler-core.md)) |
 | Runtime: kernel, scheduler, file system; `qilin_run` | ✅ the game starts at its lifted entry point and runs into a race |
 | Renderer (Vulkan 1.3), audio engine, window, controllers, sound output (SDL3) | ✅ driven by the game |
 | Direct3D (XDK 4034) | ✅ native over the renderer, ported to this build ([`docs/graphics.md`](docs/graphics.md)) |

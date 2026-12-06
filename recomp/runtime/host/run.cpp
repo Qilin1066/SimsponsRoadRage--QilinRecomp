@@ -56,17 +56,47 @@ using namespace qilin;
 
 namespace {
 
-#ifdef QILIN_DARK_SUMMIT_BRINGUP
-constexpr const SupportedBuild& kRunnerBuild = kDarkSummit;
-#elif defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP)
-constexpr const SupportedBuild& kRunnerBuild = kCrashTagTeamRacing;
-#elif defined(QILIN_HIT_AND_RUN_BRINGUP)
-constexpr const SupportedBuild& kRunnerBuild = kHitAndRun;
-#elif defined(QILIN_SCARFACE_BRINGUP)
-constexpr const SupportedBuild& kRunnerBuild = kScarface;
-#else
-constexpr const SupportedBuild& kRunnerBuild = kRoadRage;
+#ifndef QILIN_RUNNER_KEY
+#define QILIN_RUNNER_KEY "roadrage"
 #endif
+
+constexpr const SupportedBuild* selected_build() {
+    for (const auto* build : kGameBuilds)
+        if (build->key == QILIN_RUNNER_KEY) return build;
+    return nullptr;
+}
+static_assert(selected_build(), "QILIN_RUNNER_KEY must name a registered game build");
+constexpr const SupportedBuild& kRunnerBuild = *selected_build();
+
+struct RunnerProfile {
+    const SupportedBuild& build;
+    void (*natives)();
+    void (*graphics)(const host::D3dConfig&);
+    void (*input)(platform::Input*);
+    void (*sound)(const std::string&, platform::AudioOut*);
+    uint32_t startup = 0;
+    host::HleFn startup_handler = nullptr;
+    uint32_t debug_output = 0;
+};
+
+constexpr RunnerProfile kRunnerProfiles[] = {
+    {kDarkSummit, host::register_dark_summit_natives, host::register_dark_summit_d3d,
+     host::register_dark_summit_xinput, host::register_dark_summit_dsound},
+    {kCrashTagTeamRacing, host::register_crash_tag_team_racing_natives, host::register_crash_tag_team_racing_d3d,
+     host::register_crash_tag_team_racing_xinput, host::register_crash_dsound},
+    {kHitAndRun, host::register_hit_and_run_bink, host::register_hit_and_run_d3d,
+     host::register_hit_and_run_xinput, host::register_hit_and_run_dsound,
+     0x126B7A, host::xapi_flat_startup<0x35DAE0>, 0x20B17E},
+    {kScarface, host::register_scarface_bink, host::register_scarface_d3d,
+     host::register_scarface_xinput, host::register_scarface_dsound,
+     0x235B8C, host::xapi_flat_startup<0x4C5ED8>, 0x309380},
+};
+
+constexpr const RunnerProfile* runner_profile() {
+    for (const auto& profile : kRunnerProfiles)
+        if (profile.build.key == kRunnerBuild.key) return &profile;
+    return nullptr;
+}
 
 struct ShaderWarmup {
     const SupportedBuild& build;
@@ -391,68 +421,45 @@ int main(int argc, char** argv) {
     host::virtual_memory().init(c.mem, mm.ram_size, rt::kVirtualLimit, true);
 
     host::register_kernel();
-#if defined(QILIN_DARK_SUMMIT_BRINGUP) || defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP) || \
-    defined(QILIN_HIT_AND_RUN_BRINGUP) || defined(QILIN_SCARFACE_BRINGUP)
-    static std::unique_ptr<platform::Window> runner_window;
-    static std::unique_ptr<platform::Input> runner_input;
-    if (!headless) {
-        std::string why;
-        runner_window = platform::Window::create(std::string(kRunnerBuild.game), 640, 480, fullscreen, &why);
-        if (!runner_window) {
-            std::printf("qilin_run: no window (%s); running headless\n", why.c_str());
-            headless = true;
-        }
-    }
-    if (runner_window) {
-        runner_input = std::make_unique<platform::Input>();
-        runner_input->start();
-        runner_input->set_keys(platform::default_settings().keys);
-        d3d.window = runner_window.get();
-        d3d.input = runner_input.get();
-        // Keep the window responsive while the guest waits without swapping.
-        host::add_idle_hook([](rt::Context&) {
-            if (!host::sched::on_main_thread()) return;
-            runner_window->pump(runner_input.get());
-            if (runner_window->quit_requested()) {
-                host::shutdown_player();
-                std::exit(0);
+    if (const auto* profile = runner_profile()) {
+        static std::unique_ptr<platform::Window> runner_window;
+        static std::unique_ptr<platform::Input> runner_input;
+        if (!headless) {
+            std::string why;
+            runner_window = platform::Window::create(std::string(kRunnerBuild.game), 640, 480, fullscreen, &why);
+            if (!runner_window) {
+                std::printf("qilin_run: no window (%s); running headless\n", why.c_str());
+                headless = true;
             }
-        });
+        }
+        if (runner_window) {
+            runner_input = std::make_unique<platform::Input>();
+            runner_input->start();
+            runner_input->set_keys(platform::default_settings().keys);
+            d3d.window = runner_window.get();
+            d3d.input = runner_input.get();
+            // Keep the window responsive while the guest waits without swapping.
+            host::add_idle_hook([](rt::Context&) {
+                if (!host::sched::on_main_thread()) return;
+                runner_window->pump(runner_input.get());
+                if (runner_window->quit_requested()) {
+                    host::shutdown_player();
+                    std::exit(0);
+                }
+            });
+        }
+        static std::unique_ptr<platform::AudioOut> runner_sound;
+        if (!headless && !mute) {
+            runner_sound = std::make_unique<platform::AudioOut>();
+            runner_sound->start(audio::kOutputRate, 2);
+        }
+        if (profile->startup) host::register_hle(profile->startup, "XAPI flat startup", profile->startup_handler);
+        if (profile->debug_output) host::register_debug_output(profile->debug_output);
+        profile->natives();
+        profile->graphics(d3d);
+        profile->input(runner_input.get());
+        profile->sound(dump_audio, runner_sound.get());
     }
-#endif
-#if defined(QILIN_DARK_SUMMIT_BRINGUP) || defined(QILIN_HIT_AND_RUN_BRINGUP) || \
-    defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP) || defined(QILIN_SCARFACE_BRINGUP)
-    static std::unique_ptr<platform::AudioOut> runner_sound;
-    if (!headless && !mute) {
-        runner_sound = std::make_unique<platform::AudioOut>();
-        runner_sound->start(audio::kOutputRate, 2);
-    }
-#endif
-#ifdef QILIN_DARK_SUMMIT_BRINGUP
-    host::register_dark_summit_natives();
-    host::register_dark_summit_d3d(d3d);
-    host::register_dark_summit_xinput(runner_input.get());
-    host::register_dark_summit_dsound(dump_audio, runner_sound.get());
-#elif defined(QILIN_CRASH_TAG_TEAM_RACING_BRINGUP)
-    host::register_crash_tag_team_racing_natives();
-    host::register_crash_tag_team_racing_xinput(runner_input.get());
-    host::register_crash_tag_team_racing_d3d(d3d);
-    host::register_crash_dsound(dump_audio, runner_sound.get());
-#elif defined(QILIN_HIT_AND_RUN_BRINGUP)
-    host::register_hle(0x126B7A, "XAPI flat startup", host::xapi_flat_startup<0x35DAE0>);
-    host::register_debug_output(0x20B17E);
-    host::register_hit_and_run_bink();
-    host::register_hit_and_run_xinput(runner_input.get());
-    host::register_hit_and_run_dsound(dump_audio, runner_sound.get());
-    host::register_hit_and_run_d3d(d3d);
-#elif defined(QILIN_SCARFACE_BRINGUP)
-    host::register_hle(0x235B8C, "XAPI flat startup", host::xapi_flat_startup<0x4C5ED8>);
-    host::register_debug_output(0x309380);
-    host::register_scarface_bink();
-    host::register_scarface_d3d(d3d);
-    host::register_scarface_xinput(runner_input.get());
-    host::register_scarface_dsound(dump_audio, runner_sound.get());
-#endif
     if (supported) {
         host::register_game_natives();
         // The settings (roadrage.ini in the data folder): written with the defaults the first time.

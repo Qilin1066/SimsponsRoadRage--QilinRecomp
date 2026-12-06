@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "build.hpp"
+#include "crash_report.hpp"
 #include "input.hpp"
 #include "kit.hpp"
 #include "platform.hpp"
@@ -99,6 +100,46 @@ void copy_program(const fs::path& from, const fs::path& to) {
     fs::permissions(to, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec, fs::perm_options::add, ec);
 }
 
+void test_crash_report(Kit kit) {
+    kit.work = kit.top / "report-work";
+    fs::create_directories(kit.work);
+    Command game;
+    game.cwd = kit.top;
+    game.args = {"--data-dir", "report-player-data"};
+    const fs::path captures = runner_capture_folder(kit, game);
+    CHECK(captures == kit.top / "report-player-data" / "captures");
+    const fs::path latest = captures / "20261206-030405";
+    fs::create_directories(latest);
+    put(latest / "trace.txt", "interrupted capture\n");
+    put(latest / "save.bin", "unrelated save\n");
+    put(captures / "20261205-030405.tar", "older capture\n");
+    put(kit.game_exe(), "report fixture executable\n");
+    put(kit.run_log(), "discard this\n" + std::string(1 << 20, 'x') + "retain this\n");
+    put(kit.run_errors(), "fixture error\n");
+    put(kit.build_log(), "fixture build\n");
+    const auto report = save_crash_report(kit, captures, 3);
+    CHECK(report.has_value());
+    if (!report) {
+        std::printf("%s\n", report.error().c_str());
+        return;
+    }
+    CHECK(report->parent_path() == kit.work / "crash-reports");
+    const fs::path extracted = kit.work / "extracted";
+    fs::create_directory(extracted);
+    const auto unpacked = unpack(*report, extracted, kit.work / "unpack.log");
+    CHECK(unpacked.has_value());
+    if (!unpacked) return;
+    const auto metadata = read_file(extracted / "report.txt");
+    CHECK(metadata && metadata->contains(file_hash(kit.game_exe())) && metadata->contains("Exit: exit code 3"));
+    const auto output = read_file(extracted / "run.log");
+    CHECK(output && output->size() == (1 << 20) && output->ends_with("retain this\n"));
+    CHECK(read_file(extracted / "run-errors.log") == "fixture error\n");
+    CHECK(read_file(extracted / "build.log") == "fixture build\n");
+    CHECK(read_file(extracted / latest.filename() / "trace.txt") == "interrupted capture\n");
+    CHECK(!fs::exists(extracted / latest.filename() / "save.bin"));
+    CHECK(!fs::exists(extracted / "20261205-030405.tar"));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -159,6 +200,7 @@ int main(int argc, char** argv) {
     }
     const Kit kit = *loaded;
     CHECK(kit.title == "Fixture" && kit.exe == exe && kit.version == "launcher-test");
+    test_crash_report(kit);
     CHECK(kit.compiler() == compiler);
     CHECK(kit.wanted() == "Fixture (World), T-0 version 1.000");
     // game.txt's defaults: Toy Commander's first downloads.

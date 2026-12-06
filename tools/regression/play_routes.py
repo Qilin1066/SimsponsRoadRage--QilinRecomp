@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -16,12 +18,23 @@ def sha256(path):
             digest.update(block)
     return digest.hexdigest()
 
+def save_files(folder):
+    hashes = {}
+    for path in sorted(folder.rglob("*")):
+        if path.is_symlink():
+            raise RuntimeError("save folders must contain regular files and directories")
+        if path.is_file():
+            hashes[path.relative_to(folder).as_posix()] = sha256(path)
+    return hashes
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--routes", type=Path, default=Path(__file__).with_name("routes.json"))
     parser.add_argument("--runner-dir", type=Path, required=True)
     parser.add_argument("--disc", action="append", default=[], metavar="GAME=PATH")
+    parser.add_argument("--seed-saves", action="append", default=[], metavar="GAME=PARTITION1_PATH",
+                        help="Copy existing progression into each isolated route disk")
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("work/regression"))
     parser.add_argument("--route", action="append", help="Run only the named route, repeatable")
@@ -33,6 +46,18 @@ def main():
         if not separator or not game or not path:
             parser.error("--disc requires GAME=PATH")
         discs[game] = Path(path).resolve()
+    seeds = {}
+    for seed in args.seed_saves:
+        game, separator, path = seed.partition("=")
+        if not separator or not game or not path or not Path(path).is_dir():
+            parser.error("--seed-saves requires GAME=PARTITION1_PATH pointing to a directory")
+        seeds[game] = Path(path).resolve()
+    seed_hashes = {}
+    try:
+        for game, folder in seeds.items():
+            seed_hashes[game] = save_files(folder)
+    except (OSError, RuntimeError) as error:
+        parser.error(str(error))
 
     routes = json.loads(args.routes.read_text(encoding="utf-8"))["routes"]
     names = [route["name"] for route in routes]
@@ -83,9 +108,17 @@ def main():
         if route.get("press_port_2"):
             command.extend(["--press-port", "2", route["press_port_2"]])
         command.append(str(discs[route["game"]]))
+        environment = os.environ.copy()
+        if route.get("debug_poke"):
+            environment["QILIN_POKE"] = route["debug_poke"]
         try:
+            if route["game"] in seeds:
+                shutil.copytree(seeds[route["game"]], disk / "partition1")
+                if save_files(disk / "partition1") != seed_hashes[route["game"]]:
+                    raise RuntimeError("seed saves changed while copying")
             with log.open("wb") as stream:
-                completed = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, timeout=float(route["timeout"]))
+                completed = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, timeout=float(route["timeout"]),
+                                           env=environment)
             if completed.returncode:
                 raise RuntimeError("runner exited " + str(completed.returncode))
             output = log.read_text(encoding="utf-8", errors="replace")
@@ -101,6 +134,10 @@ def main():
                 "frame_sha256": sha256(final_frame),
                 "audio_sha256": sha256(audio),
             }
+            if route["game"] in seeds:
+                result["seed_saves_sha256"] = seed_hashes[route["game"]]
+            if route.get("check_saves"):
+                result["save_files_sha256"] = save_files(disk / "partition1")
             results[route["name"]] = result
             if not args.record and baseline[route["name"]] != result:
                 raise RuntimeError("route definition, frame, or audio differs from baseline")
@@ -111,9 +148,14 @@ def main():
     if args.record and not failed:
         baseline.update(results)
         args.baseline.parent.mkdir(parents=True, exist_ok=True)
-        temporary = args.baseline.with_name(args.baseline.name + ".tmp")
-        temporary.write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(args.baseline)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.baseline.parent,
+                                         prefix=args.baseline.name + ".", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(json.dumps(baseline, indent=2) + "\n")
+        try:
+            temporary.replace(args.baseline)
+        finally:
+            temporary.unlink(missing_ok=True)
     print("Artifacts " + str(run), flush=True)
     return int(failed)
 

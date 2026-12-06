@@ -12,7 +12,7 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15 CACHE STRING "oldest macOS the runtime runs on")
 endif()
 # The single source of the version number (see CHANGELOG.md for the scheme).
-project(SimsponsRoadRage--QilinRecomp VERSION 0.4.0 LANGUAGES C CXX)
+project(SimsponsRoadRage--QilinRecomp VERSION 0.5.0 LANGUAGES C CXX)
 
 # ---- Language: C++23 everywhere (recompiler, runtime, generated code) ----
 set(CMAKE_CXX_STANDARD 23)
@@ -485,12 +485,18 @@ function(qilin_bringup_runner target game_key title)
     qilin_runner(${target} ${lifted_sources} "${game_dir}/table.cpp" "${game_dir}/stubs.cpp")
     target_include_directories(${target} PRIVATE "${game_dir}")
     target_compile_definitions(${target} PRIVATE QILIN_${game_suffix}_BRINGUP)
+    set_property(TARGET ${target} PROPERTY QILIN_RUNNER_KEY "${game_key}")
 endfunction()
 
 qilin_bringup_runner(dark_summit dark-summit "Dark Summit")
 qilin_bringup_runner(crash_tag_team_racing crash-tag-team-racing "Crash Tag Team Racing")
 qilin_bringup_runner(hit_and_run hit-and-run "The Simpsons: Hit & Run")
 qilin_bringup_runner(scarface scarface "Scarface: The World Is Yours")
+
+# The profile key affects only the runtime entry point. Keep it off lifted
+# translation units so changing the entry point does not invalidate them.
+set_property(SOURCE recomp/runtime/host/run.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "QILIN_RUNNER_KEY=\"$<IF:$<BOOL:$<TARGET_PROPERTY:QILIN_RUNNER_KEY>>,$<TARGET_PROPERTY:QILIN_RUNNER_KEY>,roadrage>\"")
 
 # ---- The player kit: everything qilin_run needs but the code lifted from default.xbe ----
 # For the downloads (tools/player-kit; the launcher builds the game from it,
@@ -614,9 +620,11 @@ if(QILIN_PLAYER_KIT)
         foreach(game IN ITEMS dark_summit crash_tag_team_racing hit_and_run scarface)
             set(runner "${game}_runner")
             string(TOUPPER "${game}" game_suffix)
+            string(REPLACE "_" "-" game_key "${game}")
             add_library(${runner} STATIC recomp/runtime/host/run.cpp)
             target_include_directories(${runner} PRIVATE recomp/src)
             target_compile_definitions(${runner} PRIVATE QILIN_${game_suffix}_BRINGUP)
+            set_property(TARGET ${runner} PROPERTY QILIN_RUNNER_KEY "${game_key}")
             if(QILIN_CHECKED_MEMORY)
                 target_compile_definitions(${runner} PRIVATE QILIN_CHECKED_MEMORY)
             endif()

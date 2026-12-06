@@ -173,7 +173,8 @@ struct DrawCmd {
     int32_t base_vertex = 0;
     const float* vs_uniforms = nullptr;
     const float* fs_uniforms = nullptr;
-    uint32_t textures[4] = {};  // from create_texture; 0 none
+    static constexpr uint32_t kBackBufferTexture = 0xFFFFFFFFu;  // unpacked back buffer, for draws into a different color target
+    uint32_t textures[4] = {};  // texture ID or kBackBufferTexture; 0 none
     SamplerDesc samplers[4];
 };
 

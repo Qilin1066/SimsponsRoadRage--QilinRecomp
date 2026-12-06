@@ -55,7 +55,11 @@ These are in the code as they were. Each is a property of that game's build that
 - `tools/difftest/difftest.py`: every lifted function against the original x86 under Unicorn (below). Needs the game.
 
 ## Differential test (`tools/difftest/`, v0.12.0)
-The full `--trials 8` run completed 73,914 trials. All 8 mismatches involved a saved flags byte below the stack in two Bink functions (`0x196C70` and `0x19ACC0`). The run is recorded under [Speed](#speed).
+The current Road Rage lift ran with `--variants 4 --trials 16 --seed 2` against Unicorn 2.1.4 on Windows x86-64. The test DLL was rebuilt from all 12,322 selected functions using LLVM-MinGW Clang 23.1.5 at `-O2`, with `-ffp-contract=off` and `-mllvm -fixup-byte-word-insts=false`. The run recorded 196,931 trials and zero unexplained mismatches.
+
+There were 74,146 ordinary matching trials, including 78 that called unlifted guest code. One additional trial matched after rounding an x87 register value to double, and one matched apart from NaN representation. Another 81,720 trials faulted in both versions and 41,063 were skipped. The harness recorded 440 time-cap events across function and variant pairs. Of the 12,322 functions, 8,642 completed at least one ordinary matching trial and 3,680 had none.
+
+The historical full `--trials 8` run recorded 73,914 trials and 8 mismatches in two Bink functions (`0x196C70` and `0x19ACC0`). The harness now passes the original caller's arithmetic flags into the corresponding unlifted MMX probe call, which accounts for the saved flags byte below the stack. It still compares every written byte. The historical run is recorded under [Speed](#speed).
 
 The sister project's, brought over with this build's addresses; its `docs/recompiler-core.md` describes the method in full (random guest states, the original's whole call tree in Unicorn, the lifted code on an identical copy, registers, x87 state, xmm lanes and every written byte compared bit for bit, the emulator corrections, the runaway guards). It lifts everything into a shared library built at `-O2` with warnings as errors, bounds-checked and write-traced memory. It needs Python's `unicorn` (2.1) and `mpmath`, a C++23 compiler and the game:
 

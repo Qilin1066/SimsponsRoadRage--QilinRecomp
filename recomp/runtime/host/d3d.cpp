@@ -331,6 +331,9 @@ struct Device {
     uint32_t depth = 0;  // the device's own depth-stencil surface, or 0
     uint32_t vblanks = 0, swaps = 0;
     uint32_t vblank_callback_tick = 0;
+    struct DarkDisplay {
+        uint32_t submitted = 0, displayed = 0, last_flip = 0;
+    } dark_display;
     uint64_t frames_shown = 0;  // presented by Swap (--dump-frames, --frames)
     // Bumped whenever the CPU may have changed a resource's memory: a lock
     // or a destroy (both reach D3D_BlockOnResource), or a CopyRects. A
@@ -414,7 +417,7 @@ struct Device {
         // (Billy Hatcher's rule).
         uint32_t pack_churn = 0, pack_changed = 0;
     };
-    CachedTexture back_buffer_snapshot;
+    CachedTexture back_buffer_snapshot, back_buffer_view;
     bool back_buffer_snapshot_valid = false;
     std::unordered_map<uint64_t, CachedTexture, KeyHash> textures;  // (never erased)
     FrontCache<CachedTexture> textures_front;
@@ -525,9 +528,8 @@ Device& device(const char* fn) {
 // ---------------------------------------------------------------- vblanks
 // The display's vertical blank: 60/1.001 Hz for NTSC, which the console's
 // settings select (ExQueryNonVolatileSetting). Swap waits for the vblank
-// after the presentation interval. The game sets no vblank callback
-// (D3DDevice_SetVerticalBlankCallback isn't called), so the count is only
-// the frame clock here.
+// after the presentation interval. Runners with a guest vblank callback
+// use the same clock to deliver its refresh count.
 constexpr double kVblankHz = 60000.0 / 1001.0;
 
 uint32_t vblanks_elapsed(const Device& d) {
@@ -535,7 +537,44 @@ uint32_t vblanks_elapsed(const Device& d) {
     return uint32_t(s * kVblankHz);
 }
 
+// Dark Summit's CRTC subobject at device+0x23E8 has cdecl callbacks at
+// +0x1C0 (Swap) and +0x1C4 (VBlank). Both take one pointer to stack data.
+constexpr uint32_t kDarkSwapCallback = 0x25A8, kDarkVBlankCallback = 0x25AC;
+
+void call_dark_display_callback(rt::Context& c, uint32_t callback, std::span<const uint32_t> payload) {
+    const rt::Context saved = c;
+    c.esp -= uint32_t(payload.size_bytes());
+    for (size_t i = 0; i < payload.size(); ++i) st(c, c.esp + 4 * uint32_t(i), payload[i]);
+    host::call_guest(c, callback, {c.esp});
+    c = saved;
+}
+
+void service_dark_vblank(rt::Context& c, Device& d, uint32_t tick) {
+    auto& display = d.dark_display;
+    while (d.vblank_callback_tick < tick) {
+        const uint32_t blank = ++d.vblank_callback_tick;
+        uint32_t flags = 0;
+        if (d.interval && blank - display.last_flip >= d.interval) {
+            flags = 2;  // the display was ready, with no queued swap
+            if (display.displayed != display.submitted) {
+                ++display.displayed;
+                display.last_flip = blank;
+                flags = 1;
+            }
+        }
+        const uint32_t callback = ld(c, device_storage() + kDarkVBlankCallback);
+        if (callback) {
+            const uint32_t data[] = {blank, display.displayed, flags};  // 0x16214A–0x162185
+            call_dark_display_callback(c, callback, data);
+        }
+    }
+}
+
 void service_vblank(rt::Context& c, Device& d) {
+    if (g_d3d_addresses == &kDarkSummitD3d) {
+        service_dark_vblank(c, d, vblanks_elapsed(d));
+        return;
+    }
     const uint32_t slot = g_d3d_addresses->vblank_callback_offset;
     if (!slot) return;
     const uint32_t tick = vblanks_elapsed(d);
@@ -553,6 +592,35 @@ void service_vblank(rt::Context& c, Device& d) {
         host::call_guest(c, callback, {});
         c = saved;
     }
+}
+
+void submit_dark_display_swap(rt::Context& c, Device& d) {
+    service_vblank(c, d);
+    auto& display = d.dark_display;
+    const uint32_t swap = ++display.submitted;
+    if (!d.interval) ++display.displayed;
+    const uint32_t callback = ld(c, device_storage() + kDarkSwapCallback);
+    if (!callback) return;
+
+    uint32_t data[] = {swap, 0, 0, 0, 0};  // immediate case at 0x1622BC
+    if (d.interval) {
+        const uint32_t blank = d.vblank_callback_tick;
+        const int32_t late = int32_t(blank - display.last_flip - d.interval + 1);
+        data[1] = late > 0 ? blank + 1 : display.last_flip + d.interval * (swap - display.displayed);
+        data[2] = uint32_t(std::max(0, late));
+        if (blank >= 2) {  // the original has no measured interval before a pair of vblanks
+            // 0x162377 reads RDTSC. Predict from the host's emulated refresh
+            // clock in guest CPU cycles, since physical scanout isn't exposed.
+            constexpr double kCpuHz = 733333333.0, kCyclesPerBlank = kCpuHz / kVblankHz;
+            const double seconds = std::chrono::duration<double>(clock::now() - d.epoch).count();
+            const uint64_t now = uint64_t(std::max(0.0, seconds) * kCpuHz);
+            const uint64_t predicted = uint64_t(double(data[1]) * kCyclesPerBlank);
+            const int32_t left = int32_t(uint32_t(predicted - now));
+            data[3] = left < 0 ? 1u : uint32_t(left);
+            data[4] = uint32_t(uint64_t(double(d.interval) * kCyclesPerBlank));
+        }
+    }
+    call_dark_display_callback(c, callback, data);
 }
 
 void block_until_vblank(rt::Context& c) {
@@ -1897,13 +1965,16 @@ void swap(rt::Context& c) {
         }
         st(c, device_storage() + swap_count_offset, ++d.swaps);
     }
+    if (g_d3d_addresses == &kDarkSummitD3d) {
+        // Dark Summit's timed two-surface copy path queues the display swap
+        // during COPY/ROTATE (0x169165). The remaining cases queue it on FINISH.
+        const uint32_t submit = copy_swap && d.interval && d.frame_buffers.size() < 3 ? 3u : 4u;
+        if (flags & submit) submit_dark_display_swap(c, d);
+    }
     if (!(flags & 4u)) {
         ret(c, d.swaps, 4);
         return;
     }
-    if (g_d3d_addresses == &kDarkSummitD3d &&
-        (ld(c, device_storage() + 0x25A8) || ld(c, device_storage() + 0x25AC)))
-        unmodelled("D3DDevice_Swap", "Dark Summit's swap or vblank callback");
 #if defined(QILIN_IOS)
     park_in_background(d);
 #endif
@@ -2255,19 +2326,24 @@ void copy_rects(rt::Context& c) {
         auto pixels = [&](const Move& mv, gfx::Image& im) {
             im.width = uint32_t(mv.r - mv.l) / sx, im.height = uint32_t(mv.b - mv.t) / sy;
             im.rgba.resize(size_t(im.width) * im.height * 4);
-            // Bink writes linear rows. Treat the common one- and two-sample
-            // 32-bit rows separately so there is no per-pixel format test or
-            // division, and average each byte with the same upward rounding.
-            if (from.linear && !from.rgb565 && sy == 1 && (sx == 1 || sx == 2)) {
-                auto rows = [&]<uint32_t Samples>() {
+            // Bink writes linear rows. The one- and two-sample paths can
+            // select the pixel format once and average each expanded channel
+            // with the same upward rounding as the general path.
+            if (from.linear && sy == 1 && (sx == 1 || sx == 2)) {
+                auto rows = [&]<bool Rgb565, uint32_t Samples>() {
+                    constexpr uint32_t bytes_per_pixel = Rgb565 ? 2 : 4;
+                    const auto load = [&](uint32_t addr) {
+                        if constexpr (Rgb565) return rgb565_to_argb(rt::ld16(m, addr, 0));
+                        else return rt::ld32(m, addr, 0);
+                    };
                     for (uint32_t y = 0; y < im.height; ++y) {
                         const uint32_t row = from.data + pixel_offset(from, uint32_t(mv.l), uint32_t(mv.t) + y);
                         uint8_t* out = im.rgba.data() + size_t(y) * im.width * 4;
                         for (uint32_t x = 0; x < im.width; ++x, out += 4) {
-                            const uint32_t at = row + 4 * Samples * x;
-                            uint32_t pixel = rt::ld32(m, at, 0);
+                            const uint32_t at = row + bytes_per_pixel * Samples * x;
+                            uint32_t pixel = load(at);
                             if constexpr (Samples == 2) {
-                                const uint32_t other = rt::ld32(m, at + 4, 0);
+                                const uint32_t other = load(at + bytes_per_pixel);
                                 pixel = (pixel | other) - (((pixel ^ other) & 0xFEFEFEFEu) >> 1);
                             }
                             out[0] = uint8_t(pixel >> 16);
@@ -2277,8 +2353,13 @@ void copy_rects(rt::Context& c) {
                         }
                     }
                 };
-                if (sx == 2) rows.operator()<2>();
-                else rows.operator()<1>();
+                if (from.rgb565) {
+                    if (sx == 2) rows.operator()<true, 2>();
+                    else rows.operator()<true, 1>();
+                } else {
+                    if (sx == 2) rows.operator()<false, 2>();
+                    else rows.operator()<false, 1>();
+                }
                 return;
             }
             for (int32_t y = mv.t; y < mv.b; y += int32_t(sy))
@@ -2409,9 +2490,37 @@ uint32_t reserve_push_space(rt::Context& c, uint32_t dev, uint32_t dwords) {
 
 void make_requested_space(rt::Context& c) { ret(c, reserve_push_space(c, arg(c, 0), arg(c, 1)), 8); }
 void make_requested_space_from_global(rt::Context& c) { ret(c, reserve_push_space(c, device_storage(), arg(c, 0)), 4); }
+
+std::optional<uint32_t> reserve_pal_guest_push_space(rt::Context& c) {
+    constexpr uint32_t kGuestPushMode = 0x04;
+    constexpr uint32_t kGuestPushBuffer = 0x760, kGuestPushBytes = 0x764;
+    const uint32_t dev = device_storage();
+    if (!(ld(c, dev + kDevFlags) & kGuestPushMode)) return std::nullopt;
+
+    // PAL 0x223A1F–0x223A42 counts the bytes already written in this
+    // segment, then starts again at the guest buffer's Data pointer. It
+    // leaves the limit alone and ignores the two ring reservation sizes.
+    constexpr const char* fn = "D3D push-buffer reservation";
+    (void)device(fn);
+    const uint32_t buffer = ld(c, dev + kGuestPushBuffer);
+    if (!buffer) unmodelled(fn, "recording without a PAL guest push buffer");
+    const uint32_t begin = ld(c, buffer + 4);
+    const uint32_t segment_bytes = ld(c, dev) - begin;
+    st(c, dev + kGuestPushBytes, ld(c, dev + kGuestPushBytes) + segment_bytes);
+    st(c, dev, begin);
+    return begin;
+}
+
+void make_space_pal(rt::Context& c) {
+    if (const auto at = reserve_pal_guest_push_space(c)) ret(c, *at, 0);
+    else make_space(c);
+}
+
 void make_requested_space_pal(rt::Context& c) {
-    if (ld(c, device_storage() + kDevFlags) & 4)
-        unmodelled("D3D push-buffer reservation", "reserving space in a PAL guest push buffer");
+    if (const auto at = reserve_pal_guest_push_space(c)) {
+        ret(c, *at, 8);
+        return;
+    }
     const uint64_t bytes = std::max(arg(c, 0), arg(c, 1));
     ret(c, reserve_push_space(c, device_storage(), uint32_t((bytes + 3) / 4)), 8);
 }
@@ -3046,9 +3155,9 @@ struct TextureHeader {
 const Device::CachedTexture* target_texture(rt::Context& c, Device& d, const TextureHeader& tex);
 const Device::CachedTexture* depth_texture(rt::Context& c, Device& d, const TextureHeader& tex);
 
-// A texture header can point at the default back buffer's storage. Sample a
-// GPU copy of the current contents so the draw can still write the back buffer.
-const Device::CachedTexture* back_buffer_texture(rt::Context& c, Device& d, const TextureHeader& tex) {
+// A texture header can point at the default back buffer's storage. Draws into
+// that storage need a snapshot. Offscreen draws can sample the image directly.
+const Device::CachedTexture* back_buffer_texture(rt::Context& c, Device& d, const TextureHeader& tex, uint32_t offscreen) {
     const auto& [data, format, size] = tex;
     if (((format >> 8) & 0xFF) != kFmtLinA8R8G8B8 || d.frame_buffers.empty() || ((format >> 16) & 0xF) > 1 ||
         ((format >> 4) & 0xF) != 2 || (format & 4u)) return nullptr;
@@ -3062,6 +3171,24 @@ const Device::CachedTexture* back_buffer_texture(rt::Context& c, Device& d, cons
     const uint32_t width = d.width * samples;
     if (!size || size != ld(c, surface + 16) || surface_size(format, size) != std::pair{width, d.height}) return nullptr;
 
+    if (offscreen && !d.renderer->config().packed_2x_back_buffer) {
+        const uint32_t dst = ld(c, offscreen + 4);
+        const auto target = d.targets.find(dst);
+        if (target != d.targets.end()) {
+            const auto& rt = target->second;
+            const uint64_t dst_pitch = rt.pitch ? rt.pitch : uint64_t(rt.texture.width) * 4;
+            const uint64_t dst_end = uint64_t(dst) + dst_pitch * rt.texture.height;
+            const uint64_t back_end = uint64_t(data) + uint64_t((size >> 24) + 1) * 64 * d.height;
+            if (dst && (dst_end <= data || back_end <= dst)) {
+                auto& view = d.back_buffer_view;
+                view.id = gfx::DrawCmd::kBackBufferTexture;
+                view.linear = true;
+                view.width = width;
+                view.height = d.height;
+                return &view;
+            }
+        }
+    }
     Device::CachedTexture& snapshot = d.back_buffer_snapshot;
     if (!snapshot.id) {
         snapshot.id = d.renderer->create_render_target(width, d.height);
@@ -3082,8 +3209,8 @@ const Device::CachedTexture* back_buffer_texture(rt::Context& c, Device& d, cons
 // keeps at +0xC08 (SetPalette, lifted): 256
 // A8R8G8B8 entries at most (D3DPalette's size code: 256 >> code), part of
 // what the cached texture is made from.
-const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char* fn, const TextureHeader& tex, uint32_t stage) {
-    if (const Device::CachedTexture* t = back_buffer_texture(c, d, tex)) return t;
+const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char* fn, const TextureHeader& tex, uint32_t stage, uint32_t offscreen) {
+    if (const Device::CachedTexture* t = back_buffer_texture(c, d, tex, offscreen)) return t;
     if (const Device::CachedTexture* t = target_texture(c, d, tex)) return t;
     if (const Device::CachedTexture* t = depth_texture(c, d, tex)) return t;
     const auto& [data, format, size] = tex;
@@ -4735,6 +4862,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
 
     // The back buffer, or a texture the game renders into.
     const auto [target_w, target_h] = apply_target(c, d, fn);
+    const uint32_t drawn_into = ld(c, dev + boot_fields().render_target);
+    const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
 
     gfx::DrawCmd cmd;
     // The vertex program at the selected slot of the GPU's program memory,
@@ -4884,7 +5013,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         constexpr uint32_t kSamples = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 6 | 1u << 7 | 1u << 9 | 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 15 | 1u << 16;
         if (!tex || !(kSamples >> mode & 1)) continue;
         const TextureHeader header{ld(c, tex + 4), ld(c, tex + 12), ld(c, tex + 16)};
-        const Device::CachedTexture* t = stage_texture(c, d, fn, header, stage);
+        const Device::CachedTexture* t = stage_texture(c, d, fn, header, stage, frame_buffer ? 0 : drawn_into);
         cs.texture_dims[stage] = uint8_t(t->dims);
         cmd.textures[stage] = t->id;
         cmd.samplers[stage] = stage_sampler(c, d, fn, stage, t->linear, std::max(1u, header.format >> 16 & 0xF));
@@ -4982,8 +5111,6 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // 2D or 3D, from the transform state (flat_layer). 2D is drawn with no
     // anisotropic filtering (the setting is for the 3D world's textures) and,
     // on a picture wider than 4:3, placed by the HUD setting below.
-    const uint32_t drawn_into = ld(c, dev + boot_fields().render_target);
-    const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
     const bool flat = !g_d3d_addresses->newer_device && flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vs_key, vsu.data());
     if (flat)
         for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
@@ -5618,6 +5745,7 @@ D3dConfig& config_storage() {
 struct D3dBootHooks {
     uint32_t create, clear, tile, space, requested_space, resource_wait, swap;
     HleFn reserve = make_requested_space_from_global;
+    HleFn make_room = make_space;
 };
 
 void register_d3d_boot(const D3dConfig& config, const D3dAddresses& addresses, D3dBootHooks hooks) {
@@ -5626,7 +5754,7 @@ void register_d3d_boot(const D3dConfig& config, const D3dAddresses& addresses, D
     register_hle(hooks.create, "Direct3D_CreateDevice", create_device);
     register_hle(hooks.clear, "D3DDevice_Clear", clear);
     register_hle(hooks.tile, "D3DDevice_SetTile", set_tile);
-    register_hle(hooks.space, "D3DDevice_MakeSpace", make_space);
+    register_hle(hooks.space, "D3DDevice_MakeSpace", hooks.make_room);
     register_hle(hooks.requested_space, "D3D push-buffer reservation", hooks.reserve);
     register_hle(hooks.resource_wait, "D3D_BlockOnResource", block_on_resource);
     register_hle(hooks.swap, "D3DDevice_Swap", swap);
@@ -5666,6 +5794,9 @@ void shutdown_player() {
 void register_dark_summit_d3d(const D3dConfig& config) {
     g_d3d_addresses = &kDarkSummitD3d;
     config_storage() = config;
+    add_idle_hook([](rt::Context& c) {
+        if (g_device) service_vblank(c, *g_device);
+    });
     register_hle(dark_summit::kD3dCreateDevice, "Direct3D_CreateDevice", create_device);
     register_hle(dark_summit::kD3dReset, "D3DDevice_Reset", reset);
     register_hle(dark_summit::kD3dRelease, "D3DDevice_Release", device_release);
@@ -5742,7 +5873,7 @@ void register_hit_and_run_d3d(const D3dConfig& config) {
     register_hle(hit_and_run::kD3dDeviceRelease, "D3DDevice_Release", device_release);
     register_d3d_boot(config, kHitAndRunD3d, {hit_and_run::kD3dCreateDevice, hit_and_run::kD3dClear,
         hit_and_run::kD3dSetTile, hit_and_run::kD3dMakeSpace, hit_and_run::kD3dMakeRequestedSpace,
-        hit_and_run::kD3dBlockOnResource, hit_and_run::kD3dSwap, make_requested_space_pal});
+        hit_and_run::kD3dBlockOnResource, hit_and_run::kD3dSwap, make_requested_space_pal, make_space_pal});
     register_hle(hit_and_run::kD3dKickOffAndWait, "D3D_KickOffAndWaitForIdle", kick_off_and_wait);
     register_hle(hit_and_run::kD3dDrawVertices, "D3DDevice_DrawVertices", draw_vertices);
     register_hle(hit_and_run::kD3dDrawIndexed, "D3DDevice_DrawIndexedVertices", draw_indexed_vertices);

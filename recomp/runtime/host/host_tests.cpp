@@ -425,6 +425,11 @@ int main() {
         CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("D:\\BUNDLES\\common.DAT", kDos), iosb, 1, 0x60}) == 0);
         const uint32_t h = g.u32(handle);
         CHECK(h != 0 && g.u32(iosb) == 0 && g.u32(iosb + 4) == 1);  // FILE_OPENED
+        CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 4, 7}) == 0 && g.u32(buf) == 0);
+        CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 4, 8}) == 0 && g.u32(buf) == 0x120089);
+        CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 4, 16}) == 0 && g.u32(buf) == 0x20);
+        CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 4, 17}) == 0 && g.u32(buf) == 0);
+        CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 3, 16}) == 0xC0000004 && g.u32(iosb + 4) == 0);
         g.put32(off, 0);
         g.put32(off + 4, 0);
         CHECK(g.call("NtReadFile", {h, 0, 0, 0, iosb, buf, 5, off}) == 0 && g.u32(iosb + 4) == 5);
@@ -1117,6 +1122,16 @@ int main() {
         CHECK(g.call("NtFsControlFile", {device, completion_event, 0, 0, iosb, 0x90020, 0, 0, 0, 0}) == 0);
         CHECK(g.call("NtWaitForSingleObject", {completion_event, 0, immediate}) == 0);
         CHECK(g.call("NtClose", {device}) == 0);
+        CHECK(g.call("NtOpenFile", {file_handle, 0x80100000, g.attributes("\\Device\\Harddisk0\\Partition0"), iosb, 0, 0x18}) == 0);
+        const uint32_t raw = g.u32(file_handle), offset = g.alloc(8), sector = g.alloc(512);
+        CHECK(g.call("NtClearEvent", {completion_event}) == 0);
+        g_io_completion.clear();
+        CHECK(g.call("NtReadFile", {raw, completion_event, 0x12345, 0x54321, iosb, sector, 512, offset}) == 0);
+        CHECK(g.u32(iosb + 4) == 512);
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 0, immediate}) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {completion_event, 1, immediate}) == 0xC0);
+        CHECK(g_io_completion == std::vector<uint32_t>({0x12345, 0x54321, iosb, 0}));
+        CHECK(g.call("NtClose", {raw}) == 0);
         CHECK(g.call("NtClose", {completion_event}) == 0);
         fs::remove(root / "disc" / "entry.dat");
     }

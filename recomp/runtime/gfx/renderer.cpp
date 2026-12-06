@@ -1283,6 +1283,8 @@ Renderer::FrameBufferStatus VulkanRenderer::reconfigure_frame_buffers(uint32_t w
     }
 
     if (!color_.empty()) {
+        // Offscreen draws may have cached descriptors for the old back images.
+        release_texture_sets();
         flush();
         wait_idle();
         for (const Target& target : color_) destroy_target(target);
@@ -2942,28 +2944,44 @@ void VulkanRenderer::write(Target& t, const Image& im) {
 void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0, bool samples) {
     const uint32_t sx = samples ? t.sx / t.samples_x : t.sx;
     const uint64_t right = (uint64_t(x0) + im.width) * sx, bottom = (uint64_t(y0) + im.height) * t.sy;
-    if (!im.width || !im.height || right > t.width || bottom > t.height) return;
+    if (!im.width || !im.height || right > t.width || bottom > t.height ||
+        uint64_t(im.width) * im.height * 4 > im.rgba.size()) return;
     const uint32_t w = im.width * sx, h = im.height * t.sy;
-    std::vector<uint8_t> bgra(size_t(w) * h * 4);
+    const VkDeviceSize bytes = VkDeviceSize(w) * h * 4;
+    const bool was_open = pass_open_;
+    end_pass(EndWhy::Write);
+    record();
+    // Convert directly into this submission's persistently mapped ring. Its
+    // fence keeps the upload alive until the GPU has consumed it.
+    VkBuffer from = VK_NULL_HANDLE;
+    VkDeviceSize base = 0;
+    std::vector<uint8_t> bgra;
+    uint8_t* pixels;
+    if (bytes <= ring_size_ / 2) {
+        base = ring_alloc(bytes, 16, nullptr);
+        from = ring_;
+        pixels = ring_mapped_ + base;
+    } else {
+        bgra.resize(size_t(bytes));
+        pixels = bgra.data();
+    }
     for (uint32_t y = 0; y < h; ++y) {
         const uint8_t* row = &im.rgba[size_t(y / t.sy) * im.width * 4];
-        uint8_t* out = &bgra[size_t(y) * w * 4];
+        uint8_t* out = pixels + size_t(y) * w * 4;
         for (uint32_t x = 0; x < w; ++x, out += 4) {
             const uint8_t* p = row + size_t(x / sx) * 4;
             out[0] = p[2], out[1] = p[1], out[2] = p[0], out[3] = p[3];
         }
     }
-    const VkBuffer staging = staging_buffer(bgra.data(), bgra.size());
-    const bool was_open = pass_open_;
-    end_pass(EndWhy::Write);
-    record();
+    if (!from) from = staging_buffer(bgra.data(), bgra.size());
     const VkImageLayout before = t.layout;  // a render target goes back to being sampled
     transition(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy r{};
+    r.bufferOffset = base;
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     r.imageOffset = {int32_t(x0 * sx), int32_t(y0 * t.sy), 0};
     r.imageExtent = {w, h, 1};
-    vkCmdCopyBufferToImage(cmd_, staging, t.image, t.layout, 1, &r);
+    vkCmdCopyBufferToImage(cmd_, from, t.image, t.layout, 1, &r);
     if (before == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) transition(t, before);
     if (was_open) begin_pass();
 }
@@ -4836,9 +4854,25 @@ void VulkanRenderer::draw(const DrawCmd& c) {
     if (c.vertex_count == 0 || (indexed && c.index_count == 0)) return;
     // Each stage's view; a render target sampled here must be ready to
     // read: its last pass ended and the image made readable, outside any pass.
+    auto sample_target = [&](Target& t) {
+        if (t.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            end_pass(EndWhy::SampleTarget);
+            record();
+            transition(t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        return t.view;
+    };
     VkImageView views[kSamplers] = {};
     for (uint32_t i = 0; i < kSamplers; ++i) {
         if (!c.textures[i]) continue;
+        if (c.textures[i] == DrawCmd::kBackBufferTexture) {
+            if (!current_rt_ || packed_back_.image) {
+                std::fprintf(stderr, "qilin: renderer: a draw needs a snapshot of the back buffer\n");
+                std::exit(3);
+            }
+            views[i] = sample_target(color_[back_]);
+            continue;
+        }
         ViewSlot& known = texture_views_[c.textures[i] & 255];
         if (known.id != c.textures[i])
             if (auto it = textures_.find(c.textures[i]); it != textures_.end()) known = {c.textures[i], it->second.view, it->second.packing != Packing::Rgba};
@@ -4849,16 +4883,11 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         }
         auto rt = render_targets_.find(c.textures[i]);
         if (rt == render_targets_.end()) continue;
-        views[i] = rt->second.view;
         if (c.textures[i] == current_rt_) {
             std::fprintf(stderr, "qilin: renderer: a draw samples the texture it draws into\n");
             std::exit(3);
         }
-        if (rt->second.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-            end_pass(EndWhy::SampleTarget);
-            record();
-            transition(rt->second, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        }
+        views[i] = sample_target(rt->second);
     }
     std::shared_ptr<Build> pending;
     const VkPipeline pl = pipeline(c, &pending);

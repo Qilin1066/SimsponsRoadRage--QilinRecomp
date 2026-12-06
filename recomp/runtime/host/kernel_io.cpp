@@ -235,6 +235,7 @@ struct Handle {
     std::string object;  // object name, for relative opens
     std::unique_ptr<std::fstream> file;
     uint64_t position = 0;
+    uint32_t granted_access = 0, mode = 0;
     // A file on a read-only device (the disc): its size, asked of the host
     // at its first read (two calls to the file system for every read before).
     std::optional<uint64_t> fixed_size;
@@ -394,6 +395,15 @@ constexpr uint32_t kGenericWrite = 0x40000000, kGenericAll = 0x10000000, kFileWr
 constexpr uint32_t kSupersede = 0, kOpen = 1, kCreate = 2, kOpenIf = 3, kOverwrite = 4, kOverwriteIf = 5;
 constexpr uint32_t kDirectoryFile = 0x1, kNonDirectoryFile = 0x40, kDeleteOnClose = 0x1000;
 
+uint32_t file_access(uint32_t access) {
+    uint32_t granted = access & 0x0FFFFFFF;
+    if (access & 0x80000000) granted |= 0x120089;  // FILE_GENERIC_READ
+    if (access & kGenericWrite) granted |= 0x120116;
+    if (access & 0x20000000) granted |= 0x1200A0;  // FILE_GENERIC_EXECUTE
+    if (access & kGenericAll) granted |= 0x1F01FF;
+    return granted;
+}
+
 uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, uint32_t oa, uint32_t iosb,
                      uint32_t disposition, uint32_t options) {
     uint32_t status = kSuccess;
@@ -408,6 +418,8 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         h.device = r->device;
         h.object = r->object;
         h.writable = want_write;
+        h.granted_access = file_access(access);
+        h.mode = options & 0x3E;
         st(c, phandle, new_handle(std::move(h)));
         io_status(c, iosb, kSuccess, 1);  // FILE_OPENED
         return kSuccess;
@@ -430,6 +442,8 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
             return kNameCollision;
         }
         Handle h{Handle::Kind::Directory};
+        h.granted_access = file_access(access);
+        h.mode = options & 0x3E;
         h.device = r->device;
         h.host = r->host;
         h.object = r->object;
@@ -442,6 +456,8 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         if (options & kNonDirectoryFile) return kFileIsADirectory;
         if (disposition != kOpen && disposition != kOpenIf) return kFileIsADirectory;
         Handle h{Handle::Kind::Directory};
+        h.granted_access = file_access(access);
+        h.mode = options & 0x3E;
         h.device = r->device;
         h.host = r->host;
         h.object = r->object;
@@ -470,6 +486,8 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     auto f = std::make_unique<std::fstream>(r->host, std::ios::binary | std::ios::in | (r->device->writable ? std::ios::out : std::ios::in));
     if (!*f) return kAccessDenied;
     Handle h{Handle::Kind::File};
+    h.granted_access = file_access(access);
+    h.mode = options & 0x3E;
     h.device = r->device;
     h.host = r->host;
     h.object = r->object;
@@ -610,7 +628,8 @@ void raw_transfer(rt::Context& c, Handle& h, bool write, const char* fn) {
 //     PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset) (219, 236)
 void transfer(rt::Context& c, bool write, const char* fn) {
     Handle* h = find(arg(c, 0));
-    const uint32_t event = arg(c, 1), apc = arg(c, 2), iosb = arg(c, 4), buf = arg(c, 5), len = arg(c, 6), poff = arg(c, 7);
+    const uint32_t event = arg(c, 1), apc = arg(c, 2), apc_context = arg(c, 3),
+                   iosb = arg(c, 4), buf = arg(c, 5), len = arg(c, 6), poff = arg(c, 7);
     // The transfer completes before the call returns; the event (reset as it
     // starts, set when it ends) and the completion APC (ApcRoutine(ApcContext,
     // IoStatusBlock, 0), run at the thread's next alertable wait) follow it.
@@ -624,9 +643,10 @@ void transfer(rt::Context& c, bool write, const char* fn) {
         rt::st32(mem(c), event_object + 4, 0, 0);  // KEVENT SignalState
     }
     if (h && h->kind == Handle::Kind::Device) {
-        if (apc) unmodelled(fn, "an APC routine on a raw device");
         raw_transfer(c, *h, write, fn);
         if (event_object) sched::set_event(event_object, 1);  // the disc's and the hard disk's increment
+        // raw_transfer has already popped the syscall arguments.
+        if (apc) sched::queue_apc_self(apc, apc_context, iosb, 0);
         return;
     }
     if (!h || h->kind != Handle::Kind::File) {
@@ -740,11 +760,13 @@ void nt_query_information_file(rt::Context& c) {
         case 4: need = 40; break;   // FileBasicInformation
         case 5: need = 24; break;   // FileStandardInformation
         case 6: need = 8; break;    // FileInternalInformation
+        case 7: case 8: case 16: case 17: need = 4; break;
         case 14: need = 8; break;   // FilePositionInformation
         case 34: need = 56; break;  // FileNetworkOpenInformation
         default: unmodelled("NtQueryInformationFile", strf("information class %u", cls));
     }
     if (len < need) {
+        io_status(c, iosb, kInfoLengthMismatch, 0);
         ret(c, kInfoLengthMismatch, 20);
         return;
     }
@@ -780,7 +802,11 @@ void nt_query_information_file(rt::Context& c) {
             st64(c, out, n);
             break;
         }
+        case 7: st(c, out, 0); break;  // FATX/XDVDFS have no extended attributes.
+        case 8: st(c, out, h->granted_access); break;
         case 14: st64(c, out, h->position); break;
+        case 16: st(c, out, h->mode | (h->delete_on_close ? kDeleteOnClose : 0)); break;
+        case 17: st(c, out, 0); break;  // Folder-backed transfers accept byte alignment.
         case 34: network_open_info(c, out, h->host, h->device->writable); break;
     }
     io_status(c, iosb, kSuccess, need);

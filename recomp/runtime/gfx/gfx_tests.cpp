@@ -1027,6 +1027,32 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         vsu[gfx::nv2a::kVsScreen * 4 + 1] = 2.0f / float(cfg.height);
         vsu[gfx::nv2a::kVsScreen * 4 + 2] = 1.0f;
         for (uint32_t k = 0; k < 4; ++k) fsu[(gfx::nv2a::kFsTexScale) * 4 + k] = 1;
+        // A draw into an offscreen target samples the current back image.
+        // Present rotates the view behind the same texture selector.
+        {
+            const float uv_v[4][4] = {{0, 0, 0, 1}, {1, 0, 0, 1}, {0, 1, 0, 1}, {1, 1, 0, 1}};
+            const uint32_t target = r->create_render_target(cfg.width, cfg.height);
+            gfx::DrawCmd d;
+            d.vs_key = 910, d.fs_key = 911, d.vs_code = &vs, d.fs_code = &fs;
+            d.inputs = 1u | 1u << 9;
+            d.vertex_count = 4;
+            d.primitive = gfx::Primitive::TriangleStrip;
+            d.attributes[0] = &pos_v[0][0];
+            d.attributes[9] = &uv_v[0][0];
+            d.vs_uniforms = vsu.data();
+            d.fs_uniforms = fsu.data();
+            d.scissor = {0, 0, cfg.width, cfg.height};
+            d.textures[0] = gfx::DrawCmd::kBackBufferTexture;
+            for (const float* color : {red, blue, red}) {
+                r->clear(nullptr, 0, gfx::kClearColor, color, 1, 0);
+                r->set_render_target(target, 0);
+                r->draw(d);
+                CHECK(pixel_is(r->read_render_target(target), 4, 4, uint8_t(color[0] * 255), 0, uint8_t(color[2] * 255), 255));
+                r->set_render_target(0, gfx::Renderer::kDeviceDepth);
+                r->present();
+            }
+            r->destroy_texture(target);
+        }
         // The 8×8 square's pixels: texel centres (nearest), a quarter texel
         // across (bilinear), or half the square past each edge (a border).
         auto drawn = [&](uint32_t tex, int how) {
@@ -1208,6 +1234,31 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         r->copy_frame_to_target(packed_index, feedback, snapshot, 2);
         CHECK(r->read_render_target(feedback).rgba == samples.rgba);
         r->destroy_texture(feedback);
+        CHECK(r->validation_errors() == 0);
+    }
+
+    // Repeated CPU frame uploads cross the submission ring's capacity.
+    // The first target must retain its original pixels while later transfers
+    // use other slots and the final target receives the newest image.
+    {
+        constexpr uint32_t size = 1024;
+        const uint32_t first = r->create_render_target(size, size), last = r->create_render_target(size, size);
+        gfx::Image image{size, size, std::vector<uint8_t>(size * size * 4)};
+        for (uint8_t pass = 0; pass < 10; ++pass) {
+            for (size_t p = 0; p < image.rgba.size(); p += 4) {
+                image.rgba[p] = pass;
+                image.rgba[p + 1] = pass + 17;
+                image.rgba[p + 2] = pass + 63;
+                image.rgba[p + 3] = 255;
+            }
+            r->write_render_target(pass == 0 ? first : last, image);
+        }
+        const auto original = r->read_render_target(first);
+        CHECK(pixel_is(original, 0, 0, 0, 17, 63, 255));
+        CHECK(pixel_is(original, size - 1, size - 1, 0, 17, 63, 255));
+        CHECK(r->read_render_target(last).rgba == image.rgba);
+        r->destroy_texture(first);
+        r->destroy_texture(last);
         CHECK(r->validation_errors() == 0);
     }
 

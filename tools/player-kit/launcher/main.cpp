@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "build.hpp"
+#include "crash_report.hpp"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlrenderer3.h"
@@ -266,6 +267,10 @@ private:
 
     BuildProgress build_;
     std::optional<Process> game_;
+    std::optional<unsigned long> game_exit_;
+    fs::path captures_;
+    fs::path crash_report_;
+    std::string crash_report_message_;
 
     UpdateState update_ = UpdateState::Idle;
     UpdateState drawn_update_ = UpdateState::Idle;
@@ -383,6 +388,9 @@ private:
 
     void play() {
         if (!disc_) return;
+        game_exit_.reset();
+        crash_report_.clear();
+        crash_report_message_.clear();
         auto command = game_command(kit_, *disc_);
         if (!command) {
             screen_ = Screen::GameFailed;
@@ -401,6 +409,7 @@ private:
             errors_.clear();
             return;
         }
+        captures_ = runner_capture_folder(kit_, c);
         game_ = std::move(*started);
         screen_ = Screen::Playing;
         SDL_HideWindow(window_);
@@ -426,6 +435,22 @@ private:
         screen_ = Screen::GameFailed;
         failure_ = "The game stopped with " + describe_exit(code) + ".";
         errors_ = tail(kit_.run_errors(), 20);
+        game_exit_ = code;
+    }
+
+    void make_crash_report() {
+        crash_report_message_ = "Saving crash report...";
+        run_task([this, kit = kit_, captures = captures_, code = *game_exit_] {
+            auto result = save_crash_report(kit, captures, code);
+            post([this, result = std::move(result)] {
+                if (result) {
+                    crash_report_ = *result;
+                    crash_report_message_ = "Saved " + show(crash_report_.filename()) + ".";
+                } else {
+                    crash_report_message_ = "Couldn't save the report. " + result.error() + ".";
+                }
+            });
+        });
     }
 
     void check_updates() {
@@ -867,7 +892,7 @@ void App::draw() {
                 }
             }
 #if defined(__APPLE__)
-            if (disc_ && IosInstall::available(kit_)) {
+            if (disc_ && kit_.game == "roadrage" && IosInstall::available(kit_)) {
                 ImGui::SameLine();
                 if (ImGui::Button("Play on iPad")) ios_.open(kit_, *disc_);
             }
@@ -881,8 +906,8 @@ void App::draw() {
         case Screen::GameFailed:
             coloured(kWarning, failure_);
             if (!errors_.empty()) {
-                ImGui::TextColored(kQuiet, "The end of run-errors.log (send it with run.log when reporting a problem):");
-                const float room = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 4;
+                ImGui::TextColored(kQuiet, "Latest errors from the game");
+                const float room = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * (game_exit_ ? 7 : 4);
                 ImGui::BeginChild("errors", ImVec2(-1, room > 80 ? room : 80), ImGuiChildFlags_Borders);
                 ImGui::TextUnformatted(errors_.c_str());
                 ImGui::EndChild();
@@ -895,7 +920,16 @@ void App::draw() {
             draw_disc_buttons(false);
             ImGui::SameLine();
             if (big_button("Quit")) quit_ = true;
+            if (game_exit_) {
+                if (crash_report_.empty()) {
+                    if (ImGui::Button("Save crash report")) make_crash_report();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Save the latest logs and F9 capture on this computer.");
+                } else {
+                    if (ImGui::Button("Open report folder")) open_with_system(crash_report_.parent_path());
+                }
+            }
             ImGui::EndDisabled();
+            if (!crash_report_message_.empty()) wrapped(crash_report_message_);
             break;
     }
 
