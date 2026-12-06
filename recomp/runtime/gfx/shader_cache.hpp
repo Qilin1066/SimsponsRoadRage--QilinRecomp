@@ -25,9 +25,11 @@ public:
 private:
     std::filesystem::path path_;
     std::mutex lock_;
+    std::mutex save_lock_;  // saves cannot replace a newer snapshot with an older one
     std::map<std::string, std::vector<uint32_t>, std::less<>> modules_;
     size_t bytes_ = 0;
     bool dirty_ = false;
+    uint64_t revision_ = 0;
     Counts counts_;
 };
 

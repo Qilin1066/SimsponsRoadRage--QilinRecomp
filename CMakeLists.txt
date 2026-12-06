@@ -275,6 +275,9 @@ add_executable(qilin_gfx_tests recomp/runtime/gfx/gfx_tests.cpp)
 target_link_libraries(qilin_gfx_tests PRIVATE qilin_gfx qilin_warnings)
 add_test(NAME qilin_gfx_tests COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(qilin_shader_cache_tests recomp/runtime/gfx/shader_cache_tests.cpp)
+target_link_libraries(qilin_shader_cache_tests PRIVATE qilin_gfx qilin_warnings)
+add_test(NAME qilin_shader_cache_tests COMMAND qilin_shader_cache_tests)
 
 # ---- Audio engine: voices and the software mixer ----
 add_library(qilin_audio STATIC recomp/runtime/audio/voice.cpp recomp/runtime/audio/reverb.cpp recomp/runtime/audio/audio_math.cpp)

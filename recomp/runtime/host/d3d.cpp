@@ -473,15 +473,15 @@ struct Device {
     uint32_t arena_full = 0;  // runs converted for their draw only, for want of room in the arena
     FrontCache<VertexRun> vertex_runs_front;  // cleared when a run is erased
     // Textures the game renders into: the renderer's image for each, by the
-    // guest address of its texels. Their texels live on the GPU; guest
-    // memory keeps what the CPU last put there, hashed, so a CPU write (the
-    // memory reused for another resource) takes over from the GPU's image.
+    // guest address of its texels. The GPU image can be newer than guest
+    // memory. Hash the guest bytes so a CPU write takes over from the image.
     struct TargetTexture {
         CachedTexture texture;  // the renderer's id, the shape
         uint32_t format = 0;
         uint64_t guest = 0;     // hash of the guest bytes when last rendered
         uint32_t pitch = 0;     // bytes a row, for a linear one
         uint32_t checked_swap = ~0u, checked_epoch = ~0u;  // when guest was last compared with the memory
+        bool guest_current = false;  // the GPU image has no unmirrored writes
     };
     std::map<uint32_t, TargetTexture> targets;
     // Depth surfaces other than the device's, as the renderer's depth
@@ -1763,8 +1763,13 @@ void clear_target(rt::Context& c, Device& d, uint32_t count, uint32_t rects, uin
                         list[0].y, list[0].w, list[0].h));
     if (f) d.renderer->clear(list.data(), uint32_t(list.size()), f, rgba, z, stencil & 0xFF);
     if (mask && mask != 0xF) clear_color_channels(*d.renderer, list, mask, rgba);
-    if (mask && d.back_buffer_snapshot_valid && frame_buffer_index(c, d, ld(c, dev + fields.render_target)) == int(d.renderer->back_index()))
-        d.back_buffer_snapshot_valid = false;
+    if (mask) {
+        const uint32_t surface = ld(c, dev + fields.render_target);
+        if (!d.targets.empty())
+            if (auto target = d.targets.find(ld(c, surface + 4)); target != d.targets.end()) target->second.guest_current = false;
+        if (d.back_buffer_snapshot_valid && frame_buffer_index(c, d, surface) == int(d.renderer->back_index()))
+            d.back_buffer_snapshot_valid = false;
+    }
 }
 
 void clear(rt::Context& c) {
@@ -1835,6 +1840,7 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     if (sx == current.scale_x && sy == current.scale_y) return;
     d.renderer->set_resolution_scale(sx, sy);
     d.back_buffer_snapshot_valid = false;
+    for (auto& [data, target] : d.targets) target.guest_current = false;
     // Depth attachments are recreated at the new scale. Their packed
     // color copies may still hold values from the old attachments.
     d.device_depth.packed_drawn = ~0ull;
@@ -2317,6 +2323,7 @@ void copy_rects(rt::Context& c) {
             regions[i] = {uint32_t(mv.l), uint32_t(mv.t), uint32_t(mv.r - mv.l), uint32_t(mv.b - mv.t), uint32_t(mv.x), uint32_t(mv.y)};
         }
         d.renderer->copy_frame_to_target(frame, t.texture.id, regions, src_samples_x, src_samples_y);
+        t.guest_current = false;
         ret(c, 0, 20);
         return;
     }
@@ -3593,14 +3600,7 @@ void image_to_guest(rt::Context& c, uint32_t data, bool linear, uint32_t pitch, 
         }
 }
 
-// A texture the GPU drew into, handed back to guest memory: its image read
-// back into the texels, as the console's memory would hold them, and the
-// renderer's image dropped, so the memory is the texture again.
-void hand_back_target(rt::Context& c, Device& d, uint32_t data) {
-    auto it = d.targets.find(data);
-    if (it == d.targets.end()) return;
-    const Device::TargetTexture& t = it->second;
-    if (trace_draws(d)) trace_line(strf("handback %u rt=%08X\n", d.swaps, data));
+void read_target_to_guest(rt::Context& c, Device& d, uint32_t data, const Device::TargetTexture& t) {
     const gfx::Image pixels = d.renderer->read_render_target(t.texture.id);
     image_to_guest(c, data, t.texture.linear, t.pitch, pixels);
     // A cached sampling view may predate the render target. Record the
@@ -3608,6 +3608,15 @@ void hand_back_target(rt::Context& c, Device& d, uint32_t data) {
     const SurfaceMemory layout{pixels.width, pixels.height, t.pitch, t.texture.linear};
     track_changed_pages(d.track, data, layout.bytes());
     ++d.memory_epoch;
+}
+
+// A texture the GPU drew into, handed back to guest memory so the CPU can use its texels.
+void hand_back_target(rt::Context& c, Device& d, uint32_t data) {
+    auto it = d.targets.find(data);
+    if (it == d.targets.end()) return;
+    const Device::TargetTexture& t = it->second;
+    if (trace_draws(d)) trace_line(strf("handback %u rt=%08X\n", d.swaps, data));
+    read_target_to_guest(c, d, data, t);
     d.renderer->destroy_texture(t.texture.id);
     d.targets.erase(it);
 }
@@ -3625,14 +3634,23 @@ uint64_t surface_hash(const rt::Context& c, uint32_t data, uint32_t w, uint32_t 
     return hash;
 }
 
+uint64_t target_guest_hash(const rt::Context& c, uint32_t data, const Device::TargetTexture& t) {
+    return surface_hash(c, data, t.texture.width, t.texture.height, t.texture.linear, t.pitch);
+}
+
 Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, uint32_t w, uint32_t h, uint32_t fmt, uint32_t pitch) {
     Device::TargetTexture& t = d.targets[data];
     const bool linear = fmt == kFmtLinA8R8G8B8 || fmt == kFmtLinX8R8G8B8;
     const bool recreate = !t.texture.id || t.texture.width != w || t.texture.height != h || t.format != fmt || (linear && t.pitch != pitch);
+    if (recreate && t.texture.id) {
+        // A new view of the same storage must start with the previous target's
+        // bytes, unless the guest has already put new pixels there.
+        if (!t.guest_current && target_guest_hash(c, data, t) == t.guest) read_target_to_guest(c, d, data, t);
+        d.renderer->destroy_texture(t.texture.id);
+    }
     const bool compare = recreate || t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
     const uint64_t guest = compare ? surface_hash(c, data, w, h, linear, pitch) : t.guest;
     if (recreate) {
-        if (t.texture.id) d.renderer->destroy_texture(t.texture.id);
         // Its memory was a depth surface: that's over (as apply_target, the other way round).
         if (auto old = d.depth_targets.find(data); old != d.depth_targets.end()) {
             if (trace_draws(d)) trace_line(strf("dropped %u depth=%08X now colour\n", d.swaps, data));
@@ -3650,8 +3668,11 @@ Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, 
     }
     // The texels the image starts from, or that the CPU wrote since the GPU
     // last drew: on the Xbox the GPU draws over the texture's memory.
-    if (t.guest != guest && trace_draws(d)) trace_line(strf("upload %u rt=%08X id=%u\n", d.swaps, data, t.texture.id));
-    if (t.guest != guest) d.renderer->write_render_target(t.texture.id, guest_image(c, data, w, h, linear, pitch));
+    if (t.guest != guest) {
+        if (trace_draws(d)) trace_line(strf("upload %u rt=%08X id=%u\n", d.swaps, data, t.texture.id));
+        d.renderer->write_render_target(t.texture.id, guest_image(c, data, w, h, linear, pitch));
+        t.guest_current = true;
+    }
     t.guest = guest;
     t.checked_swap = d.swaps, t.checked_epoch = d.memory_epoch;
     return t;
@@ -3815,18 +3836,22 @@ const Device::CachedTexture* target_texture(rt::Context& c, Device& d, const Tex
     const uint32_t pitch = ((size >> 24) + 1) * 64;
     const bool same_shape = fmt == t.format && w == t.texture.width && h == t.texture.height &&
                             (!t.texture.linear || pitch == t.pitch) && ((format >> 16) & 0xF) <= 1;
-    const bool compare = t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
-    const bool cpu_wrote = same_shape && compare &&
-        (!SurfaceMemory{t.texture.width, t.texture.height, t.pitch, t.texture.linear}.fits(data, c.mem_size) ||
-         surface_hash(c, data, t.texture.width, t.texture.height, t.texture.linear, t.pitch) != t.guest);
-    if ((!same_shape || cpu_wrote) && trace_draws(d)) trace_line(strf("dropped %u rt=%08X shape=%d cpu=%d\n", d.swaps, data, same_shape, cpu_wrote));
-    if (!same_shape || cpu_wrote) {  // the memory holds something else now
+    const bool compare = !same_shape || t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
+    if (compare && target_guest_hash(c, data, t) != t.guest) {
+        if (trace_draws(d)) trace_line(strf("dropped %u rt=%08X after guest write\n", d.swaps, data));
         d.renderer->destroy_texture(t.texture.id);
         d.targets.erase(it);
         return nullptr;
     }
+    if (!same_shape && !t.guest_current) {
+        // Decode the alias through guest memory, keeping the attachment alive
+        // in case the draw still has it selected as its render target.
+        read_target_to_guest(c, d, data, t);
+        t.guest = target_guest_hash(c, data, t);
+        t.guest_current = true;
+    }
     t.checked_swap = d.swaps, t.checked_epoch = d.memory_epoch;
-    return &t.texture;
+    return same_shape ? &t.texture : nullptr;
 }
 
 // ---------------------------------------------------------------- the fixed-function vertex pipeline
@@ -5427,7 +5452,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
     }
     d.renderer->draw(cmd);
-    if (frame_buffer && cmd.write_mask) d.back_buffer_snapshot_valid = false;
+    if (cmd.write_mask) {
+        if (frame_buffer) d.back_buffer_snapshot_valid = false;
+        else if (auto target = d.targets.find(ld(c, drawn_into + 4)); target != d.targets.end()) target->second.guest_current = false;
+    }
 }
 
 std::vector<uint32_t>& identity_sequence(uint32_t n) {

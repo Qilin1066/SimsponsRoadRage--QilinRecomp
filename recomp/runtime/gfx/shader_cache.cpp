@@ -46,7 +46,14 @@ bool valid_spirv(std::span<const uint32_t> code) {
 }  // namespace
 
 void ShaderCache::load(const std::filesystem::path& path) {
+    std::lock_guard saving(save_lock_);
+    std::lock_guard lock(lock_);
     path_ = path;
+    modules_.clear();
+    bytes_ = 0;
+    dirty_ = false;
+    ++revision_;
+    counts_ = {};
     std::ifstream file(path_, std::ios::binary | std::ios::ate);
     const auto length = file ? std::streamoff(file.tellg()) : 0;
     if (length < std::streamoff(kHeader.size() + sizeof(uint64_t)) || length > std::streamoff(kMaxFile)) return;
@@ -96,14 +103,20 @@ void ShaderCache::remember(std::string key, const std::vector<uint32_t>& code) {
     if (modules_.try_emplace(std::move(key), code).second) {
         bytes_ += addition;
         dirty_ = true;
+        ++revision_;
     }
 }
 
 void ShaderCache::save() {
+    std::lock_guard saving(save_lock_);
     std::string output;
+    std::filesystem::path path;
+    uint64_t revision;
     {
         std::lock_guard lock(lock_);
-        if (!dirty_) return;
+        if (!dirty_ || path_.empty()) return;
+        path = path_;
+        revision = revision_;
         output = kHeader;
         output.resize(output.size() + sizeof(uint64_t));
         const auto append = [&](auto value) {
@@ -119,7 +132,10 @@ void ShaderCache::save() {
     }
     const uint64_t hash = checksum(std::string_view(output).substr(kHeader.size() + sizeof(uint64_t)));
     std::memcpy(output.data() + kHeader.size(), &hash, sizeof hash);
-    platform::atomic_write(path_, output);
+    if (platform::atomic_write(path, output)) {
+        std::lock_guard lock(lock_);
+        if (revision_ == revision) dirty_ = false;
+    }
 }
 
 ShaderCache::Counts ShaderCache::counts() {

@@ -411,7 +411,9 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     const uint32_t granted_access = file_access(access);
     const auto data_access = file_io::write_access(granted_access);
     const bool writable = data_access != file_io::WriteAccess::None;
-    const bool want_write = writable || (granted_access & kDelete) != 0 || disposition != kOpen;
+    // FILE_OPEN_IF can open an existing object without changing the volume.
+    const bool want_write = writable || (granted_access & kDelete) != 0 ||
+                            (disposition != kOpen && disposition != kOpenIf);
     const bool write_attributes = (granted_access & kFileWriteAttributes) != 0;
     if (r->host.empty()) {  // the device itself (\Device\CdRom0): raw volume access
         if (want_write && !r->device->writable) return kWriteProtected;
@@ -431,7 +433,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         note_missing(*r);
         return kPathNotFound;
     }
-    if (want_write && !r->device->writable) return kWriteProtected;
+    if (!r->device->writable && (want_write || (disposition == kOpenIf && !exists))) return kWriteProtected;
     uint32_t info = 1;  // FILE_OPENED
     if (options & kDirectoryFile) {
         if (exists && !is_dir) return kNotADirectory;

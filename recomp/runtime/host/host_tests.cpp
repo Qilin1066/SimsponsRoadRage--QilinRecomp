@@ -1161,17 +1161,32 @@ int main() {
         host::set_memory_map(map);
         host::vm().init(g.ram.get(), 0x10000, 0x80000);
         host::init_main_thread(g.c, map.kpcr(), map.kthread(), map.stack_top(), 0x10000, 0);
-        constexpr uint32_t return_thread = 0x12340000, exit_thread = 0x12340004;
+        constexpr uint32_t return_thread = 0x12340000, exit_thread = 0x12340004, abandon_mutants = 0x12340008;
         host::sched::init_main(g.c, map.kthread(),
-            [](rt::Context& c, uint32_t fn, std::initializer_list<uint32_t> args) {
+            [](rt::Context& thread_context, uint32_t fn, std::initializer_list<uint32_t> args) {
                 if (fn == return_thread) return;
-                if (fn == exit_thread) {
-                    c.esp -= 8;
-                    const rt::Mem mem{c.mem, c.mem_size};
-                    rt::st32(mem, c.esp, 0x5555, 0);
-                    rt::st32(mem, c.esp + 4, 0, 0);
-                    const auto* api = host::kernel_export("PsTerminateSystemThread");
-                    rt::call_unlifted(c, host::kernel_addr(api->ordinal));
+                const rt::Mem mem{thread_context.mem, thread_context.mem_size};
+                auto call_kernel = [&](const char* name, std::initializer_list<uint32_t> call_args) {
+                    thread_context.esp -= 4 * uint32_t(call_args.size() + 1);
+                    rt::st32(mem, thread_context.esp, 0x5555, 0);
+                    uint32_t p = thread_context.esp + 4;
+                    for (uint32_t arg : call_args) {
+                        rt::st32(mem, p, arg, 0);
+                        p += 4;
+                    }
+                    const auto* api = host::kernel_export(name);
+                    rt::call_unlifted(thread_context, host::kernel_addr(api->ordinal));
+                    return thread_context.eax;
+                };
+                if (fn == abandon_mutants) {
+                    const uint32_t handles = *args.begin();
+                    const uint32_t existing = rt::ld32(mem, handles + 4, 0);
+                    CHECK(call_kernel("NtCreateMutant", {handles, 0, 1}) == 0);
+                    CHECK(call_kernel("NtWaitForSingleObject", {existing, 0, 0}) == 0);
+                    CHECK(call_kernel("NtWaitForSingleObject", {existing, 0, 0}) == 0);
+                }
+                if (fn == exit_thread || fn == abandon_mutants) {
+                    call_kernel("PsTerminateSystemThread", {0});
                     CHECK(false);  // the thread exits without returning
                     return;
                 }
@@ -1221,6 +1236,23 @@ int main() {
             CHECK(host::vm().reserved_bytes() == thread_baseline);
             CHECK(g.call("NtWaitForSingleObject", {thread, 0, immediate}) == 0);
             CHECK(g.call("NtClose", {thread}) == 0);
+        }
+        const uint32_t mutant_handles = g.alloc(8);
+        CHECK(g.call("NtCreateMutant", {mutant_handles + 4, 0, 0}) == 0);
+        CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 0, 0, abandon_mutants, mutant_handles, 0, 0, 0}) == 0);
+        const uint32_t owner = g.u32(out);
+        CHECK(g.call("NtWaitForSingleObject", {owner, 0, 0}) == 0);
+        CHECK(g.call("NtClose", {owner}) == 0);
+        const uint32_t abandoned_wait = g.alloc(8);
+        g.put32(abandoned_wait, empty);
+        for (uint32_t slot : {mutant_handles, mutant_handles + 4}) {
+            const uint32_t mutant = g.u32(slot);
+            g.put32(abandoned_wait + 4, mutant);
+            CHECK(g.call("NtWaitForMultipleObjectsEx", {2, abandoned_wait, 1, 0, 0, immediate}) == 0x81);
+            CHECK(g.call("NtReleaseMutant", {mutant, previous}) == 0 && g.u32(previous) == 0);
+            CHECK(g.call("NtWaitForSingleObject", {mutant, 0, immediate}) == 0);
+            CHECK(g.call("NtReleaseMutant", {mutant, 0}) == 0);
+            CHECK(g.call("NtClose", {mutant}) == 0);
         }
         CHECK(g.call("NtCreateEvent", {out, 0, 0, 1}) == 0);
         const uint32_t event = g.u32(out);

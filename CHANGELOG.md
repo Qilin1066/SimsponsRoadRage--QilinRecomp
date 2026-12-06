@@ -13,6 +13,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Guest thread exit abandons its owned mutexes, including recursive ownership, so waiters can acquire them with the existing abandoned-wait status instead of blocking indefinitely.
+- Read-only disc `FILE_OPEN_IF` requests can open existing files, directories, and device objects while creation, overwrite, and data-write requests remain refused.
+- Alternate texture headers preserve GPU-written color surfaces and the active draw attachment. Rebinding a target with a new format, size, or pitch starts from the latest pixels unless the guest has overwritten them.
+- Translated shader-cache saves clear their dirty state only after successful persistence, preserve new entries during a save, and serialize replacements. Unchanged caches avoid redundant writes, and loading another path drops the previous in-memory cache.
 - Read-only file opens on writable Xbox drives no longer require host write access. Delete-only handles cannot write file data, append-only handles preserve existing bytes regardless of the supplied offset, and file resizing requires positional write permission.
 - Dispatcher event and mutant calls reject wrong-type handles before modifying guest objects. Failed event or mutant allocation preserves the caller's output and leaves no stale named object.
 - Render-target readback marks its guest pages changed, preventing stale sampled texture views under both exact and fallback tracking.
