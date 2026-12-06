@@ -1161,8 +1161,20 @@ int main() {
         host::set_memory_map(map);
         host::vm().init(g.ram.get(), 0x10000, 0x80000);
         host::init_main_thread(g.c, map.kpcr(), map.kthread(), map.stack_top(), 0x10000, 0);
+        constexpr uint32_t return_thread = 0x12340000, exit_thread = 0x12340004;
         host::sched::init_main(g.c, map.kthread(),
-            [](rt::Context&, uint32_t fn, std::initializer_list<uint32_t> args) {
+            [](rt::Context& c, uint32_t fn, std::initializer_list<uint32_t> args) {
+                if (fn == return_thread) return;
+                if (fn == exit_thread) {
+                    c.esp -= 8;
+                    const rt::Mem mem{c.mem, c.mem_size};
+                    rt::st32(mem, c.esp, 0x5555, 0);
+                    rt::st32(mem, c.esp + 4, 0, 0);
+                    const auto* api = host::kernel_export("PsTerminateSystemThread");
+                    rt::call_unlifted(c, host::kernel_addr(api->ordinal));
+                    CHECK(false);  // the thread exits without returning
+                    return;
+                }
                 g_io_completion = {fn};
                 g_io_completion.insert(g_io_completion.end(), args);
             });
@@ -1171,6 +1183,16 @@ int main() {
         CHECK(g.call("NtCreateSemaphore", {out, 0, 2, 1}) == 0xC000000D);
         CHECK(g.call("NtCreateSemaphore", {out, 0, 0, 1}) == 0);
         const uint32_t empty = g.u32(out);
+        const uint64_t thread_baseline = host::vm().reserved_bytes();
+        for (uint32_t routine : {return_thread, exit_thread, return_thread, exit_thread}) {
+            CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 32, 0, routine, 0, 0, 0, 0}) == 0);
+            const uint32_t thread = g.u32(out);
+            CHECK(host::vm().reserved_bytes() == thread_baseline + 0x5000);
+            CHECK(g.call("NtWaitForSingleObject", {thread, 0, 0}) == 0);
+            CHECK(host::vm().reserved_bytes() == thread_baseline);
+            CHECK(g.call("NtWaitForSingleObject", {thread, 0, immediate}) == 0);
+            CHECK(g.call("NtClose", {thread}) == 0);
+        }
         CHECK(g.call("NtCreateEvent", {out, 0, 0, 1}) == 0);
         const uint32_t event = g.u32(out);
         CHECK(g.call("NtWaitForSingleObject", {event, 0, immediate}) == 0);

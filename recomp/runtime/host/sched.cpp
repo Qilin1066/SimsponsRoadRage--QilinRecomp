@@ -535,6 +535,9 @@ Thread* thread_of(uint32_t kthread) {
 }
 
 void terminate(Thread* me, std::unique_lock<std::mutex>& lk) {
+    // The guest routine has returned or unwound. Waiters may now observe
+    // its exit, but the thread object itself remains available by handle.
+    vm().release(me->stack_limit);
     me->terminated = true;
     set_state(me->kthread, 1);  // a thread object is signalled when it ends
     signalled_changed();
@@ -678,7 +681,7 @@ void ps_create_system_thread_ex(rt::Context& c) {
         } catch (const ThreadExit&) {
         }
         std::unique_lock lk(s().mu);
-        if (!tp->terminated) terminate(tp, lk);
+        terminate(tp, lk);
     });
     {
         std::lock_guard lk(s().mu);
@@ -697,10 +700,6 @@ void ps_terminate_system_thread(rt::Context& c) {
     (void)c;
     Thread* me = t_self;
     if (!me || me == s().threads.front().get()) rt::trap(kernel_addr(258), "PsTerminateSystemThread on the main thread");
-    {
-        std::unique_lock lk(s().mu);
-        terminate(me, lk);
-    }
     throw ThreadExit{};
 }
 

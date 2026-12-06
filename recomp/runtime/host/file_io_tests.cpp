@@ -64,5 +64,22 @@ int main() {
               std::memcmp(payload.data(), archive.data() + start, payload.size()) == 0, "read an interleaved payload from its window");
     }
     check(disc.reads == 2 && stream_position == second + 0x8000, "two header reads cover both payloads without moving the stream");
+
+    constexpr uint64_t gap_start = first + 0x7F00;
+    check(read_ahead.read(stream, stream_position, gap_start, archive.size(), payload.data(), uint32_t(payload.size())) == 0x100 &&
+          std::memcmp(payload.data(), archive.data() + gap_start, 0x100) == 0 && disc.reads == 2,
+          "return only the contiguous prefix when there is a gap between windows");
+
+    // Populate the higher window first so the lower read can leave two
+    // overlapping windows. The request begins below both windows' overlap.
+    constexpr uint64_t lower = 0x5000, overlap_start = second - 0x100;
+    io::ArchiveReadAhead overlapping;
+    check(overlapping.read(stream, stream_position, second, archive.size(), header, sizeof header) == sizeof header &&
+          overlapping.read(stream, stream_position, lower, archive.size(), header, sizeof header) == sizeof header,
+          "prime overlapping archive windows");
+    check(overlapping.read(stream, stream_position, overlap_start, archive.size(), payload.data(), uint32_t(payload.size())) == payload.size() &&
+          std::memcmp(payload.data(), archive.data() + overlap_start, payload.size()) == 0,
+          "read a payload across both overlapping windows");
+    check(disc.reads == 4 && stream_position == lower + 0x8000, "crossing overlapping windows requires no disk read");
     return failures ? 1 : 0;
 }

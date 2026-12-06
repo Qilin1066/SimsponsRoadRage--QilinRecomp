@@ -6,6 +6,7 @@
 // From GBTGhoulies--QilinRecomp's platform_tests (0.44.0, 0.46.0).
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <filesystem>
@@ -200,6 +201,19 @@ int main() {
         float samples[960] = {};
         output.push(samples, 480);
         CHECK(output.channels() == 2 && output.pushed() == 480 && output.queued_frames() >= 0);
+        // A one-second mixer catch-up retains its newest 60 ms, not the
+        // earliest frames that happen to fill the old output queue first.
+        const uint64_t pushed = output.pushed(), dropped = output.dropped();
+        output.prepare_catch_up(48000);
+        const std::vector<float> catch_up(48000 * 2, 0.25f);
+        for (uint32_t at = 0; at < 48000; at += 256)
+            output.push(catch_up.data() + at * 2, std::min(256u, 48000 - at));
+        CHECK(output.pushed() - pushed == 2880);
+        CHECK(output.dropped() - dropped >= 45120);
+        CHECK(output.queued_frames() >= 0 && output.queued_frames() <= 2880);
+        output.prepare_catch_up(480);
+        output.push(samples, 480);
+        CHECK(output.pushed() - pushed == 3360);
     }
     CHECK(!SDL_WasInit(SDL_INIT_AUDIO));
     if (failures) return 1;

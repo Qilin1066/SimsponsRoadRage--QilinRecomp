@@ -409,7 +409,7 @@ struct Device {
     struct CachedTexture {
         uint32_t id = 0;
         std::vector<uint8_t> texels;  // the guest's texels when uploaded, compared byte for byte
-        uint32_t checked = ~0u;  // the frame the texels were last compared
+        uint32_t checked_swap = ~0u, checked_epoch = ~0u;  // when the texels were last compared
         uint32_t seen = 0;       // track.gen when they were last found the same (0: compare)
         uint32_t dims = 2;
         bool linear = false;
@@ -3269,7 +3269,8 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
     // has been read since (texture_packs.hpp).
     const bool packs_again = e.id && ((e.pack_generation != d.packs.generation() && (d.packs.active() || e.pack_replaced)) ||
                                       (!e.pack_waiting.empty() && d.packs.ready(e.pack_waiting)));
-    if (!packs_again && (since == Since::Same || (since == Since::EachFrame && e.checked == d.swaps))) {
+    const bool checked_this_frame = e.id && e.checked_swap == d.swaps && e.checked_epoch == d.memory_epoch;
+    if (!packs_again && (since == Since::Same || (since == Since::EachFrame && checked_this_frame))) {
         if (since == Since::Same && check_tracking() && std::memcmp(e.texels.data(), texels, shape.bytes) != 0)
             tracking_missed(d, "a texture", data);
         return &e;
@@ -3328,7 +3329,7 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
         e.texels.assign(texels, texels + shape.bytes);
         e.dims = t.dims(), e.linear = t.linear, e.width = t.width, e.height = t.height, e.depth = t.depth;
     }
-    e.checked = d.swaps;
+    e.checked_swap = d.swaps, e.checked_epoch = d.memory_epoch;
     e.seen = seen_now(d, since);
     return &e;
 }

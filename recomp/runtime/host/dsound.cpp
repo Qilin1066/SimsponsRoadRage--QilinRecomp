@@ -356,6 +356,7 @@ void catch_up() {
     DirectSound& d = ds();
     if (!d.object) return;
     const uint64_t target = audio_now();
+    if (d.out && target > d.mixed) d.out->prepare_catch_up(target - d.mixed);
     while (d.mixed < target) {
         const uint32_t n = uint32_t(std::min<uint64_t>(target - d.mixed, 256));
         mix_block(d, n);

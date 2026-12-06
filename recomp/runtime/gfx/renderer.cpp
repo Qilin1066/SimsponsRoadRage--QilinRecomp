@@ -4446,7 +4446,6 @@ void VulkanRenderer::copy_frame_to_target(uint32_t frame_index, uint32_t target_
     if (packed && !raw) resolve_back_buffer(from);
     record();
     transition(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    transition(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     const VkImageSubresourceLayers color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     for (CopyRegion r : regions) {
         r.sx *= sx, r.dx *= sx, r.width *= sx;
@@ -4454,6 +4453,8 @@ void VulkanRenderer::copy_frame_to_target(uint32_t frame_index, uint32_t target_
         if (!r.width || !r.height || r.sx + r.width > from.width * expand_x || r.sy + r.height > from.height * samples_y ||
             r.dx + r.width > to.width || r.dy + r.height > to.height)
             continue;
+        // A later rectangle may overwrite pixels written by an earlier one.
+        transition(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkOffset3D dst{int32_t(r.dx), int32_t(r.dy), 0};
         if (expand_x == 1 && samples_y == 1) {
             const VkImageCopy c{color, {int32_t(r.sx), int32_t(r.sy), 0}, color, dst, {r.width, r.height, 1}};

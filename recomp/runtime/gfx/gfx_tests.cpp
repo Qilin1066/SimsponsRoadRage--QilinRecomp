@@ -676,6 +676,17 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         const gfx::Image samples = r->read_render_target(target);
         CHECK(pixel_is(samples, 0, 0, 255, 0, 0, 255) && pixel_is(samples, 1, 0, 255, 0, 0, 255));
         CHECK(pixel_is(samples, 2, 0, 0, 0, 255, 255) && pixel_is(samples, 3, 0, 0, 0, 255, 255));
+
+        // Later rectangles overwrite earlier ones in both the copy and expanded blit paths.
+        const gfx::Renderer::CopyRegion copies[] = {{1, 0, 2, 1, 0, 0}, {0, 0, 1, 1, 1, 0}};
+        r->copy_frame_to_target(r->back_index(), target, copies);
+        const auto copied = r->read_render_target(target);
+        CHECK(pixel_is(copied, 0, 0, 0, 0, 255, 255) && pixel_is(copied, 1, 0, 255, 0, 0, 255));
+        const gfx::Renderer::CopyRegion blits[] = {{2, 0, 4, 1, 0, 0}, {0, 0, 2, 1, 2, 0}};
+        r->copy_frame_to_target(r->back_index(), target, blits, 2);
+        const auto expanded = r->read_render_target(target);
+        CHECK(pixel_is(expanded, 0, 0, 0, 0, 255, 255) && pixel_is(expanded, 1, 0, 0, 0, 255, 255));
+        CHECK(pixel_is(expanded, 2, 0, 255, 0, 0, 255) && pixel_is(expanded, 3, 0, 255, 0, 0, 255));
         r->destroy_texture(target);
     }
 

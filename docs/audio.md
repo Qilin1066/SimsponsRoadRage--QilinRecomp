@@ -62,6 +62,8 @@ The effects image isn't run: the DSP isn't emulated. The game's image has no rev
 
 ## Output
 
+When a mixer catch-up exceeds 240 ms, speaker output clears obsolete queued samples and skips the catch-up's older frames, retaining its newest 60 ms. The mixer still advances every voice and writes every mixed frame to an active WAV capture. Ordinary short catch-ups keep their existing queue and clock trim.
+
 Voice gain ramps retain their start, target, and progress across mixer calls. A fade takes 32 samples even when several shorter blocks split it; a new target starts at the current interpolated gain. The focused audio test compares split and unsplit fades exactly. Existing local route baselines need rerecording when they exercised the previously truncated fade.
 
 An ordinary buffer's cached ADPCM block is checked against its compressed source once per mix call. A guest rewrite at the same address and size invalidates the decode; unchanged data retains the cache. Stream flushes and explicit restarts clear decoded blocks and interpolation history, while normal packet retirement retains continuous history. Focused tests cover stereo predictor and nibble rewrites, fractional interpolation after flush, and reuse of logical stream block zero.

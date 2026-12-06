@@ -13,6 +13,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Exited guest threads release their stack and TLS memory after the guest routine returns or unwinds, while their thread handles remain waitable.
+- Long audio catch-ups discard stale speaker output and play the newest 60 ms instead of filling the queue with obsolete samples. WAV captures retain every mixed frame.
+- Fallback texture tracking notices known writes within the same frame, preventing stale pixels after locks and copies when exact resource tracking is unavailable.
+- Overlapping frame-to-texture copy rectangles have explicit GPU write ordering in both direct-copy and expanded-blit paths.
+- Interleaved RCF payloads can reuse both adjacent or overlapping read-ahead windows before returning to disk.
 - Crash lifts the retail `XNetGetTitleXnAddr` entry and both local query paths, removing its unresolved query stub while preserving the library's address and status behavior.
 - Sound buffers retain their parent device across public interface releases in all five profiles. Final teardown reclaims guest object, listener, 3D, and spare sample memory; recreation wakes the existing mixer and preserves an ongoing audio capture. Failed buffer construction rolls back its allocations.
 - Dark Summit's later First Cut draws can enable two-sided lighting without writing back-face colors; the renderer uses its existing vertex-result defaults instead of stopping. The extended descent now completes 12,000 frames with zero clock warnings.

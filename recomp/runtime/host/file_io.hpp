@@ -47,7 +47,14 @@ public:
         const uint32_t older_bytes = windows_[older].available(offset, length);
         if (recent_bytes || older_bytes) {
             if (older_bytes > recent_bytes) recent_ = older;
-            return windows_[recent_].copy(offset, output, length);
+            const uint32_t prefix = windows_[recent_].copy(offset, output, length);
+            if (prefix == length) return prefix;
+            // The other window may continue this payload. The caller reads
+            // from disk only after the contiguous cached bytes end.
+            const unsigned next = recent_ ^ 1;
+            const uint32_t suffix = windows_[next].copy(offset + prefix, output + prefix, length - prefix);
+            if (suffix) recent_ = next;
+            return prefix + suffix;
         }
         if (length > 8) return 0;
 
