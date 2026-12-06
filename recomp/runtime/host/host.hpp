@@ -301,7 +301,8 @@ void preload_section(rt::Context& c, uint32_t header);
 // Contiguous memory (MmAllocateContiguousMemory and the runtime's own guest
 // objects): committed, top-down, below kPhysicalLimit; 0 if there's no room.
 inline constexpr uint32_t kPhysicalLimit = 0x10000000u;
-uint32_t contiguous(uint32_t bytes, uint32_t lowest, uint32_t highest, uint32_t align, uint32_t protect);
+uint32_t contiguous(uint32_t bytes, uint32_t lowest, uint32_t highest, uint32_t align, uint32_t protect,
+                    bool report_failure = true);
 
 // ---- Threads. fs points at the KPCR, whose PrcbData.CurrentThread (+0x28)
 // is the running thread's KTHREAD (kernel.cpp).

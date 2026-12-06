@@ -80,7 +80,7 @@ void ret(rt::Context& c, uint32_t eax, uint32_t arg_bytes) {
 
 // Physical addresses are 28 bits on the Xbox (D3D masks resource addresses to
 // them), so contiguous memory stays below 256 MB whatever the RAM size.
-uint32_t contiguous(uint32_t bytes, uint32_t lowest, uint32_t highest, uint32_t align, uint32_t protect) {
+uint32_t contiguous(uint32_t bytes, uint32_t lowest, uint32_t highest, uint32_t align, uint32_t protect, bool report_failure) {
     VirtualMemory& v = vm();
     const uint32_t a = std::max<uint32_t>(align, VirtualMemory::kPage);
     uint32_t at = physical_room((uint64_t(bytes) + VirtualMemory::kPage - 1) & ~uint64_t(VirtualMemory::kPage - 1))
@@ -88,7 +88,7 @@ uint32_t contiguous(uint32_t bytes, uint32_t lowest, uint32_t highest, uint32_t 
                                   std::min<uint32_t>(highest, kPhysicalLimit - 1))
                       : 0;
     if (at) v.commit(at, v.region_size(at), protect);
-    else out_of_memory("contiguous memory", bytes);
+    else if (report_failure) out_of_memory("contiguous memory", bytes);
     return at;
 }
 

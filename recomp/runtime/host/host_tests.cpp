@@ -863,6 +863,44 @@ int main() {
                     CHECK(guest.call_xdk("IDirectSoundBuffer_Release", {handle}) == 0);
                 }
             }
+            // SetBufferData can allocate, replace, detach, and fail without
+            // keeping the previous voice or exposing borrowed storage as owned.
+            guest.put32(desc + 8, 0);
+            CHECK(guest.call_xdk("IDirectSound_CreateSoundBuffer", {device, desc, result, 0}) == 0);
+            const uint32_t buffer = guest.u32(result), pointer = guest.alloc(4), length = guest.alloc(4);
+            const uint32_t status = guest.alloc(4);
+            const auto lock_all = [&] {
+                CHECK(guest.call_xdk("IDirectSoundBuffer_Lock", {buffer, 0, 0, pointer, length, 0, 0, 2}) == 0);
+                return guest.u32(pointer);
+            };
+            CHECK(guest.call_xdk("IDirectSoundBuffer_SetBufferData", {buffer, 0, 13}) == 0);
+            uint32_t data = lock_all();
+            CHECK(data && guest.u32(length) == 13);
+            CHECK(std::all_of(guest.ram.get() + data, guest.ram.get() + data + 13, [](uint8_t b) { return b == 0; }));
+            std::memset(guest.ram.get() + data, 0xA5, 13);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_Play", {buffer, 0, 0, 1}) == 0);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_SetBufferData", {buffer, 0, 13}) == 0);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_GetStatus", {buffer, status}) == 0 && guest.u32(status) == 0);
+            data = lock_all();
+            CHECK(std::all_of(guest.ram.get() + data, guest.ram.get() + data + 13, [](uint8_t b) { return b == 0; }));
+            const uint32_t borrowed = guest.alloc(31);
+            std::memset(guest.ram.get() + borrowed, 0x66, 31);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_SetBufferData", {buffer, borrowed, 31}) == 0);
+            CHECK(lock_all() == borrowed && guest.u32(length) == 31 && guest.ram[borrowed] == 0x66);
+            const uint32_t too_large = uint32_t(guest.c.mem_size) + 1;
+            CHECK(guest.call_xdk("IDirectSoundBuffer_SetBufferData", {buffer, 0, too_large}) == 0x8007000E);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_GetStatus", {buffer, status}) == 0 && guest.u32(status) == 0);
+            CHECK(lock_all() == 0 && guest.u32(length) == too_large);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_SetBufferData", {buffer, 0, too_large}) == 0);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_SetBufferData", {buffer, 0, 0x6C000}) == 0);
+            data = lock_all();
+            CHECK(data >= 0x10000 && data + 0x6C000 <= 0x80000 && guest.u32(length) == 0x6C000);
+            CHECK(guest.ram[borrowed] == 0x66);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_SetBufferData", {buffer, 0, 0}) == 0);
+            CHECK(guest.call_xdk("IDirectSoundBuffer_Release", {buffer}) == 0);
+            guest.put32(desc + 8, too_large);
+            guest.put32(result, 0x12345678);
+            CHECK(guest.call_xdk("IDirectSound_CreateSoundBuffer", {device, desc, result, 0}) == 0x8007000E && guest.u32(result) == 0);
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
             host::pump_audio(guest.c);
         }

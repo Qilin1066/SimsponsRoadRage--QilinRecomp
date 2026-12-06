@@ -78,6 +78,7 @@ float fval(uint32_t v) { return std::bit_cast<float>(v); }
 
 constexpr uint32_t kDsOk = 0;
 constexpr uint32_t kDsInvalidParam = 0x80070057, kDsFxUnavailable = 0x88780032;
+constexpr uint32_t kDsOutOfMemory = 0x8007000E;
 
 // DirectSound's own data and functions this file reads or calls (all in the
 // DSOUND section):
@@ -99,16 +100,17 @@ struct DsLayout {
     uint32_t default_mix_bins, hrtf_function, full_hrtf, calculate_pitch;
     const SpatialLayout* spatial;
     bool ordered_mix_bins = false;
+    bool zero_replacement_data = true;
 };
 
 constexpr SpatialLayout kRoadRageSpatial{0x0C, 0x183918, 0x183958, 0x17FBE4, 0x17E325, 0x17E3A4};
 constexpr SpatialLayout kDarkSummitSpatial{0x08, 0x1859A8, 0x1859E8, 0x181C7C, 0x1803D1, 0x180450};
 constexpr DsLayout kRoadRageLayout{0x183878, 0x1965F4, 0x1800CD, 0x18183E, &kRoadRageSpatial};
 constexpr DsLayout kDarkSummitLayout{0x185908, 0x198684, 0x182165, 0x1838CC, &kDarkSummitSpatial};
-constexpr DsLayout kHitAndRunLayout{0x2563E4, 0, 0, 0x24D2E7, nullptr, true};
+constexpr DsLayout kHitAndRunLayout{0x2563E4, 0, 0, 0x24D2E7, nullptr, true, false};
 constexpr DsLayout kCrashLayout{crash_tag_team_racing::kAudioDefaultMixBins, 0, 0,
-                                crash_tag_team_racing::kAudioCalculatePitch, nullptr, true};
-constexpr DsLayout kScarfaceLayout{scarface::kAudioDefaultMixBins, 0, 0, scarface::kAudioCalculatePitch, nullptr, true};
+                                crash_tag_team_racing::kAudioCalculatePitch, nullptr, true, false};
+constexpr DsLayout kScarfaceLayout{scarface::kAudioDefaultMixBins, 0, 0, scarface::kAudioCalculatePitch, nullptr, true, false};
 const DsLayout* g_layout = &kRoadRageLayout;
 constexpr uint32_t kMixBins3d = 0x7C0;
 constexpr uint32_t kPalMixBins3d = 0x256544;
@@ -193,6 +195,35 @@ uint32_t guest_slot(rt::Context& c, std::vector<uint32_t>& spare, uint32_t bytes
     return a;
 }
 constexpr uint32_t kObjectBytes = 64, k3dBlockBytes = 0x200;
+
+struct SampleStorage {
+    uint32_t address = 0, capacity = 0;
+};
+
+SampleStorage allocate_samples(rt::Context& c, uint32_t bytes, bool clear) {
+    if (!bytes || bytes > c.mem_size) return {};
+    auto& spare = ds().spare_memory;
+    SampleStorage storage;
+    if (const auto it = spare.lower_bound(bytes); it != spare.end()) {
+        storage = {it->second, it->first};
+        spare.erase(it);
+    } else {
+        storage = {contiguous(bytes, 0, 0xFFFFFFFFu, 0, 4, spare.empty()), bytes};
+        if (!storage.address && !spare.empty()) {
+            // Cached, unused buffers must not prevent a larger allocation.
+            for (const auto& [capacity, address] : spare) vm().release(address);
+            spare.clear();
+            storage.address = contiguous(bytes, 0, 0xFFFFFFFFu, 0, 4);
+        }
+    }
+    if (!storage.address) return {};
+    rt::check(mem(c), storage.address, bytes, 0);
+    if (clear) {
+        rt::traced(storage.address, bytes);
+        std::memset(c.mem + storage.address, 0, bytes);
+    }
+    return storage;
+}
 
 Buffer& buffer(uint32_t a, const char* fn) {
     auto it = ds().buffers.find(a);
@@ -911,17 +942,14 @@ void create_sound_buffer(rt::Context& c) {
     if (bytes) {
         // A buffer with its own memory: DirectSound allocates it (silence),
         // and Lock hands out pointers into it.
-        auto& spare = ds().spare_memory;
-        uint32_t own = 0;
-        if (const auto it = spare.find(bytes); it != spare.end()) own = it->second, spare.erase(it);
-        else own = contiguous(bytes, 0, 0xFFFFFFFFu, 0, 4);
-        if (!own) unmodelled(fn, strf("%u bytes of buffer memory (none left)", bytes));
-        rt::check(mem(c), own, bytes, 0);
-        rt::traced(own, bytes);
-        std::memset(c.mem + own, 0, bytes);
-        b->own = own, b->own_bytes = bytes;
-        b->data = own, b->bytes = bytes;
-        b->voice.set_data(own, bytes);
+        const SampleStorage storage = allocate_samples(c, bytes, true);
+        if (!storage.address) {
+            st(c, out, 0);
+            return ret(c, kDsOutOfMemory, 16);
+        }
+        b->own = storage.address, b->own_bytes = storage.capacity;
+        b->data = storage.address, b->bytes = bytes;
+        b->voice.set_data(storage.address, bytes);
     }
     make_3d(c, *b);
     const uint32_t obj = guest_slot(c, ds().spare_objects, kObjectBytes, "objects");
@@ -959,11 +987,27 @@ void set_buffer_data(rt::Context& c) {
     Lock lock_(ds().m);
     catch_up();
     Buffer& b = buffer(arg(c, 0), fn);
-    const uint32_t data = arg(c, 1), bytes = arg(c, 2);
+    uint32_t data = arg(c, 1);
+    const uint32_t bytes = arg(c, 2);
     if (data != b.data || bytes != b.bytes) {
-        if (!data && bytes) unmodelled(fn, "DirectSound allocating the buffer's memory (a null pointer)");
         b.voice.stop();
         b.synchronized_loop.reset();
+        if (b.own) {
+            vm().release(b.own);
+            b.own = b.own_bytes = 0;
+        }
+        if (!data && bytes) {
+            // Older DSOUND zero-fills replacement data; later SDKs request
+            // uninitialized storage. Both record the requested size on failure.
+            const SampleStorage storage = allocate_samples(c, bytes, g_layout->zero_replacement_data);
+            data = storage.address;
+            b.own = storage.address, b.own_bytes = storage.capacity;
+            if (!data) {
+                b.data = 0, b.bytes = bytes;
+                b.voice.set_data(0, 0);
+                return ret(c, kDsOutOfMemory, 12);
+            }
+        }
         b.data = data, b.bytes = bytes;
         b.voice.set_data(data, bytes);
     }
