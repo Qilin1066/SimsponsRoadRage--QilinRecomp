@@ -13,6 +13,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Pitched offscreen color and depth surfaces track all pixel rows without hashing padding, validate their complete address span, and invalidate cached views when the pitch changes.
+- `DrawVerticesUP` uses the caller's buffer and stride for every declared attribute, independently of buffered-stream indices and override state.
+- Fixed-function draws support untransformed one-component texture coordinates, full-matrix `COUNT4` on three- or four-component input, and plain UV-set remapping between texture stages. Identity routing keeps its existing shader key.
+- Crash and Scarface resource-destruction events use their verified retail call sites so freed buffers receive the appropriate cache-tracking state.
 - Release uploads use the workflow's scoped token with `contents: write`, avoiding an optional restricted personal token that rejected the 0.5.0 package uploads.
 - Gain ramps continue across short mix blocks and retarget from their current level instead of dropping the rest of the fade.
 - Rewritten ADPCM buffers invalidate stale decoded samples without discarding unchanged cached blocks. Stream flushes and restarts clear stale interpolation and decode history.

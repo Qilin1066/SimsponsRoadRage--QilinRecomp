@@ -26,12 +26,12 @@ Unlike the sisters, which replaced many state setters natively, this port lifts 
 | Function | What it does here |
 |---|---|
 | `Direct3D_CreateDevice` `0x158F20` | the renderer and window; then D3D's own set-up, lifted (above); `SetVertexShader(D3DFVF_XYZ)`, `SetRenderTarget`, identity gamma ramps, the first clear |
-| `D3DDevice_Reset` `0x15B700` | to the shape created: the render target set again and a clear; any other shape stops |
-| `D3DDevice_Release` `0x15B4F0` | the count; the last reference (teardown) stops |
+| `D3DDevice_Reset` `0x15B700` | validates the requested color, depth, sample mode, and buffer layout, then rebuilds the implicit surfaces while retaining offscreen resources |
+| `D3DDevice_Release` `0x15B4F0` | runs the guest resource cleanup on the last reference, then releases the host device and push-buffer storage |
 | `D3DDevice_SetGammaRamp` `0x15B200` | into the device's ramp for the frame (the swap count's parity) and to the renderer; `GetGammaRamp` is lifted and reads it back |
 | `D3DDevice_Clear` `0x15C9B0` | clipped to the viewport, as the original |
 | `D3DDevice_DrawVertices` `0x165550`, `DrawIndexedVertices` `0x1655F0` | the draw, from D3D's state |
-| `D3DDevice_CopyRects` `0x15BC80` | between 32-bit surfaces; frame to texture on the GPU; a surface into a frame buffer (the movies, below) |
+| `D3DDevice_CopyRects` `0x15BC80` | between compatible 32-bit or RGB565 surfaces; frame to texture on the GPU; a surface into a frame buffer (the movies, below) |
 | `D3DDevice_Swap` `0x1652F0` | flip, pacing, the menu; keeps the swap count at `+0x2C38` |
 | `D3DDevice_MakeSpace` `0x15E2C0`, `0x15E2D0` (room for n dwords) | rewind the push-buffer sink |
 | `CDevice_KickOff` `0x15DE70`, `D3D_KickOffAndWaitForIdle` `0x15E310`, `D3DDevice_BlockUntilIdle` `0x15B530`, `D3D_BlockOnTime` `0x15E010` | return: the renderer's work is done by the time Swap returns, and every draw copies what it reads |
@@ -40,6 +40,12 @@ Unlike the sisters, which replaced many state setters natively, this port lifts 
 | `D3DDevice_SetTile` `0x15C6D0` | the memory controller's tiling: nothing here |
 
 **Visibility tests.** `BeginVisibilityTest` (`0x15C640`), `EndVisibilityTest` (`0x15C670`) and `GetVisibilityTestResult` (`0x15B5B0`) use Vulkan occlusion queries. Road Rage submits the indexed report at End. The engine's thunks at `0x13A870`, `0x13A880` and `0x13A890` occupy slots 5–7 of Pure3D's extension vtable at `0x1D48AC`. The original audit found extension `0x500002` only in the display context's lookup (`0x13A920`), and found a request for extension `0x500003` at `0xAFFFE`.
+
+**Guest surface memory.** Offscreen 32-bit color and depth surfaces use the declared row pitch for memory bounds and CPU-write tracking. Only pixel bytes are hashed; row padding is excluded. The last row is included even when it lies beyond the tightly packed image size. Changing a linear color view's pitch invalidates its cached GPU image. Upload and readback validate the complete addressed span before touching guest memory.
+
+**Caller-owned vertices.** `DrawVerticesUP` reads each enabled attribute at its declared byte offset from the caller's pointer and stride. Ordinary vertex-buffer stream indices and buffered override state do not redirect that input. Buffered `SetVertexShaderInput` overrides still require verified explicit array state. Resource destroy and lock return addresses are selected from each title's SDK descriptor; Crash and Scarface no longer inherit Road Rage's destroy classifier.
+
+**Fixed-function texture inputs.** Plain `TEXCOORDINDEX` values select an available UV set independently for each destination texture stage, including reuse of set zero by stage one when only one set is supplied. Matrix validation and constant packing use the selected set's component count. Identity routing preserves its shader cache key, while remapped routes get distinct keys. Untransformed one-component inputs use the fetch defaults `(s, 0, 0, 1)`. `COUNT4` with three- or four-component input preserves the full matrix and transformed fourth component. The invalid two-component nonprojected `COUNT4` and projected `COUNT2` combinations remain rejected, matching the retail dispatch table. Camera-space coordinate generation remains outside these additions.
 
 **Rectangular patches.** `DrawRectPatch` (`0x166C30`) tessellates the control grid on the CPU and submits the mesh through the existing Vulkan draw path. `DeletePatch` (`0x1673E0`) removes the cached mesh. Pure3D's prim buffer (vtable `0x1D49E0`) draws (`0x13BD90`, call at `0x13BDE2`) and frees (`0x13B9F4`) rectangular patches for primitive type 5, with 16 control points per patch. The original disc scan found 1,381 Pure3D prim groups (chunk `0x00010002`), all type 0 (694 triangle groups) or type 1 (687 strip groups).
 
@@ -229,7 +235,7 @@ SMAA 1x and FSR 1 run on the frame as the sisters' do, at presentation (`gfx/ren
 `recomp/runtime/gfx/` came from Barbie 0.17.1, whose renderer was GBTGhoulies' 0.41.2. Round 4 brought over Ghoulies' renderer fixes from 0.42 to 0.49 (code only, nothing about its game):
 - **Acquire semaphores are a pool of their own** (Ghoulies 0.42.2): each is used again only once the submission that waited on it has finished. With the recording slot's own, an image taken early (`acquire_early`) under one slot and presented from the other, after a flush in between, left the semaphore's wait still queued when its slot next acquired (`VUID-vkAcquireNextImageKHR-semaphore-01779`).
 - **A pass after a pass is ordered** (0.48.2): an attachment kept in its layout from one dynamic-rendering pass to the next (and a transfer destination or general image) still gets a barrier, since dynamic rendering has no implicit dependency between passes.
-- **The back buffer's depth attachment is the one asked for** (0.48.2): `set_render_target(0, depth)` takes `kDeviceDepth`, another depth target or none, as for a texture target; destroying the attached one detaches it. Direct3D here still always passes `kDeviceDepth` for the back buffer.
+- **The back buffer's depth attachment is the one asked for** (0.48.2): `set_render_target(0, depth)` takes `kDeviceDepth`, another depth target or none, as for a texture target; destroying the attached one detaches it. Direct3D passes the depth attachment selected by the guest.
 - **Descriptor rollover before the draw's data** (0.48.1): a draw that started a new submission for its descriptor set (the pool near its end) did so before its vertices, indices and uniforms went into the ring, so they landed in the ring of the slot that draws them. Since round 7 a draw allocates no descriptor set and never starts a submission for one (Binding, below).
 - **Textures' memory from shared 16 MB blocks** (0.43.0), first fit, merged back as textures go; one over 4 MB has its own.
 - **Mip limits** (0.48.1): `SamplerDesc::min_level` is `D3DTSS_MAXMIPLEVEL` (texture-stage state 7, read by `stage_sampler`).

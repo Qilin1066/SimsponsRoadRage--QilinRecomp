@@ -62,6 +62,8 @@
 #include "hit_and_run_build.hpp"
 #include "scarface_build.hpp"
 #include "sched.hpp"
+#include "surface_memory.hpp"
+#include "texcoord_routes.hpp"
 #include "window.hpp"
 #include "input.hpp"
 #include "menu.hpp"
@@ -95,6 +97,7 @@ struct D3dAddresses {
     uint32_t vblank_callback_offset = 0, known_vblank_callback = 0;
     uint32_t free_frame_buffers;
     DeviceTeardown teardown;
+    std::array<uint32_t, 3> resource_calls;  // returns from destroy, Lock2D, Lock3D
 };
 
 constexpr D3dAddresses kRoadRageD3d{
@@ -108,6 +111,7 @@ constexpr D3dAddresses kRoadRageD3d{
     {game::kD3dReleaseGuestResources, game::kD3dDeviceStorageBytes, game::kD3dHardwareApertureOffset,
      game::kD3dPendingBlankReportsOffset, game::kD3dPendingBlankReportsOffset + game::kD3dPendingBlankReportSlotBytes,
      game::kD3dPrivateDataList},
+    {0x15DA92, 0x15ED16, 0x15EDBA},
 };
 constexpr D3dAddresses kDarkSummitD3d{
     0x177CB0, 0x17A910, 0x17A914,
@@ -121,6 +125,7 @@ constexpr D3dAddresses kDarkSummitD3d{
     {dark_summit::kD3dReleaseGuestResources, dark_summit::kD3dDeviceStorageBytes, dark_summit::kD3dHardwareApertureOffset,
      dark_summit::kD3dPendingBlankReportsOffset, dark_summit::kD3dPendingBlankReportsOffset + dark_summit::kD3dPendingBlankReportSlotBytes,
      dark_summit::kD3dPrivateDataList},
+    {0x160B72, 0x1615B6, 0x16165A},
 };
 constexpr D3dAddresses kScarfaceD3d{
     scarface::kD3dDeviceStorage, scarface::kD3dDevicePointer, 0,
@@ -136,6 +141,7 @@ constexpr D3dAddresses kScarfaceD3d{
     {scarface::kD3dReleaseGuestResources, scarface::kD3dDeviceStorageBytes, scarface::kD3dHardwareApertureOffset,
      scarface::kD3dPendingBlankReportsOffset, scarface::kD3dPendingBlankReportsOffset + scarface::kD3dPendingBlankReportSlotBytes,
      0x339A54},
+    {0x32C592, 0x332AF6, 0x332B9A},
 };
 constexpr D3dAddresses kHitAndRunD3d{
     hit_and_run::kD3dDeviceStorage, hit_and_run::kD3dGlobalDevice, 0,
@@ -151,6 +157,7 @@ constexpr D3dAddresses kHitAndRunD3d{
     hit_and_run::kD3dFreeFrameBuffers,
     {hit_and_run::kD3dDeviceShutdown, hit_and_run::kD3dDeviceBytes, hit_and_run::kD3dDisplayApertureOffset,
      hit_and_run::kD3dDisplayPending0Offset, hit_and_run::kD3dDisplayPending1Offset, 0x23650C},
+    {0x228352, 0x22C6F6, 0x22C79A},
 };
 namespace crash_d3d = crash_tag_team_racing;
 constexpr D3dAddresses kCrashD3d{
@@ -166,6 +173,7 @@ constexpr D3dAddresses kCrashD3d{
     crash_d3d::kD3dVerticalBlankCallbackOffset, crash_d3d::kPddiVerticalBlankCallback,
     crash_d3d::kD3dFreeFrameBuffers,
     {crash_d3d::kD3dDestroyDevice, crash_d3d::kD3dDeviceBytes, crash_d3d::kD3dDisplayStateOffset, 0x1D9C, 0x1DA8, 0x25CD04},
+    {0x24F762, 0x255DA6, 0x255E4A},
 };
 
 const D3dAddresses* g_d3d_addresses = &kRoadRageD3d;
@@ -480,6 +488,7 @@ struct Device {
     // targets, by the guest address of their data.
     struct DepthTarget {
         uint32_t id = 0, width = 0, height = 0;
+        uint32_t pitch = 0;
         bool linear = false;
         uint64_t drawn = 0;   // bumped each time it's bound: what it holds may have changed
         uint64_t guest = 0;   // hash of its guest memory, which the GPU never writes
@@ -1154,10 +1163,6 @@ void reset(rt::Context& c) {
 // second thread draws. QILIN_CHECK_TRACKING=1 compares everything as well
 // and stops at the first change the tracking missed; QILIN_TRACE_LOCKS=1
 // logs each write event with the game's return addresses on the stack.
-// D3D_BlockOnResource's callers in this build: D3D_DestroyResource and the
-// 2D and 3D surface locks (Lock2DSurface, Lock3DSurface), by the return
-// address their call leaves.
-constexpr uint32_t kReturnFromDestroy = 0x15DA92, kReturnFromLock2D = 0x15ED16, kReturnFromLock3D = 0x15EDBA;
 // D3DCOMMON_TYPE (Common bits 16-18) in this XDK.
 
 bool check_tracking() {
@@ -1321,11 +1326,9 @@ void cpu_may_write(rt::Context& c, uint32_t resource, bool destroy) {
 // the memory; any other caller is a lock.
 void block_on_resource(rt::Context& c) {
     const uint32_t from = ld(c, c.esp);
-    const bool dark = g_d3d_addresses == &kDarkSummitD3d;
-    const bool pal = g_d3d_addresses == &kHitAndRunD3d;
-    const bool destroy = from == (pal ? 0x228352u : dark ? 0x160B72u : kReturnFromDestroy);
-    const bool lock = from == (pal ? 0x22C6F6u : dark ? 0x1615B6u : kReturnFromLock2D) ||
-                      from == (pal ? 0x22C79Au : dark ? 0x16165Au : kReturnFromLock3D);
+    const auto& calls = g_d3d_addresses->resource_calls;
+    const bool destroy = from == calls[0];
+    const bool lock = from == calls[1] || from == calls[2];
     if (!destroy && !lock && trace_locks())
         std::fprintf(stderr, "qilin: D3D_BlockOnResource from %08X\n", from);
     cpu_may_write(c, arg(c, 0), destroy);
@@ -2931,7 +2934,8 @@ Vertices& vertex_arrays(rt::Context& c, const char* fn, uint32_t base, uint32_t 
                        const UserVertexStream* user_stream = nullptr) {
     if (!g_d3d_addresses->streams || !g_d3d_addresses->texture_states || !g_d3d_addresses->render_states)
         unmodelled(fn, "drawing without a verified stream and render-state layout");
-    if (ld(c, g_d3d_addresses->dirty_flags) & 0x40000000u) unmodelled(fn, "a draw from SetVertexShaderInput streams");
+    if (!user_stream && (ld(c, g_d3d_addresses->dirty_flags) & 0x40000000u))
+        unmodelled(fn, "a draw from SetVertexShaderInput streams");
     Device& d = device(fn);
     if (c.fs_base != d.track.draw_thread && d.track.exact) {  // the tracking's premise: one thread draws
         d.track.exact = false;
@@ -2946,8 +2950,7 @@ Vertices& vertex_arrays(rt::Context& c, const char* fn, uint32_t base, uint32_t 
         const Slot& slot = decl.slots[n];
         uint32_t stride, stream_at;
         if (user_stream) {
-            if (slot.stream != 0)
-                unmodelled(fn, strf("vertex attribute %u reads stream %u instead of the caller's stream zero", n, slot.stream));
+            // DrawVerticesUP reads each slot's byte offset from the one caller-owned stream.
             stride = user_stream->stride;
             stream_at = user_stream->data;
         } else {
@@ -3559,6 +3562,8 @@ uint32_t texel_offset(uint32_t x, uint32_t y, uint32_t w, uint32_t h, bool linea
     return linear ? y * pitch + x * 4 : gfx::swizzle_offset(x, y, 0, w, h, 1) * 4;
 }
 gfx::Image guest_image(const rt::Context& c, uint32_t data, uint32_t w, uint32_t h, bool linear, uint32_t pitch) {
+    if (!SurfaceMemory{w, h, pitch, linear}.fits(data, c.mem_size))
+        unmodelled("D3D surface upload", "a surface layout outside guest memory");
     gfx::Image im;
     im.width = w, im.height = h;
     im.rgba.resize(size_t(w) * h * 4);
@@ -3571,6 +3576,8 @@ gfx::Image guest_image(const rt::Context& c, uint32_t data, uint32_t w, uint32_t
     return im;
 }
 void image_to_guest(rt::Context& c, uint32_t data, bool linear, uint32_t pitch, const gfx::Image& im) {
+    if (!SurfaceMemory{im.width, im.height, pitch, linear}.fits(data, c.mem_size))
+        unmodelled("D3D surface readback", "a surface layout outside guest memory");
     for (uint32_t y = 0; y < im.height; ++y)
         for (uint32_t x = 0; x < im.width; ++x) {
             uint8_t* p = c.mem + data + texel_offset(x, y, im.width, im.height, linear, pitch);
@@ -3597,12 +3604,21 @@ void hand_back_target(rt::Context& c, Device& d, uint32_t data) {
 // time, and starting from (or taking again) what the guest's memory holds
 // when the CPU has written it since: on the Xbox the GPU writes over the
 // texture's memory.
+uint64_t surface_hash(const rt::Context& c, uint32_t data, uint32_t w, uint32_t h, bool linear, uint32_t pitch) {
+    const SurfaceMemory layout{w, h, pitch, linear};
+    if (!layout.fits(data, c.mem_size)) unmodelled("D3D surface tracking", "a surface layout outside guest memory");
+    uint64_t hash = 0x9E3779B97F4A7C15ull;
+    layout.rows(c.mem + data, [&](const uint8_t* row, size_t bytes) { hash = hash_bytes(row, bytes, hash); });
+    return hash;
+}
+
 Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, uint32_t w, uint32_t h, uint32_t fmt, uint32_t pitch) {
     Device::TargetTexture& t = d.targets[data];
-    const bool compare = !t.texture.id || t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
-    const uint64_t guest = compare ? hash_bytes(c.mem + data, size_t(w) * h * 4, 0x9E3779B97F4A7C15ull) : t.guest;
     const bool linear = fmt == kFmtLinA8R8G8B8 || fmt == kFmtLinX8R8G8B8;
-    if (!t.texture.id || t.texture.width != w || t.texture.height != h || t.format != fmt) {
+    const bool recreate = !t.texture.id || t.texture.width != w || t.texture.height != h || t.format != fmt || (linear && t.pitch != pitch);
+    const bool compare = recreate || t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
+    const uint64_t guest = compare ? surface_hash(c, data, w, h, linear, pitch) : t.guest;
+    if (recreate) {
         if (t.texture.id) d.renderer->destroy_texture(t.texture.id);
         // Its memory was a depth surface: that's over (as apply_target, the other way round).
         if (auto old = d.depth_targets.find(data); old != d.depth_targets.end()) {
@@ -3673,7 +3689,11 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
                 dt.id = d.renderer->create_depth_target(dw, dh), dt.width = dw, dt.height = dh;
                 dt.checked_swap = ~0u;
             }
-            dt.linear = dfmt == kFmtLinD24S8;
+            const bool linear_depth = dfmt == kFmtLinD24S8;
+            const uint32_t depth_pitch = ((ld(c, depth + 16) >> 24) + 1) * 64;
+            if (dt.linear != linear_depth || dt.pitch != depth_pitch) dt.checked_swap = ~0u;
+            dt.linear = linear_depth;
+            dt.pitch = depth_pitch;
             if (auto old = d.targets.find(ddata); old != d.targets.end()) {
                 const Device::TargetTexture& source = old->second;
                 // Scarface draws packed D24S8 words through a linear ARGB
@@ -3693,8 +3713,8 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
             }
             ++dt.drawn;
             if (dt.checked_swap != d.swaps || dt.checked_epoch != d.memory_epoch) {
-                if (size_t(ddata) + size_t(dw) * dh * 4 <= c.mem_size)
-                    dt.guest = hash_bytes(c.mem + ddata, size_t(dw) * dh * 4, 0x9E3779B97F4A7C15ull);
+                if (SurfaceMemory{dw, dh, dt.pitch, dt.linear}.fits(ddata, c.mem_size))
+                    dt.guest = surface_hash(c, ddata, dw, dh, dt.linear, dt.pitch);
                 dt.checked_swap = d.swaps, dt.checked_epoch = d.memory_epoch;
             }
             depth_id = dt.id;
@@ -3743,8 +3763,8 @@ const Device::CachedTexture* depth_texture(rt::Context& c, Device& d, const Text
     const auto [w, h] = surface_size(format, size);
     if (w > dt.width || h > dt.height) return nullptr;
     if (!implicit && (dt.checked_swap != d.swaps || dt.checked_epoch != d.memory_epoch)) {
-        const bool cpu_wrote = size_t(data) + size_t(dt.width) * dt.height * 4 > c.mem_size ||
-                               hash_bytes(c.mem + data, size_t(dt.width) * dt.height * 4, 0x9E3779B97F4A7C15ull) != dt.guest;
+        const bool cpu_wrote = !SurfaceMemory{dt.width, dt.height, dt.pitch, dt.linear}.fits(data, c.mem_size) ||
+                               surface_hash(c, data, dt.width, dt.height, dt.linear, dt.pitch) != dt.guest;
         if (cpu_wrote) {  // the memory holds something else now
             if (trace_draws(d)) trace_line(strf("dropped %u depth=%08X\n", d.swaps, data));
             d.renderer->destroy_texture(dt.id);
@@ -3779,9 +3799,13 @@ const Device::CachedTexture* target_texture(rt::Context& c, Device& d, const Tex
     Device::TargetTexture& t = it->second;
     const uint32_t fmt = (format >> 8) & 0xFF;
     const auto [w, h] = surface_size(format, size);
-    const bool same_shape = fmt == t.format && w == t.texture.width && h == t.texture.height && ((format >> 16) & 0xF) <= 1;
+    const uint32_t pitch = ((size >> 24) + 1) * 64;
+    const bool same_shape = fmt == t.format && w == t.texture.width && h == t.texture.height &&
+                            (!t.texture.linear || pitch == t.pitch) && ((format >> 16) & 0xF) <= 1;
     const bool compare = t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
-    const bool cpu_wrote = compare && hash_bytes(c.mem + data, size_t(t.texture.width) * t.texture.height * 4, 0x9E3779B97F4A7C15ull) != t.guest;
+    const bool cpu_wrote = same_shape && compare &&
+        (!SurfaceMemory{t.texture.width, t.texture.height, t.pitch, t.texture.linear}.fits(data, c.mem_size) ||
+         surface_hash(c, data, t.texture.width, t.texture.height, t.texture.linear, t.pitch) != t.guest);
     if ((!same_shape || cpu_wrote) && trace_draws(d)) trace_line(strf("dropped %u rt=%08X shape=%d cpu=%d\n", d.swaps, data, same_shape, cpu_wrote));
     if (!same_shape || cpu_wrote) {  // the memory holds something else now
         d.renderer->destroy_texture(t.texture.id);
@@ -3810,27 +3834,24 @@ constexpr uint32_t kTsBumpEnvMat00 = 22, kTsBumpEnvLScale = 26, kTsBumpEnvLOffse
 constexpr uint32_t kTsView = 0, kTsProjection = 1, kTsTexture0 = 2, kTsWorld = 6;
 
 // A texture transform (D3DTSS_TEXTURETRANSFORMFLAGS) as the program does it:
-// 0 none, 1 the matrix with D3DTTFF_COUNT2 or COUNT3 (the coordinates as
-// they are), 2 and 3 D3DTTFF_PROJECTED with COUNT3 and COUNT4 (the last
-// one divides, as the sampler divides by q). Anything else stops.
+// 0 none, 1 D3DTTFF_COUNT2 or COUNT3, 2 projected COUNT3, 3 the full matrix
+// for COUNT4. On three- or four-component input, the Xbox's full matrix
+// path keeps the fourth column even without D3DTTFF_PROJECTED (0x161D7C).
 uint32_t texture_transform_mode(const char* fn, uint32_t stage, uint32_t flags, uint32_t input_size) {
     const uint32_t count = flags & 0xFF;
     if (!flags) return 0;
     if (flags & ~0x1FFu || count < 1 || count > 4) unmodelled(fn, strf("texture transform flags %#x on stage %u", flags, stage));
-    if (input_size == 4 && !(flags & 0x100u)) unmodelled(fn, strf("a texture transform (flags %#x) of four-component coordinates on stage %u", flags, stage));
-    if (!(flags & 0x100u)) {
+    const bool projected = (flags & 0x100u) != 0;
+    if (input_size == 1) unmodelled(fn, strf("a texture transform (flags %#x) of one-component coordinates on stage %u", flags, stage));
+    if (!projected) {
+        if (count == 4 && input_size >= 3) return 3;
+        if (input_size == 4) unmodelled(fn, strf("a texture transform (flags %#x) of four-component coordinates on stage %u", flags, stage));
         if (count == 1 || count == 4) unmodelled(fn, strf("texture transform flags %#x on stage %u", flags, stage));
         return 1;
     }
     if (count < 3) unmodelled(fn, strf("projected texture transform flags %#x on stage %u", flags, stage));
     return count == 3 ? 2 : 3;
 }
-// The coordinates' components (1-4) for set n of an FVF.
-uint32_t fvf_tex_size(uint32_t fvf, uint32_t n) {
-    constexpr uint32_t kSize[4] = {2, 3, 4, 1};
-    return kSize[(fvf >> (16 + 2 * n)) & 3];
-}
-
 struct Lighting;
 
 // ---------------------------------------------------------------- fixed-function lighting
@@ -3906,6 +3927,7 @@ struct FixedFunction {
     gfx::vsh::Program program;
     uint64_t key = 0;
     uint32_t fvf = 0;
+    TexcoordRoutes texcoords;
     Lighting lit;
 };
 
@@ -4259,13 +4281,17 @@ FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points
     f.lit = lighting_of(c, fn, fvf, states);
     const Lighting& lit = f.lit;
     if (rs(kRsVertexBlend)) unmodelled(fn, "vertex blending (D3DRS_VERTEXBLEND)");
-    for (uint32_t n = 0; n < texcount; ++n) {
-        if (ts(n, kTsTexCoordIndex) != n) unmodelled(fn, strf("stage %u's texture coordinates from set %#x", n, ts(n, kTsTexCoordIndex)));
-        if (((fvf >> (16 + 2 * n)) & 3) == 3) unmodelled(fn, strf("FVF %#x: one-component texture coordinates", fvf));
+    std::array<uint32_t, 4> selected;
+    for (uint32_t stage = 0; stage < 4; ++stage) selected[stage] = ts(stage, kTsTexCoordIndex);
+    f.texcoords = TexcoordRoutes::make(texcount, selected);
+    if (f.texcoords.invalid_stage < 4) {
+        const uint32_t stage = f.texcoords.invalid_stage;
+        unmodelled(fn, strf("stage %u's texture coordinates from set %#x", stage, selected[stage]));
     }
     uint64_t transforms = 0;  // 3 bits a stage: texture_transform_mode
-    for (uint32_t n = 0; n < texcount && n < 4; ++n)
-        transforms |= uint64_t(texture_transform_mode(fn, n, ts(n, kTsTextureTransformFlags), fvf_tex_size(fvf, n))) << (3 * n);
+    for (uint32_t n = 0; n < 4; ++n)
+        if (f.texcoords.source[n] != TexcoordRoutes::absent)
+            transforms |= uint64_t(texture_transform_mode(fn, n, ts(n, kTsTextureTransformFlags), f.texcoords.width(fvf, n))) << (3 * n);
 
     // The fog coordinate, as the original sets the fog unit's source: the
     // specular alpha without a table mode, else eye-space z (planar), or the
@@ -4276,7 +4302,8 @@ FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points
     const bool point_scale = points && rs(kRsPointScaleEnable);
     {  // the key: everything the program depends on
         uint32_t k[6 + kMaxActiveLights];
-        const uint32_t head[6] = {fvf, fog_gen, uint32_t(points) | uint32_t(point_scale) << 1, uint32_t(transforms), uint32_t(transforms >> 32),
+        const uint32_t head[6] = {fvf, fog_gen, uint32_t(points) | uint32_t(point_scale) << 1, uint32_t(transforms),
+                                   uint32_t(transforms >> 32) | f.texcoords.key_delta(),
                                    uint32_t(lit.on) | uint32_t(lit.normalize) << 1 | uint32_t(lit.diffuse[0]) << 2 | uint32_t(lit.ambient[0]) << 4 |
                                        uint32_t(lit.emissive[0]) << 6 | uint32_t(lit.specular_source[0]) << 8 | uint32_t(lit.diffuse[1]) << 10 |
                                        uint32_t(lit.ambient[1]) << 12 | uint32_t(lit.emissive[1]) << 14 | uint32_t(lit.specular_source[1]) << 16 |
@@ -4419,14 +4446,16 @@ FixedFunction fixed_function_program(rt::Context& c, const char* fn, bool points
         out(hi, kPts, 8);
         f.program.code.push_back(hi);
     }
-    for (uint8_t n = 0; n < texcount; ++n) {
-        if (n >= 4 || !((transforms >> (3 * n)) & 7)) {
-            mov(uint8_t(kT0 + n), uint8_t(9 + n));
+    for (uint8_t n = 0; n < 4; ++n) {
+        const uint8_t source = f.texcoords.source[n];
+        if (source == TexcoordRoutes::absent) continue;
+        if (!((transforms >> (3 * n)) & 7)) {
+            mov(uint8_t(kT0 + n), uint8_t(9 + source));
             continue;
         }
         for (uint8_t row = 0; row < 4; ++row) {  // dp4 oT<n>.<row>, v<9+n>, c<10 + 4n + row> (texture_transform_constants)
             Instruction in;
-            in.mac = Mac::Dp4, in.a = input(uint8_t(9 + n)), in.b = konst(), in.constant = uint8_t(10 + 4 * n + row);
+            in.mac = Mac::Dp4, in.a = input(uint8_t(9 + source)), in.b = konst(), in.constant = uint8_t(10 + 4 * n + row);
             out(in, uint8_t(kT0 + n), uint8_t(8 >> row));
             f.program.code.push_back(in);
         }
@@ -4488,27 +4517,29 @@ void composite_constants(const rt::Context& c, Device::CompositeConstants& cache
 // absent components 0 and the last 1. D3D extends coordinates with 1 and
 // then 0s ((u, v) as (u, v, 1, 0), so a 2D transform's translation is its
 // third row); the fetch extends with 0s and a final 1, so the matrix's rows
-// are moved to match. Projected, the divisor goes to q, which the sampler
-// divides by; otherwise q is 1.
-void texture_transform_constants(const rt::Context& c, uint32_t fvf, float* out) {
+// are moved to match. Projected COUNT3 puts the third column in q, while
+// COUNT4 keeps all four columns. For the other transforms q is 1.
+void texture_transform_constants(const rt::Context& c, const FixedFunction& ff, float* out) {
     auto ts = [&](uint32_t stage, uint32_t i) { return ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + i)); };
-    const uint32_t texcount = std::min<uint32_t>((fvf >> 8) & 0xF, 4);
-    for (uint32_t n = 0; n < texcount; ++n) {
+    for (uint32_t n = 0; n < 4; ++n) {
+        if (ff.texcoords.source[n] == TexcoordRoutes::absent) continue;
         const uint32_t flags = ts(n, kTsTextureTransformFlags);
         if (!flags) continue;
         float m[4][4];
         for (int k = 0; k < 16; ++k) m[k / 4][k % 4] = std::bit_cast<float>(ld(c, device_storage() + draw_fields().transforms + 64 * (kTsTexture0 + n) + 4 * uint32_t(k)));
         float rows[4][4] = {};  // the matrix by the fetch's components
-        switch (fvf_tex_size(fvf, n)) {
-            case 1: std::copy_n(m[0], 4, rows[0]), std::copy_n(m[1], 4, rows[3]); break;
-            case 2: std::copy_n(m[0], 4, rows[0]), std::copy_n(m[1], 4, rows[1]), std::copy_n(m[2], 4, rows[3]); break;
-            default: std::memcpy(rows, m, sizeof m); break;
+        if (ff.texcoords.width(ff.fvf, n) == 2) {
+            std::copy_n(m[0], 4, rows[0]);
+            std::copy_n(m[1], 4, rows[1]);
+            std::copy_n(m[2], 4, rows[3]);
+        } else {
+            std::memcpy(rows, m, sizeof m);
         }
         const uint32_t count = flags & 0xFF;
         const bool projected = flags & 0x100u;
         // Which matrix column each of oT's components takes (-1: 0, -2: 1).
-        int from[4] = {0, 1, count >= 3 && !projected ? 2 : -1, projected ? int(count) - 1 : -2};
-        if (projected && count == 4) from[2] = 2;
+        const int from[4] = {0, 1, count == 4 || (count == 3 && !projected) ? 2 : -1,
+                             projected || count == 4 ? int(count) - 1 : -2};
         float* col = out + 4 * 4 * n;
         for (int k = 0; k < 4; ++k)
             for (int i = 0; i < 4; ++i) col[4 * k + i] = from[k] >= 0 ? rows[i][from[k]] : from[k] == -2 && i == 3 ? 1.0f : 0.0f;
@@ -5095,7 +5126,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     viewport_constants(c, &vsu[58 * 4], &vsu[59 * 4]);  // c-38, c-37
     if (fixed_function) {
         composite_constants(c, d.composite, vsu.data());  // c0-c3, and the model view in c4-c7
-        texture_transform_constants(c, ff.fvf, &vsu[10 * 4]);
+        texture_transform_constants(c, ff, &vsu[10 * 4]);
         if (ff.lit.on) lighting_constants(c, ff.lit, rsv, vsu.data());
     }
     if (prim == 1) {

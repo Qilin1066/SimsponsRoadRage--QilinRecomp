@@ -24,6 +24,8 @@
 #include "crypto.hpp"
 #include "path.hpp"
 #include "sched.hpp"
+#include "surface_memory.hpp"
+#include "texcoord_routes.hpp"
 #include "strf.hpp"
 #include "time.hpp"
 #include "host.hpp"
@@ -123,6 +125,50 @@ void fake_create_file(rt::Context& c) {  // stdcall, two arguments: returns thei
 }  // namespace
 
 int main() {
+    // Destination texture stages select source UV sets independently of TEXn.
+    {
+        const auto identity = host::TexcoordRoutes::make(2, {0, 1, 2, 3});
+        const auto swapped = host::TexcoordRoutes::make(2, {1, 0, 2, 3});
+        constexpr uint32_t fvf = 0x202 | (1u << 18);  // set 0 has two components, set 1 has three
+        CHECK(identity.invalid_stage == 4 && identity.key_delta() == 0);
+        CHECK(identity.width(fvf, 0) == 2 && identity.width(fvf, 1) == 3);
+        CHECK(swapped.invalid_stage == 4 && swapped.key_delta() != identity.key_delta());
+        CHECK(swapped.width(fvf, 0) == 3 && swapped.width(fvf, 1) == 2);
+        const auto reused = host::TexcoordRoutes::make(1, {0, 0, 2, 3});
+        CHECK(reused.source[0] == 0 && reused.source[1] == 0 && reused.source[2] == host::TexcoordRoutes::absent);
+        CHECK(reused.width(0x102 | (3u << 16), 1) == 1 && reused.key_delta() != 0);
+        CHECK(host::TexcoordRoutes::make(2, {7, 1, 2, 3}).invalid_stage == 0);
+        CHECK(host::TexcoordRoutes::make(2, {0x10000, 1, 2, 3}).invalid_stage == 0);
+        CHECK(host::TexcoordRoutes::make(1, {0, 1, 0x10000, 3}).invalid_stage == 4);
+    }
+    // Padded render surfaces track every pixel without consuming row padding.
+    {
+        const host::SurfaceMemory padded{17, 3, 128, true};
+        CHECK(padded.bytes() == 324 && padded.fits(64, 388) && !padded.fits(64, 387));
+        std::vector<uint8_t> pixels(324, 0xCC), expected;
+        for (uint32_t row = 0; row < 3; ++row)
+            for (uint32_t column = 0; column < 68; ++column) {
+                const uint8_t value = uint8_t(row * 68 + column);
+                pixels[row * 128 + column] = value;
+                expected.push_back(value);
+            }
+        const auto read_pixels = [&] {
+            std::vector<uint8_t> result;
+            padded.rows(pixels.data(), [&](const uint8_t* row, size_t count) { result.insert(result.end(), row, row + count); });
+            return result;
+        };
+        CHECK(read_pixels() == expected);
+        pixels[100] ^= 0xFF;  // padding is not a CPU pixel update
+        CHECK(read_pixels() == expected);
+        pixels[323] ^= 0xFF;  // the final pixel was beyond the old tightly packed span
+        CHECK(read_pixels() != expected);
+        const host::SurfaceMemory tightly_packed{17, 3, 68, true}, swizzled{16, 4, 0, false};
+        CHECK(tightly_packed.bytes() == 204 && tightly_packed.fits(0, 204));
+        CHECK(swizzled.bytes() == 256 && swizzled.fits(0, 256));
+        CHECK((!host::SurfaceMemory{17, 3, 64, true}.fits(0, 1024)));
+        CHECK((!host::SurfaceMemory{0, 3, 64, true}.fits(0, UINT64_MAX)));
+        CHECK((!host::SurfaceMemory{0x40000000, 1, 0, false}.fits(0, UINT64_MAX)));
+    }
     // NT time arithmetic (time.hpp): relative and absolute due times, the
     // extremes saturating, a periodic timer's missed expirations run together.
     {
