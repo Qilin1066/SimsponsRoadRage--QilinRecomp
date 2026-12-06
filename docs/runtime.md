@@ -24,6 +24,8 @@ Every section of this XBE is preloaded except `$$XTIMAGE` and `$$XSIMAGE` (the t
 
 Threads created through `PsCreateSystemThreadEx` release their guest stack and TLS reservation after their guest routine returns or an explicit `PsTerminateSystemThread` unwinds it. The scheduler then signals the retained thread object; existing handles remain valid for waits and closing. This cleanup is shared by the five game profiles.
 
+`NtSetEvent` and `NtReleaseMutant` validate the handle's dispatcher type before changing state or writing a previous count. Event and mutant creation return `STATUS_NO_MEMORY` without changing the output handle or registering a name when pool allocation fails; a later retry can create that name normally.
+
 It reads an extracted disc (a folder, or the `default.xbe` in one). Given a disc image it says to extract it first (`qilin extract`).
 
 ## The kernel imports

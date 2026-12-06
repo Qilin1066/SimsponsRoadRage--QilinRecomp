@@ -735,8 +735,13 @@ void nt_create_event(rt::Context& c) {
         std::lock_guard lk(s().mu);
         if (named)
             if (const auto it = named_objects().find(key); it != named_objects().end()) existing = it->second;
-        o = existing ? existing : pool_alloc(16);
-        if (named && !existing) named_objects()[key] = o;
+        o = existing;
+        if (!o) {
+            o = pool_alloc(16);
+            if (!o) return ret(c, kStatusNoMemory, 16);
+            init_header(o, kind, 4, initial ? 1 : 0);
+            if (named) named_objects()[key] = o;
+        }
     }
     if (existing) {
         if (rt::ld8(rt::Mem{c.mem, c.mem_size}, existing, 0) != kind) unsupported(189, "NtCreateEvent: the name belongs to an object of another type");
@@ -744,7 +749,6 @@ void nt_create_event(rt::Context& c) {
         ret(c, kStatusObjectNameExists, 16);
         return;
     }
-    init_header(o, kind, 4, initial ? 1 : 0);
     st(c, ph, new_handle(o));
     ret(c, kStatusSuccess, 16);
 }
@@ -759,8 +763,14 @@ void nt_create_mutant(rt::Context& c) {
         std::lock_guard lk(s().mu);
         if (named)
             if (const auto it = named_objects().find(key); it != named_objects().end()) existing = it->second;
-        o = existing ? existing : pool_alloc(0x20);
-        if (named && !existing) named_objects()[key] = o;
+        o = existing;
+        if (!o) {
+            o = pool_alloc(0x20);
+            if (!o) return ret(c, kStatusNoMemory, 12);
+            init_header(o, kMutant, 8, owner ? 0 : 1);
+            st(c, o + kMutantOwner, owner && t_self ? t_self->kthread : 0);
+            if (named) named_objects()[key] = o;
+        }
     }
     if (existing) {  // opened, not created: the caller doesn't own it, whatever it asked
         if (rt::ld8(rt::Mem{c.mem, c.mem_size}, existing, 0) != kMutant) unsupported(192, "NtCreateMutant: the name belongs to an object of another type");
@@ -768,32 +778,25 @@ void nt_create_mutant(rt::Context& c) {
         ret(c, kStatusObjectNameExists, 12);
         return;
     }
-    init_header(o, kMutant, 8, owner ? 0 : 1);
-    st(c, o + kMutantOwner, owner && t_self ? t_self->kthread : 0);
     st(c, ph, new_handle(o));
     ret(c, kStatusSuccess, 12);
 }
 
-// Releases a mutant the caller owns; returns the previous count.
-uint32_t release_mutant(uint32_t o, int32_t* prev) {
+// NTSTATUS NtReleaseMutant(HANDLE, PLONG PreviousCount) (221)
+void nt_release_mutant(rt::Context& c) {
     std::lock_guard lk(s().mu);
-    if (ld(mc(), o + kMutantOwner) != (t_self ? t_self->kthread : 0)) return kStatusMutantNotOwned;
-    *prev = state_of(o);
-    set_state(o, *prev + 1);
-    if (*prev + 1 == 1) {
+    const uint32_t o = object_of(arg(c, 0)), pp = arg(c, 1);
+    if (!o) return ret(c, kStatusInvalidHandle, 8);
+    if (type_of(o) != kMutant) return ret(c, kStatusTypeMismatch, 8);
+    if (!t_self || ld(mc(), o + kMutantOwner) != t_self->kthread) return ret(c, kStatusMutantNotOwned, 8);
+    const int32_t prev = state_of(o);
+    set_state(o, prev + 1);
+    if (prev == 0) {
         st(mc(), o + kMutantOwner, 0);
         signalled_changed(1);  // MUTANT_INCREMENT
     }
-    return kStatusSuccess;
-}
-// NTSTATUS NtReleaseMutant(HANDLE, PLONG PreviousCount) (206)
-void nt_release_mutant(rt::Context& c) {
-    const uint32_t o = object_of(arg(c, 0)), pp = arg(c, 1);
-    if (!o) return ret(c, kStatusInvalidHandle, 8);
-    int32_t prev = 0;
-    const uint32_t r = release_mutant(o, &prev);
-    if (pp && !r) st(c, pp, uint32_t(prev));
-    ret(c, r, 8);
+    if (pp) st(c, pp, uint32_t(prev));
+    ret(c, kStatusSuccess, 8);
 }
 
 // NTSTATUS NtCreateSemaphore(PHANDLE, POBJECT_ATTRIBUTES, LONG InitialCount, LONG MaximumCount) (193)
@@ -857,9 +860,11 @@ void ke_set_event(rt::Context& c) {
 }
 // NTSTATUS NtSetEvent(HANDLE, PLONG PreviousState) (225)
 void nt_set_event(rt::Context& c) {
+    std::lock_guard lk(s().mu);
     const uint32_t o = object_of(arg(c, 0)), pp = arg(c, 1);
     if (!o) return ret(c, kStatusInvalidHandle, 8);
-    std::lock_guard lk(s().mu);
+    const uint8_t type = type_of(o);
+    if (type != kNotificationEvent && type != kSynchronizationEvent) return ret(c, kStatusTypeMismatch, 8);
     const int32_t prev = set_event_locked(o, 1);  // EVENT_INCREMENT
     if (pp) st(c, pp, uint32_t(prev));
     ret(c, kStatusSuccess, 8);

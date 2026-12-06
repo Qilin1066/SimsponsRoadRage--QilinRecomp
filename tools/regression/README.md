@@ -16,6 +16,8 @@ For routes that need unlocked progression, `--seed-saves GAME=PARTITION1_PATH` c
 
 To verify persistence across a process restart, add a `reload` object with its own `frames`, `timeout`, and controller script. It starts a new runner on the same private disk after the first phase succeeds. The second phase always clears `QILIN_POKE`, including any inherited setting. Frame and audio hashes from both phases are recorded independently. Either phase can require named save files with `"require_saves": ["UDATA/45410013/000000000041/A.SAV"]`; paths are relative to `partition1`, and their hashes are included in the baseline. An absent required save fails the route.
 
+A baseline mismatch reports the differing fields, such as `audio_sha256` or `reload.frame_sha256`, and writes `actual.json` into that route's artifact folder. This records the route definition and actual frame, audio, and save hashes for inspection without replaying the game. Keep it with the other local regression artifacts.
+
 `roadrage-save-route.json` exercises the stock save menus after a race expires, then boots a separate process, loads `A`, and drives in Entertainment District. The initial phase supplies a two-neighborhood unlock fixture; the reload uses the saved state with no RAM poke. Both phases passed with zero clock warnings and an unchanged `A.SAV` hash. Select this manifest with `--routes tools/regression/roadrage-save-route.json`.
 
 `hit-and-run-routes.json` provides a separate PAL title-screen checkpoint at frame 1,500. Select it with `--routes tools/regression/hit-and-run-routes.json` and supply `--disc hit-and-run=PATH`. This checkpoint has matched both the PNG and WAV hashes in a fresh replay. A driving-mission route still needs virtual-time verification.

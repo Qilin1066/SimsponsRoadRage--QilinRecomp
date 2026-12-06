@@ -45,6 +45,8 @@ The five host profiles implement the XDK's empty-slot mount and unmount results 
 
 The shared file bindings return stable 100-nanosecond timestamps and apply explicit last-write times on writable Xbox drives. Road Rage uses these timestamps to validate utility-drive cache copies. An open RCF archive can keep two read-ahead windows for interleaved audio headers. A payload can span adjacent or overlapping windows without rereading covered bytes; at a gap or the end of cached data, the runtime reads the remainder from the disc stream.
 
+Regular-file stream access follows the mapped Xbox data-write rights independently of create or delete intent. Read-only opens on writable drives use host read access, append-only writes resolve the current end of file, and allocation/end-of-file changes require `FILE_WRITE_DATA`. Delete permission alone does not grant data writes.
+
 The shared Xbox kernel reports page-rounded allocation sizes through `MmQueryAllocationSize`. Crash's stock DirectSound wrappers use this size to clear and account for contiguous buffers, and use `MmGetPhysicalAddress` to resolve their audio memory. `KeQueryInterruptTime` returns the scheduler's elapsed 100-nanosecond ticks for guest deadlines.
 
 Each runner rejected an invalid mode, switched to a wider back buffer with a different buffer count and depth disabled, restored its original layout, and recreated its device after releasing the final reference. All five then presented 12 frames. Crash also switched out of packed multisampling and Scarface switched out of copy-swap during the layout change.

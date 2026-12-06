@@ -1205,15 +1205,21 @@ bool ranges_overlap(const std::map<uint32_t, uint32_t>& set, uint32_t lo, uint32
     return it != set.begin() && std::prev(it)->second > lo;
 }
 
+uint64_t track_changed_pages(Device::Tracking& t, uint32_t lo, uint64_t bytes) {
+    const uint32_t gen = t.paged = ++t.gen;
+    const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(t.page_gen.size()) << kTrackPageBits);
+    if (lo < hi)
+        for (uint64_t p = lo >> kTrackPageBits; p <= (hi - 1) >> kTrackPageBits; ++p) t.page_gen[size_t(p)] = gen;
+    return hi;
+}
+
 // Guest memory [lo, lo + bytes) written, or about to be, by the CPU.
 // `freed`: a destroy, after which anything may write it; `foreign`: by a
 // thread that doesn't draw, whose writes may come at any time.
 void track_write(Device& d, uint32_t lo, uint64_t bytes, bool freed, bool foreign) {
     Device::Tracking& t = d.track;
-    const uint32_t gen = t.paged = ++t.gen;
-    const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(t.page_gen.size()) << kTrackPageBits);
+    const uint64_t hi = track_changed_pages(t, lo, bytes);
     if (lo >= hi) return;
-    for (uint64_t p = lo >> kTrackPageBits; p <= (hi - 1) >> kTrackPageBits; ++p) t.page_gen[size_t(p)] = gen;
     if (foreign) ranges_add(t.foreign, lo, uint32_t(hi));
     else if (freed) ranges_add(t.freed, lo, uint32_t(hi));
     else ranges_remove(t.freed, lo, uint32_t(hi));  // a resource there again, locked
@@ -3595,7 +3601,13 @@ void hand_back_target(rt::Context& c, Device& d, uint32_t data) {
     if (it == d.targets.end()) return;
     const Device::TargetTexture& t = it->second;
     if (trace_draws(d)) trace_line(strf("handback %u rt=%08X\n", d.swaps, data));
-    image_to_guest(c, data, t.texture.linear, t.pitch, d.renderer->read_render_target(t.texture.id));
+    const gfx::Image pixels = d.renderer->read_render_target(t.texture.id);
+    image_to_guest(c, data, t.texture.linear, t.pitch, pixels);
+    // A cached sampling view may predate the render target. Record the
+    // readback as a memory write without changing the resource's lock state.
+    const SurfaceMemory layout{pixels.width, pixels.height, t.pitch, t.texture.linear};
+    track_changed_pages(d.track, data, layout.bytes());
+    ++d.memory_epoch;
     d.renderer->destroy_texture(t.texture.id);
     d.targets.erase(it);
 }

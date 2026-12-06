@@ -222,6 +222,10 @@ private:
     float level_ = 1.0f, release_from_ = 1.0f;
     Filter filter_;
     Svf dls2_[2], peq_[2];          // per channel
+    // Frequency conversion is pure and expensive; retain it while FC is
+    // unchanged, independently for each filter and channel.
+    struct FilterFrequency { uint32_t fc = UINT32_MAX; double value = 0; };
+    std::array<FilterFrequency, 4> filter_frequencies_;
     double i3dl2_[2] = {};          // a 3D voice's direct and room one-pole states
     std::vector<float> room_;       // process(): a 3D voice's room path (routes 5 and 7)
     static constexpr uint32_t kGainRampFrames = 32;

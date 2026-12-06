@@ -389,8 +389,7 @@ void io_status(const rt::Context& c, uint32_t iosb, uint32_t status, uint32_t in
 }
 
 // ---------------------------------------------------------------- NtCreateFile / NtOpenFile
-constexpr uint32_t kGenericWrite = 0x40000000, kGenericAll = 0x10000000, kFileWriteData = 0x2, kFileAppendData = 0x4,
-                   kFileWriteAttributes = 0x100,
+constexpr uint32_t kGenericWrite = 0x40000000, kGenericAll = 0x10000000, kFileWriteAttributes = 0x100,
                    kDelete = 0x10000;
 constexpr uint32_t kSupersede = 0, kOpen = 1, kCreate = 2, kOpenIf = 3, kOverwrite = 4, kOverwriteIf = 5;
 constexpr uint32_t kDirectoryFile = 0x1, kNonDirectoryFile = 0x40, kDeleteOnClose = 0x1000;
@@ -409,16 +408,18 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     uint32_t status = kSuccess;
     const auto r = resolve_attributes(c, oa, &status);
     if (!r) return status;
-    const bool want_write = (access & (kGenericWrite | kGenericAll | kFileWriteData | kFileAppendData | kDelete)) != 0 ||
-                            disposition != kOpen;
-    const bool write_attributes = (access & (kGenericWrite | kGenericAll | kFileWriteAttributes)) != 0;
+    const uint32_t granted_access = file_access(access);
+    const auto data_access = file_io::write_access(granted_access);
+    const bool writable = data_access != file_io::WriteAccess::None;
+    const bool want_write = writable || (granted_access & kDelete) != 0 || disposition != kOpen;
+    const bool write_attributes = (granted_access & kFileWriteAttributes) != 0;
     if (r->host.empty()) {  // the device itself (\Device\CdRom0): raw volume access
         if (want_write && !r->device->writable) return kWriteProtected;
         Handle h{Handle::Kind::Device};
         h.device = r->device;
         h.object = r->object;
         h.writable = want_write;
-        h.granted_access = file_access(access);
+        h.granted_access = granted_access;
         h.mode = options & 0x3E;
         st(c, phandle, new_handle(std::move(h)));
         io_status(c, iosb, kSuccess, 1);  // FILE_OPENED
@@ -442,7 +443,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
             return kNameCollision;
         }
         Handle h{Handle::Kind::Directory};
-        h.granted_access = file_access(access);
+        h.granted_access = granted_access;
         h.mode = options & 0x3E;
         h.device = r->device;
         h.host = r->host;
@@ -456,7 +457,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         if (options & kNonDirectoryFile) return kFileIsADirectory;
         if (disposition != kOpen && disposition != kOpenIf) return kFileIsADirectory;
         Handle h{Handle::Kind::Directory};
-        h.granted_access = file_access(access);
+        h.granted_access = granted_access;
         h.mode = options & 0x3E;
         h.device = r->device;
         h.host = r->host;
@@ -483,10 +484,10 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         make.close();
         if (!make) return kAccessDenied;
     }
-    auto f = std::make_unique<std::fstream>(r->host, std::ios::binary | std::ios::in | (r->device->writable ? std::ios::out : std::ios::in));
+    auto f = std::make_unique<std::fstream>(r->host, file_io::open_mode(data_access));
     if (!*f) return kAccessDenied;
     Handle h{Handle::Kind::File};
-    h.granted_access = file_access(access);
+    h.granted_access = granted_access;
     h.mode = options & 0x3E;
     h.device = r->device;
     h.host = r->host;
@@ -494,7 +495,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     h.file = std::move(f);
     if (!r->device->writable && lower(utf8_path(h.host.extension())) == ".rcf") h.archive_read_ahead.emplace();
     h.history_saved = truncate;  // kept just now, or nothing to keep
-    h.writable = want_write;
+    h.writable = writable;
     h.write_attributes = write_attributes;
     h.delete_on_close = (options & kDeleteOnClose) != 0;
     st(c, phandle, new_handle(std::move(h)));
@@ -664,9 +665,10 @@ void transfer(rt::Context& c, bool write, const char* fn) {
         const uint64_t o = rt::ld64(mem(c), poff, 0);
         if (o != 0xFFFFFFFFFFFFFFFEull) off = o;  // FILE_USE_FILE_POINTER_POSITION
     }
+    if (write) off = file_io::write_offset(file_io::write_access(h->granted_access), off);
     // A negative offset, or one the host's streams can't seek to, is refused
     // (a write's all-ones is FILE_WRITE_TO_END_OF_FILE, which file_io::write resolves).
-    const bool append = write && off == std::numeric_limits<uint64_t>::max();
+    const bool append = write && off == file_io::kAppendOffset;
     if (!append && off > uint64_t(std::numeric_limits<std::streamoff>::max()) - len) {
         io_status(c, iosb, kInvalidParameter, 0);
         ret(c, kInvalidParameter, 32);
@@ -843,7 +845,8 @@ void nt_set_information_file(rt::Context& c) {
             h->position = rt::ld64(mem(c), in, 0);
             break;
         case 20: case 19: {  // FileEndOfFileInformation, FileAllocationInformation
-            if (!h->writable || !h->file) { status = h->file ? kAccessDenied : kInvalidParameter; break; }
+            if (!h->file) { status = kInvalidParameter; break; }
+            if (file_io::write_access(h->granted_access) != file_io::WriteAccess::Positional) { status = kAccessDenied; break; }
             const uint64_t n = rt::ld64(mem(c), in, 0);
             if (cls == 20 || n < host_size(h->host)) {
                 // A save's history first; the stream's own writes flushed

@@ -13,6 +13,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- Read-only file opens on writable Xbox drives no longer require host write access. Delete-only handles cannot write file data, append-only handles preserve existing bytes regardless of the supplied offset, and file resizing requires positional write permission.
+- Dispatcher event and mutant calls reject wrong-type handles before modifying guest objects. Failed event or mutant allocation preserves the caller's output and leaves no stale named object.
+- Render-target readback marks its guest pages changed, preventing stale sampled texture views under both exact and fallback tracking.
+- Audio voices reuse unchanged filter-frequency conversions across mix blocks while applying changed frequencies, gain, and Q immediately.
+- Route regression failures name the differing baseline fields and save their actual hash manifest beside the run logs, avoiding another replay just to identify a mismatch.
 - Exited guest threads release their stack and TLS memory after the guest routine returns or unwinds, while their thread handles remain waitable.
 - Long audio catch-ups discard stale speaker output and play the newest 60 ms instead of filling the queue with obsolete samples. WAV captures retain every mixed frame.
 - Fallback texture tracking notices known writes within the same frame, preventing stale pixels after locks and copies when exact resource tracking is unavailable.

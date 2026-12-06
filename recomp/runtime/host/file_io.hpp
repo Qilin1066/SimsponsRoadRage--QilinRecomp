@@ -11,6 +11,26 @@
 
 namespace qilin::host::file_io {
 
+enum class WriteAccess { None, AppendOnly, Positional };
+
+inline WriteAccess write_access(uint32_t granted_access) {
+    if (granted_access & 0x2) return WriteAccess::Positional;  // FILE_WRITE_DATA
+    if (granted_access & 0x4) return WriteAccess::AppendOnly;  // FILE_APPEND_DATA
+    return WriteAccess::None;
+}
+
+inline std::ios::openmode open_mode(WriteAccess access) {
+    auto mode = std::ios::binary | std::ios::in;
+    if (access != WriteAccess::None) mode |= std::ios::out;
+    return mode;
+}
+
+constexpr uint64_t kAppendOffset = std::numeric_limits<uint64_t>::max();
+
+inline uint64_t write_offset(WriteAccess access, uint64_t requested) {
+    return access == WriteAccess::AppendOnly ? kAppendOffset : requested;
+}
+
 inline bool flush(std::ostream& stream) {
     // A preceding read may have reached EOF; that is not a flush failure.
     if (stream.eof() && !stream.bad()) stream.clear();
@@ -22,7 +42,7 @@ inline bool flush(std::ostream& stream) {
 // so the caller advances its file position from the actual end of file.
 inline bool write(std::iostream& stream, uint64_t& offset, const char* bytes, uint32_t length) {
     stream.clear();
-    if (offset == std::numeric_limits<uint64_t>::max()) {
+    if (offset == kAppendOffset) {
         stream.seekp(0, std::ios::end);
         const std::streamoff end = stream.tellp();
         if (end < 0 || !stream) return false;

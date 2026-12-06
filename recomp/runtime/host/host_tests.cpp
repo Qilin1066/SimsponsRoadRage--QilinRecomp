@@ -1180,9 +1180,38 @@ int main() {
             });
 
         const uint32_t out = g.alloc(4), previous = g.alloc(4), immediate = g.alloc(8);
+        // The scheduler has reserved its DPC stack, but has not allocated a pool chunk yet.
+        const uint32_t occupied = host::vm().reserve(0, 0x60000, 4, false, 0x1000);
+        CHECK(occupied != 0);
+        const uint32_t event_name = g.attributes("RetriedEvent"), mutant_name = g.attributes("RetriedMutant");
+        g.put32(0, 0xA5A5A5A5);
+        g.put32(out, 0x1234);
+        CHECK(g.call("NtCreateEvent", {out, event_name, 0, 0}) == 0xC0000017);
+        CHECK(g.u32(out) == 0x1234 && g.u32(0) == 0xA5A5A5A5);
+        CHECK(g.call("NtCreateMutant", {out, mutant_name, 1}) == 0xC0000017);
+        CHECK(g.u32(out) == 0x1234 && g.u32(0) == 0xA5A5A5A5);
+        CHECK(host::vm().release(occupied));
+        CHECK(g.call("NtCreateEvent", {out, event_name, 0, 0}) == 0);
+        const uint32_t retried_event = g.u32(out);
+        CHECK(g.call("NtCreateMutant", {out, mutant_name, 1}) == 0);
+        const uint32_t retried_mutant = g.u32(out);
+        g.put32(previous, 0x5678);
+        CHECK(g.call("NtReleaseMutant", {retried_event, previous}) == 0xC0000024);
+        CHECK(g.call("NtSetEvent", {retried_mutant, previous}) == 0xC0000024);
+        CHECK(g.u32(previous) == 0x5678);
+        CHECK(g.call("NtReleaseMutant", {retried_mutant, previous}) == 0 && g.u32(previous) == 0);
+        CHECK(g.call("NtSetEvent", {retried_event, previous}) == 0 && g.u32(previous) == 0);
+        CHECK(g.call("NtWaitForSingleObject", {retried_event, 0, immediate}) == 0);
+        CHECK(g.call("NtClose", {retried_event}) == 0);
+        CHECK(g.call("NtClose", {retried_mutant}) == 0);
+
         CHECK(g.call("NtCreateSemaphore", {out, 0, 2, 1}) == 0xC000000D);
         CHECK(g.call("NtCreateSemaphore", {out, 0, 0, 1}) == 0);
         const uint32_t empty = g.u32(out);
+        g.put32(previous, 0x5678);
+        CHECK(g.call("NtSetEvent", {empty, previous}) == 0xC0000024);
+        CHECK(g.u32(previous) == 0x5678);
+        CHECK(g.call("NtWaitForSingleObject", {empty, 0, immediate}) == 0x102);
         const uint64_t thread_baseline = host::vm().reserved_bytes();
         for (uint32_t routine : {return_thread, exit_thread, return_thread, exit_thread}) {
             CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 32, 0, routine, 0, 0, 0, 0}) == 0);

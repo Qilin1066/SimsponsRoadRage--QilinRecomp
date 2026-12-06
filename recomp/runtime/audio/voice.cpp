@@ -352,13 +352,22 @@ bool Voice::process(const uint8_t* mem, size_t mem_size, uint32_t frames) {
     // the Chamberlin filter it came from) and were matched against.
     const bool hrtf3d = three_d.active && three_d.hrtf && ch == 1;
     const uint32_t mode = hrtf3d && (filter_.mode & 3) == 0 ? 3 : filter_.mode & 3;
+    auto frequency = [&](uint32_t slot, uint32_t word) {
+        FilterFrequency& cached = filter_frequencies_[slot];
+        const uint32_t fc = word & 0xFFFF;
+        if (cached.fc != fc) {
+            cached.value = Svf::frequency(fc);
+            cached.fc = fc;
+        }
+        return cached.value;
+    };
     auto dls2 = [&](uint32_t c, uint32_t word) {
-        const double f = Svf::frequency(word & 0xFFFF), damping = double(word >> 16) / 32768.0;
+        const double f = frequency(c, word), damping = double(word >> 16) / 32768.0;
         float* row = &scratch_[size_t(c) * frames];
         for (uint32_t i = 0; i < frames; ++i) dls2_[c].step(row[i], f, damping), row[i] = float(dls2_[c].low);
     };
     auto peq = [&](uint32_t c, uint32_t word) {
-        const double f = Svf::frequency(word & 0xFFFF), g = double(int16_t(uint16_t(word >> 16))) / 8192.0;
+        const double f = frequency(2 + c, word), g = double(int16_t(uint16_t(word >> 16))) / 8192.0;
         const double q = std::ldexp(1.0, -int(filter_.q & 7));
         float* row = &scratch_[size_t(c) * frames];
         for (uint32_t i = 0; i < frames; ++i) {

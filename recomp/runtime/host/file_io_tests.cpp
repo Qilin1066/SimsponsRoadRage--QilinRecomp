@@ -25,6 +25,20 @@ struct CountingReads : std::stringbuf {
 
 int main() {
     namespace io = qilin::host::file_io;
+    const auto delete_only = io::write_access(0x10000);
+    const auto append_only = io::write_access(0x4);
+    const auto full_write = io::write_access(0x6);
+    check(delete_only == io::WriteAccess::None && !(io::open_mode(delete_only) & std::ios::out),
+          "delete permission alone does not open the stream for data writes");
+    check(append_only == io::WriteAccess::AppendOnly && (io::open_mode(append_only) & std::ios::out),
+          "append-only permission opens the stream for writes");
+    check(full_write == io::WriteAccess::Positional && io::write_offset(full_write, 1) == 1,
+          "positional write permission takes precedence over append permission");
+    std::stringstream journal("old", std::ios::in | std::ios::out | std::ios::binary);
+    uint64_t journal_offset = io::write_offset(append_only, 0);
+    check(io::write(journal, journal_offset, "new", 3) && journal_offset == 3 && journal.str() == "oldnew",
+          "an append-only write at offset zero preserves existing bytes");
+
     std::stringstream file("old", std::ios::in | std::ios::out | std::ios::binary);
     uint64_t offset = std::numeric_limits<uint64_t>::max();
     check(io::write(file, offset, "new", 3), "append succeeds");

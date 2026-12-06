@@ -28,6 +28,19 @@ def save_files(folder):
     return hashes
 
 
+def mismatch_paths(expected, actual, prefix=""):
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        differences = []
+        for key in sorted(expected.keys() | actual.keys()):
+            path = f"{prefix}.{key}" if prefix else key
+            if key not in expected or key not in actual:
+                differences.append(path)
+            else:
+                differences.extend(mismatch_paths(expected[key], actual[key], path))
+        return differences
+    return [prefix or "<root>"] if expected != actual else []
+
+
 def run_phase(executable, disc, disk, folder, phase, debug_poke=None):
     folder.mkdir(parents=True, exist_ok=True)
     frames = folder / "frames"
@@ -161,7 +174,10 @@ def main():
                                              folder / "reload", route["reload"])
             results[route["name"]] = result
             if not args.record and baseline[route["name"]] != result:
-                raise RuntimeError("route definition, frame, or audio differs from baseline")
+                actual = folder / "actual.json"
+                actual.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+                fields = mismatch_paths(baseline[route["name"]], result)
+                raise RuntimeError("baseline differs in " + ", ".join(fields) + "; actual result " + str(actual))
             print(route["name"] + ": passed", flush=True)
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
             print(f"{route['name']}: FAILED ({error}), artifacts {folder}", flush=True)

@@ -426,6 +426,47 @@ int main() {
         CHECK(near(o[2 * 1023], 0.25f, 1e-3f));
     }
 
+    // Repeated and changed filter frequencies retain the same state and
+    // samples as direct coefficient conversion, including gain/Q changes.
+    {
+        constexpr uint32_t address = 0x9000;
+        const int16_t dc = 8192;
+        for (uint32_t i = 0; i < 64; ++i) std::memcpy(mem.data() + address + i * 2, &dc, sizeof dc);
+        for (uint32_t mode : {1u, 2u}) {
+            audio::Voice voice;
+            voice.set_format(audio::Format{});
+            voice.set_data(address, 128);
+            voice.play(true);
+            audio::Svf reference;
+            uint32_t pass = 0;
+            for (int16_t fc : {int16_t(-16000), int16_t(-12000), int16_t(-12000), int16_t(-16000)}) {
+                audio::Filter filter;
+                filter.mode = mode;
+                filter.q = pass & 1;
+                const uint32_t first = mode == 1 ? 0 : 2;
+                filter.coefficients[first] = uint16_t(fc);
+                filter.coefficients[first + 1] = pass & 1 ? 8192 : 16384;
+                voice.set_filter(filter);
+                const auto samples = stereo(voice, 64);
+                const double frequency = audio::Svf::frequency(uint16_t(fc));
+                const double q = std::ldexp(1.0, -int(filter.q));
+                for (uint32_t i = 0; i < 64; ++i) {
+                    float expected;
+                    if (mode == 1) {
+                        reference.step(0.25, frequency, double(filter.coefficients[1]) / 32768.0);
+                        expected = float(reference.low);
+                    } else {
+                        reference.step(0.25, frequency, q);
+                        const double value = 0.25 + double(filter.coefficients[3]) / 8192.0 * q * reference.band;
+                        expected = float(std::floor(value * 134217728.0 + 0.5) / 134217728.0);
+                    }
+                    CHECK(samples[2 * i] == expected && samples[2 * i + 1] == expected);
+                }
+                ++pass;
+            }
+        }
+    }
+
     // The reverb: off at the room's minimum; on, an impulse into the I3DL2
     // bin comes out of all four speaker bins after the reflections delay,
     // and decays.
