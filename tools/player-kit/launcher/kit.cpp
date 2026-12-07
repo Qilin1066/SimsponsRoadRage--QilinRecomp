@@ -22,10 +22,7 @@ namespace fs = std::filesystem;
 namespace {
 
 bool plain_name(std::string_view s) {
-    if (s.empty() || s == "." || s == "..") return false;
-    for (const char c : s)
-        if (c == '/' || c == '\\' || c == ':' || static_cast<unsigned char>(c) < 0x20) return false;
-    return true;
+    return portable_plain_name(s);
 }
 
 bool profile_key(std::string_view s) {
@@ -201,10 +198,9 @@ std::expected<void, std::string> configure_kit(Kit& k) {
     const auto number = [&](std::string_view key, std::uint64_t& into) -> bool {
         if (!has(key)) return true;
         const std::string text = get(key);
-        std::uint64_t v = 0;
-        const auto [p, ec] = std::from_chars(text.data(), text.data() + text.size(), v);
-        if (ec != std::errc{} || p != text.data() + text.size() || v == 0) return false;
-        into = v;
+        const auto value = positive_megabytes(text);
+        if (!value) return false;
+        into = *value;
         return true;
     };
     for (const auto& [key, into] : {std::pair<std::string_view, std::uint64_t*>{"compile_memory_mb", &k.compile_memory_mb},

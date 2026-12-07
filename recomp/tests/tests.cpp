@@ -2,6 +2,7 @@
 // loader, decoder, CFG and lifter over it, and exercise the runtime helpers.
 // No game files required (runs in CI).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <iterator>
 #include <print>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -22,6 +24,8 @@
 #include "identify.hpp"
 #include "json.hpp"
 #include "game.hpp"
+#include "game_file.hpp"
+#include "path.hpp"
 #include "lifter.hpp"
 #include "sha256.hpp"
 #include "xbe.hpp"
@@ -68,6 +72,7 @@ std::vector<uint8_t> make_xbe() {
     sect(1, 2, 0x12000, 0x200, 0x1400, 0x308);
     std::memcpy(&d[0x300], ".text", 6);
     std::memcpy(&d[0x308], ".rdata", 7);
+    put32(d, 0x400, 0x1D0);  // certificate size
     put32(d, 0x408, 0x4D530053);
     const char16_t title[] = u"T\U0001F600";  // 'T' + a surrogate pair
     std::memcpy(&d[0x40C], title, sizeof title);
@@ -392,6 +397,8 @@ Xiso::ReadFn reader(const std::vector<uint8_t>& img, uint64_t partition = 0) {
     };
 }
 
+#include "input_cases.inc"
+
 // The launcher's contract (identify.hpp): the supported build, another
 // game, another release, an incomplete folder, a disc image not yet
 // extracted, and what can't be read.
@@ -423,6 +430,31 @@ void test_identify() {
     i = identify_xbe(dark_summit, "", profile);
     CHECK(i.code == 0 && i.ok && i.id == "TQ-004" && i.message.ends_with("recognised for analysis."));
     CHECK(identify_xbe(dark_summit, "movies", profile).code == 2);
+
+    // VU-021 / 56550015 alone cannot establish the exact Hit & Run executable.
+    auto hit_and_run = with(kHitAndRun.title_id, kHitAndRun.timestamp, 4);
+    const auto hit_hash = sha256_hex(hit_and_run);
+    i = identify_xbe(hit_and_run, "", kHitAndRun);
+    CHECK(i.code == 3 && !i.ok && i.id == "VU-021");
+    CHECK(i.message.contains("VU-021 / title ID 56550015"));
+    CHECK(i.message.contains(std::string("Expected SHA-256: ") + std::string(kHitAndRun.sha256)));
+    CHECK(i.message.contains("Found SHA-256: " + hit_hash));
+    CHECK(find_game_hash(kHitAndRun.sha256) == &kHitAndRun);
+    CHECK(find_game_hash(kHitAndRun.alternate_sha256) == &kHitAndRun);
+    CHECK(kHitAndRun.matches_hash(kHitAndRun.sha256));
+    CHECK(kHitAndRun.matches_hash(kHitAndRun.alternate_sha256));
+    CHECK(!kHitAndRun.matches_hash(kRoadRage.sha256));
+    CHECK(!kDarkSummit.matches_hash(""));
+    CHECK(find_game_hash("") == nullptr);
+    profile = kHitAndRun;
+    profile.sha256 = hit_hash;
+    CHECK(identify_xbe(hit_and_run, "", profile).ok);
+    CHECK(identify_xbe(hit_and_run, "scripts", profile).code == 2);
+    profile.sha256 = kHitAndRun.sha256;
+    profile.alternate_sha256 = hit_hash;
+    CHECK(identify_xbe(hit_and_run, "", profile).ok);
+    hit_and_run.back() ^= 1;
+    CHECK(identify_xbe(hit_and_run, "", profile).code == 3);
 
     // Another game, named from its certificate.
     i = identify_xbe(with(0x4D530053u, b.timestamp, 1), "");
@@ -484,6 +516,14 @@ void test_identify() {
     fs::remove(dir / "Default.XBE", ec);
     put(dir / "default.xbe", right);
     CHECK(identify(dir / "default.xbe").code == 0);
+    // A bare relative filename still has the current directory as its disc root.
+    {
+        const auto previous = fs::current_path();
+        fs::current_path(dir);
+        CHECK(identify("default.xbe").code == 0);
+        CHECK(identify("./default.xbe").code == 0);
+        fs::current_path(previous);
+    }
     fs::remove_all(top, ec);
 
     Identity quoted;
@@ -631,6 +671,29 @@ int main(int argc, char** argv) {
         auto truncated = make_xbe();
         truncated.resize(0x200);
         CHECK(!Xbe::parse(truncated).has_value());
+    }
+
+    {
+        // An exclusive end at 4 GiB cannot fit the loader's uint32_t ranges.
+        // Keep raw size zero here so the old loader's bug is an acceptance
+        // failure rather than an out-of-bounds write in this regression test.
+        auto malformed = make_xbe();
+        put32(malformed, 0x11C, 3);
+        const size_t section = 0x200 + 2 * 56;
+        put32(malformed, section + 4, 0xFFFFE000);
+        put32(malformed, section + 8, 0x2000);
+        put32(malformed, section + 20, kBase + 0x308);
+        const auto result = Xbe::parse(malformed);
+        CHECK(!result && result.error().contains("address space"));
+        // File-backed data must be refused before any image copy is attempted.
+        put32(malformed, section + 16, 1);
+        CHECK(!Xbe::parse(malformed));
+        put32(malformed, section + 8, 0x2001);
+        CHECK(!Xbe::parse(malformed));
+        malformed = make_xbe();
+        put32(malformed, 0x104, 0xFFFFF000);
+        const auto headers = Xbe::parse(malformed);
+        CHECK(!headers && headers.error().contains("headers wrap"));
     }
 
     // ---------------------------------------------------------------- decoder
@@ -1537,6 +1600,7 @@ int main(int argc, char** argv) {
 
     // ---------------------------------------------------------------- disc image
     test_xiso();
+    test_input_hardening();
     test_mmx();
     test_identify();
 

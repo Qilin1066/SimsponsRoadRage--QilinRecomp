@@ -20,6 +20,8 @@ It has the same requirements and scope as its sister projects, down to the same 
 
 Run `qilin games` for build keys. The tool selects the matching build from `default.xbe` by SHA-256. On Windows, **Analyse game.bat** accepts any registered disc and writes to `analysis-out/<game-key>/`. See [multi-game development](docs/multi-game.md) for commands and lift results.
 
+Hit & Run supports the PAL executable (VU02102E, version 2), whose `default.xbe` SHA-256 is `b9b4da3aae7cb642906e334eb49ac6a13e54927c17c6f427431feb10b1a219f4`. The previously recorded media-patched copy (`7fdc5280…d7117e9`) is also accepted. VU-021 / title ID `56550015` is shared with the unsupported USA/Japan release (VU02101K, version 1). See [Hit & Run executable identification](docs/multi-game.md#hit--run-executable-identification) for the checksum investigation.
+
 ## Road Rage features
 
 The settings are in the game's own menu (F1 or Esc; on a controller, Back and Start together).

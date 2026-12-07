@@ -21,6 +21,7 @@
 #include <functional>
 #include <iosfwd>
 #include <span>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,8 @@ private:
     ReadFn read_;
     uint64_t size_ = 0, partition_ = 0;
     std::vector<XisoFile> files_;
+    std::set<uint64_t> active_directories_;
+    size_t entry_count_ = 0;
 };
 
 // Extracts whole files below root; optional "only" matches a disc file or directory.

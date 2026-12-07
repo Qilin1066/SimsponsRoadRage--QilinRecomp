@@ -70,7 +70,7 @@ int main() {
         for (const char* section : {"[display]", "[controls]", "[sound]", "[console]"}) CHECK(has(text, section));
         for (const char* key : {"fullscreen =", "scaling =", "smooth =", "fsr =", "sharpness =", "antialiasing =", "performance_overlay =", "look =", "scanlines =", "mask =",
                                 "vsync =", "frame_rate =", "low_latency =", "anisotropy =", "texture_packs =", "dump_textures =", "aspect =", "resolution =", "hud =", "rumble =",
-                                "volume =", "channels =", "language ="})
+                                "hud_placement =", "hud_inset_x =", "hud_inset_y =", "volume =", "channels =", "language ="})
             CHECK(has(text, key));
         // Every control of the Xbox controller has a line, and the defaults give the keyboard the face buttons.
         for (uint32_t c = 0; c < kControlCount; ++c) CHECK(has(text, control_name(Control(c))));
@@ -99,6 +99,9 @@ int main() {
         s.aspect_w = 21, s.aspect_h = 9;
         s.resolution = 3;
         s.hud = Settings::Hud::Middle;
+        s.hud_placement = Settings::HudPlacement::Custom;
+        s.hud_inset_x = 5;
+        s.hud_inset_y = 25;
         s.rumble = false;
         s.keys[kCtlA] = {"Z", "Return"};
         s.keys[kCtlBlack].clear();
@@ -114,6 +117,7 @@ int main() {
         CHECK(b.frame_rate == Settings::FrameRate::Unlimited && !b.low_latency && b.performance_overlay && b.anisotropy == 16);
         CHECK(!b.texture_packs && b.dump_textures);
         CHECK(b.aspect_w == 21 && b.aspect_h == 9 && b.resolution == 3 && b.hud == Settings::Hud::Middle);
+        CHECK(b.hud_placement == Settings::HudPlacement::Custom && b.hud_inset_x == 5 && b.hud_inset_y == 25);
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
         CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);
         CHECK(settings_text(b) == settings_text(s));
@@ -130,6 +134,14 @@ int main() {
         CHECK(s.sharpness == 50);
         for (const std::string& w : warnings) CHECK(w.starts_with("line "));
     }
+    // The picture's shape and the render resolution.
+    {
+        std::vector<std::string> warnings;
+        const Settings s = parse_settings("[display]\nhud_placement = unknown\nhud_inset_x = 26\nhud_inset_y = -1\n", warnings);
+        CHECK(warnings.size() == 3);
+        CHECK(s.hud_placement == Settings::HudPlacement::Original && s.hud_inset_x == 0 && s.hud_inset_y == 0);
+    }
+
     // The picture's shape and the render resolution.
     {
         Settings s = default_settings();
@@ -164,11 +176,15 @@ int main() {
             Settings s = default_settings();
             s.volume = 5;
             s.sharpness = 35;
+            s.hud_placement = Settings::HudPlacement::Custom;
+            s.hud_inset_x = 7;
+            s.hud_inset_y = 9;
             CHECK(save_settings(folder, s));
             CHECK(fs::is_regular_file(settings_file(folder), ec));
             CHECK(!fs::exists(fs::path(settings_file(folder)).concat(".new"), ec));
             const Settings b = load_settings(folder);
             CHECK(b.volume == 5 && b.sharpness == 35);
+            CHECK(b.hud_placement == Settings::HudPlacement::Custom && b.hud_inset_x == 7 && b.hud_inset_y == 9);
             if (std::FILE* f = qilin::open_file(folder / "run.log", "wb")) {
                 CHECK(std::fputs("a log line\n", f) >= 0);
                 std::fclose(f);

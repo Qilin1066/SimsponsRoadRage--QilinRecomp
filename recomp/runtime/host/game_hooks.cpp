@@ -8,6 +8,7 @@
 #include "crash_tag_team_racing_build.hpp"
 #include "dark_summit_build.hpp"
 #include "scarface_build.hpp"
+#include "hit_and_run_build.hpp"
 
 namespace qilin::host::guest_fibers {
 void before_switch(rt::Context& c, uint32_t fn);
@@ -66,6 +67,8 @@ namespace qilin::rt {
 
 void after_return(Context& c, uint32_t fn) {
     switch (fn) {
+        case hit_and_run::kCameraSetFov: return host::hit_and_run_projection_finished(c);
+        case hit_and_run::kCameraApply: return host::hit_and_run_camera_applied(c);
         case crash_tag_team_racing::kSwitchToFiber:
         case scarface::kSwitchToFiber: return host::guest_fibers::after_switch(c, fn);
         case 0x14C40:  // the game's settings reset
@@ -81,6 +84,8 @@ void before_entry(Context& c, uint32_t fn) {
         case scarface::kSwitchToFiber: return host::guest_fibers::before_switch(c, fn);
         case crash_tag_team_racing::kDeleteFiber:
         case scarface::kDeleteFiber: return host::guest_fibers::before_delete(c, fn);
+        case hit_and_run::kCameraSetFov: return host::hit_and_run_projection_built(c);
+        case hit_and_run::kCameraApply: return host::hit_and_run_camera_apply(c);
         case 0xD39D0: return host::projection_built(c);  // the cameras' SetFOV
         case 0x960B2: return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock
         case dark_summit::kOpeningScreenUpdate: return host::yield_for_dark_summit_opening(c);

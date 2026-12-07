@@ -50,6 +50,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "host.hpp"
 #include "strf.hpp"
@@ -74,6 +75,28 @@ struct Camera {
     uint32_t set_fov, set_aspect;  // as widened
 };
 std::map<uint32_t, Camera> g_cameras;
+
+// H&R restores logical camera values between calls. Keep its state separate
+// from Road Rage, whose cameras retain widened values between calls.
+struct HitAndRunCamera : Camera {
+    float horizontal_cotangent;
+};
+std::map<uint32_t, HitAndRunCamera> g_hit_and_run_cameras;
+uint32_t g_hit_and_run_active_camera = 0;
+struct SavedCamera {
+    uint32_t address = 0, fov = 0, aspect = 0;
+};
+thread_local std::vector<SavedCamera> g_setting_cameras, g_applied_cameras;
+
+void restore_camera(rt::Context& c, std::vector<SavedCamera>& pending) {
+    if (pending.empty()) return;
+    const SavedCamera saved = pending.back();
+    pending.pop_back();
+    if (!saved.address) return;  // this invocation did not change the camera
+    const rt::Mem m{c.mem, c.mem_size};
+    rt::st32(m, saved.address + 0x10, saved.fov, 0);
+    rt::st32(m, saved.address + 0x14, saved.aspect, 0);
+}
 
 // The game's (fov, aspect) at the current shape.
 std::pair<uint32_t, uint32_t> widened(uint32_t fov, uint32_t aspect) {
@@ -100,6 +123,81 @@ float game_aspect_ratio(float requested) {
 void set_game_aspect(const rt::Mem&, float aspect, bool) {
     set_console_widescreen(false);
     g_aspect = game_aspect_ratio(aspect);
+}
+
+// H&R's 0x153520 takes horizontal fov/aspect at [esp+4]/[esp+8].
+// It stores both and derives the projection and frustum planes from them.
+// Widen from the selected native console mode, preserving vertical FOV.
+void hit_and_run_projection_built(rt::Context& c) {
+    g_setting_cameras.emplace_back();
+    const auto& cfg = d3d_config();
+    if (!(cfg.native_aspect > 0)) {
+        g_hit_and_run_cameras.erase(c.ecx);
+        return;
+    }
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t fov = rt::ld32(m, c.esp + 4, 0), aspect = rt::ld32(m, c.esp + 8, 0);
+    // Logical readback is restored after every setter/apply. Each new call
+    // therefore supplies native values, even if they coincide with a prior
+    // widened pair (notably the game's 4:3 to 16:9 startup transition).
+    const float original_fov = std::bit_cast<float>(fov), original_aspect = std::bit_cast<float>(aspect);
+    if (!(original_fov > 0 && original_fov < 3.1415927f && original_aspect > 0) ||
+        !std::isfinite(original_fov) || !std::isfinite(original_aspect)) {
+        g_hit_and_run_cameras.erase(c.ecx);
+        return;
+    }
+    const double scale = double(cfg.boot_aspect) / cfg.native_aspect;
+    const float widened_fov = float(2 * std::atan(std::tan(0.5 * original_fov) * scale));
+    const float widened_aspect = float(original_aspect * scale);
+    const auto f = std::bit_cast<uint32_t>(widened_fov), a = std::bit_cast<uint32_t>(widened_aspect);
+    g_hit_and_run_cameras[c.ecx] = {{fov, aspect, f, a}, 1.0f / std::tan(0.5f * widened_fov)};
+    if (std::fabs(cfg.boot_aspect - cfg.native_aspect) <= 1e-4f) return;  // classification only at the native shape
+    rt::st32(m, c.esp + 4, f, 0);
+    rt::st32(m, c.esp + 8, a, 0);
+    g_setting_cameras.back() = {c.ecx, fov, aspect};
+}
+
+// The engine reads FOV/aspect back for camera updates. Keep those
+// logical values native after SetFOV; the derived frustum remains widened.
+// 0x153520 uses its initial push ecx as a floating-point scratch slot;
+// the final pop does not preserve the camera pointer. Save it at entry.
+void hit_and_run_projection_finished(rt::Context& c) {
+    restore_camera(c, g_setting_cameras);
+}
+
+// Apply reads +0x10/+0x14 into the render context's projection. Give that
+// read the widened values temporarily, then restore the engine's originals.
+// The stacks preserve each invocation's values across nested calls.
+void hit_and_run_camera_apply(rt::Context& c) {
+    g_applied_cameras.emplace_back();
+    g_hit_and_run_active_camera = 0;
+    const auto it = g_hit_and_run_cameras.find(c.ecx);
+    if (it == g_hit_and_run_cameras.end()) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t fov = rt::ld32(m, c.ecx + 0x10, 0), aspect = rt::ld32(m, c.ecx + 0x14, 0);
+    if (it->second.fov == fov && it->second.aspect == aspect) g_hit_and_run_active_camera = c.ecx;
+    if (it->second.fov == fov && it->second.aspect == aspect &&
+        (it->second.set_fov != fov || it->second.set_aspect != aspect)) {
+        g_applied_cameras.back() = {c.ecx, fov, aspect};
+        rt::st32(m, c.ecx + 0x10, it->second.set_fov, 0);
+        rt::st32(m, c.ecx + 0x14, it->second.set_aspect, 0);
+    }
+}
+
+void hit_and_run_camera_applied(rt::Context& c) {
+    restore_camera(c, g_applied_cameras);
+}
+
+// GUI perspectives can have the same aspect as a map or startup camera.
+// Match the FOV too, so those GUI draws keep their native proportions.
+bool hit_and_run_camera_projection(float horizontal_cotangent, float aspect) {
+    // A retired startup camera can share the GUI's 90-degree projection.
+    // Only the camera currently applied to PDDI identifies world geometry.
+    const auto it = g_hit_and_run_cameras.find(g_hit_and_run_active_camera);
+    if (it == g_hit_and_run_cameras.end()) return false;
+    const float shape = std::bit_cast<float>(it->second.set_aspect), cotangent = it->second.horizontal_cotangent;
+    return std::fabs(shape - aspect) <= 1e-3f * aspect &&
+           std::fabs(cotangent - horizontal_cotangent) <= 1e-3f * cotangent;
 }
 
 // Before SetFOV (0xD39D0): ecx the camera, [esp+4] the fov, [esp+8] the aspect.

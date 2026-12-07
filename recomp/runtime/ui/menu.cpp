@@ -46,8 +46,9 @@ constexpr Language kLanguages[] = {{1, "English"}, {3, "Deutsch"}, {4, "Fran\xc3
 }  // namespace
 
 Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings& settings, std::filesystem::path folder,
-           std::function<void(const platform::Settings&)> apply)
-    : window_(window), renderer_(renderer), s_(settings), folder_(std::move(folder)), apply_(std::move(apply)) {
+           std::function<void(const platform::Settings&)> apply, std::string game_title, bool fixed_game_aspect, bool custom_hud)
+    : window_(window), renderer_(renderer), s_(settings), folder_(std::move(folder)), apply_(std::move(apply)),
+      game_title_(std::move(game_title)), fixed_game_aspect_(fixed_game_aspect), custom_hud_(custom_hud) {
     gfx::Overlay o;
     if (!renderer_.overlay(o)) return;
     IMGUI_CHECKVERSION();
@@ -299,7 +300,7 @@ void Menu::draw_menu() {
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGui::SetNextWindowBgAlpha(0.88f);
     ImGui::Begin("Settings", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-    ImGui::TextUnformatted("The Simpsons: Road Rage - settings (the game is paused)");
+    ImGui::Text("%s - settings (the game is paused)", game_title_.c_str());
     // Close and Quit, top right on every page, as in the other recomps.
     const ImGuiStyle& st = ImGui::GetStyle();
     const float buttons = ImGui::CalcTextSize("Close (Esc)").x + ImGui::CalcTextSize("Quit the game").x + 4 * st.FramePadding.x + st.ItemSpacing.x;
@@ -350,7 +351,7 @@ void Menu::aspect_combo() {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("(wider: more at the sides)");
+    ImGui::TextDisabled(fixed_game_aspect_ ? "(changes apply after restarting the game)" : "(wider: more at the sides)");
 
     // The render resolution, with the size it gives at the shape shown.
     const float aspect = renderer_.picture().aspect;
@@ -364,7 +365,7 @@ void Menu::aspect_combo() {
     const std::string now = std::to_string(640 * renderer_.resolution_scale_x()) + "x" + std::to_string(480 * renderer_.resolution_scale_y());
     const std::string names[5] = {"Auto (the window's size: " + now + ")", "1x, " + size_of(1) + " (the original)", "2x, " + size_of(2),
                                   "3x, " + size_of(3), "4x, " + size_of(4)};
-    {
+    if (!fixed_game_aspect_) {
         static const char* const kHud[] = {"At the screen's edges", "In the middle 4:3 (as on a 4:3 TV)", "Stretched (as the game draws it)"};
         int hud = int(s_.hud);
         if (ImGui::Combo("HUD (wider than 4:3)", &hud, kHud, 3)) s_.hud = platform::Settings::Hud(hud), changed();
@@ -428,6 +429,26 @@ void Menu::display_page() {
     if (ImGui::Button("Look at the picture")) peek_ = true;
     ImGui::SameLine();
     ImGui::TextDisabled("(any key or button comes back)");
+
+    if (custom_hud_) {
+        ImGui::SeparatorText("HUD");
+        static const char* const kPlacement[] = {"Original", "Custom"};
+        int placement = int(s_.hud_placement);
+        if (ImGui::Combo("HUD placement", &placement, kPlacement, 2))
+            s_.hud_placement = platform::Settings::HudPlacement(placement), changed();
+        if (s_.hud_placement == platform::Settings::HudPlacement::Custom) {
+            int x = int(s_.hud_inset_x), y = int(s_.hud_inset_y);
+            if (ImGui::SliderInt("Horizontal inset", &x, 0, 25, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.hud_inset_x = uint32_t(x), changed();
+            if (ImGui::SliderInt("Vertical inset", &y, 0, 25, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.hud_inset_y = uint32_t(y), changed();
+        }
+        if (ImGui::Button("Reset to original")) {
+            s_.hud_placement = platform::Settings::HudPlacement::Original;
+            s_.hud_inset_x = s_.hud_inset_y = 0;
+            changed();
+        }
+        ImGui::TextDisabled("Corner HUD groups move together; central messages stay centred.");
+        ImGui::TextDisabled("Placement updates when play resumes.");
+    }
 
     ImGui::SeparatorText("Enhancements");
     const uint32_t most = renderer_.max_anisotropy();
@@ -537,8 +558,8 @@ void Menu::game_page() {
     }
 
     ImGui::SeparatorText("About");
-    ImGui::TextWrapped("The Simpsons: Road Rage QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
-                       QILIN_VERSION);
+    ImGui::TextWrapped("%s QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
+                       game_title_.c_str(), QILIN_VERSION);
     ImGui::TextWrapped("Graphics: Vulkan. Window, sound and input: SDL3 (zlib). Menu: Dear ImGui (MIT).");
     ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(platform::settings_file(folder_)).c_str());
 }

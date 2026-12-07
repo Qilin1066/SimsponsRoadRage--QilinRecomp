@@ -4,6 +4,7 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <map>
 #include <set>
 #include <system_error>
 
@@ -159,6 +160,7 @@ std::expected<Xiso, std::string> Xiso::open(const std::string& path) {
 }
 
 std::expected<Xiso, std::string> Xiso::open(ReadFn read, uint64_t size) {
+    if (!read) return std::unexpected("no disc reader supplied");
     Xiso x;
     x.read_ = std::move(read);
     x.size_ = size;
@@ -188,6 +190,12 @@ std::expected<void, std::string> Xiso::walk(uint32_t sector, uint32_t size, cons
     if (depth > kMaxDepth) return std::unexpected(where + " is nested too deeply (a loop?)");
     const uint64_t at = partition_ + uint64_t(sector) * kSector;
     if (at + size > size_ || size > (64u << 20)) return std::unexpected(where + strf(" (sector %u, %u bytes) is outside the image", sector, size));
+    if (!active_directories_.insert(at).second) return std::unexpected(where + ": directory cycle");
+    struct ActiveDirectory {
+        std::set<uint64_t>& active;
+        uint64_t offset;
+        ~ActiveDirectory() { active.erase(offset); }
+    } active{active_directories_, at};
     std::vector<uint8_t> dir(size);
     if (!read_(at, dir)) return std::unexpected("cannot read " + where);
 
@@ -199,6 +207,7 @@ std::expected<void, std::string> Xiso::walk(uint32_t sector, uint32_t size, cons
     };
     std::vector<Entry> entries;
     std::set<uint32_t> seen;
+    std::map<uint32_t, uint32_t> records;
     std::vector<uint32_t> stack;  // entry offsets whose left subtree is being walked
     uint32_t cur = 0;
     bool descend = true;
@@ -214,6 +223,13 @@ std::expected<void, std::string> Xiso::walk(uint32_t sector, uint32_t size, cons
         if (descend) {
             if (auto c = check(cur); !c) return c;
             if (!seen.insert(cur).second) return std::unexpected(where + strf(": its tree loops at %#x", cur));
+            const uint32_t record_end = cur + 14 + dir[cur + 13];
+            const auto next = records.lower_bound(cur);
+            if ((next != records.end() && next->first < record_end) ||
+                (next != records.begin() && std::prev(next)->second > cur))
+                return std::unexpected(where + ": overlapping directory entries");
+            records.emplace(cur, record_end);
+            if (++entry_count_ > kMaxEntries) return std::unexpected("the disc has too many entries");
             if (seen.size() > kMaxEntries) return std::unexpected(where + " has too many entries");
             const uint32_t left = rd16(&dir[cur]);
             stack.push_back(cur);
@@ -235,7 +251,13 @@ std::expected<void, std::string> Xiso::walk(uint32_t sector, uint32_t size, cons
             descend = false;
         }
     }
+    std::set<std::string> names;
     for (const Entry& e : entries) {
+        if (std::ranges::any_of(e.name, [](unsigned char c) { return c < 32; }))
+            return std::unexpected(where + ": control character in a file name");
+        std::string key = e.name;
+        std::ranges::transform(key, key.begin(), lower);
+        if (!names.insert(key).second) return std::unexpected(where + ": duplicate file name " + e.name);
         if (e.name.find('/') != std::string::npos || e.name.find('\\') != std::string::npos || e.name == "." || e.name == "..")
             return std::unexpected(where + ": an entry's name is not a plain file name");
         const std::string path = prefix.empty() ? e.name : prefix + "/" + e.name;
@@ -256,6 +278,8 @@ const XisoFile* Xiso::find(std::string_view path) const {
 
 std::expected<std::vector<uint8_t>, std::string> Xiso::read(const XisoFile& f) const {
     if (f.directory) return std::unexpected(f.path + " is a directory");
+    if (f.offset > size_ || f.size > size_ - f.offset) return std::unexpected(f.path + " extends outside the disc image");
+    if (f.size && !read_) return std::unexpected("no disc reader supplied");
     std::vector<uint8_t> out(f.size);
     if (!out.empty() && !read_(f.offset, out)) return std::unexpected("cannot read " + f.path);
     return out;
@@ -263,8 +287,9 @@ std::expected<std::vector<uint8_t>, std::string> Xiso::read(const XisoFile& f) c
 
 std::expected<void, std::string> Xiso::copy(const XisoFile& f, std::ostream& out, std::span<uint8_t> buffer) const {
     if (f.directory) return std::unexpected(f.path + " is a directory");
-    if (f.size && (f.offset > size_ || f.size > size_ - f.offset))
+    if (f.offset > size_ || f.size > size_ - f.offset)
         return std::unexpected(f.path + " extends outside the disc image");
+    if (f.size && !read_) return std::unexpected("no disc reader supplied");
     if (f.size && buffer.empty()) return std::unexpected("no buffer available to copy " + f.path);
     for (uint64_t pos = 0; pos < f.size;) {
         const auto chunk = buffer.first(size_t(std::min<uint64_t>(buffer.size(), f.size - pos)));
@@ -338,7 +363,6 @@ std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const 
         ++result.files;
         result.bytes += file->size;
     }
-    if (result.files == 0 && !all) return std::unexpected("nothing on the disc is named " + want);
     return result;
 }
 

@@ -1254,6 +1254,11 @@ void refresh_tick_count() {
 
 uint32_t tick_count() { return s().tick_count ? ld(mc(), s().tick_count) : 0; }
 
+void yield_ready() {
+    if (!t_self || !started()) std::this_thread::yield();
+    else yield();
+}
+
 void sleep_until(Clock::time_point t) {
     if (!t_self || !started()) {
         std::this_thread::sleep_until(t);

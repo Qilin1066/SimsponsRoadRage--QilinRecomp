@@ -10,6 +10,8 @@ This folder, `tools/player-kit/launcher/`, is the players' launcher (`Play <Titl
 
 Road Rage keeps local launcher changes documented in `docs/platforms.md`. This copy also offers **Save crash report** when a desktop game exits with an error. The action creates a `.tar.gz` under the selected title's `work/crash-reports` with the last MiB of each available log, build identification including the runner's SHA-256, and the newest F9 capture when available. A capture can contain game frames and logs can contain local paths. The player chooses what to share. When syncing from Toy Commander, retain this local action or adopt equivalent upstream functionality.
 
+Launcher 9 also validates raw UTF-8, duplicate JSON keys and finite locale-independent numbers; validates release sizes, URLs and version suffixes; and handles multiline command text and repeated extensions. These portable parser changes are covered by `launcher_test.cpp` and should be reviewed when synchronizing with the upstream master. No new game.txt keys are required.
+
 ## The identify contract
 
 Every project's recompiler implements it. The launcher runs `game.txt`'s `identify` command (by default `{qilin} identify {input} --json --build {game:build}`) in `work/`. The tool prints **one JSON object** on standard output, and nothing else:
@@ -181,3 +183,5 @@ The `<system>` part is fixed by the launcher (`platform_*.cpp`'s `release_asset_
 - Launcher 2: two new, optional `game.txt` keys, `old_files` and `old_input_file`, for the files a project's downloads before the launcher left behind (its old `.bat`, its own remembered-data file). Without them nothing changes; with them, unzipping the new download over an old one leaves no clutter and keeps the player's choice.
 
 - Launcher 1 (the first game-neutral copy): projects need `qilin identify` (the defaults run it), `repo` in `game.txt` (it used to default to Toy Commander's repository), and `launcher.cmake` in place of their own launcher targets. The test stub moved from `tools/check/launcher_stub.cpp` to `test_stub.cpp` here.
+
+Local cross-repository parser hardening: validate calendar dates and timezone/fraction syntax; bound numeric metadata; validate plist structure, characters and numbers; check disc-track descriptors and generated bundle identifier length. Portable regressions are in cross_repo_regressions.inc, invoked by the iOS parser test. No new kit keys are required.

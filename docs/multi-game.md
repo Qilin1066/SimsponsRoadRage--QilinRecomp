@@ -17,6 +17,33 @@ The `--build` argument accepts the game key or full build title. Existing Road R
 
 Full experimental lifts group functions by fixed guest address ranges. Adding a function leaves unrelated source files in place, and each file declares only the guest functions it calls. Repeating the same lift preserves the timestamps of unchanged files.
 
+## Hit & Run executable identification
+
+The PAL profile originally recorded a media-patched executable, causing clean retail copies to be rejected ([issue #2](https://github.com/Qilin1066/SimsponsRoadRage--QilinRecomp/issues/2)). Both exact executables now select the same PAL profile in identification, library scanning, lifting and runtime startup:
+
+| Executable | SHA-256 |
+|---|---|
+| Clean PAL retail, VU02102E, version 2 | `b9b4da3aae7cb642906e334eb49ac6a13e54927c17c6f427431feb10b1a219f4` |
+| Original media-patched research copy | `7fdc528054d78dc47bf67b435563cf3f9b91f841074a872b6ee9bb3c7d7117e9` |
+
+The files differ only at file offset `0x116976` (guest address `0x126976`): retail has `0x7D` (JGE), the research copy has `0xEB` (JMP). Restoring the retail byte makes the `.text` section match its embedded SHA-1 digest and gives file MD5 `5E64328FA81FCBAA3E862CAF7D5F0501`, matching [MobCat's title database](https://www.mobcat.zip/XboxIDs/). The other 27 sections already match their embedded digests. No executable bytes are changed by identification or loading.
+
+VU-021 / title ID `56550015` is shared by PAL (VU02102E, version 2) and USA/Japan (VU02101K, version 1). The latter has a different executable and is not supported by the PAL address profile. Unknown hashes remain rejected.
+
+The clean executable also checks the physical DVD's authentication status and security sector during XAPI startup. The host mounts extracted files and has neither. After the exact executable hash check, the PAL runner binds XAPI's no-argument media verification helper (`0x12673E`) to the host's mounted-disc success result, just as it supplies the existing flat-memory startup binding. The lifter marks this hardware routine native so direct calls reach the host binding. Other SCSI requests keep their existing behavior.
+
+## Hit & Run settings and widescreen
+
+The runner loads `roadrage.ini` from its own `hit-and-run` data folder and applies keyboard mappings, rumble, volume, sound device/channels, fullscreen and console language. F1/Esc or controller Back+Start opens the settings menu; F3 toggles the performance overlay. Main-thread window events go through the D3D menu handler, including while the render thread pauses the game under the menu.
+
+**F1 → Display → HUD** offers **Original** and **Custom** placement. Custom horizontal and vertical insets range from 0 to 25% of the picture; 0 leaves two guest pixels of padding. Connected corner HUD pieces move together without resizing. The minimap's geometry, clears and clipping move with its frame. Central messages remain centred. Changes take effect when gameplay resumes and are saved as `hud_placement`, `hud_inset_x` and `hud_inset_y` in `[display]`. **Reset to original** restores Original and clears both insets. This menu uses the existing frozen-picture pause and does not preview placement while paused.
+
+Hit & Run selects a native 4:3/16:9 console mode from the saved aspect setting (ratios at least 1.7 select 16:9). Auto follows the main screen with a window and defaults to 4:3 headless. Explicit headless aspects are supported for captures. Presentation stays at the requested shape until restart; the unsupported Road Rage HUD option is hidden.
+
+For 21:9 (64:27), 32:9 and other wider shapes, the Pure3D camera setter at `0x153520` widens horizontal FOV and aspect from the selected console mode while preserving vertical FOV. The original routine then computes both projection and frustum planes from those values. After the setter, logical camera readback is restored to native values. Apply (`0x153AB0`) temporarily uses the widened values for rendering, then restores them, preventing feedback into camera updates. PDDI's widescreen query (`0x16E040`) follows the selected native boot mode. Flat HUD, menus and movies retain their native shape in the middle of the wider picture; full-size scene-texture copies preserve the composed image. This needs a fresh lift with both camera routines' `before_entry` and `after_return` conventions.
+
+Hit & Run's main loop at `0x4FDF0` computes elapsed milliseconds from RadTime and passes that delta into the update routines. Enhanced frame-rate modes skip only PDDI's optional pre-Swap vblank wait (return address `0x16E45F`); Original and other explicit guest vblank waits retain their behavior. Select **Unlimited** and turn **Vsync off** for uncapped presentation. This mode yields to ready guest threads without the shared pacing path's timed 2 ms delay. Hardware performance still determines the achieved frame rate. Prerendered movies retain their encoded cadence. To compare modes with inputs at the same elapsed times, prefix a `--press` route with `ms:`; starts and hold lengths then count milliseconds from the first controller poll, with a 100 ms default hold. Ordinary routes remain frame-based.
+
 ## Desktop player kits
 
 The Windows, Linux and macOS packaging scripts use the shared CMake player kit. The desktop build produces a runner archive for each of the four extra profiles. The launcher links the selected runner with the shared Road Rage kit when it builds the game from your disc. Selecting a game changes its disc validation, lift, runner archive and build directory. The launcher remembers the last selection and each title’s disc independently. Each runner uses its own save location. Windows has local smoke coverage. Native Linux and macOS multi-game verification and the four extra iOS profiles remain pending.
@@ -37,7 +64,7 @@ The counts cover functions selected by each build's current profile. A call-targ
 | Crash Tag Team Racing | 19,971 of 19,971 | 79 |
 | Dark Summit | 11,661 of 11,661 | 75 |
 | Scarface: The World Is Yours | 24,288 of 24,288 | 63 |
-| The Simpsons: Hit & Run | 19,012 of 19,012 | 77 |
+| The Simpsons: Hit & Run | 19,010 of 19,010 | 78 |
 
 The counts can change as each build's code regions and entry points are established. Review the local `failures.txt` and coverage for each title.
 

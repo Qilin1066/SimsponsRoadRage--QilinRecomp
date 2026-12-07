@@ -212,6 +212,13 @@ qilin_tool_test(other_build "this is not the supported build" info ${QILIN_TEST_
 # Not an XBE and not a disc image: refused, with the reason.
 qilin_tool_test(not_a_game "not an Xbox disc image" info ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE)
 
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME qilin_command_validation COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/command_validation_test.py tool $<TARGET_FILE:qilin> ${QILIN_TEST_XBE})
+    set_tests_properties(qilin_command_validation PROPERTIES FIXTURES_REQUIRED qilin_xbe_file)
+endif()
+
 # x87 transcendentals: fast paths against slow paths on each CI platform's compiler and CPU.
 add_executable(qilin_x87_consistency tools/check/x87/consistency.cpp)
 target_link_libraries(qilin_x87_consistency PRIVATE qilin_runtime qilin_warnings)
@@ -494,6 +501,10 @@ endfunction()
 qilin_bringup_runner(dark_summit dark-summit "Dark Summit")
 qilin_bringup_runner(crash_tag_team_racing crash-tag-team-racing "Crash Tag Team Racing")
 qilin_bringup_runner(hit_and_run hit-and-run "The Simpsons: Hit & Run")
+if(Python3_Interpreter_FOUND AND TARGET hit_and_run)
+    add_test(NAME qilin_runner_command_validation COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/command_validation_test.py runner $<TARGET_FILE:hit_and_run>)
+endif()
 qilin_bringup_runner(scarface scarface "Scarface: The World Is Yours")
 
 # The profile key affects only the runtime entry point. Keep it off lifted

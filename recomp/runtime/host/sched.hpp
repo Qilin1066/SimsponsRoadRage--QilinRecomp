@@ -32,6 +32,8 @@ bool on_main_thread();  // the host thread the runtime started on (SDL's events 
 // The calling guest thread gives up the processor until `t` (Swap's vblank
 // wait, which blocks the thread on the console), letting others run.
 void sleep_until(Clock::time_point t);
+// Hand off to a ready peer without imposing a timed frame-rate limit.
+void yield_ready();
 
 // Sets a KEVENT in guest memory from runtime code (a DirectSound packet's
 // completion event, a critical section's hand-over, an I/O's completion),

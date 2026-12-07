@@ -47,6 +47,7 @@
 #include <vector>
 
 #include "capture.hpp"
+#include "hud_placement.hpp"
 #include "file_store.hpp"
 #include "build.hpp"
 #include "crash_tag_team_racing_build.hpp"
@@ -634,6 +635,14 @@ void submit_dark_display_swap(rt::Context& c, Device& d) {
 
 void block_until_vblank(rt::Context& c) {
     Device& d = device("D3DDevice_BlockUntilVerticalBlank");
+    // PDDI adds its own optional vblank wait before Swap. Host frame pacing
+    // owns that throttle in enhanced modes. Other explicit waits retain their
+    // Xbox semantics, as does Original (including virtual-time regressions).
+    if (g_d3d_addresses == &kHitAndRunD3d && d.frame_rate != platform::Settings::FrameRate::Original &&
+        ld(c, c.esp) == hit_and_run::kPddiVblankReturn) {
+        ret(c, 0, 0);
+        return;
+    }
     const uint32_t next = vblanks_elapsed(d) + 1;
     const auto period = std::chrono::duration<double>(double(next) / kVblankHz);
     host::sched::sleep_until(d.epoch + std::chrono::ceil<clock::Clock::duration>(period));
@@ -715,6 +724,11 @@ void frame_pacing(rt::Context& c, Device& d) {
         host::sched::sleep_until(d.epoch + std::chrono::duration_cast<Clock::duration>(
                                                std::chrono::duration<double>(double(target) / kVblankHz)));
         d.vblanks = target;
+        return;
+    }
+    if (g_d3d_addresses == &kHitAndRunD3d && d.frame_rate == Rate::Unlimited && !d.picture.vsync) {
+        host::sched::yield_ready();
+        d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
         return;
     }
     float hz = d.config.window ? d.config.window->refresh_rate() : 0.0f;
@@ -1658,12 +1672,48 @@ void capture_step(Device& d) {
 // the HUD stretched, a full viewport, a texture target.
 struct Squeeze {
     float k = 1.0f, about = 0.0f;  // screen x becomes about + (x - about) * k
+    hud::Offset offset;
     int32_t x(int32_t v, bool up) const {
-        const float s = about + (float(v) - about) * k;
+        const float s = about + (float(v) - about) * k + offset.x;
         return int32_t(up ? std::ceil(s) : std::floor(s));
     }
+    int32_t y(int32_t v, bool up) const {
+        return int32_t(up ? std::ceil(float(v) + offset.y) : std::floor(float(v) + offset.y));
+    }
 };
+bool hit_and_run_aspect_override(const Device& d) {
+    return g_d3d_addresses == &kHitAndRunD3d && d.config.native_aspect > 0 &&
+           std::fabs(d.aspect - d.config.native_aspect) > 1e-3f;
+}
+
+bool hit_and_run_hud_viewport(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, hud::Rect* out) {
+    if (g_d3d_addresses != &kHitAndRunD3d || !(d.config.native_aspect > 0) || target_w != d.width || target_h != d.height) return false;
+    const uint32_t vp = device_storage() + boot_fields().viewport;
+    const uint32_t x = ld(c, vp), y = ld(c, vp + 4), w = ld(c, vp + 8), h = ld(c, vp + 12);
+    // Gameplay's bottom-right minimap. Frontend and movie viewports are full size.
+    if (!w || !h || 2 * w >= target_w || 2 * h >= target_h || x < target_w / 2 || y < target_h / 2) return false;
+    *out = {float(x), float(x + w), float(y), float(y + h)};
+    return true;
+}
+
+hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t width, uint32_t height) {
+    const auto* s = d.config.settings;
+    if (!s || s->hud_placement != platform::Settings::HudPlacement::Custom || !d.race_before) return {};
+    return hud::corner_inset(r, d.flat_before, float(width), float(height), d.config.native_aspect / d.aspect,
+                            s->hud_inset_x, s->hud_inset_y);
+}
+
 bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
+    if (g_d3d_addresses == &kHitAndRunD3d) {
+        hud::Rect r;
+        if (!hit_and_run_hud_viewport(c, d, target_w, target_h, &r)) return false;
+        const bool custom = d.config.settings && d.config.settings->hud_placement == platform::Settings::HudPlacement::Custom;
+        if (!hit_and_run_aspect_override(d) && !custom) return false;
+        out->k = d.config.native_aspect / d.aspect;
+        out->about = float(target_w) * 0.5f;
+        out->offset = hit_and_run_hud_offset(d, r, target_w, target_h);
+        return true;
+    }
     const platform::Settings* hs = d.config.settings;
     if (!hs || hs->hud == platform::Settings::Hud::Stretched || !(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
     const uint32_t vx = ld(c, device_storage() + kDevViewport), vw = ld(c, device_storage() + kDevViewport + 8);
@@ -1755,7 +1805,9 @@ void clear_target(rt::Context& c, Device& d, uint32_t count, uint32_t rects, uin
     if (Squeeze sq; inset_squeeze(c, d, target_w, target_h, &sq))
         for (gfx::Rect& r : list) {
             const int32_t x1 = sq.x(r.x, false), x2 = sq.x(r.x + int32_t(r.w), true);
+            const int32_t y1 = sq.y(r.y, false), y2 = sq.y(r.y + int32_t(r.h), true);
             r.x = x1, r.w = uint32_t(x2 - x1);
+            r.y = y1, r.h = uint32_t(y2 - y1);
         }
     if (trace_draws(d))
         trace_line(strf("clear %u rt=%08X flags=%x color=%08X z=%g s=%u rects=%zu first=%d,%d %ux%u\n", d.swaps,
@@ -1820,10 +1872,12 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     const platform::Settings* s = d.config.settings;
     if (!s || (!settings_changed && d.aspect && d.swaps % 64)) return;
     const float screen = d.config.window ? d.config.window->screen_aspect() : 0.0f;
-    const float aspect = game_aspect_ratio(platform::aspect_ratio(*s, screen));
+    const float aspect = d.config.boot_aspect ? d.config.boot_aspect : game_aspect_ratio(platform::aspect_ratio(*s, screen));
     if (aspect != d.aspect) {
-        set_game_aspect(mem(c), aspect, true);
-        rewiden_cameras(c);
+        if (!d.config.boot_aspect) {
+            set_game_aspect(mem(c), aspect, true);
+            rewiden_cameras(c);
+        }
         d.aspect = aspect;
         d.picture.aspect = aspect;
         d.renderer->set_picture(d.picture);
@@ -1859,6 +1913,18 @@ void pump_window(const Device& d) {
         std::printf("qilin_run: the window was closed after %u frames\n", d.swaps);
         std::fflush(stdout);
         host::shutdown_player();
+        std::exit(0);
+    }
+}
+
+// Idle hooks also run before the game creates a graphics device.
+void pump_player_window() {
+    if (g_device) return pump_window(*g_device);
+    const auto& cfg = d3d_config();
+    if (!cfg.window || !sched::on_main_thread()) return;
+    cfg.window->pump(cfg.input);
+    if (cfg.window->quit_requested()) {
+        shutdown_player();
         std::exit(0);
     }
 }
@@ -2074,7 +2140,7 @@ void swap(rt::Context& c) {
                                             [&d](const platform::Settings& s) {
                                                 apply_settings(d, s);
                                                 d.settings_changed = true;
-                                            });
+                                            }, d.config.game_title, d.config.boot_aspect != 0, g_d3d_addresses == &kHitAndRunD3d);
         if (m->ok()) d.menu = std::move(m);
     }
     // The menu open: the game stands still under it. Its frame is shown again
@@ -4814,7 +4880,7 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
                 const float* vsu) {
     if (passthrough) return true;
     bool ortho = false;
-    float aspect = 0;
+    float aspect = 0, horizontal_cotangent = 0;
     if (fixed_function) {
         float p[16];  // D3DTS_PROJECTION, rows: w = x·_14 + y·_24 + z·_34 + _44
         for (uint32_t k = 0; k < 16; ++k) p[k] = std::bit_cast<float>(ld(c, device_storage() + draw_fields().transforms + 64 * kTsProjection + 4 * k));
@@ -4825,6 +4891,7 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
                                 double(p[0]), double(p[1]), double(p[2]), double(p[3]), double(p[4]), double(p[5]), double(p[6]), double(p[7]),
                                 double(p[8]), double(p[9]), double(p[10]), double(p[11]), double(p[12]), double(p[13]), double(p[14]), double(p[15])));
         aspect = std::fabs(p[5] / p[0]);
+        horizontal_cotangent = std::fabs(p[0]);
     } else {
         const auto it = d.position_matrix.find(vs_key);
         if (it == d.position_matrix.end() || it->second < 0) return false;
@@ -4842,10 +4909,20 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
             const float across = length_off_w(m), down = length_off_w(m + 4);
             if (!(across > 0) || !(down > 0)) unmodelled(fn, "a vertex program's perspective with a row along w alone");
             aspect = down / across;
+            if (g_d3d_addresses == &kHitAndRunD3d) horizontal_cotangent = across / std::sqrt(ww);
         }
     }
     if (ortho) return true;
-    if (!frame_buffer || !(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
+    if (!frame_buffer) return false;
+    if (g_d3d_addresses == &kHitAndRunD3d) {
+        if (hit_and_run_camera_projection(horizontal_cotangent, aspect)) return false;
+        const auto near = [aspect](float shape) { return std::fabs(aspect - shape) <= 1e-3f * shape; };
+        // Known native GUI projections only. An unrecognized world matrix
+        // (skinning, shear or nonuniform scale) must retain its geometry.
+        return std::fabs(horizontal_cotangent - 1.0f) <= 1e-3f &&
+               (near(d.config.native_aspect) || near(float(d.width) / float(d.height)) || near(4.0f / 3.0f));
+    }
+    if (!(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
     const float screen_shape = float(d.width) / float(d.height);
     const bool camera = camera_aspect(aspect), screen = std::fabs(aspect - screen_shape) <= 1e-3f * screen_shape;
     if (camera == screen)
@@ -4947,6 +5024,11 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const auto [target_w, target_h] = apply_target(c, d, fn);
     const uint32_t drawn_into = ld(c, dev + boot_fields().render_target);
     const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
+    hud::Rect hud_viewport;
+    if (hit_and_run_hud_viewport(c, d, target_w, target_h, &hud_viewport) && !d.race_now) {
+        d.flat_now.push_back(hud_viewport);
+        d.race_now = true;
+    }
 
     gfx::DrawCmd cmd;
     // The vertex program at the selected slot of the GPU's program memory,
@@ -5183,13 +5265,33 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;  // the HUD's squeeze across, and the x it's about (flat_overlay)
     vsu[gfx::nv2a::kVsPixels * 4 + 2] = 0.0f;
     Squeeze inset;  // the race's map, whole (inset_squeeze)
-    const bool in_inset = !g_d3d_addresses->newer_device && inset_squeeze(c, d, target_w, target_h, &inset);
+    const bool in_inset = (!g_d3d_addresses->newer_device || g_d3d_addresses == &kHitAndRunD3d) &&
+                          inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
 
     // 2D or 3D, from the transform state (flat_layer). 2D is drawn with no
     // anisotropic filtering (the setting is for the 3D world's textures) and,
     // on a picture wider than 4:3, placed by the HUD setting below.
-    const bool flat = !g_d3d_addresses->newer_device && flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vs_key, vsu.data());
+    const bool hit_and_run_wide = hit_and_run_aspect_override(d);
+    const bool hit_and_run_hud = g_d3d_addresses == &kHitAndRunD3d && d.config.native_aspect > 0;
+    // H&R composes the scene and its GUI in a full-size texture before a
+    // final screen copy. Shape flat artwork where it is drawn, and leave
+    // copies of those composed images alone.
+    const bool display_target = frame_buffer || (hit_and_run_hud && target_w == d.width && target_h == d.height);
+    const bool scene_copy = hit_and_run_hud && std::ranges::any_of(d.targets, [&](const auto& entry) {
+        const auto& t = entry.second.texture;
+        return t.id && t.id == cmd.textures[0] && t.width == d.width && t.height == d.height;
+    });
+    const bool native_flat = hit_and_run_hud && !scene_copy &&
+                             flat_layer(c, d, fn, passthrough, fixed_function, display_target, vs_key, vsu.data());
+    const bool flat = native_flat || (!g_d3d_addresses->newer_device &&
+                         flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vs_key, vsu.data()));
+    // Preserve H&R's native HUD/menu/movie proportions in the middle of the
+    // wider view. The 3D cameras and culling use the enlarged aspect above.
+    if (native_flat && display_target && hit_and_run_wide) {
+        vsu[gfx::nv2a::kVsPixels * 4 + 1] = d.config.native_aspect / d.aspect;
+        vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
+    }
     if (flat)
         for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
@@ -5213,7 +5315,28 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // the front end draws all its 2D across the whole frame. Its pieces
     // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
-    if (flat && hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f) {
+    hud::Offset hud_offset = in_inset ? inset.offset : hud::Offset{};
+    if (native_flat && display_target && !in_inset) {
+        hud::Rect bounds;
+        flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &bounds[0], &bounds[1], &bounds[2], &bounds[3]);
+        // Transparent Scrooby layout/fade polygons are not HUD anchors.
+        bool visible = cmd.textures[0] != 0;
+        if (!ff.lit.on && (v.mask & (1u << 3)) && v.arena[3] == gfx::DrawCmd::kNoArena && !v.attr[3].empty()) {
+            bool alpha = false;
+            for (size_t i = 3; i < v.attr[3].size(); i += 4) alpha |= v.attr[3][i] > 0;
+            visible &= alpha;
+        }
+        if (visible) d.flat_now.push_back(bounds);
+        hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
+    }
+    if (hit_and_run_hud && (hud_offset.x != 0 || hud_offset.y != 0)) {
+        // The stock programs apply c-37 after projection; XYZRHW uses c-95.
+        // Translate before the existing horizontal squeeze, preserving size.
+        float* offset = &vsu[(passthrough ? 1 : 59) * 4];
+        offset[0] += hud_offset.x / vsu[gfx::nv2a::kVsPixels * 4 + 1];
+        offset[1] += hud_offset.y;
+    }
+    if (flat && !native_flat && hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f) {
         const float w = float(target_w);
         if (frame_buffer) flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         if (frame_buffer && (ld(c, dev + boot_fields().viewport) != 0 || ld(c, dev + boot_fields().viewport + 8) != target_w)) d.race_now = true;
@@ -5300,7 +5423,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     cmd.scissor.h = ld(c, dev + boot_fields().viewport + 12);
     if (in_inset) {
         const int32_t x1 = inset.x(cmd.scissor.x, false), x2 = inset.x(cmd.scissor.x + int32_t(cmd.scissor.w), true);
+        const int32_t y1 = inset.y(cmd.scissor.y, false), y2 = inset.y(cmd.scissor.y + int32_t(cmd.scissor.h), true);
         cmd.scissor.x = x1, cmd.scissor.w = uint32_t(x2 - x1);
+        cmd.scissor.y = y1, cmd.scissor.h = uint32_t(y2 - y1);
     }
 
     cmd.primitive = convert_primitive(fn, prim, seq, indexed);
@@ -5839,6 +5964,8 @@ void register_d3d_boot(const D3dConfig& config, const D3dAddresses& addresses, D
     register_hle(hooks.requested_space, "D3D push-buffer reservation", hooks.reserve);
     register_hle(hooks.resource_wait, "D3D_BlockOnResource", block_on_resource);
     register_hle(hooks.swap, "D3DDevice_Swap", swap);
+    // SDL events go through the menu-aware handler on the main thread.
+    add_idle_hook([](rt::Context&) { pump_player_window(); });
     if (addresses.vblank_callback_offset) {
         add_idle_hook([](rt::Context& c) {
             if (g_device) service_vblank(c, *g_device);
@@ -5876,6 +6003,7 @@ void register_dark_summit_d3d(const D3dConfig& config) {
     g_d3d_addresses = &kDarkSummitD3d;
     config_storage() = config;
     add_idle_hook([](rt::Context& c) {
+        pump_player_window();
         if (g_device) service_vblank(c, *g_device);
     });
     register_hle(dark_summit::kD3dCreateDevice, "Direct3D_CreateDevice", create_device);
@@ -5950,6 +6078,14 @@ void register_crash_tag_team_racing_d3d(const D3dConfig& config) {
 }
 
 void register_hit_and_run_d3d(const D3dConfig& config) {
+    // PDDI's display-mode search caches a widescreen bit independently of
+    // Xbox EEPROM flags. Keep its IsWidescreen query at the selected boot
+    // mode so SuperCam and newly created Pure3D cameras agree.
+    register_hle(hit_and_run::kDisplayIsWidescreen, "PDDI display widescreen mode", [](rt::Context& c) {
+        const float native = config_storage().native_aspect;
+        const uint32_t wide = native > 0 ? uint32_t(native >= 1.7f) : rt::ld8(mem(c), c.ecx + 0x490, 0);
+        ret(c, (c.eax & 0xFFFFFF00u) | wide, 0);
+    });
     register_hle(hit_and_run::kD3dDeviceReset, "D3DDevice_Reset", reset);
     register_hle(hit_and_run::kD3dDeviceRelease, "D3DDevice_Release", device_release);
     register_d3d_boot(config, kHitAndRunD3d, {hit_and_run::kD3dCreateDevice, hit_and_run::kD3dClear,

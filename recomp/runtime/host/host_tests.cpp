@@ -1,6 +1,7 @@
 // Tests for the runtime's host side; no game files needed.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -29,7 +30,10 @@
 #include "strf.hpp"
 #include "time.hpp"
 #include "host.hpp"
+#include "input.hpp"
+#include "hud_placement.hpp"
 #include "texture_packs.hpp"
+#include "xapi_startup.hpp"
 
 using namespace qilin;
 
@@ -244,6 +248,30 @@ int main() {
     CHECK(host::hle_count() == 1);
     rt::call_unlifted(c, host::kernel_addr(190));
     CHECK(g_seen == 42 && c.eax == 42 && c.ret_to == 0x1234u && c.esp == 0x8000);
+
+    // Hardware-only media verification is available only after executable
+    // validation. Its no-argument ABI must preserve the caller's stack/registers.
+    {
+        Guest g;
+        constexpr uint32_t media_helper = 0x12673E;
+        const auto before = host::hle_count();
+        CHECK(!host::register_xapi_mounted_disc(media_helper, false));
+        CHECK(!host::register_xapi_mounted_disc(0, true));
+        CHECK(host::hle_count() == before);
+        CHECK(host::register_xapi_mounted_disc(media_helper, true));
+        CHECK(host::hle_count() == before + 1);
+        g.c.esp = 0xF0000 - 4;
+        g.put32(g.c.esp, 0x5555);
+        g.put32(0xF0000, 0xAABBCCDD);  // first caller-owned stack word
+        g.c.eax = 0xC0000010;
+        g.c.ebx = 0x12345678; g.c.ebp = 0x23456789;
+        g.c.esi = 0x3456789A; g.c.edi = 0x456789AB;
+        rt::call_unlifted(g.c, media_helper);
+        CHECK(g.c.eax == 0 && g.c.ret_to == 0x5555 && g.c.esp == 0xF0000);
+        CHECK(g.u32(0xF0000) == 0xAABBCCDD);
+        CHECK(g.c.ebx == 0x12345678 && g.c.ebp == 0x23456789);
+        CHECK(g.c.esi == 0x3456789A && g.c.edi == 0x456789AB);
+    }
 
     // Virtual memory: 64 KB reservations, committed pages zeroed, queries.
     host::VirtualMemory v;
@@ -1349,6 +1377,185 @@ int main() {
         CHECK(g.call("NtClose", {raw}) == 0);
         CHECK(g.call("NtClose", {completion_event}) == 0);
         fs::remove(root / "disc" / "entry.dat");
+    }
+
+    // H&R camera widening preserves the vertical view and leaves the
+    // original ABI intact. Logical camera readback stays native across updates.
+    for (const float shape : {4.0f / 3.0f, 16.0f / 9.0f, 64.0f / 27.0f, 32.0f / 9.0f}) {
+        Guest g;
+        host::D3dConfig cfg;
+        cfg.native_aspect = shape < 1.7f ? 4.0f / 3.0f : 16.0f / 9.0f;
+        cfg.boot_aspect = shape;
+        host::register_hit_and_run_d3d(cfg);
+        // PDDI's cached mode agrees with the selected native console mode.
+        // Its bool return changes AL only and pops just the return address.
+        g.c.eax = 0x12345678;
+        g.c.esp = 0xE0000;
+        g.put32(g.c.esp, 0x98765432);
+        rt::call_unlifted(g.c, 0x16E040);
+        CHECK(g.c.eax == (0x12345600u | uint32_t(cfg.native_aspect >= 1.7f)));
+        CHECK(g.c.ret_to == 0x98765432 && g.c.esp == 0xE0004);
+        g.c.ecx = 0x2000 + uint32_t(shape * 1000);
+        g.c.esp = 0xE0000;
+        g.c.eax = 0x12345678;
+        g.put32(g.c.esp, 0x98765432);
+        const float fov = 1.2f;
+        g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(fov));
+        g.put32(g.c.esp + 8, std::bit_cast<uint32_t>(cfg.native_aspect));
+        host::hit_and_run_projection_built(g.c);
+        const float widened_fov = std::bit_cast<float>(g.u32(g.c.esp + 4));
+        const float aspect = std::bit_cast<float>(g.u32(g.c.esp + 8));
+        CHECK(std::fabs(aspect - shape) < 1e-5f);
+        CHECK(std::fabs(std::tan(widened_fov / 2) / aspect - std::tan(fov / 2) / cfg.native_aspect) < 1e-5f);
+        CHECK(g.c.eax == 0x12345678 && g.c.esp == 0xE0000 && g.u32(g.c.esp) == 0x98765432);
+        const uint32_t camera_pointer = g.c.ecx;
+        g.c.ecx = std::bit_cast<uint32_t>(-0.5f); // setter's scratch pop clobbers ecx
+        host::hit_and_run_projection_finished(g.c);
+        g.c.ecx = camera_pointer;
+        // A fresh call reads the restored logical values, not popped args.
+        g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(fov));
+        g.put32(g.c.esp + 8, std::bit_cast<uint32_t>(cfg.native_aspect));
+        host::hit_and_run_projection_built(g.c);
+        CHECK(g.u32(g.c.esp + 4) == std::bit_cast<uint32_t>(widened_fov));
+        CHECK(g.u32(g.c.esp + 8) == std::bit_cast<uint32_t>(aspect));
+        if (shape > cfg.native_aspect) {
+            CHECK(!host::camera_aspect(aspect));  // H&R state does not enter Road Rage's lookup
+            const float cotangent = 1.0f / std::tan(widened_fov / 2);
+            // Simulate the original setter's writes and its return. Logical
+            // readback stays native, while Apply sees the widened projection.
+            g.put32(g.c.ecx + 0x10, std::bit_cast<uint32_t>(widened_fov));
+            g.put32(g.c.ecx + 0x14, std::bit_cast<uint32_t>(aspect));
+            g.c.ecx = std::bit_cast<uint32_t>(-0.5f);
+            host::hit_and_run_projection_finished(g.c);
+            g.c.ecx = camera_pointer;
+            CHECK(g.u32(g.c.ecx + 0x10) == std::bit_cast<uint32_t>(fov));
+            CHECK(g.u32(g.c.ecx + 0x14) == std::bit_cast<uint32_t>(cfg.native_aspect));
+            host::hit_and_run_camera_apply(g.c);
+            CHECK(host::hit_and_run_camera_projection(cotangent, aspect));
+            CHECK(!host::hit_and_run_camera_projection(cotangent * 1.23f, aspect));
+            CHECK(g.u32(g.c.ecx + 0x10) == std::bit_cast<uint32_t>(widened_fov));
+            CHECK(g.u32(g.c.ecx + 0x14) == std::bit_cast<uint32_t>(aspect));
+            const uint32_t camera = g.c.ecx;
+            g.c.ecx = 0;  // Apply leaves a render context in ecx, not the camera.
+            host::hit_and_run_camera_applied(g.c);
+            CHECK(g.u32(camera + 0x10) == std::bit_cast<uint32_t>(fov));
+            CHECK(g.u32(camera + 0x14) == std::bit_cast<uint32_t>(cfg.native_aspect));
+        } else {
+            host::hit_and_run_projection_finished(g.c);
+        }
+    }
+
+    // A real native 4:3 -> 16:9 switch can equal an earlier widened aspect.
+    // It must be treated as a new native input, not a cached host value.
+    {
+        Guest g;
+        host::D3dConfig cfg;
+        cfg.native_aspect = 16.0f / 9.0f;
+        cfg.boot_aspect = 64.0f / 27.0f;
+        host::register_hit_and_run_d3d(cfg);
+        g.c.ecx = 0x4000;
+        g.c.esp = 0xE0000;
+        for (float native : {4.0f / 3.0f, 16.0f / 9.0f}) {
+            g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(1.2f));
+            g.put32(g.c.esp + 8, std::bit_cast<uint32_t>(native));
+            host::hit_and_run_projection_built(g.c);
+            const float aspect = std::bit_cast<float>(g.u32(g.c.esp + 8));
+            CHECK(std::fabs(aspect - native * (4.0f / 3.0f)) < 1e-5f);
+            const uint32_t camera = g.c.ecx;
+            g.c.ecx = 0;
+            host::hit_and_run_projection_finished(g.c);
+            CHECK(g.u32(camera + 0x14) == std::bit_cast<uint32_t>(native));
+            g.c.ecx = camera;
+        }
+    }
+
+    // Reused camera memory can receive an unhandled FOV. This call must keep
+    // the guest's result instead of restoring values cached by an older call.
+    {
+        Guest g;
+        host::D3dConfig cfg;
+        cfg.native_aspect = 16.0f / 9.0f;
+        cfg.boot_aspect = 64.0f / 27.0f;
+        host::register_hit_and_run_d3d(cfg);
+        g.c.ecx = 0x6000;
+        g.c.esp = 0xE0000;
+        g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(0.9f));
+        g.put32(g.c.esp + 8, std::bit_cast<uint32_t>(cfg.native_aspect));
+        host::hit_and_run_projection_built(g.c);
+        const float aspect = std::bit_cast<float>(g.u32(g.c.esp + 8));
+        const float cotangent = 1.0f / std::tan(std::bit_cast<float>(g.u32(g.c.esp + 4)) / 2);
+        host::hit_and_run_projection_finished(g.c);
+        g.put32(g.c.esp + 4, 0);
+        host::hit_and_run_projection_built(g.c);
+        g.put32(0x6010, 0);  // the original setter wrote the unhandled values
+        g.put32(0x6014, std::bit_cast<uint32_t>(cfg.native_aspect));
+        g.c.ecx = 0;  // the setter clobbers ecx
+        host::hit_and_run_projection_finished(g.c);
+        CHECK(g.u32(0x6010) == 0);
+        CHECK(g.u32(0x6014) == std::bit_cast<uint32_t>(cfg.native_aspect));
+        CHECK(!host::hit_and_run_camera_projection(cotangent, aspect));
+
+        // An untracked Apply can change the object itself. The host must
+        // leave those changes alone because it made no temporary override.
+        g.c.ecx = 0x6000;
+        host::hit_and_run_camera_apply(g.c);
+        g.put32(0x6010, std::bit_cast<uint32_t>(0.8f));
+        host::hit_and_run_camera_applied(g.c);
+        CHECK(g.u32(0x6010) == std::bit_cast<uint32_t>(0.8f));
+    }
+
+    // A portrait's icon and text move as one group; centred messages and
+    // screen fills do not move. Insets operate after aspect correction.
+    {
+        using host::hud::Rect;
+        const std::array<Rect, 2> portrait = {{{123, 160, 38, 110}, {160, 185, 38, 110}}};
+        for (const float k : {1.0f, 0.75f, 0.5f}) {
+            const auto a = host::hud::corner_inset(portrait[0], portrait, 720, 480, k, 5, 5);
+            const auto b = host::hud::corner_inset(portrait[1], portrait, 720, 480, k, 5, 5);
+            CHECK(std::fabs(a.x - b.x) < 1e-5f && a.y == b.y);
+            CHECK(std::fabs(360 + (123 - 360) * k + a.x - 36) < 1e-5f);
+            CHECK(38 + a.y == 24);
+            const auto centre = host::hud::corner_inset({300, 420, 160, 210}, {}, 720, 480, k, 25, 25);
+            const auto fill = host::hud::corner_inset({0, 720, 0, 480}, {}, 720, 480, k, 25, 25);
+            CHECK(centre.x == 0 && centre.y == 0 && fill.x == 0 && fill.y == 0);
+        }
+        const std::array<Rect, 2> map = {{{486, 586, 320, 440}, {487, 585, 321, 439}}};
+        const auto viewport = host::hud::corner_inset(map[0], map, 720, 480, 0.75f, 25, 25);
+        const auto map_frame = host::hud::corner_inset(map[1], map, 720, 480, 0.75f, 25, 25);
+        CHECK(viewport.x == map_frame.x && viewport.y == map_frame.y);
+        CHECK(std::fabs(360 + (586 - 360) * 0.75f + viewport.x - 540) < 1e-5f);
+        CHECK(440 + viewport.y == 360);
+        const auto edge = host::hud::corner_inset(map[0], map, 720, 480, 1, 0, 0);
+        CHECK(586 + edge.x == 718 && 440 + edge.y == 478);
+    }
+
+    // Real-time input routes must not depend on the number of frames.
+    {
+        host::clock::use_virtual();
+        std::string why;
+        CHECK(host::set_input_script("ms:100:a/200", &why, 3));
+        CHECK(host::with_script(3, {}).analog[0] == 0);
+        host::frame_shown();
+        host::clock::spend(std::chrono::milliseconds(100));
+        CHECK(host::with_script(3, {}).analog[0] == 255);
+        host::clock::spend(std::chrono::milliseconds(199));
+        CHECK(host::with_script(3, {}).analog[0] == 255);
+        host::clock::spend(std::chrono::milliseconds(1));
+        CHECK(host::with_script(3, {}).analog[0] == 0);
+        CHECK(host::set_input_script("ms:10:b", &why, 3));
+        CHECK(host::with_script(3, {}).analog[1] == 0);  // epoch reset
+        host::clock::spend(std::chrono::milliseconds(10));
+        CHECK(host::with_script(3, {}).analog[1] == 255);
+        CHECK(!host::set_input_script("ms:invalid", &why, 3));
+        CHECK(why.find("MS:BUTTONS") != std::string::npos);
+        CHECK(!host::set_input_script("ms:18446744073709551615:a/1", &why, 3));
+        CHECK(why.find("millisecond") != std::string::npos);
+        host::clock::spend(std::chrono::milliseconds(99));
+        CHECK(host::with_script(3, {}).analog[1] == 255);  // rejected routes preserve the old epoch
+        host::clock::spend(std::chrono::milliseconds(1));
+        CHECK(host::with_script(3, {}).analog[1] == 0);
+        CHECK(host::set_input_script("", &why, 3));
+        CHECK(!(host::scripted_ports() & 8));
     }
 
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);

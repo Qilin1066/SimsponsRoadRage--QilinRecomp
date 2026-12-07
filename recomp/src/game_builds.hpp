@@ -18,6 +18,11 @@ struct SupportedBuild {
     std::string_view sha256;
     bool playable;
     std::array<std::string_view, 3> disc_folders;
+    std::string_view alternate_sha256{};  // an explicitly verified variant of the same build
+
+    constexpr bool matches_hash(std::string_view hash) const {
+        return !hash.empty() && (hash == sha256 || (!alternate_sha256.empty() && hash == alternate_sha256));
+    }
 };
 
 inline constexpr SupportedBuild kRoadRage{
@@ -39,7 +44,10 @@ inline constexpr SupportedBuild kScarface{
 };
 inline constexpr SupportedBuild kHitAndRun{
     "The Simpsons: Hit & Run (PAL)", "The Simpsons: Hit & Run", "VU-021", 0x56550015u, 1062548680u,
-    "hit-and-run", "7fdc528054d78dc47bf67b435563cf3f9b91f841074a872b6ee9bb3c7d7117e9", false, {"art", "scripts", "sound"},
+    "hit-and-run", "b9b4da3aae7cb642906e334eb49ac6a13e54927c17c6f427431feb10b1a219f4", false, {"art", "scripts", "sound"},
+    // The original research copy has the media-check branch at file offset 0x116976
+    // changed from 0x7D to 0xEB. Keep existing installs working, but prefer retail.
+    "7fdc528054d78dc47bf67b435563cf3f9b91f841074a872b6ee9bb3c7d7117e9",
 };
 
 inline constexpr std::array kGameBuilds{
@@ -59,7 +67,7 @@ inline const SupportedBuild* find_game_build(std::string_view key) {
 
 inline const SupportedBuild* find_game_hash(std::string_view sha256) {
     for (const auto* build : kGameBuilds)
-        if (sha256 == build->sha256) return build;
+        if (build->matches_hash(sha256)) return build;
     return nullptr;
 }
 

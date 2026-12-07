@@ -3,9 +3,11 @@
 #include <array>
 #include <charconv>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "clock.hpp"
 #include "host.hpp"
 #include "input.hpp"
 #include "strf.hpp"
@@ -20,15 +22,27 @@ struct Press {
     uint8_t analog = 0;  // bit n: analog button n fully pressed
     int16_t thumbs[4] = {};  // full deflections: left x, y, right x, y (y positive up)
 };
-std::array<std::vector<Press>, platform::Input::kPorts> g_scripts;
+struct Script {
+    std::vector<Press> presses;
+    bool milliseconds = false;
+    std::optional<clock::Clock::time_point> epoch;
+};
+std::array<Script, platform::Input::kPorts> g_scripts;
 
 }  // namespace
 
 platform::PadState with_script(uint32_t port, platform::PadState s) {
-    if (port >= g_scripts.size() || g_scripts[port].empty()) return s;
+    if (port >= g_scripts.size() || g_scripts[port].presses.empty()) return s;
+    Script& script = g_scripts[port];
     s.connected = true;
-    const uint64_t now = frames_shown();
-    for (const Press& p : g_scripts[port])
+    uint64_t now = frames_shown();
+    if (script.milliseconds) {
+        const auto tick = clock::now();
+        auto& epoch = script.epoch;
+        if (!epoch) epoch = tick;
+        now = uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(tick - *epoch).count());
+    }
+    for (const Press& p : script.presses)
         if (now >= p.from && now < p.until) {
             s.buttons |= p.buttons;
             for (uint32_t i = 0; i < 8; ++i)
@@ -42,7 +56,7 @@ platform::PadState with_script(uint32_t port, platform::PadState s) {
 uint32_t scripted_ports() {
     uint32_t active = 0;
     for (uint32_t port = 0; port < g_scripts.size(); ++port)
-        if (!g_scripts[port].empty()) active |= 1u << port;
+        if (!g_scripts[port].presses.empty()) active |= 1u << port;
     return active;
 }
 
@@ -69,6 +83,8 @@ bool set_input_script(std::string_view script, std::string* why, uint32_t port) 
         const auto r = std::from_chars(t.data(), t.data() + t.size(), v);
         return r.ec == std::errc() && r.ptr == t.data() + t.size() && !t.empty();
     };
+    const bool milliseconds = script.starts_with("ms:");
+    if (milliseconds) script.remove_prefix(3);
     std::vector<Press> out;
     while (!script.empty()) {
         const size_t comma = script.find(',');
@@ -76,14 +92,16 @@ bool set_input_script(std::string_view script, std::string* why, uint32_t port) 
         script = comma == std::string_view::npos ? std::string_view() : script.substr(comma + 1);
         const size_t colon = item.find(':'), slash = item.find('/');
         Press p;
-        uint64_t hold = 6;
+        uint64_t hold = milliseconds ? 100 : 6;
         if (colon == std::string_view::npos || !number(item.substr(0, colon), p.from) ||
             (slash != std::string_view::npos && (slash < colon || !number(item.substr(slash + 1), hold) || !hold))) {
-            *why = strf("\"%.*s\" isn't FRAME:BUTTONS[/FRAMES]", int(item.size()), item.data());
+            *why = strf("\"%.*s\" isn't %s", int(item.size()), item.data(),
+                        milliseconds ? "MS:BUTTONS[/MS]" : "FRAME:BUTTONS[/FRAMES]");
             return false;
         }
         if (hold > std::numeric_limits<uint64_t>::max() - p.from) {
-            *why = "the controller press extends past the last representable frame";
+            *why = milliseconds ? "the controller press extends past the last representable millisecond"
+                                : "the controller press extends past the last representable frame";
             return false;
         }
         std::string_view names = item.substr(colon + 1, slash == std::string_view::npos ? std::string_view::npos : slash - colon - 1);
@@ -107,7 +125,7 @@ bool set_input_script(std::string_view script, std::string* why, uint32_t port) 
         p.until = p.from + hold;
         out.push_back(p);
     }
-    g_scripts[port] = std::move(out);
+    g_scripts[port] = {std::move(out), milliseconds, std::nullopt};
     return true;
 }
 

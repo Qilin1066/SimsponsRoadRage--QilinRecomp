@@ -4,6 +4,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+
+- Add Hit & Run F1 → Display → HUD placement: Original or Custom horizontal/vertical insets (0–25%), with saved settings and Reset to original.
+- Apply Hit & Run's saved controls, audio and display settings, and handle F1/Esc and F3 through the settings menu. Use the selected game's name in the menu.
+- Add Hit & Run uncapped presentation and Hor+ ultrawide camera/culling support. Preserve HUD and minimap proportions. Aspect changes apply on restart.
+
+- Harden XBE section/header/certificate validation and bound executable reads across identification, loading and disc images. Reject overlapping XISO records, duplicate/control-character names and directory cycles; bound expanded directory entries and validate public read/copy ranges. Empty-directory extraction succeeds.
+- Validate tool options before reading game data; fix image-output option ordering and reject ambiguous lift selections. Validate runtime numeric arguments, missing values and unknown switches; support `--` before game paths and create frame capture directories before startup.
+- Launcher 9 rejects malformed UTF-8, duplicate JSON keys, out-of-range numbers, malformed versions and invalid release assets. JSON decimal parsing is locale-independent, command templates reject embedded NULs and accept multiline whitespace, and extension lists handle duplicates and CRLF.
+
+- Identifying a bare relative `default.xbe` now checks sibling disc folders in the current directory.
+- Reject XBE header and section ranges whose exclusive end wraps at 4 GiB, before allocating or copying the guest image.
+
+- Accept the clean PAL Hit & Run executable in the launcher, disc library, recompiler and runner, and bind its physical-DVD verification to the host-mounted disc after executable validation. The original profile accidentally recorded a one-byte media-patched copy; that exact copy remains accepted for existing installs. USA/Japan shares the title ID but remains unsupported.
+
 ## [0.5.1] - 2026-12-07
 
 ### Added

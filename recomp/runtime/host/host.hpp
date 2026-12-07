@@ -162,6 +162,11 @@ struct D3dConfig {
     platform::Input* input = nullptr;    // controllers, whose events the window's pump passes on
     platform::Settings* settings = nullptr;  // roadrage.ini (the settings menu changes and saves it)
     std::string settings_folder;             // where it's kept
+    std::string game_title = "The Simpsons: Road Rage";
+    // Games which cache the console's display mode at boot keep that picture
+    // aspect until restart. Zero uses Road Rage's live camera widening.
+    float boot_aspect = 0;
+    float native_aspect = 0;  // the guest console mode beneath a wider host view
 };
 void register_d3d(const D3dConfig& config);
 void register_dark_summit_d3d(const D3dConfig& config);
@@ -202,6 +207,12 @@ float game_aspect_ratio(float requested);  // what set_game_aspect makes of it: 
 void set_game_aspect(const rt::Mem& m, float aspect, bool running);
 // Before the cameras' SetFOV (game_hooks.cpp): widens its field of view.
 void projection_built(rt::Context& c);
+// H&R's Pure3D camera setter computes projection and culling together.
+void hit_and_run_projection_built(rt::Context& c);
+void hit_and_run_projection_finished(rt::Context& c);
+void hit_and_run_camera_apply(rt::Context& c);
+void hit_and_run_camera_applied(rt::Context& c);
+bool hit_and_run_camera_projection(float horizontal_cotangent, float aspect);
 // The game's cameras set again for a new shape (aspect.cpp).
 void rewiden_cameras(rt::Context& c);
 // Whether a camera was given this aspect (aspect.cpp): a projection built
@@ -263,6 +274,8 @@ void register_scarface_xinput(platform::Input* input);
 // start back ls rs, or a thumbstick pushed fully (lu ld ll lr, ru rd rl
 // rr), joined by +, held from frame FRAME (counted as frames
 // are shown) for FRAMES (default 6). False, with why, if it doesn't parse.
+// Prefix the whole script with "ms:" for elapsed milliseconds instead
+// of frames, starting at the port's first poll (default hold: 100 ms).
 bool set_input_script(std::string_view script, std::string* why, uint32_t port = 0);
 // Port `port`'s state with the script's presses for the frame now shown
 // added, and the ports the script plugs in (bit n: port n).

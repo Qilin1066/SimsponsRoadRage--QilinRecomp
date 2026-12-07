@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <string>
 
 #include "settings.hpp"
 
@@ -33,7 +32,8 @@ public:
     // `apply` puts settings into effect (the renderer's picture, the sound's
     // volume, the controls); it's called whenever one changes.
     Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings& settings, std::filesystem::path folder,
-         std::function<void(const platform::Settings&)> apply);
+         std::function<void(const platform::Settings&)> apply,
+         std::string game_title = "The Simpsons: Road Rage", bool fixed_game_aspect = false, bool custom_hud = false);
     ~Menu();
     Menu(const Menu&) = delete;
     Menu& operator=(const Menu&) = delete;
@@ -77,6 +77,9 @@ private:
     platform::Settings& s_;
     std::filesystem::path folder_;
     std::function<void(const platform::Settings&)> apply_;
+    std::string game_title_;
+    bool fixed_game_aspect_ = false;  // aspect changes require a game restart; no Road Rage HUD controls
+    bool custom_hud_ = false;
     bool ok_ = false, sdl_backend_ = false, vulkan_backend_ = false;
     bool open_ = false, quit_ = false, close_asked_ = false, peek_ = false, drawing_ = false;
     uint64_t hint_until_ = 0;

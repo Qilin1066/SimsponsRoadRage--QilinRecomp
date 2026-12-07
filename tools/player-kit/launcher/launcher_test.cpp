@@ -4,6 +4,7 @@
 //
 //   qilin_launcher_test json | version | kit | ios
 #include <cmath>
+#include <clocale>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -29,7 +30,24 @@ void check(bool ok, const char* what, int line) {
 }
 #define CHECK(x) check((x), #x, __LINE__)
 
+#include "cross_repo_regressions.inc"
+
 void test_json() {
+    CHECK(!json::parse(R"({"ok":true,"ok":false})"));
+    CHECK(!json::parse(R"({"ok":true,"\u006fk":false})"));
+    CHECK(!json::parse("1e9999"));
+    CHECK(!json::parse("-1e9999"));
+    for (const std::string invalid : {std::string("\xC0\xAF"), std::string("\xED\xA0\x80"), std::string("\xF4\x90\x80\x80"),
+                                     std::string("\x80"), std::string("\xE2\x82"), std::string("\xE2\x41\xAC")})
+        CHECK(!json::parse('"' + invalid + '"'));
+    CHECK(json::parse("\"\xE2\x82\xAC\xF0\x9F\x98\x80\"").has_value());
+    const std::string locale = std::setlocale(LC_NUMERIC, nullptr);
+    for (const char* name : {"de_DE.UTF-8", "German_Germany.1252", "fr_FR.UTF-8"}) {
+        if (!std::setlocale(LC_NUMERIC, name)) continue;
+        const auto decimal = json::parse("1.25");
+        CHECK(decimal && decimal->number == 1.25);
+    }
+    std::setlocale(LC_NUMERIC, locale.c_str());
     {
         const auto v = json::parse(R"( {"a": 1, "b": [true, false, null], "c": {"d": "e"}, "n": -12.5e1, "z": 0} )");
         CHECK(v.has_value());
@@ -72,6 +90,21 @@ void test_json() {
 }
 
 void test_version() {
+    for (const char* text : {"01.2.3", "1.02.3", "1.2.03", "1.2.3-2-gnothex", "1.2.3-2-gabc!", "1.2.3-2-gabc-tail"})
+        CHECK(!parse_version(text));
+    CHECK(parse_version("1.2.3-2-gABC123").has_value());
+    const auto asset = [](std::string_view url, std::string_view size) {
+        return std::string(R"([{"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"Kit-1.2.3-windows-x64.zip","browser_download_url":")") +
+            std::string(url) + R"(","size":)" + std::string(size) + "}]}]";
+    };
+    for (const char* url : {"https://", "https:///file", "https://?x", "https://example.invalid/space here", "https://example.invalid/\\nfile"}) {
+        const auto answer = newest_release(asset(url, "1"), "v", "Kit-");
+        CHECK(answer && !*answer);
+    }
+    for (const char* size : {"-1", "1.5", "9007199254740992", "\"1\""}) {
+        const auto answer = newest_release(asset("https://example.invalid/file", size), "v", "Kit-");
+        CHECK(answer && !*answer);
+    }
     const auto v = parse_version("0.13.0");
     CHECK(v && v->major == 0 && v->minor == 13 && v->patch == 0 && v->ahead == 0);
     CHECK(parse_version("v1.2.3") && parse_version("v1.2.3")->major == 1);
@@ -131,6 +164,12 @@ void test_version() {
 }
 
 void test_kit() {
+    CHECK(!split_command(std::string("tool\0argument", 13)));
+    CHECK(split_command("tool\r\nargument\nnext").value_or(std::vector<std::string>{}) == std::vector<std::string>({"tool", "argument", "next"}));
+    CHECK(!expand_placeholders("{value}", [](std::string_view) { return std::optional<std::string>(std::string("x\0y", 3)); }));
+    CHECK(!expand_placeholders(std::string("x\0y", 3), [](std::string_view) { return std::optional<std::string>("x"); }));
+    CHECK(split_extensions("iso,ISO,.iso;xiso") == std::vector<std::string>({"iso", "xiso"}));
+    CHECK(split_extensions("iso\r\nxiso") == std::vector<std::string>({"iso", "xiso"}));
     const auto about = parse_settings("\xEF\xBB\xBFtitle=Toy Commander\r\nexe=ToyCommander.exe\r\n# a note\r\nnothing here\r\n=empty\r\n"
                                       "build = Toy Commander (USA)\r\n");
     CHECK(about.size() == 3);
@@ -204,6 +243,7 @@ void test_kit() {
 // ones marked "assumed" in ios_text.hpp are this project's best reading, to
 // be confirmed on a Mac with Xcode and an iPad.
 void test_ios() {
+    test_cross_repo_regressions();
     using namespace qilin::launcher::ios;
 
     // `xcrun devicectl list devices --json-output`: one iPad ready, one

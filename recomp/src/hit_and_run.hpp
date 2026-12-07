@@ -80,6 +80,8 @@ inline const std::vector<uint32_t> kStartupRoots = {
 };
 
 inline const std::vector<game::Replaced> kNative = {
+    {kDisplayIsWidescreen, "the selected native display mode is fixed at boot"},
+    {kXapiVerifyMedia, "the host validates the exact executable before mounting the extracted disc; no physical DVD drive"},
     {0x126B7A, "XAPI startup adjusts original Xbox kernel instructions and the GDT"},
     {0x12A8B0, "changes the original Xbox GDT and reloads CS"},
     {kBinkMmxProbe, "Bink probes the original CPU's MMX support and caches the result"},
@@ -116,6 +118,8 @@ inline const std::vector<game::Replaced> kNative = {
 
 inline Conventions conventions() {
     Conventions c;
+    c.before_entry = {kCameraSetFov, kCameraApply};
+    c.after_return = {kCameraSetFov, kCameraApply};
     constexpr uint8_t ZF = 8;
     // The x87 argument readers return non-finite status in ZF. The
     // enclosing CRT functions call shared bodies which consume it.

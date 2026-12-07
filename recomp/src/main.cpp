@@ -230,6 +230,42 @@ std::optional<uint32_t> parse_dec(std::string_view s) {
     return v;
 }
 
+std::optional<std::string> validate_command(std::string_view command, std::span<const std::string_view> args) {
+    constexpr std::array commands = {"info", "imports", "disc", "extract", "cfg", "align", "suspects", "insns", "lift", "image", "coverage"};
+    if (!std::ranges::contains(commands, command)) return "unknown command: " + std::string(command);
+    std::set<std::string_view> seen;
+    size_t positional = 0;
+    for (size_t i = 0; i < args.size(); ++i) {
+        const auto a = args[i];
+        const bool takes_value = a == "--out" || a == "--json" || a == "--range" || a == "--only" || a == "--inline" || a == "-o";
+        const bool allowed = (a == "--any-build" && command != "disc" && command != "extract") ||
+            (a == "--json" && (command == "info" || command == "cfg")) ||
+            (a == "--out" && (command == "lift" || command == "extract")) ||
+            ((a == "--range" || a == "--inline") && command == "lift") ||
+            (a == "--only" && (command == "lift" || command == "extract")) ||
+            ((a == "-o" || a == "--linear") && command == "insns") || (a == "--list" && command == "coverage");
+        if (a.starts_with('-')) {
+            if (!allowed) return "unsupported option for " + std::string(command) + ": " + std::string(a);
+            if (!seen.insert(a).second) return "duplicate option: " + std::string(a);
+            if (takes_value) {
+                if (++i >= args.size() || args[i].empty() || args[i].starts_with('-')) return "missing value for " + std::string(a);
+                if (a == "--inline" && !parse_dec(args[i])) return "invalid inline limit";
+                if (a == "--only" && command == "lift" && !parse_hex(args[i])) return "invalid function address";
+                if (a == "--range") {
+                    const auto dash = args[i].find('-');
+                    const auto lo = parse_hex(args[i].substr(0, dash));
+                    const auto hi = dash == std::string_view::npos ? std::nullopt : parse_hex(args[i].substr(dash + 1));
+                    if (!lo || !hi || *lo >= *hi) return "range must have increasing hexadecimal bounds";
+                }
+            }
+        } else if (command != "image" || a.empty() || ++positional > 1) return "unexpected positional argument";
+    }
+    if ((command == "extract" || command == "lift") && !seen.contains("--out")) return "--out is required";
+    if (command == "image" && positional != 1) return "image requires one output path";
+    if (command == "lift" && seen.contains("--range") && seen.contains("--only")) return "--range and --only are mutually exclusive";
+    return {};
+}
+
 bool generated_shard_name(std::string_view name) {
     if (!name.starts_with("lifted_") || !name.ends_with(".cpp")) return false;
     name.remove_prefix(7);
@@ -883,7 +919,8 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
     if (cmd == "image") {
         if (args.empty()) return usage();
         auto img = xbe.image();
-        write_file(native_path(args[0]), std::string_view(reinterpret_cast<const char*>(img.data()), img.size()));
+        const auto output = std::ranges::find_if(args, [](std::string_view a) { return a != "--any-build"; });
+        write_file(native_path(*output), std::string_view(reinterpret_cast<const char*>(img.data()), img.size()));
         std::println("base {:08x} size {}", xbe.base, img.size());
         return 0;
     }
@@ -983,6 +1020,7 @@ int main(int argc, char** argv) {
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
+    if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) { usage(); return 0; }
     if (argc == 2 && (std::string_view(argv[1]) == "--version" || std::string_view(argv[1]) == "version")) {
         std::println("qilin {}", QILIN_VERSION);
         return 0;
@@ -996,6 +1034,10 @@ int main(int argc, char** argv) {
     }
     if (argc < 3) return usage();
     const std::vector<std::string_view> args(argv + 3, argv + argc);
+    if (const auto error = validate_command(argv[1], args)) {
+        std::println(stderr, "qilin: {}", *error);
+        return 2;
+    }
     try {
         return run(argv[1], argv[2], args);
     } catch (const Failure& f) {

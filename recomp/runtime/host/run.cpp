@@ -13,6 +13,8 @@
 // Direct3D, DirectSound and the controller library are registered here when
 // they arrive (they depend on the game's XDK build: docs/roadmap...md step 3).
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +34,7 @@
 #include "game_file.hpp"
 #include "gfx.hpp"
 #include "host.hpp"
+#include "hit_and_run_build.hpp"
 #include "xapi_startup.hpp"
 #include "input.hpp"
 #include "sched.hpp"
@@ -77,6 +80,7 @@ struct RunnerProfile {
     uint32_t startup = 0;
     host::HleFn startup_handler = nullptr;
     uint32_t debug_output = 0;
+    uint32_t verify_media = 0;
 };
 
 constexpr RunnerProfile kRunnerProfiles[] = {
@@ -86,7 +90,7 @@ constexpr RunnerProfile kRunnerProfiles[] = {
      host::register_crash_tag_team_racing_xinput, host::register_crash_dsound},
     {kHitAndRun, host::register_hit_and_run_bink, host::register_hit_and_run_d3d,
      host::register_hit_and_run_xinput, host::register_hit_and_run_dsound,
-     0x126B7A, host::xapi_flat_startup<0x35DAE0>, 0x20B17E},
+     0x126B7A, host::xapi_flat_startup<0x35DAE0>, 0x20B17E, hit_and_run::kXapiVerifyMedia},
     {kScarface, host::register_scarface_bink, host::register_scarface_d3d,
      host::register_scarface_xinput, host::register_scarface_dsound,
      0x235B8C, host::xapi_flat_startup<0x4C5ED8>, 0x309380},
@@ -169,11 +173,33 @@ int main(int argc, char** argv) {
     std::string dump_audio;
     uint32_t audio_channels = 0;  // the device's own
     uint32_t ram_mb = host::kRetailRamMb;
+    bool options = true;
+    const auto number = [](const char* text, auto& value) {
+        const std::string_view input(text);
+        const auto [end, error] = std::from_chars(input.data(), input.data() + input.size(), value);
+        return !input.empty() && error == std::errc{} && end == input.data() + input.size();
+    };
     for (int k = 1; k < argc; ++k) {
         const std::string_view a = argv[k];
+        if (options && a == "--") { options = false; continue; }
+        if (!options) {
+            if (path || a.empty()) { std::fprintf(stderr, "qilin_run: expected one game path\n"); return 2; }
+            path = argv[k];
+            continue;
+        }
+        constexpr std::array valued = {"--ram-mb", "--game-dir", "--data-dir", "--prepare-shaders", "--dump-audio", "--audio-channels",
+                                      "--press", "--press-port", "--dump-frames", "--dump-every", "--frames", "--gpu"};
+        constexpr std::array switches = {"--mute", "--headless", "--virtual-time", "--fullscreen", "--any-build"};
+        if (a.starts_with('-') && !std::ranges::contains(valued, a) && !std::ranges::contains(switches, a)) {
+            std::fprintf(stderr, "qilin_run: unknown option %s\n", argv[k]); return 2;
+        }
+        if (std::ranges::contains(valued, a) && (k + 1 >= argc || std::string_view(argv[k + 1]).starts_with("--") ||
+            (a != "--press" && std::string_view(argv[k + 1]).empty()))) {
+            std::fprintf(stderr, "qilin_run: missing value for %s\n", argv[k]); return 2;
+        }
+        if (a.empty()) { std::fprintf(stderr, "qilin_run: empty game path\n"); return 2; }
         if (a == "--ram-mb" && k + 1 < argc) {
-            ram_mb = uint32_t(std::strtoul(argv[++k], nullptr, 10));
-            if (ram_mb < host::kRetailRamMb || ram_mb > host::kMaxRamMb || ram_mb % 4) {
+            if (!number(argv[++k], ram_mb) || ram_mb < host::kRetailRamMb || ram_mb > host::kMaxRamMb || ram_mb % 4) {
                 std::fprintf(stderr, "qilin_run: --ram-mb takes a multiple of 4 from %u to %u\n", host::kRetailRamMb, host::kMaxRamMb);
                 return 2;
             }
@@ -188,8 +214,7 @@ int main(int argc, char** argv) {
         } else if (a == "--mute") {
             mute = true;
         } else if (a == "--audio-channels" && k + 1 < argc) {
-            audio_channels = uint32_t(std::strtoul(argv[++k], nullptr, 10));
-            if (audio_channels != 2 && audio_channels != 6) {
+            if (!number(argv[++k], audio_channels) || (audio_channels != 2 && audio_channels != 6)) {
                 std::fprintf(stderr, "qilin_run: --audio-channels takes 2 or 6\n");
                 return 2;
             }
@@ -222,11 +247,17 @@ int main(int argc, char** argv) {
         } else if (a == "--dump-frames" && k + 1 < argc) {
             d3d.dump_dir = argv[++k];
         } else if (a == "--dump-every" && k + 1 < argc) {
-            d3d.dump_every = std::max<uint64_t>(1, std::strtoull(argv[++k], nullptr, 10));
+            if (!number(argv[++k], d3d.dump_every) || !d3d.dump_every) {
+                std::fprintf(stderr, "qilin_run: --dump-every requires a positive integer\n"); return 2;
+            }
         } else if (a == "--frames" && k + 1 < argc) {
-            d3d.max_frames = std::strtoull(argv[++k], nullptr, 10);
+            if (!number(argv[++k], d3d.max_frames)) {
+                std::fprintf(stderr, "qilin_run: --frames requires a nonnegative integer\n"); return 2;
+            }
         } else if (a == "--gpu" && k + 1 < argc) {
-            d3d.gpu = int(std::strtol(argv[++k], nullptr, 10));
+            if (!number(argv[++k], d3d.gpu) || d3d.gpu < 0) {
+                std::fprintf(stderr, "qilin_run: --gpu requires a nonnegative device index\n"); return 2;
+            }
         } else if (a == "--any-build") {
             any_build = true;
         } else if (!path) {
@@ -273,7 +304,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     const std::string sha256 = sha256_hex(*file);
-    const bool matches = sha256 == kRunnerBuild.sha256;
+    const bool matches = kRunnerBuild.matches_hash(sha256);
     const bool supported = matches && kRunnerBuild.key == kRoadRage.key;
     if (!matches && (shader_disk || !any_build || kRunnerBuild.key != kRoadRage.key)) {
         std::fprintf(stderr, "qilin_run: expected %s (%s), found XBE SHA-256 %s\n",
@@ -324,6 +355,13 @@ int main(int argc, char** argv) {
         d3d.max_frames = warmup.frames;
         d3d.dump_dir.clear();
         dump_audio.clear();
+    }
+    if (!d3d.dump_dir.empty()) {
+        std::error_code error;
+        std::filesystem::create_directories(native_path(d3d.dump_dir), error);
+        if (error) {
+            std::fprintf(stderr, "qilin_run: cannot create frame output directory: %s\n", error.message().c_str()); return 2;
+        }
     }
     auto loaded = Xbe::parse(*file);
     if (!loaded) {
@@ -422,11 +460,34 @@ int main(int argc, char** argv) {
 
     host::register_kernel();
     if (const auto* profile = runner_profile()) {
+        constexpr bool hit_and_run_runner = kRunnerBuild.key == kHitAndRun.key;
+        static platform::Settings settings = hit_and_run_runner && !shader_disk ? platform::load_settings(player_data)
+                                                                                 : platform::default_settings();
+        fullscreen = fullscreen || settings.fullscreen;
+        if (!audio_channels) audio_channels = hit_and_run_runner ? settings.channels : 2;
+        host::set_console_language(settings.language);
+        host::set_output_volume(float(settings.volume) / 100.0f);
+        d3d.game_title = kRunnerBuild.game;
+        float aspect = 4.0f / 3.0f;
+        if (hit_and_run_runner) {
+            d3d.settings = &settings;
+            d3d.settings_folder = utf8_path(player_data);
+            aspect = host::game_aspect_ratio(platform::aspect_ratio(settings, headless ? 0.0f : platform::Window::main_screen_aspect()));
+            // Pure3D chooses and caches its native 4:3/16:9 mode at startup.
+            // Keep presentation at that mode until restart, including after a
+            // settings change; Road Rage's camera hooks do not apply to H&R.
+            // Auto headless/shader preparation stays at the console's 4:3.
+            // Explicit shapes also work headless for reproducible captures.
+            if (headless && (!settings.aspect_w || !settings.aspect_h)) aspect = 4.0f / 3.0f;
+            d3d.boot_aspect = aspect;
+            d3d.native_aspect = aspect >= 1.7f ? 16.0f / 9.0f : 4.0f / 3.0f;
+            host::set_console_widescreen(d3d.native_aspect > 4.0f / 3.0f);
+        }
         static std::unique_ptr<platform::Window> runner_window;
         static std::unique_ptr<platform::Input> runner_input;
         if (!headless) {
             std::string why;
-            runner_window = platform::Window::create(std::string(kRunnerBuild.game), 640, 480, fullscreen, &why);
+            runner_window = platform::Window::create(std::string(kRunnerBuild.game), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why);
             if (!runner_window) {
                 std::printf("qilin_run: no window (%s); running headless\n", why.c_str());
                 headless = true;
@@ -435,25 +496,19 @@ int main(int argc, char** argv) {
         if (runner_window) {
             runner_input = std::make_unique<platform::Input>();
             runner_input->start();
-            runner_input->set_keys(platform::default_settings().keys);
+            runner_input->set_keys(settings.keys);
+            runner_input->set_rumble(settings.rumble);
             d3d.window = runner_window.get();
             d3d.input = runner_input.get();
-            // Keep the window responsive while the guest waits without swapping.
-            host::add_idle_hook([](rt::Context&) {
-                if (!host::sched::on_main_thread()) return;
-                runner_window->pump(runner_input.get());
-                if (runner_window->quit_requested()) {
-                    host::shutdown_player();
-                    std::exit(0);
-                }
-            });
         }
         static std::unique_ptr<platform::AudioOut> runner_sound;
         if (!headless && !mute) {
             runner_sound = std::make_unique<platform::AudioOut>();
-            runner_sound->start(audio::kOutputRate, 2);
+            runner_sound->start(audio::kOutputRate, audio_channels, settings.sound_device);
         }
+        host::set_audio_surround(runner_sound && runner_sound->channels() == 6);
         if (profile->startup) host::register_hle(profile->startup, "XAPI flat startup", profile->startup_handler);
+        if (profile->verify_media) host::register_xapi_mounted_disc(profile->verify_media, matches);
         if (profile->debug_output) host::register_debug_output(profile->debug_output);
         profile->natives();
         profile->graphics(d3d);

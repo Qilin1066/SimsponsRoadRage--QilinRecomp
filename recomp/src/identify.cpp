@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "path.hpp"
+#include "game_file.hpp"
 #include "sha256.hpp"
 #include "xbe.hpp"
 #include "xiso.hpp"
@@ -166,10 +167,16 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_f
                                 region.empty() ? std::string() : " (" + region + ")", xbe_date(xbe->timestamp), i.version, wanted);
         return i;
     }
-    if (!build.playable && sha256_hex(bytes) != build.sha256) {
+    const std::string hash = build.playable ? std::string() : sha256_hex(bytes);
+    if (!build.playable && !build.matches_hash(hash)) {
         i.code = 3;
         i.ok = false;
-        i.message = std::format("The SHA-256 of this default.xbe differs from the recorded build of {}.", build.title);
+        i.message = std::format(
+            "This default.xbe has the expected title ID and build date, but its SHA-256 differs from the recorded build of {}. "
+            "The product code {} / title ID {:08X} identifies the game, not the exact executable. "
+            "Expected SHA-256: {}. Found SHA-256: {}. "
+            "Use the original, unmodified default.xbe from your disc. If it still fails, include these hashes in your issue report.",
+            build.title, build.product, build.title_id, build.sha256, hash);
         return i;
     }
     i.title = std::string(build.title);
@@ -239,6 +246,7 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
                 if (!disc) return answer(2, "Can't open this Xbox disc image: " + disc.error());
                 const auto* executable = disc->find("default.xbe");
                 if (!executable || executable->directory) return answer(2, "This Xbox disc image has no default.xbe at its root.");
+                if (executable->size > kMaxExecutableBytes) return answer(2, "This disc's default.xbe exceeds 64 MB.");
                 const auto bytes = disc->read(*executable);
                 if (!bytes) return answer(2, "Can't read default.xbe from the disc image: " + bytes.error());
                 if (!build) build = &detect_build(*bytes);
@@ -255,15 +263,12 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
         }
         xbe_path = input;
         folder = input.parent_path();
+        if (folder.empty()) folder = ".";
     }
 
-    std::vector<uint8_t> bytes;
-    {
-        std::ifstream f(xbe_path, std::ios::binary);
-        if (!f) return answer(2, "Can't read this folder's default.xbe: it may be in use, or not yours to read.");
-        bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-        if (f.bad()) return answer(2, "Can't read this folder's default.xbe to the end.");
-    }
+    const auto read = read_xbe_file(xbe_path);
+    if (!read) return answer(2, "Can't read this folder's default.xbe: " + read.error());
+    const auto& bytes = *read;
     if (!build) build = &detect_build(bytes);
 
     return identify_xbe(bytes, missing_disc_folder(*build, folder), *build);
