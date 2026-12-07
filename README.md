@@ -147,7 +147,7 @@ Releases are numbered `vX.Y.Z`, and every release is recorded in [`CHANGELOG.md`
 
 ## Licence
 
-This project's own code and documentation are under the [GNU General Public License, version 3](LICENSE) (GPL-3.0): you may use, share, change and sell it, but anything you distribute that is built from it must come with its full source under the same licence. Vendored code in `third_party/` keeps its own licences (`third_party/README.md`); SDL3 keeps its zlib licence.
+All rights reserved. No license is granted for this project's own code or documentation. Previously released versions remain subject to the licenses under which they were distributed. Vendored code in `third_party/` keeps its own licences (`third_party/README.md`); SDL3 keeps its zlib licence.
 
 The game itself belongs to its owners (Electronic Arts, Fox Interactive, Radical Entertainment, and The Simpsons' rights holders) and is not covered by anything here: you need your own copy, and nothing built from it may be shared.
 
