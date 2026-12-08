@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-08
+
 ### Fixed
 
 - Add Hit & Run F1 → Display → HUD placement: Original or Custom horizontal/vertical insets (0–25%), with saved settings and Reset to original.
@@ -18,6 +20,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Reject XBE header and section ranges whose exclusive end wraps at 4 GiB, before allocating or copying the guest image.
 
 - Accept the clean PAL Hit & Run executable in the launcher, disc library, recompiler and runner, and bind its physical-DVD verification to the host-mounted disc after executable validation. The original profile accidentally recorded a one-byte media-patched copy; that exact copy remains accepted for existing installs. USA/Japan shares the title ID but remains unsupported.
+
+- Keep compiler cache entries separate when source paths, compiler arguments, or environment overrides differ.
+- Preserve complete launcher records during concurrent writes. Keep both streams when child output and errors share a log.
+- Validate update names and sizes, honor cancellation before unpacking, and preserve files when a new launcher name is already in use.
 
 ## [0.5.1] - 2026-12-07
 
