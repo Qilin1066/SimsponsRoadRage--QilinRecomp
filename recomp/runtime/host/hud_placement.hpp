@@ -52,26 +52,36 @@ inline bool gui_projection(float cotangent, float aspect, bool depth_test, bool 
     return !depth_test && alpha_blend && std::fabs(cotangent - 1) < 1e-3f && std::fabs(aspect - 4.0f / 3.0f) < 1e-3f;
 }
 
-// Nearby pieces form one rigid group. Native inset viewports are included in
-// the layout so the minimap, its frame, icons and clipping share an anchor.
-inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width, float height,
-                           float squeeze, unsigned inset_x, unsigned inset_y) {
-    const auto usable = [&](const Rect& r) {
-        return std::ranges::all_of(r, [](float v) { return std::isfinite(v); }) &&
-               r[1] > r[0] && r[3] > r[2] && r[1] - r[0] < 0.8f * width && r[3] - r[2] < 0.8f * height;
-    };
-    if (!(width > 0 && height > 0 && squeeze > 0) || !usable(group)) return {};
+// A piece the layout can anchor on: finite, and not a backdrop across most
+// of the frame.
+inline bool usable(const Rect& r, float width, float height) {
+    return std::ranges::all_of(r, [](float v) { return std::isfinite(v); }) &&
+           r[1] > r[0] && r[3] > r[2] && r[1] - r[0] < 0.8f * width && r[3] - r[2] < 0.8f * height;
+}
+
+// Nearby pieces form one rigid group: `group` grown by every piece of the
+// layout within 2% of the frame of it, until none is.
+inline Rect grown(Rect group, std::span<const Rect> layout, float width, float height) {
     const float gap_x = 0.02f * width, gap_y = 0.02f * height;
     for (bool grew = true; grew;) {
         grew = false;
         for (const Rect& r : layout) {
-            if (!usable(r) || r[0] > group[1] + gap_x || r[1] < group[0] - gap_x ||
+            if (!usable(r, width, height) || r[0] > group[1] + gap_x || r[1] < group[0] - gap_x ||
                 r[2] > group[3] + gap_y || r[3] < group[2] - gap_y) continue;
             const Rect joined = {std::min(group[0], r[0]), std::max(group[1], r[1]),
                                  std::min(group[2], r[2]), std::max(group[3], r[3])};
             if (joined != group) group = joined, grew = true;
         }
     }
+    return group;
+}
+
+// Nearby pieces form one rigid group. Native inset viewports are included in
+// the layout so the minimap, its frame, icons and clipping share an anchor.
+inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width, float height,
+                           float squeeze, unsigned inset_x, unsigned inset_y) {
+    if (!(width > 0 && height > 0 && squeeze > 0) || !usable(group, width, height)) return {};
+    group = grown(group, layout, width, height);
     const float centre_x = (group[0] + group[1]) * 0.5f, centre_y = (group[2] + group[3]) * 0.5f;
     const bool left = centre_x < width / 3, right = centre_x > width * 2 / 3;
     const bool top = centre_y < height / 3, bottom = centre_y > height * 2 / 3;
@@ -81,6 +91,34 @@ inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width
     const auto screen_x = [&](float x) { return width * 0.5f + (x - width * 0.5f) * squeeze; };
     return {left ? margin_x - screen_x(group[0]) : width - margin_x - screen_x(group[1]),
             top ? margin_y - group[2] : height - margin_y - group[3]};
+}
+
+// The HUD setting's "custom" placement for a game whose 2D is squeezed back
+// to its shape about the screen's edges (the HUD at the edges, d3d.cpp): a
+// corner group, grown as corner_inset grows it, squeezed by `squeeze` about
+// its own side of the screen (`about`: 0 or `width`) and moved so that it
+// sits `inset_x` and `inset_y` percent of the frame (0-25) from that corner's
+// edges (0: against them). `offset` is in the frame's pixels after the
+// squeeze. Nothing for a group that isn't in a corner: messages and pieces
+// in the middle third across or down keep their place.
+struct Placement {
+    float about = 0;
+    Offset offset;
+};
+inline bool corner_placement(Rect group, std::span<const Rect> layout, float width, float height, float squeeze,
+                             unsigned inset_x, unsigned inset_y, Placement* out) {
+    if (!(width > 0 && height > 0 && squeeze > 0) || !usable(group, width, height)) return false;
+    group = grown(group, layout, width, height);
+    const float centre_x = (group[0] + group[1]) * 0.5f, centre_y = (group[2] + group[3]) * 0.5f;
+    const bool left = centre_x < width / 3, right = centre_x > width * 2 / 3;
+    const bool top = centre_y < height / 3, bottom = centre_y > height * 2 / 3;
+    if ((!left && !right) || (!top && !bottom)) return false;
+    const float margin_x = std::max(2.0f, width * float(std::min(inset_x, 25u)) / 100);
+    const float margin_y = std::max(2.0f, height * float(std::min(inset_y, 25u)) / 100);
+    out->about = left ? 0.0f : width;
+    const float side = out->about + ((left ? group[0] : group[1]) - out->about) * squeeze;  // on screen
+    out->offset = {left ? margin_x - side : width - margin_x - side, top ? margin_y - group[2] : height - margin_y - group[3]};
+    return true;
 }
 
 }  // namespace qilin::host::hud

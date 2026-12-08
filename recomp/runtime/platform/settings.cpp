@@ -169,7 +169,9 @@ std::string settings_text(const Settings& s) {
          "# the screen's edge it's nearest), middle (the 4:3 area, as on a 4:3 TV), or\n"
          "# stretched (as the game draws it).\n"
          "hud = " << (s.hud == Settings::Hud::Middle ? "middle" : s.hud == Settings::Hud::Stretched ? "stretched" : "edges") << "\n"
-         "# Hit & Run corner HUD placement: original or custom; insets are 0-25 percent.\n"
+         "# The HUD's corners: original (where the game puts them) or custom (moved,\n"
+         "# their size kept, to the insets below: 0-25 percent of the picture from\n"
+         "# its edges, 0 against them).\n"
          "hud_placement = " << (s.hud_placement == Settings::HudPlacement::Custom ? "custom" : "original") << "\n"
          "hud_inset_x = " << s.hud_inset_x << "\n"
          "hud_inset_y = " << s.hud_inset_y << "\n\n";

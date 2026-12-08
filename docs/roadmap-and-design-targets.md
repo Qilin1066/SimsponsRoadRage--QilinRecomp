@@ -62,7 +62,7 @@ The same menu as the other recomps, and on this console the same as GBTGhoulies-
   - *Picture:* whole multiples, fit, or fill the window; smooth (bilinear) or sharp pixels; SMAA anti-aliasing; AMD FSR 1 upscaling with its sharpness; plain or CRT television with scanlines and phosphor stripes.
   - Vsync; the frame rate (the console's own, 60, the display's refresh rate, or unlimited); low latency (with vsync, at most one frame waiting); frame times (F3: frames a second, the 1% and 0.1% lows, the worst frame, a graph); "look at the picture" (the menu hidden while held).
 - **Game:**
-  - *Enhancements:* aspect ratio (auto, 4:3 the original, and wider up to 4:1, Hor+); the HUD on wide pictures (at the screen's edges, in the middle 4:3, or stretched); render resolution (auto, or 1× to 4× the game's 480 lines); anisotropic filtering (1, 2, 4, 8, 16).
+  - *Enhancements:* aspect ratio (auto, 4:3 the original, and wider up to 4:1, Hor+); the HUD on wide pictures (at the screen's edges, in the middle 4:3, or stretched); the HUD's placement (original, or custom: its corners moved to insets of 0–25% from the screen's edges); render resolution (auto, or 1× to 4× the game's 480 lines); anisotropic filtering (1, 2, 4, 8, 16).
   - *Graphics device.*
   - *Sound and language:* volume; sound output (the device's own, stereo, 5.1: from the next start); the console's language (from the next start).
   - *About.*

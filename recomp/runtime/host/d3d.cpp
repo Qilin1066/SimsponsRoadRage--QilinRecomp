@@ -325,6 +325,7 @@ struct Device {
     // the last: without one, the frame is the front end's (flat placement).
     bool race_now = false, race_before = false;
     std::optional<hud::Rect> hud_minimap;
+    uint32_t inset_noted = UINT32_MAX;  // the frame (swaps) whose map viewport is in flat_now (Road Rage)
     std::vector<uint32_t> frame_buffers;  // guest surfaces; frame_buffers[i] is the renderer's buffer i
     bool supplied_frames = false;
     gfx::Image frame_copy_pixels;  // reused for CPU-backed CopyRects uploads
@@ -1713,6 +1714,14 @@ hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t
                             s->hud_inset_x, s->hud_inset_y);
 }
 
+// The HUD placement "custom" (the settings menu's HUD section): Road Rage's
+// race HUD in the corners moved to the insets asked for, each corner's
+// pieces and the map together (hud::corner_placement).
+bool road_rage_custom_hud(const Device& d) {
+    return g_d3d_addresses == &kRoadRageD3d && d.config.settings &&
+           d.config.settings->hud_placement == platform::Settings::HudPlacement::Custom;
+}
+
 bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
     if (g_d3d_addresses == &kHitAndRunD3d) {
         hud::Rect r;
@@ -1725,15 +1734,24 @@ bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t 
         return true;
     }
     const platform::Settings* hs = d.config.settings;
-    if (!hs || hs->hud == platform::Settings::Hud::Stretched || !(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
+    if (!hs) return false;
+    const bool squeezed = hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f;
+    const bool custom = road_rage_custom_hud(d);
+    if (!squeezed && !custom) return false;
     const uint32_t vx = ld(c, device_storage() + kDevViewport), vw = ld(c, device_storage() + kDevViewport + 8);
-    const uint32_t vh = ld(c, device_storage() + kDevViewport + 12);
+    const uint32_t vy = ld(c, device_storage() + kDevViewport + 4), vh = ld(c, device_storage() + kDevViewport + 12);
     if (!vw || !vh || 2 * vw >= target_w || 2 * vh >= target_h) return false;
     const uint32_t target = ld(c, device_storage() + kDevRenderTarget);
     if (std::find(d.frame_buffers.begin(), d.frame_buffers.end(), target) == d.frame_buffers.end()) return false;
     const float w = float(target_w), centre = float(vx) + float(vw) * 0.5f;
-    out->k = (4.0f / 3.0f) / d.aspect;
+    out->k = squeezed ? (4.0f / 3.0f) / d.aspect : 1.0f;
     out->about = hs->hud == platform::Settings::Hud::Middle ? w * 0.5f : centre < w / 3 ? 0.0f : centre > w * 2 / 3 ? w : w * 0.5f;
+    // Custom placement: the map at its corner's insets, with its frame and
+    // icons (the flat pieces about it, last frame) as one group.
+    hud::Placement p;
+    if (custom && hud::corner_placement({float(vx), float(vx + vw), float(vy), float(vy + vh)}, d.flat_before, w, float(target_h), out->k,
+                                        hs->hud_inset_x, hs->hud_inset_y, &p))
+        out->about = p.about, out->offset = p.offset;
     return true;
 }
 
@@ -2150,7 +2168,8 @@ void swap(rt::Context& c) {
                                             [&d](const platform::Settings& s) {
                                                 apply_settings(d, s);
                                                 d.settings_changed = true;
-                                            }, d.config.game_title, d.config.boot_aspect != 0, g_d3d_addresses == &kHitAndRunD3d);
+                                            }, d.config.game_title, d.config.boot_aspect != 0,
+                                            g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kRoadRageD3d);
         if (m->ok()) d.menu = std::move(m);
     }
     // The menu open: the game stands still under it. Its frame is shown again
@@ -5285,6 +5304,13 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool in_inset = (!g_d3d_addresses->newer_device || g_d3d_addresses == &kHitAndRunD3d) &&
                           inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
+    if (in_inset && road_rage_custom_hud(d) && d.inset_noted != d.swaps) {
+        // The map's viewport in the layout custom placement groups by, once a frame.
+        const uint32_t vp = dev + kDevViewport;
+        const float vx = float(ld(c, vp)), vy = float(ld(c, vp + 4));
+        d.flat_now.push_back({vx, vx + float(ld(c, vp + 8)), vy, vy + float(ld(c, vp + 12))});
+        d.inset_noted = d.swaps;
+    }
 
     // 2D or 3D, from the transform state (flat_layer). 2D is drawn with no
     // anisotropic filtering (the setting is for the 3D world's textures) and,
@@ -5371,14 +5397,13 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (visible) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
     }
-    if (hit_and_run_hud && (hud_offset.x != 0 || hud_offset.y != 0)) {
-        // The stock programs apply c-37 after projection; XYZRHW uses c-95.
-        // Translate before the existing horizontal squeeze, preserving size.
-        float* offset = &vsu[(passthrough ? 1 : 59) * 4];
-        offset[0] += hud_offset.x / vsu[gfx::nv2a::kVsPixels * 4 + 1];
-        offset[1] += hud_offset.y;
-    }
-    if (flat && !native_flat && hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f) {
+    // Custom placement (road_rage_custom_hud): in the race, a line in a
+    // corner moves with the rest of its corner to the insets asked for,
+    // squeezed about that side (at any HUD setting but "stretched"); the
+    // front end keeps its composition.
+    const bool squeeze_hud = hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f;
+    const bool custom_hud = road_rage_custom_hud(d);
+    if (flat && !native_flat && (squeeze_hud || custom_hud)) {
         const float w = float(target_w);
         if (frame_buffer) flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         if (frame_buffer && (ld(c, dev + boot_fields().viewport) != 0 || ld(c, dev + boot_fields().viewport + 8) != target_w)) d.race_now = true;
@@ -5403,14 +5428,28 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             // the front end a sign's pieces line up with the overhead wire's.)
             if (hi - lo < 0.9f * w) {
                 const float centre = (lo + hi) * 0.5f;
-                const float about = front_end || hs->hud == platform::Settings::Hud::Middle ? w * 0.5f
-                                    : centre < w / 3                                       ? 0.0f
-                                    : centre > w * 2 / 3                                   ? w
-                                                                                           : w * 0.5f;
-                vsu[gfx::nv2a::kVsPixels * 4 + 1] = (4.0f / 3.0f) / d.aspect;
+                const float k = squeeze_hud ? (4.0f / 3.0f) / d.aspect : 1.0f;
+                float about = front_end || hs->hud == platform::Settings::Hud::Middle ? w * 0.5f
+                              : centre < w / 3                                       ? 0.0f
+                              : centre > w * 2 / 3                                   ? w
+                                                                                     : w * 0.5f;
+                hud::Placement p;
+                if (custom_hud && !front_end &&
+                    hud::corner_placement({lo, hi, flat_y0, flat_y1}, d.flat_before, w, float(target_h), k, hs->hud_inset_x,
+                                          hs->hud_inset_y, &p))
+                    about = p.about, hud_offset = p.offset;
+                vsu[gfx::nv2a::kVsPixels * 4 + 1] = k;
                 vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
             }
         }
+    }
+    if (hud_offset.x != 0 || hud_offset.y != 0) {
+        // The stock programs apply c-37 after projection; XYZRHW uses c-95.
+        // Translate before the existing horizontal squeeze, preserving size
+        // (H&R's HUD, Road Rage's custom placement).
+        float* offset = &vsu[(passthrough ? 1 : 59) * 4];
+        offset[0] += hud_offset.x / vsu[gfx::nv2a::kVsPixels * 4 + 1];
+        offset[1] += hud_offset.y;
     }
 
     // Fixed-function state.

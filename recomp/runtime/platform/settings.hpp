@@ -64,7 +64,8 @@ struct Settings {
     // The HUD where the picture is wider than 4:3 (the game stretches it with
     // its frame): at the screen's edges, in the middle 4:3, or stretched.
     enum class Hud : uint8_t { Edges, Middle, Stretched } hud = Hud::Edges;
-    // Hit & Run: move corner HUD groups without changing their size.
+    // The HUD's corners: where the game puts them, or moved (without changing
+    // their size) to the insets below from the screen's edges (0: against them).
     enum class HudPlacement : uint8_t { Original, Custom } hud_placement = HudPlacement::Original;
     uint32_t hud_inset_x = 0, hud_inset_y = 0;  // percentages of the framebuffer, 0-25
     // [controls]

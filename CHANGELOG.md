@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Road Rage: F1 → Display → HUD placement (Original or Custom, with horizontal and vertical insets of 0–25%), as Hit & Run has it. Custom moves the race HUD's corners, each corner's pieces and the map together, to the insets asked for from the screen's edges (0: against them), at their own shape; messages in the middle third stay where the game puts them, and the front end keeps its composition. It works at every aspect ratio and with the HUD at the edges, in the middle 4:3 or stretched (`hud::corner_placement`).
+
 ## [0.5.2] - 2026-12-08
 
 ### Fixed
