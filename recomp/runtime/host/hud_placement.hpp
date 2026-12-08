@@ -4,12 +4,53 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <span>
 
 namespace qilin::host::hud {
 
 using Rect = std::array<float, 4>;  // left, right, top, bottom
 struct Offset { float x = 0, y = 0; };
+struct Vertex { float x, y, u, v; };
+
+// Clip a sprite quad to its texture's visible alpha rectangle. Transparent
+// tile padding must not become an anchor for the assembled HUD group.
+inline Rect alpha_extent(const std::array<Vertex, 4>& quad, const Rect& alpha) {
+    std::array<Vertex, 12> polygon{}, next{};
+    std::copy(quad.begin(), quad.end(), polygon.begin());
+    std::size_t count = 4;
+    for (unsigned edge = 0; edge < 4 && count; ++edge) {
+        const bool u = edge < 2, lower = (edge % 2) == 0;
+        const float bound = alpha[edge];
+        const auto distance = [&](const Vertex& p) { return ((u ? p.u : p.v) - bound) * (lower ? 1.0f : -1.0f); };
+        std::size_t used = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const Vertex a = polygon[i], b = polygon[(i + 1) % count];
+            const float da = distance(a), db = distance(b);
+            if (used + 2 > next.size()) return {};  // malformed/non-convex input
+            if (da >= 0) next[used++] = a;
+            if ((da < 0) != (db < 0)) {
+                const float t = da / (da - db);
+                next[used++] = {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                                a.u + (b.u - a.u) * t, a.v + (b.v - a.v) * t};
+            }
+        }
+        polygon = next;
+        count = used;
+    }
+    if (!count) return {};
+    Rect bounds = {INFINITY, -INFINITY, INFINITY, -INFINITY};
+    for (std::size_t i = 0; i < count; ++i) {
+        bounds[0] = std::min(bounds[0], polygon[i].x), bounds[1] = std::max(bounds[1], polygon[i].x);
+        bounds[2] = std::min(bounds[2], polygon[i].y), bounds[3] = std::max(bounds[3], polygon[i].y);
+    }
+    return bounds;
+}
+
+inline bool gui_projection(float cotangent, float aspect, bool depth_test, bool alpha_blend) {
+    // Scrooby's native 90-degree 4:3 overlay, including in native 16:9 mode.
+    return !depth_test && alpha_blend && std::fabs(cotangent - 1) < 1e-3f && std::fabs(aspect - 4.0f / 3.0f) < 1e-3f;
+}
 
 // Nearby pieces form one rigid group. Native inset viewports are included in
 // the layout so the minimap, its frame, icons and clipping share an anchor.

@@ -1469,6 +1469,33 @@ int main() {
         }
     }
 
+    // A cached startup camera must not make the native GUI's 90-degree
+    // projection look like world geometry once a gameplay camera is applied.
+    {
+        Guest g;
+        host::D3dConfig cfg;
+        cfg.native_aspect = cfg.boot_aspect = 16.0f / 9.0f;
+        host::register_hit_and_run_d3d(cfg);
+        g.c.esp = 0xE0000;
+        g.c.ecx = 0x7000;
+        g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(1.57079637f));
+        g.put32(g.c.esp + 8, std::bit_cast<uint32_t>(4.0f / 3.0f));
+        host::hit_and_run_projection_built(g.c);
+        host::hit_and_run_projection_finished(g.c);
+        g.c.ecx = 0x7100;
+        g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(1.2f));
+        g.put32(g.c.esp + 8, std::bit_cast<uint32_t>(cfg.native_aspect));
+        host::hit_and_run_projection_built(g.c);
+        CHECK(g.u32(g.c.esp + 4) == std::bit_cast<uint32_t>(1.2f));
+        host::hit_and_run_projection_finished(g.c);
+        g.put32(0x7110, std::bit_cast<uint32_t>(1.2f));
+        g.put32(0x7114, std::bit_cast<uint32_t>(cfg.native_aspect));
+        host::hit_and_run_camera_apply(g.c);
+        CHECK(host::hit_and_run_camera_projection(1.0f / std::tan(0.6f), cfg.native_aspect));
+        CHECK(!host::hit_and_run_camera_projection(1, 4.0f / 3.0f));
+        host::hit_and_run_camera_applied(g.c);
+    }
+
     // Reused camera memory can receive an unhandled FOV. This call must keep
     // the guest's result instead of restoring values cached by an older call.
     {
@@ -1508,6 +1535,18 @@ int main() {
     // screen fills do not move. Insets operate after aspect correction.
     {
         using host::hud::Rect;
+        CHECK(host::hud::gui_projection(1, 4.0f / 3.0f, false, true));
+        CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, true, true));
+        CHECK(!host::hud::gui_projection(1, 16.0f / 9.0f, false, true));
+        CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, false, false));
+        const std::array<host::hud::Vertex, 4> padded = {{{0, 0, 0, 0}, {100, 0, 1, 0}, {100, 100, 1, 1}, {0, 100, 0, 1}}};
+        const auto visible = host::hud::alpha_extent(padded, {0.2f, 0.8f, 0.25f, 0.75f});
+        CHECK(std::fabs(visible[0] - 20) < 1e-4f && std::fabs(visible[1] - 80) < 1e-4f);
+        CHECK(std::fabs(visible[2] - 25) < 1e-4f && std::fabs(visible[3] - 75) < 1e-4f);
+        const std::array<host::hud::Vertex, 4> turned = {{{100, 0, 0, 0}, {100, 100, 1, 0}, {0, 100, 1, 1}, {0, 0, 0, 1}}};
+        const auto rotated = host::hud::alpha_extent(turned, {0.2f, 0.8f, 0.25f, 0.75f});
+        CHECK(std::fabs(rotated[0] - 25) < 1e-4f && std::fabs(rotated[1] - 75) < 1e-4f);
+        CHECK(std::fabs(rotated[2] - 20) < 1e-4f && std::fabs(rotated[3] - 80) < 1e-4f);
         const std::array<Rect, 2> portrait = {{{123, 160, 38, 110}, {160, 185, 38, 110}}};
         for (const float k : {1.0f, 0.75f, 0.5f}) {
             const auto a = host::hud::corner_inset(portrait[0], portrait, 720, 480, k, 5, 5);

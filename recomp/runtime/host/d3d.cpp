@@ -324,6 +324,7 @@ struct Device {
     // A flat draw in a viewport of its own (the race's map) this frame, and
     // the last: without one, the frame is the front end's (flat placement).
     bool race_now = false, race_before = false;
+    std::optional<hud::Rect> hud_minimap;
     std::vector<uint32_t> frame_buffers;  // guest surfaces; frame_buffers[i] is the renderer's buffer i
     bool supplied_frames = false;
     gfx::Image frame_copy_pixels;  // reused for CPU-backed CopyRects uploads
@@ -421,6 +422,8 @@ struct Device {
         uint64_t pack_generation = 0;
         std::string pack_waiting;
         bool pack_replaced = false;
+        mutable bool hud_alpha_known = false;
+        mutable hud::Rect hud_alpha = {0, 1, 0, 1};
         // Its texels' changes within half a second of the one before, in a
         // row (a movie's frames): from three, not dumped until it rests
         // (Billy Hatcher's rule).
@@ -1152,6 +1155,7 @@ void reset(rt::Context& c) {
     d.flat_now.clear();
     d.flat_before.clear();
     d.race_now = d.race_before = false;
+    d.hud_minimap.reset();
     host::call_guest(c, g_d3d_addresses->set_render_target, {d.frame_buffers[d.renderer->back_index()], d.depth});
     clear_target(c, d, 0, 0, kClearTarget | kClearZBuffer | kClearStencil, 0, 1.0f, 0);
     ret(c, 0, 4);
@@ -1699,6 +1703,12 @@ bool hit_and_run_hud_viewport(rt::Context& c, const Device& d, uint32_t target_w
 hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t width, uint32_t height) {
     const auto* s = d.config.settings;
     if (!s || s->hud_placement != platform::Settings::HudPlacement::Custom || !d.race_before) return {};
+    if (d.hud_minimap) {
+        const auto& map = *d.hud_minimap;
+        if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4)
+            return hud::corner_inset(map, {}, float(width), float(height), d.config.native_aspect / d.aspect,
+                                     s->hud_inset_x, s->hud_inset_y);
+    }
     return hud::corner_inset(r, d.flat_before, float(width), float(height), d.config.native_aspect / d.aspect,
                             s->hud_inset_x, s->hud_inset_y);
 }
@@ -3406,6 +3416,7 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
             }
         }
         e.texels.assign(texels, texels + shape.bytes);
+        e.hud_alpha_known = false;
         e.dims = t.dims(), e.linear = t.linear, e.width = t.width, e.height = t.height, e.depth = t.depth;
     }
     e.checked_swap = d.swaps, e.checked_epoch = d.memory_epoch;
@@ -4915,6 +4926,8 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
     if (ortho) return true;
     if (!frame_buffer) return false;
     if (g_d3d_addresses == &kHitAndRunD3d) {
+        if (hud::gui_projection(horizontal_cotangent, aspect, ld(c, rs_slot(kRsZEnable)) != 0,
+                                ld(c, rs_slot(kRsAlphaBlendEnable)) != 0)) return true;
         if (hit_and_run_camera_projection(horizontal_cotangent, aspect)) return false;
         const auto near = [aspect](float shape) { return std::fabs(aspect - shape) <= 1e-3f * shape; };
         // Known native GUI projections only. An unrecognized world matrix
@@ -4939,7 +4952,7 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
 // the screen's edges every way: it is across the whole frame (the front
 // end's overhead wire), which stays as it is.
 void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool passthrough, uint64_t vs_key, const float* vsu, const Vertices& v,
-                 uint32_t first, float* x0, float* x1, float* y0, float* y1) {
+                 uint32_t first, float* x0, float* x1, float* y0, float* y1, std::array<hud::Vertex, 4>* quad = nullptr) {
     const float* m = nullptr;
     if (!passthrough) {
         const auto it = d.position_matrix.find(vs_key);
@@ -4977,6 +4990,7 @@ void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool pas
         }
         *x0 = std::min(*x0, x), *x1 = std::max(*x1, x);
         *y0 = std::min(*y0, y), *y1 = std::max(*y1, y);
+        if (quad && i < 4) (*quad)[i] = {x, y, v.attr[9][i * 4], v.attr[9][i * 4 + 1]};
     }
 }
 
@@ -5026,6 +5040,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
     hud::Rect hud_viewport;
     if (hit_and_run_hud_viewport(c, d, target_w, target_h, &hud_viewport) && !d.race_now) {
+        d.hud_minimap = hud_viewport;
         d.flat_now.push_back(hud_viewport);
         d.race_now = true;
     }
@@ -5153,6 +5168,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     }
     fsu[gfx::nv2a::kFsFogParams * 4 + 0] = fog.p0;
     fsu[gfx::nv2a::kFsFogParams * 4 + 1] = fog.p1;
+    const Device::CachedTexture* hud_texture = nullptr;
     for (uint32_t stage = 0; stage < 4; ++stage) {
         fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 0] = fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 1] = 1;
         fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 2] = 1;
@@ -5174,6 +5190,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (!tex || !(kSamples >> mode & 1)) continue;
         const TextureHeader header{ld(c, tex + 4), ld(c, tex + 12), ld(c, tex + 16)};
         const Device::CachedTexture* t = stage_texture(c, d, fn, header, stage, frame_buffer ? 0 : drawn_into);
+        if (stage == 0) hud_texture = t;
         cs.texture_dims[stage] = uint8_t(t->dims);
         cmd.textures[stage] = t->id;
         cmd.samplers[stage] = stage_sampler(c, d, fn, stage, t->linear, std::max(1u, header.format >> 16 & 0xF));
@@ -5317,8 +5334,33 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const platform::Settings* hs = d.config.settings;
     hud::Offset hud_offset = in_inset ? inset.offset : hud::Offset{};
     if (native_flat && display_target && !in_inset) {
-        hud::Rect bounds;
-        flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &bounds[0], &bounds[1], &bounds[2], &bounds[3]);
+        std::array<hud::Vertex, 4> quad{};
+        const bool sprite = hud_texture && v.count == 4 && (v.mask & (1u << 9)) && v.arena[9] == gfx::DrawCmd::kNoArena && v.attr[9].size() >= 16;
+        flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1, sprite ? &quad : nullptr);
+        if (sprite && d.race_before && std::isfinite(flat_x0) && std::isfinite(flat_x1) &&
+            std::isfinite(flat_y0) && std::isfinite(flat_y1) && !hud_texture->texels.empty()) {
+            const auto& shape = d.texture_shapes[0].shape;
+            if (!hud_texture->hud_alpha_known && shape.width <= 512 && shape.height <= 512 && shape.depth == 1) {
+                const auto im = gfx::decode_texture(shape, hud_texture->texels.data(), shape.palettized ? d.stage_palettes[0].bytes.data() : nullptr);
+                uint32_t x0 = im.width, y0 = im.height, x1 = 0, y1 = 0;
+                for (uint32_t y = 0; y < im.height; ++y)
+                    for (uint32_t x = 0; x < im.width; ++x)
+                        if (im.rgba[(size_t(y) * im.width + x) * 4 + 3]) {
+                            x0 = std::min(x0, x), y0 = std::min(y0, y);
+                            x1 = std::max(x1, x + 1), y1 = std::max(y1, y + 1);
+                        }
+                hud_texture->hud_alpha = x1 ? hud::Rect{float(x0) / im.width, float(x1) / im.width, float(y0) / im.height, float(y1) / im.height}
+                                             : hud::Rect{};
+                hud_texture->hud_alpha_known = true;
+            }
+            if (hud_texture->hud_alpha_known) {
+                if (hud_texture->linear)
+                    for (auto& p : quad) p.u /= hud_texture->width, p.v /= hud_texture->height;
+                const auto r = hud::alpha_extent(quad, hud_texture->hud_alpha);
+                flat_x0 = r[0], flat_x1 = r[1], flat_y0 = r[2], flat_y1 = r[3];
+            }
+        }
+        const hud::Rect bounds = {flat_x0, flat_x1, flat_y0, flat_y1};
         // Transparent Scrooby layout/fade polygons are not HUD anchors.
         bool visible = cmd.textures[0] != 0;
         if (!ff.lit.on && (v.mask & (1u << 3)) && v.arena[3] == gfx::DrawCmd::kNoArena && !v.attr[3].empty()) {
@@ -5458,7 +5500,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                  rsv[kRsAlphaBlendEnable], rsv[kRsSrcBlend], rsv[kRsDestBlend], rsv[kRsBlendOp], zenable, rsv[kRsZWriteEnable], rsv[kRsZFunc],
                  rsv[kRsStencilEnable], ld(c, rs_slot(kRsZBias)), cw, rsv[kRsAlphaTestEnable], rsv[kRsAlphaRef], cull, cs.texture_modes,
                  rsv[kRsPsRgbInputs], rsv[kRsPsRgbOutputs], ld(c, dev + draw_fields().vertex_shader),
-                 flat ? strf(" flat=%.0f..%.0f", double(flat_x0), double(flat_x1)).c_str() : "");  // (the extent where it's placed)
+                 flat ? strf(" flat=%.0f..%.0f y=%.0f..%.0f hud=%g,%g", double(flat_x0), double(flat_x1),
+                             double(flat_y0), double(flat_y1), double(hud_offset.x), double(hud_offset.y)).c_str() : "");
         // A capture (F9) has every draw of its first frame, and of the others
         // those that draw into a texture, sample one the game draws into, or
         // have a depth bias (the shadows, the effects), with their details: a
