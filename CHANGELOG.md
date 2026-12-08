@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - Road Rage: F1 → Display → HUD placement (Original or Custom, with horizontal and vertical insets of 0–25%), as Hit & Run has it. Custom moves the race HUD's corners, each corner's pieces and the map together, to the insets asked for from the screen's edges (0: against them), at their own shape; messages in the middle third stay where the game puts them, and the front end keeps its composition. It works at every aspect ratio and with the HUD at the edges, in the middle 4:3 or stretched (`hud::corner_placement`).
 
+### Fixed
+
+- Vertex-arena sweeps under allocation pressure are bounded to one a frame (from GBTGhoulies 0.50.2): with the arena full, every draw that needed space scanned the whole cache, so a frame cost grew with the square of its draws. Freed space still waits for the GPU before reuse; draws without room use their normal fallback. `qilin_d3d_vertex_cache_tests` drives the real cache.
+
 ## [0.5.2] - 2026-12-08
 
 ### Fixed

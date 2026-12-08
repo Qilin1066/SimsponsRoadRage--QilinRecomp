@@ -432,6 +432,14 @@ add_executable(qilin_host_tests recomp/runtime/host/host_tests.cpp recomp/runtim
 target_link_libraries(qilin_host_tests PRIVATE qilin_host qilin_warnings)
 add_test(NAME qilin_host_tests COMMAND qilin_host_tests)
 
+add_executable(qilin_d3d_vertex_cache_tests recomp/runtime/host/d3d_vertex_cache_tests.cpp
+    recomp/runtime/dispatch.cpp tools/player-kit/link_check.cpp)
+target_compile_definitions(qilin_d3d_vertex_cache_tests PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
+target_include_directories(qilin_d3d_vertex_cache_tests PRIVATE recomp/src)  # d3d.cpp reads build.hpp
+target_link_libraries(qilin_d3d_vertex_cache_tests PRIVATE qilin_host qilin_warnings)
+add_test(NAME qilin_d3d_vertex_cache_tests COMMAND qilin_d3d_vertex_cache_tests)
+set_tests_properties(qilin_d3d_vertex_cache_tests PROPERTIES SKIP_RETURN_CODE 77)
+
 # qilin_run: the game, from `qilin lift` output (needs your own default.xbe):
 #   qilin lift <game> --out gen && cmake -B build -DQILIN_GEN_DIR=$PWD/gen
 # Bounds-check every guest memory access in lifted code (bring-up): off, an
