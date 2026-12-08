@@ -37,7 +37,7 @@ void test_json() {
     CHECK(!json::parse(R"({"ok":true,"\u006fk":false})"));
     CHECK(!json::parse("1e9999"));
     CHECK(!json::parse("-1e9999"));
-    for (const std::string invalid : {std::string("\xC0\xAF"), std::string("\xED\xA0\x80"), std::string("\xF4\x90\x80\x80"),
+    for (const std::string& invalid : {std::string("\xC0\xAF"), std::string("\xED\xA0\x80"), std::string("\xF4\x90\x80\x80"),
                                      std::string("\x80"), std::string("\xE2\x82"), std::string("\xE2\x41\xAC")})
         CHECK(!json::parse('"' + invalid + '"'));
     CHECK(json::parse("\"\xE2\x82\xAC\xF0\x9F\x98\x80\"").has_value());
