@@ -56,7 +56,7 @@ All enhancements live behind a settings file (`roadrage.ini`: `[display]`, `[con
 ### The settings menu
 The same menu as the other recomps, and on this console the same as GBTGhoulies--QilinRecomp's item for item (Dear ImGui; its `recomp/runtime/ui/menu.cpp` and `platform/settings.*` are the model, and the projects are kept in step):
 - **Opening:** F1 or Esc; on a controller, Back + Start. It pauses the game and saves the settings on close. **Close** and **Quit the game** sit top right.
-- **Controls:** the controllers found, rumble, every control of the Xbox controller set by pressing a key (A, B, X, Y, Black, White, both triggers, Start, Back, the D-pad, both sticks' four directions and their clicks; kept in `[controls]`), back to the defaults.
+- **Controls:** the controllers found, rumble and its strength (0-100%), the sticks' dead zone (0-50%, 0: the game's own only), every control of the Xbox controller set by pressing a key (A, B, X, Y, Black, White, both triggers, Start, Back, the D-pad, both sticks' four directions and their clicks; kept in `[controls]`), back to the defaults.
 - **Display:**
   - *Window:* full screen (F11 or Alt+Enter).
   - *Picture:* whole multiples, fit, or fill the window; smooth (bilinear) or sharp pixels; SMAA anti-aliasing; AMD FSR 1 upscaling with its sharpness; plain or CRT television with scanlines and phosphor stripes.
@@ -64,7 +64,7 @@ The same menu as the other recomps, and on this console the same as GBTGhoulies-
 - **Game:**
   - *Enhancements:* aspect ratio (auto, 4:3 the original, and wider up to 4:1, Hor+); the HUD on wide pictures (at the screen's edges, in the middle 4:3, or stretched); the HUD's placement (original, or custom: its corners moved to insets of 0–25% from the screen's edges); render resolution (auto, or 1× to 4× the game's 480 lines); anisotropic filtering (1, 2, 4, 8, 16).
   - *Graphics device.*
-  - *Sound and language:* volume; sound output (the device's own, stereo, 5.1: from the next start); the console's language (from the next start).
+  - *Sound and language:* volume; mute while another window has the focus; sound output (the device's own, stereo, 5.1: from the next start); the console's language (from the next start).
   - *About.*
 - **Conventions around it:** the window is named after the game and opens at the largest whole multiple of 640×480 that fits; every gamepad is opened and their buttons added up; the data folder is `<per-user data>/qilin/roadrage`.
 

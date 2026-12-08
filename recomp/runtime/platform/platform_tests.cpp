@@ -107,6 +107,20 @@ int main() {
     CHECK(no_temporaries(root));
     fs::remove_all(root, ec);
 
+    // The sticks' dead zone: within it the centre, beyond it the rest of the
+    // travel stretched to the full range; none at 0.
+    {
+        auto zoned = [](int16_t x, int16_t y, uint32_t percent) {
+            stick_dead_zone(&x, &y, percent);
+            return std::array<int16_t, 2>{x, y};
+        };
+        CHECK((zoned(3000, -3000, 20) == std::array<int16_t, 2>{0, 0}));
+        CHECK((zoned(32767, 0, 20) == std::array<int16_t, 2>{32767, 0}));
+        CHECK((zoned(0, -32767, 20) == std::array<int16_t, 2>{0, -32767}));
+        CHECK((zoned(16384, 0, 20) == std::array<int16_t, 2>{12288, 0}));
+        CHECK((zoned(1234, -4321, 0) == std::array<int16_t, 2>{1234, -4321}));
+    }
+
     // Rumble: set, stopped when the setting goes off, by the settings menu,
     // and when the controllers go (the player's shutdown).
     CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_EVENTS));
@@ -128,6 +142,12 @@ int main() {
         CHECK(hold_key("Space", true));
         CHECK(input.state(0).analog[kPadA] == 255);
         CHECK(hold_key("Space", false));
+        input.rumble(0, 12345, 23456);
+        CHECK(motors.left == 12345 && motors.right == 23456);
+        input.set_rumble_strength(50);  // the settings' strength scales both motors
+        input.rumble(0, 12345, 23456);
+        CHECK(motors.left == 6172 && motors.right == 11728);
+        input.set_rumble_strength(100);
         input.rumble(0, 12345, 23456);
         CHECK(motors.left == 12345 && motors.right == 23456);
         input.set_rumble(false);

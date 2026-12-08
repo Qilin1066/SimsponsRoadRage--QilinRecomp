@@ -199,6 +199,18 @@ int main() {
         fs::remove_all(base, ec);
     }
 
+    // Sound and controls: muting without the focus, the rumble's strength and
+    // the sticks' dead zone, kept by the file; out of range named and left at the default.
+    {
+        Settings t = default_settings();
+        CHECK(!t.mute_unfocused && t.rumble_strength == 100 && t.stick_deadzone == 0);
+        t.mute_unfocused = true, t.rumble_strength = 35, t.stick_deadzone = 12;
+        std::vector<std::string> notes;
+        const Settings back = parse_settings(settings_text(t), notes);
+        CHECK(notes.empty() && back.mute_unfocused && back.rumble_strength == 35 && back.stick_deadzone == 12);
+        const Settings bad = parse_settings("[controls]\nrumble_strength = 101\nstick_deadzone = 51\n[sound]\nmute_unfocused = maybe\n", notes);
+        CHECK(notes.size() == 3 && !bad.mute_unfocused && bad.rumble_strength == 100 && bad.stick_deadzone == 0);
+    }
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

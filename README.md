@@ -43,9 +43,9 @@ The settings are in the game's own menu (F1 or Esc; on a controller, Back and St
 
 ### Play
 
-- **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble; Windows' XInput is read directly when SDL sees none.
+- **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble (its strength set in the menu) and a stick dead zone of your choice; Windows' XInput is read directly when SDL sees none.
 - **Keyboard** — plays controller 1, with keys rebound in the menu.
-- **Sound** — 5.1 surround or stereo, on the sound device you choose.
+- **Sound** — 5.1 surround or stereo, on the sound device you choose; muted while another window is in front, if you like.
 - **Windows, Linux, Raspberry Pi and macOS** — downloads with a launcher that builds the game from your copy; the Mac app can also build it for an iPad or iPhone.
 
 ## Road Rage status
