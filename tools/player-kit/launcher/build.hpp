@@ -3,8 +3,8 @@
 // kit's compiler compiles every .cpp under work/gen (a pool of worker
 // threads, the largest files first; objects come from the per-user cache
 // when their inputs are unchanged), and the objects are linked with the
-// selected game's prebuilt runner and runtime libraries. The new game is
-// staged and swapped in as work/<exe>. Every tool's output goes to work/build.log.
+// kit's prebuilt library into the game's program, staged and swapped in as
+// work/<exe>. Every tool's output goes to work/build.log.
 #pragma once
 
 #include <atomic>
@@ -26,6 +26,7 @@ namespace qilin::launcher {
 
 enum class Stage { Checking, Recompiling, Compiling, Linking, PreparingShaders, Done };
 
+// game.txt's prepare_shaders: not asked for, done, or skipped (build.log says why).
 enum class ShaderPreparation { NotRequested, Ready, Skipped };
 
 struct BuildProgress {
@@ -43,12 +44,12 @@ struct BuildOptions {
     std::string native = "-march=native";         // the game is compiled for this PC's CPU
     unsigned jobs = 0;                            // 0: one per core
     bool use_cache = true;                        // false: compile everything again (and refill the cache)
-    bool prepare_shaders = false;                 // bounded, best-effort warm-up of the new executable
-    std::vector<std::pair<std::string, std::string>> game_environment;
+    bool prepare_shaders = true;                  // false: no shader preparation even where game.txt asks for it
+    std::vector<std::pair<std::string, std::string>> game_environment;  // for the game when it prepares its shaders (macOS: MoltenVK)
 };
 
 // What the game's .exe is built from: the kit's version, the CPU and the
-// SHA-256 of the selected game manifest, the kit files, and this launcher.
+// SHA-256 of everything the build reads from the kit (and of this launcher).
 // A different one at start-up means the build is out of date.
 std::expected<std::string, std::string> build_identity(const Kit& kit);
 // What the last build recorded (work\built-with.txt), if any.
@@ -97,8 +98,7 @@ struct CompileJob {
     std::vector<std::string> cxxflags;
     std::vector<std::pair<std::string, std::string>> environment;  // set for the compiler (macOS: DEVELOPER_DIR)
     // What the objects are for, first in each cache key: "cpu\n<cpu_identity()>\n"
-    // for this computer's game (with the profile ID for selectable runners),
-    // another target's name for another's.
+    // for this computer's game, another target's name for another's.
     std::string target;
     std::filesystem::path include;           // the kit's headers, which every object depends on
     bool use_cache = true;

@@ -1,9 +1,12 @@
+// "Save crash report" (crash_report.hpp).
 #include "crash_report.hpp"
 
 #include <chrono>
 #include <fstream>
 
+#include "kit_text.hpp"
 #include "platform.hpp"
+#include "process.hpp"
 
 namespace qilin::launcher {
 namespace fs = std::filesystem;
@@ -89,15 +92,13 @@ struct ReportStage {
 
 }  // namespace
 
-fs::path runner_capture_folder(const Kit& kit, const Command& game) {
-    fs::path data = game.cwd / user_data_base() / "qilin" / from_utf8(kit.game);
-    for (std::size_t i = 0; i + 1 < game.args.size(); ++i) {
-        if (game.args[i] == "--data-dir") data = game.cwd / from_utf8(game.args[++i]);
-    }
-    return data / "captures";
+fs::path crash_captures_folder(const Kit& kit) {
+    if (kit.crash_captures.empty()) return {};
+    return kit.user / from_utf8(kit.crash_captures);
 }
 
-std::expected<fs::path, std::string> save_crash_report(const Kit& kit, const fs::path& captures, unsigned long exit_code) {
+std::expected<fs::path, std::string> save_crash_report(const Kit& kit, unsigned long exit_code) {
+    const fs::path captures = crash_captures_folder(kit);
     std::error_code ec;
     const fs::path reports = fs::absolute(kit.work / "crash-reports", ec);
     if (ec) return std::unexpected("Can't find the report folder: " + ec.message());
@@ -123,7 +124,8 @@ std::expected<fs::path, std::string> save_crash_report(const Kit& kit, const fs:
     for (const auto& log : {kit.run_log(), kit.run_errors(), kit.build_log()}) {
         if (const auto copied = stage_log(log, contents); !copied) return std::unexpected(copied.error());
     }
-    if (const auto copied = stage_capture(captures, contents); !copied) return std::unexpected(copied.error());
+    if (!captures.empty())
+        if (const auto copied = stage_capture(captures, contents); !copied) return std::unexpected(copied.error());
 
     const fs::path temporary = stage / "report.tar.gz";
     if (const auto packed = pack_staged(temporary, contents); !packed) return std::unexpected("Can't pack the report: " + packed.error());

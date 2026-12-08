@@ -184,6 +184,22 @@ void test_kit() {
     CHECK(libs.size() == 2 && libs[0] == "../kit/lib/libx_kit.a" && libs[1] == "-lm");
     CHECK(split_flags("", "k").empty());
     CHECK(split_flags("$kit$kit", "$kit").size() == 1 && split_flags("$kit$kit", "$kit")[0] == "$kit$kit");  // no endless replacing
+    // $game: a download with several games, one build-flags.txt for all of them.
+    {
+        const auto mine = split_flags("$kit/lib/lib$game.a -L$kit  $kit/lib/libshared.a", "../../kit", "wiiplay");
+        CHECK(mine.size() == 3 && mine[0] == "../../kit/lib/libwiiplay.a" && mine[1] == "-L../../kit" && mine[2] == "../../kit/lib/libshared.a");
+        CHECK(split_flags("lib$game.a", "k").size() == 1 && split_flags("lib$game.a", "k")[0] == "lib$game.a");  // no game given: kept
+        CHECK(put_kit_names("$kit$game", "$game", "$kit") == "$game$kit");  // one pass
+        CHECK(put_kit_names("$gamer $kits", "K", "G") == "Gr Ks");
+    }
+    // game.txt's games list, and lists in sentences.
+    {
+        const auto names = split_names(" alpha; beta,gamma  delta ;");
+        CHECK(names == std::vector<std::string>({"alpha", "beta", "gamma", "delta"}));
+        CHECK(split_names(" ; ,").empty());
+        CHECK(list_words({"a"}) == "a" && list_words({"a", "b"}) == "a or b" && list_words({"a", "b", "c"}) == "a, b or c");
+        CHECK(list_words({"a", "b"}, "and") == "a and b" && list_words({}).empty());
+    }
     CHECK(trim("  a b \r\n") == "a b");
 
     // game.txt's commands: split by the launcher's own rules, no shell.
@@ -548,6 +564,11 @@ void test_ios() {
         CHECK(needs.entitlements_setting == "MY_ENTITLEMENTS" && needs.entitlements_required);
         CHECK(kit_layout(parse_settings("entitlements_required = 1\n"), "x").entitlements_required);
         CHECK(!kit_layout(parse_settings("entitlements_required = no\n"), "x").entitlements_required);
+        CHECK(layout.game_library.empty());
+        // A download with several games: the runtime they share, and each one's own part.
+        const auto shared = kit_layout(parse_settings("kit_lib = lib/libwii_ios_kit.a\ngame_lib = lib/lib$game_ios.a\n"), "wiiplay");
+        CHECK(shared.kit_library == "lib/libwii_ios_kit.a" && shared.game_library == "lib/libwiiplay_ios.a");
+        CHECK(kit_layout(parse_settings("kit_lib = lib/$game/kit.a\n"), "wiisports").kit_library == "lib/wiisports/kit.a");
     }
 
     // Entitlements: what the kit's app asks for, and xcodebuild refusing them

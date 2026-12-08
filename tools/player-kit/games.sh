@@ -48,6 +48,10 @@ write_game_txt() {
         printf 'step.1={qilin} lift {input} --out {gen}\n'
         printf 'compile_memory_mb=800\nbuild_space_mb=2048\ncache_mb=2048\n'
         printf 'run_args={input}\n'
+        # Launcher 16's optional features, which Road Rage's own launcher had:
+        # a shader warm-up after a build, the crash report (with the newest F9
+        # capture from the game's data folder) and the disc library scan.
+        printf 'prepare_shaders=1\ncrash_report=1\ncrash_captures=captures\nlibrary_scan=1\n'
         printf 'compiler=%s\n' "$3"
         if [ -n "${4:-}" ]; then printf 'compiler_args=%s\n' "$4"; fi
     } | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$1"
@@ -59,7 +63,10 @@ write_xbox_disc_input() {
     printf 'identify={qilin} identify {input} --json --build {game:build} --allow-disc-image\n'
 }
 
-# The desktop launcher overlays these profiles on the shared game.txt.
+# The download's games (launcher 16's "several games in one download",
+# tools/player-kit/launcher/ADOPTING.md): game.txt's `games` lists them, and
+# each kit/games/<key>.txt goes over game.txt's keys. Road Rage's own file
+# only names it (title); the others say what differs.
 write_windows_game_profile() (
     profile_dir=$1 key=$2 title=$3 build=$4 product=$5 exe=$6 archive=$7
     {
@@ -69,12 +76,16 @@ write_windows_game_profile() (
         write_xbox_disc_input
         printf 'step.1={qilin} lift {input} --any-build --out {gen}\n'
         printf 'compile_memory_mb=1200\n'
+        printf 'ios=0\n'  # the iOS kit is Road Rage's alone
     } | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$profile_dir/$key.txt"
 )
 
 write_windows_game_profiles() (
     profiles_dir=$1/games
     mkdir -p "$profiles_dir"
+    printf 'games=%s; crash-tag-team-racing; dark-summit; hit-and-run; scarface\n' "$game" \
+        | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi >> "$1/game.txt"
+    printf 'title=%s\n' "$TITLE" | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$profiles_dir/$game.txt"
     write_windows_game_profile "$profiles_dir" crash-tag-team-racing 'Crash Tag Team Racing' \
         'Crash Tag Team Racing (USA)' VU-065 CrashTagTeamRacing.exe libcrash_tag_team_racing_runner.a
     write_windows_game_profile "$profiles_dir" dark-summit 'Dark Summit' \
