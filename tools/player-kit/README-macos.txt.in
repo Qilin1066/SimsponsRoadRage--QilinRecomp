@@ -87,6 +87,13 @@ Saves and settings are kept in ~/Library/Application
 Support/qilin/@GAME@ (the settings in roadrage.ini), with the disc folder
 you chose, the build (work) and its cache of compiled files (build-cache).
 
+Before changing an existing save file, the runtime keeps five copies under
+the data folder: save-history/partition1/<relative file>/1.bin through
+5.bin (1 is the newest). If a copy can't be made, the write is refused. To
+restore one: quit the game, keep a separate copy of the current
+partition1, and copy the chosen snapshot back to partition1/<relative
+file>.
+
 
 What's in the app
 -----------------

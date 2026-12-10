@@ -82,6 +82,7 @@ private:
     bool custom_hud_ = false;
     bool ok_ = false, sdl_backend_ = false, vulkan_backend_ = false;
     bool open_ = false, quit_ = false, close_asked_ = false, peek_ = false, drawing_ = false;
+    bool textures_waiting_ = false;  // the last frame's overlay uploads ImGui's textures: the next waits for it
     uint64_t hint_until_ = 0;
     FrameTimes frame_times_;
     std::vector<std::string> frame_details_;

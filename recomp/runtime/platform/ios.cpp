@@ -147,6 +147,7 @@ void start() {
     // Files app shows, for a report. (The self test's too: CI reads it from
     // the Simulator's app container.) The runtime writes to both streams.
     if (std::FILE* f = qilin::open_file(data / "log.txt", "w")) {
+        std::fflush(nullptr);  // what's buffered from before goes where it was meant to, not into the log
         dup2(fileno(f), 1);
         dup2(fileno(f), 2);
         std::fclose(f);

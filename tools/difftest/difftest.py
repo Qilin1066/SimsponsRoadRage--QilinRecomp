@@ -21,7 +21,7 @@ second Unicorn instance that shares the lifted side's memory. So every
 lifted function in a call tree is compared, whatever its callees are.
 
 Usage:
-  difftest.py --qilin build/qilin --xbe default.xbe [--work /tmp/qd]
+  difftest.py --qilin build/qilin --xbe default.xbe [--work DIR]
               [--trials 24] [--only ADDR] [--cxx g++-14] [--sanitize]
               [--jobs N] [--build-jobs N]
 
@@ -30,7 +30,9 @@ helpers) come from what `qilin lift` writes and the code itself
 (settings.py), and are printed before the trials.
 
 Written for Linux (GCC or Clang); it also runs on Windows with a Clang that
-makes DLLs (`python -m ziglang c++` behind a .bat wrapper as --cxx).
+makes DLLs: --cxx is a command and its options, such as Zig's
+("path/to/zig.exe c++", or "python -m ziglang c++"; a .bat wrapper still
+works). --work defaults to qilin-difftest in the system's temporary folder.
 
 Exit status 1 if any function mismatches. Needs: pip install unicorn mpmath
 """
@@ -43,9 +45,11 @@ import math
 import mmap
 import os
 import random
+import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter, deque
@@ -285,18 +289,19 @@ def build(args, work):
     if args.sanitize:
         # Undefined behaviour in generated code (shifts, overflow, bad casts) aborts the run.
         flags += ["-fsanitize=undefined", "-fno-sanitize-recover=undefined"]
+    cxx = shlex.split(args.cxx, posix=os.name != "nt")  # a command and its options, such as "zig c++"
     objs = []
 
     def cc(src):
         obj = os.path.join(work, os.path.basename(src) + ".o")
-        subprocess.run([args.cxx, *flags, "-c", src, "-o", obj], check=True)
+        subprocess.run([*cxx, *flags, "-c", src, "-o", obj], check=True)
         return obj
 
     with cf.ThreadPoolExecutor(args.build_jobs) as ex:
         objs = list(ex.map(cc, srcs))
     lib = os.path.join(work, LIB_NAME)
     link = ["-fsanitize=undefined"] if args.sanitize else []
-    subprocess.run([args.cxx, "-shared", *link, "-o", lib, *objs], check=True)
+    subprocess.run([*cxx, "-shared", *link, "-o", lib, *objs], check=True)
     return img, lib
 
 
@@ -1198,7 +1203,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qilin", required=True)
     ap.add_argument("--xbe", required=True)
-    ap.add_argument("--work", default="/tmp/qilin-difftest")
+    ap.add_argument("--work", default=os.path.join(tempfile.gettempdir(), "qilin-difftest"))
     ap.add_argument("--trials", type=int, default=24)
     ap.add_argument("--variants", type=int, default=3, help="distinct scratch-heap images")
     ap.add_argument("--only", help="lift only this function (its callees then run as original code)")

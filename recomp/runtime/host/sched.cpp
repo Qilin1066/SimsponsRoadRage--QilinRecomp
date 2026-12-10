@@ -115,6 +115,8 @@ struct Thread {
     // The quantum whose end last lowered a boosted priority (each ends one step).
     Clock::time_point decayed_at{};
     bool running = false, terminated = false, ready = false;
+    bool yielding = false;  // in yield_until: its wait ends when the processor would go idle
+    bool pacing = false;    // in pace_until: its wait's end takes the processor from its own priority
     int suspend = 0;
     std::condition_variable cv;
     // A wait: the objects, any or all, until when; the status it ends with.
@@ -139,6 +141,7 @@ struct State {
     std::condition_variable clock_cv;
     std::vector<std::unique_ptr<Thread>> threads;
     Thread* current = nullptr;   // holding the processor
+    Thread* prompt = nullptr;    // a frame's wait just over (pace_until): next at its priority
     bool dpc_running = false;    // the clock thread runs DPCs on an idle processor
     std::deque<Thread*> ready[32];
     std::vector<Thread*> waiting;
@@ -215,10 +218,29 @@ void run(Thread* t) {
     t->cv.notify_one();
 }
 
+void make_ready(Thread* t);
 void dispatch() {
     if (s().dpc_running) return;
-    if (Thread* n = best_ready()) run(n);
-    else s().current = nullptr;
+    if (Thread* n = best_ready()) {
+        run(n);
+        return;
+    }
+    s().current = nullptr;
+    // Nothing else to run: a thread giving way (yield_until) has the
+    // processor back now rather than at its deadline. DPCs first: the
+    // clock thread runs them on an idle processor, then dispatches again.
+    // (Real time only: under virtual time yield_until is a plain wait.)
+    if (!s().dpcs.empty()) return;
+    for (auto it = s().waiting.begin(); it != s().waiting.end(); ++it) {
+        Thread* t = *it;
+        if (!t->yielding || t->suspend) continue;
+        t->yielding = false;
+        t->result = kStatusTimeout;
+        t->waiting = false;
+        s().waiting.erase(it);
+        make_ready(t);
+        return;
+    }
 }
 
 void make_ready(Thread* t) {
@@ -459,6 +481,13 @@ void process_time(std::unique_lock<std::mutex>& lk, Clock::time_point now) {
             t->waiting = false;
             it = s().waiting.erase(it);
             make_ready(t);
+            if (t->pacing && t->ready) {
+                auto& q = s().ready[t->priority];  // first of its priority
+                q.erase(std::find(q.begin(), q.end(), t));
+                q.push_front(t);
+                s().prompt = t;
+                if (s().current && t->priority >= s().current->priority) request_preempt();
+            }
         } else {
             ++it;
         }
@@ -1267,6 +1296,45 @@ void sleep_until(Clock::time_point t) {
     wait({}, false, t);
 }
 
+// Under virtual time both are the plain wait above: time moves only as the
+// guest does, so there's no late wake-up to correct and no idle processor
+// to hand back early, and a run stays the same frame for frame.
+void pace_until(Clock::time_point t) {
+    Thread* me = t_self;
+    if (!me || !started() || clock::is_virtual()) {
+        sleep_until(t);
+        return;
+    }
+    {
+        std::lock_guard lk(s().mu);
+        me->pacing = true;
+    }
+    sleep_until(t);
+    std::lock_guard lk(s().mu);
+    me->pacing = false;
+    if (s().prompt == me) s().prompt = nullptr;
+}
+
+void yield_until(Clock::time_point t) {
+    Thread* me = t_self;
+    if (!me || !started() || clock::is_virtual()) {
+        sleep_until(t);
+        return;
+    }
+    std::unique_lock lk(s().mu);
+    if (t <= clock::now()) return;
+    me->object_count = 0;
+    me->wait_all = false;
+    me->alertable = false;
+    me->waiting = true;
+    me->yielding = true;
+    me->deadline = t;
+    s().waiting.push_back(me);
+    note_due(me->deadline);
+    switch_out(me, lk);
+    me->yielding = false;  // (its deadline may have ended it first)
+}
+
 void set_event(uint32_t event, int increment) {
     std::lock_guard lk(s().mu);
     set_event_locked(event, increment);
@@ -1405,7 +1473,7 @@ void preempt() {
     Thread* r = best_ready();
     if (!r || S.current != me) return;
     const bool higher = r->priority > me->priority;
-    const bool turn = r->priority >= me->priority && host::clock::now() >= S.quantum_end;
+    const bool turn = r->priority >= me->priority && (host::clock::now() >= S.quantum_end || r == S.prompt);
     if (!higher && !turn) return;
     me->running = false;
     S.current = nullptr;

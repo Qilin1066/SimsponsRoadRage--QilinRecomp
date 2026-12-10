@@ -297,6 +297,9 @@ struct IoConfig {
 void register_kernel_io(const IoConfig& cfg);
 // Nanoseconds spent reading the game's files since the last call (the long-frame log's).
 uint64_t take_file_read_ns();
+// Until the files the game closed are closed on the host, and the save
+// history's copies written (both on a thread of their own: kernel_io.cpp).
+void finish_file_work();
 // Fills in the object behind a kernel data export (XeImageFileName,
 // HalDiskCachePartitionCount …) at `addr`, which its thunk slot points to.
 void init_kernel_data(rt::Context& c, uint32_t ordinal, uint32_t addr);

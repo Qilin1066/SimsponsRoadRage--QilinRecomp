@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -16,7 +17,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 #include "cfg.hpp"
 #include "decoder.hpp"
@@ -526,6 +532,44 @@ void test_identify() {
     }
     fs::remove_all(top, ec);
 
+#ifdef QILIN_EXE
+    // The real qilin, started as the launcher starts it, on a folder with a
+    // Japanese and an accented name: the name reaches it only through its
+    // command line, which Windows gives a narrow main() in the ANSI code page
+    // (command_line.hpp reads the UTF-16 one).
+    {
+        const fs::path unicode = fs::temp_directory_path() / fs::path(u8"roadrage-identify-\u4fdd\u5b58 \u00e9t\u00e9");
+        fs::remove_all(unicode, ec);
+        for (const char* sub : {"art", "movies", "sound"}) fs::create_directories(unicode / sub);
+        put(unicode / "default.xbe", right);
+        const fs::path out = unicode / "identify.json";
+        auto run_identify = [&](const fs::path& input) {
+            fs::remove(out, ec);
+#ifdef _WIN32
+            const std::wstring line = L"\"\"" + native_path(QILIN_EXE).wstring() + L"\" identify \"" + input.wstring() +
+                                      L"\" --json --build \"The Simpsons: Road Rage (USA)\" > \"" + out.wstring() + L"\"\"";
+            const int code = _wsystem(line.c_str());
+#else
+            const std::string line = std::string("'") + QILIN_EXE + "' identify '" + input.string() +
+                                     "' --json --build 'The Simpsons: Road Rage (USA)' > '" + out.string() + "'";
+            const int status = std::system(line.c_str());
+            const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
+            std::ifstream in(out, std::ios::binary);
+            return std::pair{code, std::string(std::istreambuf_iterator<char>(in), {})};
+        };
+        auto [code, text] = run_identify(unicode);
+        CHECK(code == 0 && text.starts_with("{\"ok\": true, \"title\": \"The Simpsons: Road Rage (USA)\""));
+        std::tie(code, text) = run_identify(unicode / "default.xbe");
+        CHECK(code == 0 && text.starts_with("{\"ok\": true"));
+        // A name it can't find comes back in the message as it was given.
+        const std::u8string missing = u8"\u00e9\u4fdd\u5b58-missing";
+        std::tie(code, text) = run_identify(unicode / fs::path(missing));
+        CHECK(code == 2 && text.starts_with("{\"ok\": false") && text.contains(std::string(missing.begin(), missing.end())));
+        fs::remove_all(unicode, ec);
+    }
+#endif
+
     Identity quoted;
     quoted.message = "a \"b\"\n";
     CHECK(to_json(quoted) == "{\"ok\": false, \"title\": \"\", \"id\": \"\", \"version\": \"\", \"message\": \"a \\\"b\\\"\\n\"}\n");
@@ -643,6 +687,13 @@ int main(int argc, char** argv) {
             return 1;
         }
         return 0;
+    }
+    {  // Xbe::load on a path outside the ANSI code page (UTF-8 in, as the command line gives it)
+        const auto path = std::filesystem::temp_directory_path() / std::filesystem::path(u8"roadrage-\u00e9-\u4fdd\u5b58.xbe");
+        const auto bytes = make_xbe();
+        { std::ofstream output(path, std::ios::binary); output.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size())); }
+        CHECK(Xbe::load(utf8_path(path)).has_value());
+        std::filesystem::remove(path);
     }
     // ---------------------------------------------------------------- loader
     auto loaded = Xbe::parse(make_xbe());
@@ -1070,8 +1121,8 @@ int main(int argc, char** argv) {
         CHECK(r.has_value());
         if (r) {
             CHECK(r->contains("rt::rep_movs_back(m, esi, edi, ecx, 4u, 0x11361u);"));  // DF = 1 after std
-            CHECK(r->contains("if (a != b) break;") && r->contains("if (ran) {") && r->contains("zf = r == 0;"));
-            CHECK(r->contains("esi += 1u; edi += 1u;"));  // DF = 0 again after cld
+            CHECK(r->contains("rt::rep_compare8(m, esi, edi, ecx, a, b, 0x11366u)") &&
+                  r->contains("if (ran) {") && r->contains("zf = r == 0;"));
         }
     }
     if (f.contains(0x11370)) {
@@ -1116,7 +1167,7 @@ int main(int argc, char** argv) {
             CHECK(r->contains("const uint32_t n = (ecx & 31u);") && r->contains("const uint32_t r = (a >> n) | (b << (32u - n));"));
             CHECK(r->contains("const uint32_t c0 = cf ? 1u : 0u;"));               // rcr through carry
             CHECK(r->contains("if (ecx == 0u) { goto L_000113CE; }"));              // jecxz
-            CHECK(r->contains("if (a == b) break;"));                                // repne scasb stops on a match
+            CHECK(r->contains("rt::rep_scan8(m, edi, ecx, uint8_t(a), 0x113CBu)"));  // repne scasb stops on a match
             CHECK(r->contains("ST(0u) = rt::frndint(fpcw, ST(0u));") && r->contains("ST(0u) = rt::fscale(ST(0u), ST(1u));"));
             CHECK(r->contains("fpsw = rt::fxam_codes(") && r->contains("fpsw &= 0x4700u;"));
             CHECK(r->contains("ST(0u) = rt::f2xm1(ST(0u));") && r->contains("rt::fist64(fpcw, ST(0u))"));
@@ -1187,9 +1238,10 @@ int main(int argc, char** argv) {
             CHECK(r->contains("rt::set_lo16(esi, r);"));
             CHECK(r->contains("const uint32_t n0 = 5u;") && r->contains("n ? ((a << n) | (a >> (32 - n))) : a"));  // rol
             CHECK(r->contains("const uint32_t n0 = (ecx & 31u);") && r->contains("n ? ((a >> n) | (a << (32 - n))) : a"));  // ror
-            CHECK(r->contains("c.mm[0] = rt::ld64(m, uint32_t(esi), 0x120A9u);"));
+            CHECK(r->contains("mm0 = rt::ld64(m, uint32_t(esi), 0x120A9u);"));
+            CHECK(r->contains("    uint64_t mm0 = c.mm[0]") && r->contains(" c.mm[0] = mm0;"));  // a local, stored at the exits
             CHECK(r->contains("ftop = 0u; ftag = 0xFFu;") && r->contains("ftag = 0u;"));  // MMX takes the x87 stack; emms frees it
-            CHECK(r->contains("rt::st64(m, uint32_t(edi), c.mm[0], 0x120AFu);"));
+            CHECK(r->contains("rt::st64(m, uint32_t(edi), mm0, 0x120AFu);"));
             CHECK(r->contains("rt::st128(m, uint32_t(edi), xmm0, true, 0x120B4u);"));  // movntps: aligned, as movaps
             CHECK(r->contains("eax = rt::mmio_read32(0xFE80200Cu, 0x120B7u);"));
         }
@@ -1519,6 +1571,31 @@ int main(int argc, char** argv) {
         CHECK(rt::minss(pz, nz) == nz && rt::maxss(nz, pz) == pz);        // second operand on ±0
     }
     {
+        // The packed operations (the host's own vector instruction on x86-64)
+        // give each lane's bits as the scalar operation does, NaNs, zeros,
+        // infinities and denormals included.
+        const uint32_t special[] = {0, 0x80000000u, 0x3F800000u, 0xBF800000u, 0x7F800000u, 0xFF800000u, 0x7FC00000u, 0xFFC00000u,
+                                    0x7F800001u, 0xFFA00005u, 0x00000001u, 0x807FFFFFu, 0x7F7FFFFFu, 0x40490FDBu};
+        uint64_t seed = 0x9E3779B97F4A7C15ull;
+        auto next = [&] {
+            seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+            return (seed & 3) == 0 ? special[(seed >> 8) % std::size(special)] : uint32_t(seed >> 32);
+        };
+        using Packed = rt::Xmm (*)(const rt::Xmm&, const rt::Xmm&);
+        using Scalar = uint32_t (*)(uint32_t, uint32_t);
+        const std::pair<Packed, Scalar> ops[] = {{rt::addps, rt::addss}, {rt::subps, rt::subss}, {rt::mulps, rt::mulss},
+                                                 {rt::divps, rt::divss}, {rt::minps, rt::minss}, {rt::maxps, rt::maxss}};
+        bool same = true;
+        for (int round = 0; round < 200000 && same; ++round) {
+            const rt::Xmm a{{next(), next(), next(), next()}}, b{{next(), next(), next(), next()}};
+            for (const auto& [packed, scalar] : ops) {
+                const rt::Xmm r = packed(a, b);
+                for (int k = 0; k < 4; ++k) same = same && r.u[k] == scalar(a.u[k], b.u[k]);
+            }
+        }
+        CHECK(same);
+    }
+    {
         std::vector<uint8_t> mem(64, 0);
         const rt::Mem m{mem.data(), mem.size()};
         for (int k = 0; k < 8; ++k) mem[size_t(k)] = uint8_t(k + 1);
@@ -1536,6 +1613,31 @@ int main(int argc, char** argv) {
         uint32_t v;
         std::memcpy(&v, &mem[24], 4);
         CHECK(v == 0x11223344u && edi == 28 && ecx == 0);
+    }
+    // Forward repne scasb and repe cmpsb in page-bounded native batches:
+    // the guest's cursor, count and last operands as the byte loop leaves them.
+    {
+        std::vector<uint8_t> mem(0x4000, 0xAB);
+        const rt::Mem m{mem.data(), mem.size()};
+        uint32_t edi = 0xFE8, ecx = 0xFFFFFFFFu;
+        mem[0x1031] = 0;
+        CHECK(rt::rep_scan8(m, edi, ecx, 0, 0) == 0);
+        CHECK(edi == 0x1032 && ecx == 0xFFFFFFFFu - 0x4Au);
+        edi = 0xFE8, ecx = 73;
+        mem[0x1030] = 0xCE;
+        CHECK(rt::rep_scan8(m, edi, ecx, 1, 0) == 0xCE && edi == 0x1031 && ecx == 0);
+        CHECK(rt::rep_scan8(m, edi, ecx, 1, 0) == 0 && edi == 0x1031 && ecx == 0);
+
+        uint32_t esi = 0xFE8, a = 0, b = 0;
+        edi = 0x1FF8, ecx = 100;
+        rt::rep_compare8(m, esi, edi, ecx, a, b, 0);
+        CHECK(esi == 0x1031 && edi == 0x2041 && ecx == 27 && a == 0xCE && b == 0xAB);
+        esi = 0x2001, edi = 0x3003, ecx = 64;
+        rt::rep_compare8(m, esi, edi, ecx, a, b, 0);
+        CHECK(esi == 0x2041 && edi == 0x3043 && ecx == 0 && a == 0xAB && b == 0xAB);
+        a = 1, b = 2;
+        rt::rep_compare8(m, esi, edi, ecx, a, b, 0);
+        CHECK(esi == 0x2041 && edi == 0x3043 && ecx == 0 && a == 1 && b == 2);
     }
 
     // ---------------------------------------------------------------- fprem

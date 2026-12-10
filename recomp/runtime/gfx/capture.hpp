@@ -27,8 +27,11 @@ constexpr uint32_t kMaxTargetFiles = 400;
 bool active();
 // Starts one in `data_folder`/captures/<date-time>/ with `header` as the
 // trace's first line, for the frames from swap `first` to first + kFrames - 1.
-// False (and said on stdout) if the folder or the file can't be made.
-bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::string& header);
+// False (and said on stdout) if the folder or the file can't be made. With
+// `with_output`, the program's output so far is copied in when it ends: the
+// files stdout and stderr go to (the launcher's run.log and run-errors.log;
+// nothing for a console or a pipe), the last 16 MB of each.
+bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::string& header, bool with_output = false);
 // The folder its files go in, and the last swap it takes.
 const std::filesystem::path& dir();
 uint32_t until();

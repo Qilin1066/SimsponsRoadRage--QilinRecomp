@@ -675,6 +675,75 @@ inline void rep_guard(uint32_t a, uint64_t bytes, uint32_t at) {
     if (uint64_t(a) + bytes > 0x100000000ull) trap(at, "rep string operation wraps the 4 GB address space");
 }
 
+inline uint32_t rep_scan_chunk(const Mem& m, uint32_t address, uint32_t count) {
+    const uint64_t limit = std::min<uint64_t>(m.size, kVirtualLimit);
+    if (address >= limit) return 0;
+    return uint32_t(std::min<uint64_t>({count, 0x1000u - (address & 0xFFFu), limit - address}));
+}
+
+inline uint8_t rep_scan8_tail(const Mem& m, uint32_t& edi, uint32_t& ecx, uint8_t needle, uint8_t last, uint32_t at) {
+    while (ecx) {
+        const uint32_t count = ecx >= 16 ? rep_scan_chunk(m, edi, ecx) : 0;
+        if (count >= 16) {
+            const uint8_t* const start = m.base + edi;
+            if (const auto* hit = static_cast<const uint8_t*>(std::memchr(start, needle, count))) {
+                const uint32_t consumed = uint32_t(hit - start) + 1;
+                edi += consumed;
+                ecx -= consumed;
+                return needle;
+            }
+            last = start[count - 1];
+            edi += count;
+            ecx -= count;
+            continue;
+        }
+        last = ld8(m, edi, at);
+        ++edi;
+        --ecx;
+        if (last == needle) break;
+    }
+    return last;
+}
+
+// Forward REPNE SCASB. Return the last byte examined for the guest flags.
+QILIN_HOT uint8_t rep_scan8(const Mem& m, uint32_t& edi, uint32_t& ecx, uint8_t needle, uint32_t at) {
+    if (!ecx) return 0;
+    const uint8_t first = ld8(m, edi, at);
+    ++edi;
+    --ecx;
+    if (first == needle || !ecx) return first;
+    return rep_scan8_tail(m, edi, ecx, needle, first, at);
+}
+
+// Forward REPE CMPSB. Keep both last operands for the guest subtraction.
+QILIN_HOT void rep_compare8(const Mem& m, uint32_t& esi, uint32_t& edi, uint32_t& ecx, uint32_t& lhs,
+                           uint32_t& rhs, uint32_t at) {
+    while (ecx) {
+        lhs = ld8(m, esi, at);
+        rhs = ld8(m, edi, at);
+        ++esi;
+        ++edi;
+        --ecx;
+        if (lhs != rhs) return;
+        if (ecx < 16) continue;
+        const uint32_t count = std::min(rep_scan_chunk(m, esi, ecx), rep_scan_chunk(m, edi, ecx));
+        if (count < 16) continue;
+        const uint8_t* const source = m.base + esi;
+        const uint8_t* const destination = m.base + edi;
+        uint32_t consumed = count;
+        if (std::memcmp(source, destination, count) != 0) {
+            const auto diff = std::mismatch(source, source + count, destination);
+            if (diff.first != source + count) consumed = uint32_t(diff.first - source) + 1;
+        }
+        lhs = source[consumed - 1];
+        rhs = destination[consumed - 1];
+        esi += consumed;
+        edi += consumed;
+        ecx -= consumed;
+        if (lhs != rhs) return;
+    }
+}
+
 inline void rep_stos8(const Mem& m, uint32_t& edi, uint32_t& ecx, uint32_t eax, uint32_t at) {
     const uint64_t n = ecx;
     if (!n) return;
@@ -1318,6 +1387,46 @@ inline double fprem(double a, double b, uint32_t& sw) {
 // minss/maxss: return the second operand if either is NaN or both are zero.
 inline uint32_t minss(uint32_t a, uint32_t b) { return f32(a) < f32(b) ? a : b; }
 inline uint32_t maxss(uint32_t a, uint32_t b) { return f32(a) > f32(b) ? a : b; }
+
+// ---- packed SSE (addps, subps, mulps, divps, minps, maxps): each lane as
+// the scalar operation above. On x86-64 hosts the host's own instruction
+// does the four lanes at once, its result taken unless a lane of it is a
+// NaN (for min and max: unless an operand's is), where the scalar
+// operations pick the NaN as the x86 does whatever order the compiler gave
+// the operands. Other results are IEEE's exact ones, the same either way.
+// (Lane by lane, each a branch on its NaN test, GBTGhoulies' matrix code
+// ran four times the instructions: its 0.51.0.)
+#if defined(QILIN_MMX_SSE2)
+QILIN_HOT __m128 xmm_ps(const Xmm& x) { return _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(x.u))); }
+QILIN_HOT Xmm ps_xmm(__m128 v) {
+    Xmm x;
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(x.u), _mm_castps_si128(v));
+    return x;
+}
+#define QILIN_PACKED(name, scalar, host, check_operands)                                                   \
+    inline Xmm name(const Xmm& a, const Xmm& b) {                                                         \
+        const __m128 va = xmm_ps(a), vb = xmm_ps(b);                                                      \
+        if (check_operands) {                                                                             \
+            if (!_mm_movemask_ps(_mm_cmpunord_ps(va, vb))) [[likely]] return ps_xmm(host(va, vb));        \
+        } else {                                                                                          \
+            const __m128 r = host(va, vb);                                                                \
+            if (!_mm_movemask_ps(_mm_cmpunord_ps(r, r))) [[likely]] return ps_xmm(r);                     \
+        }                                                                                                 \
+        return Xmm{{scalar(a.u[0], b.u[0]), scalar(a.u[1], b.u[1]), scalar(a.u[2], b.u[2]), scalar(a.u[3], b.u[3])}}; \
+    }
+#else
+#define QILIN_PACKED(name, scalar, host, check_operands)                                                   \
+    inline Xmm name(const Xmm& a, const Xmm& b) {                                                         \
+        return Xmm{{scalar(a.u[0], b.u[0]), scalar(a.u[1], b.u[1]), scalar(a.u[2], b.u[2]), scalar(a.u[3], b.u[3])}}; \
+    }
+#endif
+QILIN_PACKED(addps, addss, _mm_add_ps, false)
+QILIN_PACKED(subps, subss, _mm_sub_ps, false)
+QILIN_PACKED(mulps, mulss, _mm_mul_ps, false)
+QILIN_PACKED(divps, divss, _mm_div_ps, false)
+QILIN_PACKED(minps, minss, _mm_min_ps, true)
+QILIN_PACKED(maxps, maxss, _mm_max_ps, true)
+#undef QILIN_PACKED
 
 }  // namespace qilin::rt
 

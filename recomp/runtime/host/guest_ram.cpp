@@ -258,6 +258,14 @@ bool host_read_only(uint8_t* p, size_t n, std::string* error) {
 
 uint8_t* g_base = nullptr;
 
+// The read-only data protect_guest_pages made so (the XBE's read-only
+// sections), for the stop to name: a fault there can only be a write.
+struct ReadOnly {
+    uint32_t lo, hi;
+};
+ReadOnly g_read_only[8];
+int g_read_only_count = 0;
+
 // The stop for an access to guest memory that isn't mapped: written with
 // nothing but write(2)-like calls, as it runs in a fault handler. At or
 // past 4 GB (the wrap view, which faults only where its pages are
@@ -266,10 +274,15 @@ uint8_t* g_base = nullptr;
 void stop_at(uintptr_t host_address) {
     const bool past_4g = uint64_t(host_address - uintptr_t(g_base)) >= k4G;
     const uint32_t guest = uint32_t(host_address - uintptr_t(g_base));
+    bool read_only = false;
+    for (int k = 0; k < g_read_only_count; ++k) read_only = read_only || (guest >= g_read_only[k].lo && guest < g_read_only[k].hi);
     char plain[] = "qilin: stopped: guest memory access at 00000000, which isn't mapped (or is read-only)\n";
     char wrapped[] = "qilin: stopped: guest memory access at 00000000 (register + displacement past 4 GB, wrapped), which isn't mapped (or is read-only)\n";
-    char* const line = past_4g ? wrapped : plain;
-    const size_t n = past_4g ? sizeof wrapped - 1 : sizeof plain - 1;
+    char written_ro[] =
+        "qilin: stopped: the game wrote to read-only data at 00000000 (an XBE section that isn't writable: qilin lift read "
+        "constants from it, so lifted code and memory would disagree)\n";
+    char* const line = past_4g ? wrapped : read_only ? written_ro : plain;
+    const size_t n = past_4g ? sizeof wrapped - 1 : read_only ? sizeof written_ro - 1 : sizeof plain - 1;
     char* digits = std::strchr(line, '0');  // the eight digits
     for (int k = 7; k >= 0; --k) digits[7 - k] = "0123456789ABCDEF"[(guest >> (4 * k)) & 0xF];
 #if defined(_WIN32)
@@ -436,6 +449,7 @@ bool protect_guest_pages(uint32_t at, uint32_t size, std::string* error) {
     const size_t lo = (size_t(at) + page - 1) & ~(page - 1), hi = (size_t(at) + size) & ~(page - 1);
     if (hi <= lo) return true;
     if (!host_read_only(g_base + lo, hi - lo, error)) return false;
+    if (g_read_only_count < int(std::size(g_read_only))) g_read_only[g_read_only_count++] = {uint32_t(lo), uint32_t(hi)};
     return lo >= kWrap || host_read_only(g_base + k4G + lo, std::min<size_t>(hi, kWrap) - lo, error);
 }
 

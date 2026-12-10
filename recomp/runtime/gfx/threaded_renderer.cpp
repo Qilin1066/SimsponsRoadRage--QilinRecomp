@@ -1,0 +1,759 @@
+// The render thread (make_threaded, gfx.hpp): the renderer's work on a
+// thread of its own, so the game's thread only translates its Direct3D calls
+// and moves on (docs/graphics.md, "The render thread"). From GBTGhoulies'
+// 0.51.0, with this renderer's further calls (visibility tests, the packed
+// back buffer, frame-buffer copies and reconfiguration).
+//
+// Calls that change what's drawn go into a queue, in order, with copies of
+// what they point to (a draw's vertices, indices and uniforms live in buffers
+// the next draw reuses, or in guest memory the game may write before the
+// render thread gets to them). The render thread takes the queue in batches
+// and makes the calls on the renderer itself. Calls that answer with
+// something the renderer has to look at (reading pixels back, the counts)
+// wait until the queue is empty and the render thread idle, then call the
+// renderer on this thread, so the renderer never runs on two threads at once
+// (the vertex arena's allocations and planes, and the shader translations,
+// excepted: those are the renderer's own, under its locks). Ids for textures
+// and targets are this side's own, given at once, and the render thread
+// keeps what each became.
+//
+// The game's thread runs at most one frame ahead: a present waits until the
+// one before it is done.
+#include "gfx.hpp"
+
+#include "nv2a_shaders.hpp"
+#include "texture.hpp"
+#include "vsh.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace qilin::gfx {
+namespace {
+
+std::atomic<void*> g_render_thread{nullptr};  // render_thread_handle
+
+constexpr size_t kNone = SIZE_MAX;
+// A batch goes to the render thread after this many draws (and at every
+// present), so it starts on a frame before the game has finished it.
+constexpr uint32_t kBatchDraws = 32;
+// The most batches waiting: past it the game's thread waits (a loading screen
+// drawing without presenting).
+constexpr size_t kMostQueued = 64;
+
+// The vertex uniforms' vec4s a program reads, a bit each (all of them for
+// none, or one that addresses them relatively), the renderer's own two
+// (nv2a::kVsScreen, kVsPixels) always: the renderer compares and copies no
+// others (its constants_read), so only these need be queued.
+std::array<uint64_t, 4> vs_uniforms_read(const vsh::Program* program) {
+    std::array<uint64_t, 4> read{};
+    bool all = !program;
+    if (program)
+        for (const vsh::Instruction& in : program->code) {
+            const bool reads = in.a.kind == vsh::Src::Const || in.b.kind == vsh::Src::Const || in.c.kind == vsh::Src::Const;
+            if (!reads) continue;
+            if (in.relative || in.constant >= nv2a::kVsConstants) all = true;
+            else read[in.constant / 64] |= uint64_t(1) << (in.constant % 64);
+        }
+    if (all) read = {~0ull, ~0ull, ~0ull, ~0ull};
+    for (const uint32_t own : {nv2a::kVsScreen, nv2a::kVsPixels}) read[own / 64] |= uint64_t(1) << (own % 64);
+    return read;
+}
+
+// Bytes copied for the render thread, each piece 16-byte aligned, the memory
+// kept from batch to batch (not cleared: every byte read is written).
+class Bytes {
+public:
+    size_t put(const void* src, size_t n) {
+        size_t at = 0;
+        std::byte* p = take(n, &at);
+        if (n) std::memcpy(p, src, n);
+        return at;
+    }
+    // n bytes, aligned, left as they are for the caller to fill.
+    std::byte* take(size_t n, size_t* offset) {
+        const size_t at = (size_ + 15) & ~size_t(15);
+        if (at + n > cap_) grow(at + n);
+        size_ = at + n;
+        *offset = at;
+        return p_.get() + at;
+    }
+    const std::byte* at(size_t offset) const { return p_.get() + offset; }
+    void clear() { size_ = 0; }
+
+private:
+    void grow(size_t need) {
+        size_t cap = std::max<size_t>(cap_ * 2, size_t(1) << 20);
+        while (cap < need) cap *= 2;
+        std::unique_ptr<std::byte[]> p(new std::byte[cap]);
+        if (size_) std::memcpy(p.get(), p_.get(), size_);
+        p_ = std::move(p), cap_ = cap;
+    }
+    std::unique_ptr<std::byte[]> p_;
+    size_t size_ = 0, cap_ = 0;
+};
+
+enum class Op : uint8_t {
+    Clear, CopyBackToFront, Present, PresentAgain, ShowFront, RotatePackedDisplay, Flush, FlushOneBehind, SetPicture, SetAnisotropy, SetOverlay,
+    WriteFrameBuffer, WriteFrameBufferRect, WriteBackBufferSamples, SetGammaRamp, CreateTexture, UpdateTexture, DestroyTexture,
+    ArenaFree, Draw, CreateRenderTarget, CreateDepthTarget, SetRenderTarget, PackDepth, WriteRenderTarget, CopyFrameToTarget,
+    BeginVisibilityTest, EndVisibilityTest
+};
+struct Cmd {
+    Op op;
+    uint32_t a = 0, b = 0, c = 0, d = 0;
+    size_t at = 0, at2 = 0;  // into the batch's bytes, or its lists
+};
+struct ClearArgs {
+    float rgba[4];
+    float depth;
+};
+// A draw as queued: the command, its pointers made offsets into the batch's
+// bytes (kNone: as it was, or none).
+struct DrawRec {
+    explicit DrawRec(const DrawCmd& c) : cmd(c) {}
+    DrawCmd cmd;
+    size_t attributes[16];
+    size_t indices = kNone, indices_u16 = kNone, vs_uniforms = kNone, fs_uniforms = kNone;
+};
+struct Copy {
+    std::vector<Renderer::CopyRegion> regions;
+    uint32_t samples_x = 1, samples_y = 1;
+};
+
+struct Batch {
+    std::vector<Cmd> cmds;
+    Bytes bytes;
+    std::vector<DrawRec> draws;
+    std::vector<TextureData> textures;
+    std::vector<Image> images;
+    std::vector<Copy> copies;
+    std::vector<std::function<void(void*)>> overlays;
+    uint32_t presents = 0, draw_count = 0;
+    size_t last_fs = kNone;  // the last draw's pixel uniforms in bytes (a draw with the same takes them)
+    void clear() {
+        cmds.clear(), bytes.clear(), draws.clear(), textures.clear(), images.clear(), copies.clear(), overlays.clear();
+        presents = draw_count = 0;
+        last_fs = kNone;
+    }
+};
+
+class ThreadedRenderer final : public Renderer {
+public:
+    explicit ThreadedRenderer(std::unique_ptr<Renderer> inner) : r_(std::move(inner)) {
+        device_name_ = r_->device_name();
+        takes_blocks_ = r_->takes_blocks(), wide_lines_ = r_->wide_lines(), packs_depth_ = r_->packs_depth();
+        counts_visibility_ = r_->counts_visibility();
+        max_anisotropy_ = r_->max_anisotropy();
+        resync();
+        stats_ = std::getenv("QILIN_DRAW_STATS") != nullptr;
+        cur_ = std::make_unique<Batch>();
+        worker_ = std::thread([this] { work(); });
+        g_render_thread = reinterpret_cast<void*>(worker_.native_handle());
+    }
+    ~ThreadedRenderer() override {
+        submit();
+        {
+            std::lock_guard<std::mutex> hold(m_);
+            stop_ = true;
+        }
+        to_worker_.notify_one();
+        g_render_thread = nullptr;
+        worker_.join();  // after the queue's last batch
+        if (stats_) print_stats();
+    }
+
+    const std::string& device_name() const override { return device_name_; }
+    // (Changed only by set_resolution_scale and reconfigure_frame_buffers, which wait.)
+    const Config& config() const override { return r_->config(); }
+
+    void clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) override {
+        Batch& b = *cur_;
+        ClearArgs args{{rgba[0], rgba[1], rgba[2], rgba[3]}, depth};
+        Cmd k{Op::Clear, count, flags, stencil};
+        k.at = b.bytes.put(&args, sizeof args);
+        k.at2 = count ? b.bytes.put(rects, sizeof(Rect) * count) : kNone;
+        b.cmds.push_back(k);
+    }
+
+    void copy_back_to_front() override { cur_->cmds.push_back({Op::CopyBackToFront}); }
+    void present(bool flip) override {
+        cur_->cmds.push_back({Op::Present, flip ? 1u : 0u});
+        if (flip) front_ = back_, back_ = (back_ + 1) % buffers_;
+        ++frames_;
+        queue_present();
+    }
+    void present_again() override {
+        cur_->cmds.push_back({Op::PresentAgain});
+        queue_present();
+    }
+    void park(bool parked) override {
+        wait_idle("park");
+        r_->park(parked);
+    }
+    bool acquire_early() override { return false; }  // (the render thread takes the window's image at the present)
+    uint64_t frames_presented() const override { return frames_; }
+    void set_picture(const Picture& p) override {
+        picture_ = p;
+        Cmd k{Op::SetPicture};
+        k.at = cur_->bytes.put(&p, sizeof p);
+        cur_->cmds.push_back(k);
+    }
+    const Picture& picture() const override { return picture_; }
+    void set_anisotropy(uint32_t level) override { cur_->cmds.push_back({Op::SetAnisotropy, level}); }
+    uint32_t max_anisotropy() const override { return max_anisotropy_; }
+    bool overlay(Overlay& out) const override {
+        const_cast<ThreadedRenderer*>(this)->wait_idle("overlay");
+        return r_->overlay(out);
+    }
+    void set_overlay(std::function<void(void* command_buffer)> draw) override {
+        cur_->cmds.push_back({Op::SetOverlay, 0, 0, 0, 0, cur_->overlays.size()});
+        cur_->overlays.push_back(std::move(draw));
+    }
+    void finish_overlay() override {
+        submit();
+        std::unique_lock<std::mutex> hold(m_);
+        to_producer_.wait(hold, [&] { return presents_done_ == presents_queued_; });
+    }
+
+    uint32_t back_index() const override { return back_; }
+    uint32_t front_index() const override { return front_; }
+    // As the renderer does it: the two resolved display buffers swapped
+    // under a packed back buffer that stays buffer 0.
+    void rotate_packed_display() override {
+        cur_->cmds.push_back({Op::RotatePackedDisplay});
+        if (r_->config().packed_2x_back_buffer && buffers_ == 3 && back_ == 0) front_ = 3 - front_;
+    }
+    // (Its answer reads the device's limits and the configuration, which change only while this thread waits.)
+    bool supports_frame_buffers(uint32_t width, uint32_t height, uint32_t back_buffers, bool packed_2x) const override {
+        return r_->supports_frame_buffers(width, height, back_buffers, packed_2x);
+    }
+    FrameBufferStatus reconfigure_frame_buffers(uint32_t width, uint32_t height, uint32_t back_buffers, bool depth_stencil, bool packed_2x,
+                                                bool quincunx) override {
+        wait_idle("reconfigure_frame_buffers");
+        const FrameBufferStatus status = r_->reconfigure_frame_buffers(width, height, back_buffers, depth_stencil, packed_2x, quincunx);
+        resync();
+        return status;
+    }
+    // In order with the rest: the renderer submits what it has when the
+    // render thread gets to it.
+    void flush() override { cur_->cmds.push_back({Op::Flush}); }
+    void finish() override {
+        wait_idle("finish");
+        r_->finish();
+    }
+    void block_until_idle() override { cur_->cmds.push_back({Op::FlushOneBehind}); }
+    // Busy while anything is queued; else the renderer's own answer.
+    bool busy() const override {
+        auto* self = const_cast<ThreadedRenderer*>(this);
+        if (!self->idle_now()) return true;
+        return r_->busy();
+    }
+
+    // Begin and End answer from what this side knows (the device's precise
+    // occlusion queries, a test open). A result is the render thread's: it
+    // asks the renderer for the tests it has ended after each batch with a
+    // present (submitted by then) and posts those done, each with the End it
+    // answers (an index can be ended again before the last answer is
+    // read). Until then the result is pending, or, the render thread being
+    // idle, the renderer's own answer.
+    bool begin_visibility_test() override {
+        if (!counts_visibility_ || visibility_open_) return false;
+        visibility_open_ = true;
+        cur_->cmds.push_back({Op::BeginVisibilityTest});
+        return true;
+    }
+    bool end_visibility_test(uint32_t index) override {
+        if (!visibility_open_) return false;
+        visibility_open_ = false;
+        const uint64_t end = ++visibility_ends_;
+        visibility_ended_[index] = end;
+        Cmd k{Op::EndVisibilityTest, index};
+        k.at = size_t(end);
+        cur_->cmds.push_back(k);
+        return true;
+    }
+    VisibilityStatus visibility_test_result(uint32_t index, uint64_t& samples) override {
+        const auto ended = visibility_ended_.find(index);
+        if (ended == visibility_ended_.end()) return VisibilityStatus::Missing;
+        {
+            std::lock_guard<std::mutex> hold(m_);
+            if (const auto it = visibility_done_.find(index); it != visibility_done_.end() && it->second.end == ended->second) {
+                samples = it->second.samples;
+                return VisibilityStatus::Ready;
+            }
+        }
+        if (!idle_now()) return VisibilityStatus::Pending;
+        return r_->visibility_test_result(index, samples);
+    }
+    bool counts_visibility() const override { return counts_visibility_; }
+
+    Image read_front_buffer() override { return answer("read_front_buffer", [&] { return r_->read_front_buffer(); }); }
+    Image read_back_buffer() override { return answer("read_back_buffer", [&] { return r_->read_back_buffer(); }); }
+    Image read_front_buffer_full() override { return answer("read_front_buffer_full", [&] { return r_->read_front_buffer_full(); }); }
+    Image read_shown(uint32_t width, uint32_t height) override {
+        return answer("read_shown", [&] { return r_->read_shown(width, height); });
+    }
+    Image read_presented(uint32_t width, uint32_t height) override {
+        return answer("read_presented", [&] { return r_->read_presented(width, height); });
+    }
+    Image read_frame_buffer(uint32_t index) override { return answer("read_frame_buffer", [&] { return r_->read_frame_buffer(index); }); }
+    void write_frame_buffer(uint32_t index, const Image& image) override {
+        cur_->cmds.push_back({Op::WriteFrameBuffer, index, 0, 0, 0, cur_->images.size()});
+        cur_->images.push_back(image);
+    }
+    void write_frame_buffer_rect(uint32_t index, uint32_t x, uint32_t y, const Image& image) override {
+        cur_->cmds.push_back({Op::WriteFrameBufferRect, index, x, y, 0, cur_->images.size()});
+        cur_->images.push_back(image);
+    }
+    Image read_back_buffer_samples() override { return answer("read_back_buffer_samples", [&] { return r_->read_back_buffer_samples(); }); }
+    void write_back_buffer_samples(uint32_t x, uint32_t y, const Image& image) override {
+        cur_->cmds.push_back({Op::WriteBackBufferSamples, x, y, 0, 0, cur_->images.size()});
+        cur_->images.push_back(image);
+    }
+    void show_front() override {
+        cur_->cmds.push_back({Op::ShowFront});
+        queue_present();
+    }
+    void set_gamma_ramp(const uint8_t ramp[3][256]) override {
+        Cmd k{Op::SetGammaRamp};
+        k.at = cur_->bytes.put(ramp, 3 * 256);
+        cur_->cmds.push_back(k);
+    }
+
+    uint32_t create_texture(const TextureData& data) override {
+        const uint32_t id = next_id_++;
+        cur_->cmds.push_back({Op::CreateTexture, id, 0, 0, 0, cur_->textures.size()});
+        cur_->textures.push_back(data);
+        return id;
+    }
+    bool takes_blocks() const override { return takes_blocks_; }
+    bool wide_lines() const override { return wide_lines_; }
+    // Always true here: one of another shape is made again under the same
+    // id on the render thread, as the caller would have done with a new one.
+    bool update_texture(uint32_t id, const TextureData& data) override {
+        cur_->cmds.push_back({Op::UpdateTexture, id, 0, 0, 0, cur_->textures.size()});
+        cur_->textures.push_back(data);
+        return true;
+    }
+    void destroy_texture(uint32_t id) override {
+        if (!id) return;
+        made_.erase(id);
+        cur_->cmds.push_back({Op::DestroyTexture, id});
+    }
+
+    // The arena's allocations are the renderer's own, under its lock; a free
+    // goes in order with the draws, as the renderer frees after what was
+    // recorded before it.
+    bool arena_alloc(uint32_t vertices, uint32_t* first) override { return r_->arena_alloc(vertices, first); }
+    float* arena_attribute(uint32_t attribute, uint32_t first) override { return r_->arena_attribute(attribute, first); }
+    void arena_free(uint32_t first, uint32_t vertices) override { cur_->cmds.push_back({Op::ArenaFree, first, vertices}); }
+
+    void draw(const DrawCmd& c) override {
+        Batch& b = *cur_;
+        DrawRec& rec = b.draws.emplace_back(c);
+        // What the renderer may read again at any later draw (a new
+        // pipeline's), kept here by key for good: the caller's may not last.
+        rec.cmd.vs_code = codes_[0].keep(c.vs_key, c.vs_code);
+        rec.cmd.fs_code = codes_[1].keep(c.fs_key, c.fs_code);
+        rec.cmd.vs_program = programs_.keep(c.vs_key, c.vs_program);
+        rec.cmd.fs_setup = setups_.keep(c.fs_key, c.fs_setup);
+        for (uint32_t n = 0; n < 16; ++n) {
+            rec.attributes[n] = kNone;
+            if (!(c.inputs >> n & 1) || !c.attributes[n]) continue;
+            if (c.constant_inputs >> n & 1) rec.attributes[n] = b.bytes.put(c.attributes[n], 16);
+            else if (c.arena[n] == DrawCmd::kNoArena) rec.attributes[n] = b.bytes.put(c.attributes[n], size_t(c.vertex_count) * 16);
+        }
+        if (c.indices) rec.indices = b.bytes.put(c.indices, size_t(c.index_count) * 4);
+        else if (c.indices_u16) rec.indices_u16 = b.bytes.put(c.indices_u16, size_t(c.index_count) * 2);
+        if (c.vs_uniforms) {
+            // Only the vec4s the program reads (a few dozen of the 194): the
+            // renderer looks at no others (put_vertex_uniforms).
+            Read& read = read_[size_t(c.vs_key ^ c.vs_key >> 32) % read_.size()];
+            if (!read.valid || read.key != c.vs_key) read = {true, c.vs_key, vs_uniforms_read(rec.cmd.vs_program)};
+            std::byte* to = b.bytes.take(size_t(nv2a::kVsUniformVec4s) * 16, &rec.vs_uniforms);
+            const auto* from = reinterpret_cast<const std::byte*>(c.vs_uniforms);
+            for (uint32_t w = 0; w < 4; ++w)
+                for (uint64_t bits = read.bits[w]; bits;) {
+                    const uint32_t lo = uint32_t(std::countr_zero(bits)), n = uint32_t(std::countr_one(bits >> lo));
+                    const size_t at = size_t(w) * 64 + lo, count = std::min<size_t>(n, nv2a::kVsUniformVec4s > at ? nv2a::kVsUniformVec4s - at : 0);
+                    if (count) std::memcpy(to + at * 16, from + at * 16, count * 16);
+                    bits = lo + n >= 64 ? 0 : bits & ~((uint64_t(1) << (lo + n)) - 1);
+                }
+        }
+        if (c.fs_uniforms) {
+            // The draw before's when the same (most are): read, never
+            // written, by the render thread.
+            constexpr size_t kFsBytes = size_t(nv2a::kFsUniformVec4s) * 16;
+            if (b.last_fs != kNone && std::memcmp(b.bytes.at(b.last_fs), c.fs_uniforms, kFsBytes) == 0) rec.fs_uniforms = b.last_fs;
+            else rec.fs_uniforms = b.last_fs = b.bytes.put(c.fs_uniforms, kFsBytes);
+        }
+        b.cmds.push_back({Op::Draw, 0, 0, 0, 0, b.draws.size() - 1});
+        if (++b.draw_count >= kBatchDraws) submit();
+    }
+    // The shader translations: the renderer's shader cache is under its own
+    // lock, and the translation itself reads nothing else of it.
+    std::vector<uint32_t> vertex_shader(const vsh::Program& program, uint32_t inputs) override { return r_->vertex_shader(program, inputs); }
+    std::vector<uint32_t> fragment_shader(const nv2a::CombinerSetup& setup) override { return r_->fragment_shader(setup); }
+
+    uint32_t create_render_target(uint32_t width, uint32_t height) override {
+        const uint32_t id = next_id_++;
+        made_[id] = {Kind::RenderTarget, width, height};
+        cur_->cmds.push_back({Op::CreateRenderTarget, id, width, height});
+        return id;
+    }
+    uint32_t create_depth_target(uint32_t width, uint32_t height) override {
+        const uint32_t id = next_id_++;
+        made_[id] = {Kind::DepthTarget, width, height};
+        cur_->cmds.push_back({Op::CreateDepthTarget, id, width, height});
+        return id;
+    }
+    void set_render_target(uint32_t id, uint32_t depth) override { cur_->cmds.push_back({Op::SetRenderTarget, id, depth}); }
+    // Between targets made here, the renderer's answer is known here: whether
+    // it samples depth, and the two targets' kinds and sizes. With the
+    // device's depth buffer it is asked.
+    bool pack_depth(uint32_t depth_target, uint32_t render_target) override {
+        if (depth_target == kDeviceDepth)
+            return answer("pack_depth", [&] { return r_->pack_depth(depth_target, real(render_target)); });
+        const auto dt = made_.find(depth_target), rt = made_.find(render_target);
+        if (!packs_depth_ || dt == made_.end() || rt == made_.end() || dt->second.kind != Kind::DepthTarget ||
+            rt->second.kind != Kind::RenderTarget || dt->second.width < rt->second.width || dt->second.height < rt->second.height)
+            return false;
+        cur_->cmds.push_back({Op::PackDepth, depth_target, render_target});
+        return true;
+    }
+    bool packs_depth() const override { return packs_depth_; }
+    bool unpack_depth(uint32_t render_target, uint32_t depth_target) override {
+        return answer("unpack_depth", [&] { return r_->unpack_depth(real(render_target), real(depth_target)); });
+    }
+    Image read_render_target(uint32_t id) override {
+        return answer("read_render_target", [&] { return r_->read_render_target(real(id)); });
+    }
+    void write_render_target(uint32_t id, const Image& image) override {
+        cur_->cmds.push_back({Op::WriteRenderTarget, id, 0, 0, 0, cur_->images.size()});
+        cur_->images.push_back(image);
+    }
+    bool copy_between_frame_buffers(uint32_t source, uint32_t destination, std::span<const CopyRegion> regions) override {
+        return answer("copy_between_frame_buffers", [&] { return r_->copy_between_frame_buffers(source, destination, regions); });
+    }
+    void copy_frame_to_target(uint32_t frame_index, uint32_t target_id, std::span<const CopyRegion> regions, uint32_t samples_x,
+                              uint32_t samples_y) override {
+        cur_->cmds.push_back({Op::CopyFrameToTarget, frame_index, target_id, 0, 0, cur_->copies.size()});
+        cur_->copies.push_back({std::vector<CopyRegion>(regions.begin(), regions.end()), samples_x, samples_y});
+    }
+
+    Counts counts() const override {
+        return const_cast<ThreadedRenderer*>(this)->answer("counts", [&] { return r_->counts(); });
+    }
+    uint32_t validation_errors() const override {
+        return const_cast<ThreadedRenderer*>(this)->answer("validation_errors", [&] { return r_->validation_errors(); });
+    }
+    // What the render thread has taken from the renderer after each batch (a batch late at most).
+    Costs take_costs() override {
+        std::lock_guard<std::mutex> hold(m_);
+        return std::exchange(costs_, Costs{});
+    }
+    void set_resolution_scale(uint32_t x, uint32_t y) override {
+        wait_idle("set_resolution_scale");
+        r_->set_resolution_scale(x, y);
+        resync();
+    }
+    uint32_t resolution_scale_x() const override { return scale_x_; }
+    uint32_t resolution_scale_y() const override { return scale_y_; }
+
+private:
+    enum class Kind : uint8_t { RenderTarget, DepthTarget };
+    struct Made {
+        Kind kind;
+        uint32_t width, height;
+    };
+
+    // ---- the game's thread
+    // The copy kept of what `from` points to, by key: the first one seen
+    // (a key names its code, as the renderer's own caches have it).
+    template <class T>
+    struct Kept {
+        std::unordered_map<uint64_t, T> by_key;
+        uint64_t last_key = 0;
+        const T* last = nullptr;  // the last key's, most draws asking for the same again
+        const T* keep(uint64_t key, const T* from) {
+            if (!from) return nullptr;
+            if (last && last_key == key) return last;
+            auto [it, fresh] = by_key.try_emplace(key);
+            if (fresh) it->second = *from;
+            last_key = key, last = &it->second;
+            return last;  // (a node: it stays where it is as the map grows, read by the render thread)
+        }
+    };
+    // The vertex uniforms programs read (vs_uniforms_read), by their keys:
+    // the last few (the game switches between a handful of programs from
+    // draw to draw).
+    struct Read {
+        bool valid = false;
+        uint64_t key = 0;
+        std::array<uint64_t, 4> bits{};
+    };
+    std::array<Read, 32> read_{};
+    void submit() {
+        if (cur_->cmds.empty()) return;
+        std::unique_ptr<Batch> next;
+        {
+            std::unique_lock<std::mutex> hold(m_);
+            to_producer_.wait(hold, [&] { return queue_.size() < kMostQueued; });
+            queue_.push_back(std::move(cur_));
+            if (!spare_.empty()) next = std::move(spare_.back()), spare_.pop_back();
+        }
+        to_worker_.notify_one();
+        cur_ = next ? std::move(next) : std::make_unique<Batch>();
+    }
+    // A present (or a showing of the front buffer) queued: the batch goes, and
+    // this thread waits until the present before it is done.
+    void queue_present() {
+        ++cur_->presents;
+        submit();
+        ++presents_queued_;
+        std::unique_lock<std::mutex> hold(m_);
+        // One present ahead of the render thread, or two with
+        // QILIN_FRAMES_AHEAD=2 (more lag, for measuring).
+        static const uint64_t ahead = [] { const char* e = std::getenv("QILIN_FRAMES_AHEAD"); return e && *e == '2' ? 2ull : 1ull; }();
+        to_producer_.wait(hold, [&] { return presents_queued_ - presents_done_ <= ahead; });
+        if (stats_ && presents_queued_ % 600 == 0) print_stats_locked();
+    }
+    // Everything queued done, and the render thread waiting for more: the
+    // renderer is this thread's until the next call that queues.
+    void wait_idle(const char* why) {
+        submit();
+        std::unique_lock<std::mutex> hold(m_);
+        to_producer_.wait(hold, [&] { return queue_.empty() && !busy_; });
+        ++waits_[why];
+    }
+    // The same without waiting: what's recorded handed over, and whether
+    // the render thread has done it all (then the renderer is this thread's
+    // until the next call that queues, as after wait_idle). For polls.
+    bool idle_now() {
+        submit();
+        std::lock_guard<std::mutex> hold(m_);
+        return queue_.empty() && !busy_;
+    }
+    template <class F>
+    auto answer(const char* why, F&& f) -> decltype(f()) {  // (declared, not deduced: used above its body)
+        wait_idle(why);
+        return f();
+    }
+    // What this side mirrors, as the renderer has it (on this thread, the render thread idle).
+    void resync() {
+        buffers_ = r_->config().back_buffers + 1;
+        back_ = r_->back_index(), front_ = r_->front_index();
+        scale_x_ = r_->resolution_scale_x(), scale_y_ = r_->resolution_scale_y();
+        frames_ = r_->frames_presented();
+        picture_ = r_->picture();
+    }
+    void print_stats() {
+        std::lock_guard<std::mutex> hold(m_);
+        print_stats_locked();
+    }
+    void print_stats_locked() {
+        std::string why;
+        for (const auto& [name, n] : waits_) why += " " + std::string(name) + " " + std::to_string(n);
+        std::fprintf(stderr, "qilin: render thread: %llu presents, the game's thread waited for it to be idle %s\n",
+                     (unsigned long long)presents_queued_, why.empty() ? "never" : ("for" + why).c_str());
+    }
+
+    // ---- the render thread
+    void work() {
+#if defined(_WIN32)
+        // Above the game's thread: it mostly waits for the GPU, and when the
+        // GPU is done its next frame shouldn't wait behind a busy machine's
+        // other programs.
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+        for (;;) {
+            std::unique_ptr<Batch> b;
+            {
+                std::unique_lock<std::mutex> hold(m_);
+                to_worker_.wait(hold, [&] { return !queue_.empty() || stop_; });
+                if (queue_.empty()) return;  // stopping, and nothing left
+                b = std::move(queue_.front());
+                queue_.pop_front();
+                busy_ = true;
+            }
+            run(*b);
+            const Costs k = r_->take_costs();
+            done_now_.clear();
+            if (b->presents)
+                for (auto it = visibility_asked_.begin(); it != visibility_asked_.end();) {
+                    uint64_t samples = 0;
+                    const VisibilityStatus st = r_->visibility_test_result(it->first, samples);
+                    if (st == VisibilityStatus::Pending) {
+                        ++it;
+                        continue;
+                    }
+                    if (st == VisibilityStatus::Ready) done_now_.push_back({it->first, {it->second, samples}});
+                    it = visibility_asked_.erase(it);
+                }
+            {
+                std::lock_guard<std::mutex> hold(m_);
+                for (const auto& [index, done] : done_now_) visibility_done_[index] = done;
+                costs_.pipelines += k.pipelines, costs_.textures += k.textures;
+                costs_.pipeline_ms += k.pipeline_ms, costs_.texture_ms += k.texture_ms;
+                presents_done_ += b->presents;
+                busy_ = false;
+                b->clear();
+                spare_.push_back(std::move(b));
+            }
+            to_producer_.notify_all();
+        }
+    }
+    // What this side's id became (0, kDeviceDepth and kBackBufferTexture as they are).
+    uint32_t real(uint32_t id) const {
+        if (id == 0 || id == kDeviceDepth || id == DrawCmd::kBackBufferTexture) return id;
+        return id < real_.size() ? real_[id] : 0;
+    }
+    void set_real(uint32_t id, uint32_t to) {
+        if (id >= real_.size()) real_.resize(std::max<size_t>(id + 1, real_.size() * 2), 0);
+        real_[id] = to;
+    }
+    void run(Batch& b) {
+        for (const Cmd& k : b.cmds) {
+            switch (k.op) {
+            case Op::Clear: {
+                ClearArgs args;
+                std::memcpy(&args, b.bytes.at(k.at), sizeof args);
+                const Rect* rects = k.at2 == kNone ? nullptr : reinterpret_cast<const Rect*>(b.bytes.at(k.at2));
+                r_->clear(rects, k.a, k.b, args.rgba, args.depth, k.c);
+                break;
+            }
+            case Op::CopyBackToFront: r_->copy_back_to_front(); break;
+            case Op::Present: r_->present(k.a != 0); break;
+            case Op::PresentAgain: r_->present_again(); break;
+            case Op::ShowFront: r_->show_front(); break;
+            case Op::RotatePackedDisplay: r_->rotate_packed_display(); break;
+            case Op::Flush: r_->flush(); break;
+            case Op::FlushOneBehind: r_->flush_one_behind(); break;
+            case Op::SetPicture: {
+                Picture p;
+                std::memcpy(static_cast<void*>(&p), b.bytes.at(k.at), sizeof p);
+                r_->set_picture(p);
+                break;
+            }
+            case Op::SetAnisotropy: r_->set_anisotropy(k.a); break;
+            case Op::SetOverlay: r_->set_overlay(std::move(b.overlays[k.at])); break;
+            case Op::WriteFrameBuffer: r_->write_frame_buffer(k.a, b.images[k.at]); break;
+            case Op::WriteFrameBufferRect: r_->write_frame_buffer_rect(k.a, k.b, k.c, b.images[k.at]); break;
+            case Op::WriteBackBufferSamples: r_->write_back_buffer_samples(k.a, k.b, b.images[k.at]); break;
+            case Op::SetGammaRamp: {
+                uint8_t ramp[3][256];
+                std::memcpy(ramp, b.bytes.at(k.at), sizeof ramp);
+                r_->set_gamma_ramp(ramp);
+                break;
+            }
+            case Op::CreateTexture: set_real(k.a, r_->create_texture(b.textures[k.at])); break;
+            case Op::UpdateTexture:
+                if (const uint32_t id = real(k.a); !id || !r_->update_texture(id, b.textures[k.at])) {
+                    if (id) r_->destroy_texture(id);
+                    set_real(k.a, r_->create_texture(b.textures[k.at]));
+                }
+                break;
+            case Op::DestroyTexture:
+                if (const uint32_t id = real(k.a)) r_->destroy_texture(id), set_real(k.a, 0);
+                break;
+            case Op::ArenaFree: r_->arena_free(k.a, k.b); break;
+            case Op::Draw: {
+                DrawRec& rec = b.draws[k.at];
+                DrawCmd& c = rec.cmd;
+                for (uint32_t n = 0; n < 16; ++n)
+                    if (rec.attributes[n] != kNone) c.attributes[n] = reinterpret_cast<const float*>(b.bytes.at(rec.attributes[n]));
+                if (rec.indices != kNone) c.indices = reinterpret_cast<const uint32_t*>(b.bytes.at(rec.indices));
+                if (rec.indices_u16 != kNone) c.indices_u16 = b.bytes.at(rec.indices_u16);
+                if (rec.vs_uniforms != kNone) c.vs_uniforms = reinterpret_cast<const float*>(b.bytes.at(rec.vs_uniforms));
+                if (rec.fs_uniforms != kNone) c.fs_uniforms = reinterpret_cast<const float*>(b.bytes.at(rec.fs_uniforms));
+                for (uint32_t& t : c.textures) t = real(t);
+                r_->draw(c);
+                break;
+            }
+            case Op::CreateRenderTarget: set_real(k.a, r_->create_render_target(k.b, k.c)); break;
+            case Op::CreateDepthTarget: set_real(k.a, r_->create_depth_target(k.b, k.c)); break;
+            case Op::SetRenderTarget: r_->set_render_target(real(k.a), real(k.b)); break;
+            case Op::PackDepth: r_->pack_depth(real(k.a), real(k.b)); break;
+            case Op::WriteRenderTarget: r_->write_render_target(real(k.a), b.images[k.at]); break;
+            case Op::CopyFrameToTarget: {
+                const Copy& cp = b.copies[k.at];
+                r_->copy_frame_to_target(k.a, real(k.b), cp.regions, cp.samples_x, cp.samples_y);
+                break;
+            }
+            case Op::BeginVisibilityTest: r_->begin_visibility_test(); break;
+            case Op::EndVisibilityTest:
+                if (r_->end_visibility_test(k.a)) visibility_asked_[k.a] = uint64_t(k.at);
+                break;
+            }
+        }
+    }
+
+    std::unique_ptr<Renderer> r_;
+    // The game's thread's: what it mirrors, and its batch.
+    std::string device_name_;
+    bool takes_blocks_ = false, wide_lines_ = false, packs_depth_ = false, counts_visibility_ = false, stats_ = false;
+    bool visibility_open_ = false;
+    // Indices tests have ended with (else the result is Missing), and the
+    // End's number, counting them all.
+    std::unordered_map<uint32_t, uint64_t> visibility_ended_;
+    uint64_t visibility_ends_ = 0;
+    uint32_t max_anisotropy_ = 1, buffers_ = 2, back_ = 0, front_ = 0, scale_x_ = 1, scale_y_ = 1;
+    uint64_t frames_ = 0, presents_queued_ = 0;
+    Picture picture_;
+    uint32_t next_id_ = 1;
+    std::unordered_map<uint32_t, Made> made_;  // targets by this side's id (pack_depth)
+    Kept<std::vector<uint32_t>> codes_[2];  // vertex, fragment: by key
+    Kept<vsh::Program> programs_;
+    Kept<nv2a::CombinerSetup> setups_;
+    std::unique_ptr<Batch> cur_;
+    std::unordered_map<std::string, uint64_t> waits_;  // why the game's thread waited for the render thread to be idle
+    // The render thread's: what each id became, and the visibility tests
+    // ended and not yet answered (by index: the End's number).
+    std::vector<uint32_t> real_;
+    struct VisibilityDone {
+        uint64_t end = 0, samples = 0;
+    };
+    std::unordered_map<uint32_t, uint64_t> visibility_asked_;
+    std::vector<std::pair<uint32_t, VisibilityDone>> done_now_;
+    // Between them, under m_.
+    std::mutex m_;
+    std::condition_variable to_worker_, to_producer_;
+    std::deque<std::unique_ptr<Batch>> queue_;
+    std::vector<std::unique_ptr<Batch>> spare_;
+    uint64_t presents_done_ = 0;
+    std::unordered_map<uint32_t, VisibilityDone> visibility_done_;  // by index
+    bool busy_ = false, stop_ = false;
+    Costs costs_;
+    std::thread worker_;
+};
+
+}  // namespace
+
+void* render_thread_handle() { return g_render_thread.load(); }
+
+std::unique_ptr<Renderer> make_threaded(std::unique_ptr<Renderer> inner) {
+    if (!inner) return inner;
+    return std::make_unique<ThreadedRenderer>(std::move(inner));
+}
+
+}  // namespace qilin::gfx

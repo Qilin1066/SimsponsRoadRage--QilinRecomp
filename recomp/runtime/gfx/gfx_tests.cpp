@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <utility>
 
 #include "capture.hpp"
@@ -292,53 +293,53 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
             r.draw(d); expect(0, 0, 255);
         }
         d.indices_u16 = nullptr, d.index_count = 0, d.base_vertex = 0;
-        // 70,000 vertices of the draw's own (the first three the triangle):
+        // 280,000 vertices of the draw's own (the first three the triangle):
         // more than a slot's, so in arena vertices given back with the submission.
-        std::vector<float> many_pos(70000 * 4, 0.0f), many_col(70000 * 4, 0.0f);
-        for (size_t v = 0; v < 70000; ++v) std::copy_n(positions[v < 3 ? v : 0], 4, &many_pos[v * 4]), std::copy_n(colours[2], 4, &many_col[v * 4]);
+        std::vector<float> many_pos(280000 * 4, 0.0f), many_col(280000 * 4, 0.0f);
+        for (size_t v = 0; v < 280000; ++v) std::copy_n(positions[v < 3 ? v : 0], 4, &many_pos[v * 4]), std::copy_n(colours[2], 4, &many_col[v * 4]);
         d.arena[0] = d.arena[3] = gfx::DrawCmd::kNoArena, d.attributes[0] = many_pos.data(), d.attributes[3] = many_col.data();
-        d.vertex_count = 70000;
+        d.vertex_count = 280000;
         for (int k = 0; k < 2; ++k) draw_one(), expect(0, 255, 0);
-        CHECK(r.counts().arena_peak >= 70000 + 13);
-        // With the arena full, draws of 30,000 vertices: the third finds the
+        CHECK(r.counts().arena_peak >= 280000 + 13);
+        // With the arena full, draws of 120,000 vertices: the third finds the
         // slot's vertices used and no room in the arena, so the next
         // submission's slot takes it.
         std::vector<std::pair<uint32_t, uint32_t>> taken;
         for (uint32_t size = 1u << 16, at = 0; size; size /= 2)
             while (r.arena_alloc(size, &at)) taken.push_back({at, size});
-        d.vertex_count = 30000;
+        d.vertex_count = 120000;
         r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
         for (int k = 0; k < 3; ++k) r.draw(d);
         expect(0, 255, 0);
         for (auto [at, size] : taken) r.arena_free(at, size);
         r.arena_free(runs[0], 3), r.arena_free(runs[1], 10);
         (void)r.read_back_buffer();  // (the arena's vertices back once that's done)
-        // 192 draws of 1,500 vertices in one submission, each a triangle in a
+        // 192 draws of 3,000 vertices in one submission, each a triangle in a
         // cell of its own in its own colour: the draw's own vertices (more
         // than a slot has, the rest in the arena), or an arena run given back
         // as soon as it's drawn (as Direct3D does with a run that changed).
         r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
-        d.vertex_count = 1500;
-        std::vector<float> cell_pos(1500 * 4), cell_col(1500 * 4);
+        d.vertex_count = 3000;
+        std::vector<float> cell_pos(3000 * 4), cell_col(3000 * 4);
         auto cell_colour = [](uint32_t i, uint32_t j) { return std::array<int, 3>{int(i * 16), int(j * 20), int((i + j) & 1 ? 200 : 60)}; };
         for (uint32_t k = 0; k < 192; ++k) {  // 4-pixel cells, 16 across and 12 down
             const uint32_t i = k % 16, j = k / 16;
             const float x = float(i * 4), y = float(j * 4);
             const auto rgb = cell_colour(i, j);
             const float tri[3][4] = {{x, y, .5f, 1}, {x + 4, y, .5f, 1}, {x, y + 4, .5f, 1}};
-            for (size_t v = 0; v < 1500; ++v) {
+            for (size_t v = 0; v < 3000; ++v) {
                 std::copy_n(tri[v < 3 ? v : 0], 4, &cell_pos[v * 4]);
                 for (int ch = 0; ch < 3; ++ch) cell_col[v * 4 + size_t(ch)] = float(rgb[size_t(ch)]) / 255.0f;
                 cell_col[v * 4 + 3] = 1;
             }
             if (k & 1) {
                 uint32_t at = 0;
-                CHECK(r.arena_alloc(1500, &at));
+                CHECK(r.arena_alloc(3000, &at));
                 std::copy(cell_pos.begin(), cell_pos.end(), r.arena_attribute(0, at));
                 std::copy(cell_col.begin(), cell_col.end(), r.arena_attribute(3, at));
                 d.arena[0] = d.arena[3] = at;
                 r.draw(d);
-                r.arena_free(at, 1500);
+                r.arena_free(at, 3000);
             } else {
                 d.arena[0] = d.arena[3] = gfx::DrawCmd::kNoArena, d.attributes[0] = cell_pos.data(), d.attributes[3] = cell_col.data();
                 r.draw(d);
@@ -614,6 +615,65 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         }
     }
 
+    // Linear conversions start a new row at the guest pitch and handle a
+    // final odd texel without reading the padding into the output.
+    for (const uint32_t code : {0x12u, 0x1Eu, 0x3Fu}) {
+        gfx::TextureShape shape;
+        constexpr uint32_t size = (5u - 1) | (3u - 1) << 12 | (128u / 64 - 1) << 24;
+        CHECK(gfx::texture_shape(code << 8 | 0x20, size, &shape, nullptr));
+        std::vector<uint8_t> data(shape.bytes + 1, 0xBD);
+        for (uint32_t y = 0; y < shape.height; ++y) {
+            for (uint32_t x = 0; x < shape.width; ++x) {
+                uint8_t* p = data.data() + 1 + y * shape.pitch + x * 4;
+                for (uint32_t c = 0; c < 4; ++c) p[c] = uint8_t(y * 61 + x * 11 + c * 7);
+            }
+        }
+        const auto texture = gfx::decode_texture(shape, data.data() + 1);
+        for (uint32_t y = 0; y < shape.height; ++y) {
+            for (uint32_t x = 0; x < shape.width; ++x) {
+                const uint8_t* p = data.data() + 1 + y * shape.pitch + x * 4;
+                const uint8_t* o = texture.rgba.data() + (y * shape.width + x) * 4;
+                const bool abgr = code == 0x3F;
+                CHECK(o[0] == p[abgr ? 0 : 2] && o[1] == p[1] && o[2] == p[abgr ? 2 : 0] &&
+                      o[3] == (code == 0x1E ? 255 : p[3]));
+            }
+        }
+    }
+
+    // Large palettes follow the swizzled index through every mip and slice.
+    {
+        gfx::TextureShape shape;
+        CHECK(gfx::texture_shape(0x0B32u | 6u << 20 | 5u << 24 | 2u << 28 | 3u << 16, 0, &shape, nullptr));
+        std::array<uint8_t, 1024> palette{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            palette[i * 4] = uint8_t(i);
+            palette[i * 4 + 1] = uint8_t(i ^ 0x31u);
+            palette[i * 4 + 2] = uint8_t(i ^ 0x72u);
+            palette[i * 4 + 3] = uint8_t(255 - i);
+        }
+        std::vector<uint8_t> indices(shape.bytes);
+        for (size_t i = 0; i < indices.size(); ++i) indices[i] = uint8_t(i * 17);
+        const auto texture = gfx::decode_texture(shape, indices.data(), palette.data());
+        size_t source = 0;
+        for (uint32_t level = 0; level < texture.levels; ++level) {
+            const uint32_t w = texture.level_width(level), h = texture.level_height(level), d = texture.level_depth(level);
+            size_t output = texture.level_offset(0, level);
+            for (uint32_t z = 0; z < d; ++z)
+                for (uint32_t y = 0; y < h; ++y)
+                    for (uint32_t x = 0; x < w; ++x) {
+                        const auto index = indices[source + gfx::swizzle_offset(x, y, z, w, h, d)];
+                        const uint8_t* entry = palette.data() + size_t(index) * 4;
+                        CHECK(texture.rgba[output] == entry[2] && texture.rgba[output + 1] == entry[1] &&
+                              texture.rgba[output + 2] == entry[0] && texture.rgba[output + 3] == entry[3]);
+                        output += 4;
+                    }
+            source += size_t(w) * h * d;
+        }
+        const auto missing = gfx::decode_texture(shape, indices.data());
+        CHECK(missing.rgba.size() == texture.rgba.size());
+        CHECK(std::all_of(missing.rgba.begin(), missing.rgba.end(), [](uint8_t byte) { return byte == 0; }));
+    }
+
     gfx::Config cfg;
     cfg.width = 64;
     cfg.height = 48;
@@ -621,13 +681,21 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
     cfg.descriptor_sets = 32;  // a small pool, so the regressions roll over
     std::string error;
     auto r = gfx::Renderer::create(cfg, &error);
+    // QILIN_TEST_THREADED=1: every check again through the render thread (make_threaded).
+    const char* threaded_env = std::getenv("QILIN_TEST_THREADED");
+    const bool threaded = threaded_env && *threaded_env == '1';
+    if (r && threaded) {
+        r = gfx::make_threaded(std::move(r));
+        std::printf("through the render thread\n");
+    }
     if (!r) {
         if (failures) {  // the GPU-free checks above still count
             std::fprintf(stderr, "%d check(s) failed\n", failures);
             return 1;
         }
         std::printf("renderer tests skipped: %s\n", error.c_str());
-        return std::getenv("QILIN_REQUIRE_VULKAN") ? 1 : 77;
+        const char* required = std::getenv("QILIN_REQUIRE_VULKAN");
+        return required && std::string(required) == "1" ? 1 : 77;
     }
     std::printf("device: %s\n", r->device_name().c_str());
 
@@ -709,6 +777,28 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         CHECK(pixel_is(im, 10 * s, 20 * s - 1, 0, 0, 255, 255) && pixel_is(im, 12 * s, 22 * s, 0, 0, 255, 255));
         CHECK(pixel_is(im, cfg.width * s - 1, 0, 0, 0, 255, 255));
     }
+    // Every pixel of a patch in its place at uneven scales: each of the
+    // game's pixels sx wide and sy tall, the rows repeated whole.
+    for (const auto& [sx, sy] : {std::pair{3u, 2u}, std::pair{1u, 3u}}) {
+        r->set_resolution_scale(sx, sy);
+        r->clear(nullptr, 0, gfx::kClearColor, blue, 1.0f, 0);
+        gfx::Image patch{5, 3, std::vector<uint8_t>(5 * 3 * 4, 255)};
+        for (uint32_t i = 0; i < 15; ++i) patch.rgba[i * 4] = uint8_t(i * 16), patch.rgba[i * 4 + 1] = uint8_t(255 - i * 8), patch.rgba[i * 4 + 2] = uint8_t(i * 3);
+        r->write_frame_buffer_rect(r->back_index(), 7, 4, patch);
+        r->present();
+        const gfx::Image im = r->read_front_buffer_full();
+        bool all = im.width == cfg.width * sx && im.height == cfg.height * sy;
+        for (uint32_t y = 4 * sy; all && y < 7 * sy; ++y)
+            for (uint32_t x = 7 * sx; all && x < 12 * sx; ++x) {
+                const uint8_t* want = &patch.rgba[((y / sy - 4) * 5 + (x / sx - 7)) * 4];
+                all = pixel_is(im, x, y, want[0], want[1], want[2], 255);
+            }
+        CHECK(all);
+        // And nothing around it (the enlarging blit's edges).
+        CHECK(pixel_is(im, 7 * sx - 1, 4 * sy, 0, 0, 255, 255) && pixel_is(im, 12 * sx, 6 * sy, 0, 0, 255, 255));
+        CHECK(pixel_is(im, 7 * sx, 4 * sy - 1, 0, 0, 255, 255) && pixel_is(im, 11 * sx, 7 * sy, 0, 0, 255, 255));
+    }
+    r->set_resolution_scale(1, 1);
     r->set_resolution_scale(1, 1);
 
     if (argc > 1) CHECK(gfx::write_png(argv[1], front));
@@ -780,7 +870,11 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
                 CHECK(r->visibility_test_result(index, samples) == Status::Ready && samples == 128);
                 CHECK(r->begin_visibility_test());
                 CHECK(r->end_visibility_test(index));
-                CHECK(r->visibility_test_result(index, samples) == Status::Ready && samples == 0);
+                Status empty = r->visibility_test_result(index, samples);
+                // (Through the render thread pending until it has caught up.)
+                for (int poll = 0; threaded && empty == Status::Pending && poll < 100000; ++poll)
+                    std::this_thread::yield(), empty = r->visibility_test_result(index, samples);
+                CHECK(empty == Status::Ready && samples == 0);
                 CHECK(r->validation_errors() == 0);
             } else {
                 std::puts("precise visibility queries unsupported on this device");
@@ -1023,7 +1117,8 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
             const gfx::TextureData cpu2 = gfx::decode_texture(shape, next.data());
             CHECK(r->update_texture(tex, gfx::texture_blocks(shape, next.data())));
             CHECK(drawn(tex, cpu2) <= kBcTolerance);
-            CHECK(!r->update_texture(tex, cpu2));  // another shape (RGBA): refused
+            if (!threaded) CHECK(!r->update_texture(tex, cpu2));  // another shape (RGBA): refused
+            else CHECK(r->update_texture(tex, cpu2) && drawn(tex, cpu2) == 0);  // made again, as RGBA
             r->destroy_texture(tex);
             const uint32_t plain = r->create_texture(cpu);
             CHECK(drawn(plain, cpu) == 0);
@@ -1158,7 +1253,7 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
             for (int how = 0; how < 3; ++how) CHECK(drawn(packed, how) == drawn(rgba, how));
             gfx::TextureData colour = next;
             colour.rgba[kind == 3 ? 2 : 1] ^= 1;
-            CHECK(!r->update_texture(packed, colour));
+            CHECK(r->update_texture(packed, colour) == threaded);  // (through the render thread made again instead)
             r->destroy_texture(packed);
             r->destroy_texture(rgba);
         }

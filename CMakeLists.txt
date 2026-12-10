@@ -178,6 +178,9 @@ add_test(NAME qilin_file_io_tests COMMAND qilin_file_io_tests)
 add_executable(qilin_tests recomp/tests/tests.cpp)
 target_link_libraries(qilin_tests PRIVATE qilin_core qilin_warnings)
 qilin_tool(qilin_tests)
+# The real qilin too (its identify on a Unicode folder name, through the command line).
+target_compile_definitions(qilin_tests PRIVATE QILIN_EXE="$<TARGET_FILE:qilin>")
+add_dependencies(qilin_tests qilin)
 add_test(NAME qilin_tests COMMAND qilin_tests)
 
 # The downloads' launcher, `Play Road Rage` (tools/player-kit/launcher:
@@ -257,7 +260,7 @@ target_link_libraries(qilin_volk PUBLIC ${CMAKE_DL_LIBS})
 add_library(qilin_file_store STATIC recomp/runtime/platform/file_store.cpp)
 target_include_directories(qilin_file_store PUBLIC recomp/runtime/platform)
 target_link_libraries(qilin_file_store PRIVATE qilin_warnings)
-add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/capture.cpp recomp/runtime/gfx/vsh.cpp
+add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/threaded_renderer.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/capture.cpp recomp/runtime/gfx/vsh.cpp
     recomp/runtime/gfx/spirv.cpp recomp/runtime/gfx/nv2a_vs.cpp recomp/runtime/gfx/nv2a_ps.cpp recomp/runtime/gfx/shader_cache.cpp recomp/runtime/gfx/texture.cpp)
 target_include_directories(qilin_gfx PUBLIC recomp/runtime/gfx PRIVATE recomp/runtime)
 target_link_libraries(qilin_gfx PUBLIC qilin_volk qilin_file_store PRIVATE qilin_warnings)
@@ -282,6 +285,8 @@ add_executable(qilin_gfx_tests recomp/runtime/gfx/gfx_tests.cpp)
 target_link_libraries(qilin_gfx_tests PRIVATE qilin_gfx qilin_warnings)
 add_test(NAME qilin_gfx_tests COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME qilin_gfx_tests_threaded COMMAND qilin_gfx_tests)
+set_tests_properties(qilin_gfx_tests_threaded PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_TEST_THREADED=1)
 add_executable(qilin_shader_cache_tests recomp/runtime/gfx/shader_cache_tests.cpp)
 target_link_libraries(qilin_shader_cache_tests PRIVATE qilin_gfx qilin_warnings)
 add_test(NAME qilin_shader_cache_tests COMMAND qilin_shader_cache_tests)
@@ -425,9 +430,13 @@ add_library(qilin_host STATIC recomp/runtime/host/host.cpp recomp/runtime/host/k
                               recomp/runtime/host/sched.cpp recomp/runtime/host/kernel_io.cpp recomp/runtime/host/call_guest.cpp
                               recomp/runtime/host/guest_ram.cpp recomp/runtime/host/tsc.cpp recomp/runtime/host/clock.cpp recomp/runtime/host/game_native.cpp recomp/runtime/host/xinput.cpp recomp/runtime/host/input_script.cpp recomp/runtime/host/dsound.cpp
                               recomp/runtime/host/d3d.cpp recomp/runtime/host/aspect.cpp recomp/runtime/host/texture_packs.cpp
-                              recomp/runtime/host/game_hooks.cpp recomp/runtime/host/crash_fibers.cpp)
+                              recomp/runtime/host/game_hooks.cpp recomp/runtime/host/crash_fibers.cpp
+                              recomp/runtime/host/profiler.cpp recomp/runtime/host/precise_wait.cpp)
 target_include_directories(qilin_host PUBLIC recomp/runtime/host PRIVATE recomp/src)
 target_link_libraries(qilin_host PUBLIC qilin_runtime qilin_gfx qilin_audio qilin_platform qilin_ui PRIVATE qilin_warnings)
+if(WIN32)
+    target_link_libraries(qilin_host PRIVATE dbghelp)  # QILIN_PROFILE's names (host/profiler.cpp)
+endif()
 add_executable(qilin_host_tests recomp/runtime/host/host_tests.cpp recomp/runtime/dispatch.cpp tools/player-kit/link_check.cpp)
 target_link_libraries(qilin_host_tests PRIVATE qilin_host qilin_warnings)
 add_test(NAME qilin_host_tests COMMAND qilin_host_tests)
@@ -446,6 +455,12 @@ set_tests_properties(qilin_d3d_vertex_cache_tests PROPERTIES SKIP_RETURN_CODE 77
 # access outside guest memory faults instead, and guest_ram.cpp's fault
 # handler stops the runtime naming the guest address, at no cost per access.
 option(QILIN_CHECKED_MEMORY "Bounds-check every guest memory access in lifted code" OFF)
+if(QILIN_CHECKED_MEMORY)
+    # The kernel's suspicious-but-survivable calls (a free of something that
+    # isn't an allocation's base) stop the runtime in a checked build; a
+    # release build logs them once.
+    target_compile_definitions(qilin_host PRIVATE QILIN_CHECKED_BUILD)
+endif()
 function(qilin_runner target)   # ARGN: the generated sources
     add_executable(${target} recomp/runtime/host/run.cpp recomp/runtime/dispatch.cpp ${ARGN})
     target_include_directories(${target} PRIVATE recomp/src)
@@ -583,7 +598,7 @@ if(QILIN_PLAYER_KIT)
             # The system libraries SDL3 and the runtime need (MinGW names).
             # Lifted calls nest as deeply as the guest's: a 16 MB main stack.
             set(kit_system_libraries -lm -lkernel32 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lversion -luuid -ladvapi32
-                -lsetupapi -lshell32 -ldinput8 -lwinspool -lcomdlg32 -lbcrypt)
+                -lsetupapi -lshell32 -ldinput8 -lwinspool -lcomdlg32 -lbcrypt -ldbghelp)  # (dbghelp: QILIN_PROFILE's names)
             set(kit_ldflags "-static -O2 -Wl,--stack,16777216")
             set(kit_link_options -static -Wl,--stack,16777216)
             set(kit_icon " $kit/lib/icon.o")

@@ -1459,8 +1459,10 @@ void pump_audio(rt::Context&) {
         int playing = 0;
         for (auto& [addr, b] : d.buffers)
             if (b->voice.playing()) ++playing;
-        std::printf("qilin_run: sound at %.0f s: %d voices playing, %llu frames mixed, peak %.3f, %d frames queued for the device, trim %.4f\n",
+        std::printf("qilin_run: sound at %.0f s: %d voices playing, %llu frames mixed, peak %.3f; the device: %llu frames taken, "
+                    "%llu dropped, %d queued, trim %.4f\n",
                     std::chrono::duration<double>(now - started).count(), playing, (unsigned long long)d.mixed, double(d.peak),
+                    (unsigned long long)(d.out ? d.out->pushed() : 0), (unsigned long long)(d.out ? d.out->dropped() : 0),
                     d.out ? d.out->queued_frames() : -1, d.out ? double(d.out->trim()) : 0.0);
         std::fflush(stdout);
         d.peak = 0;

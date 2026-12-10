@@ -631,6 +631,7 @@ int main() {
             CHECK(g.call("NtFlushBuffersFile", {out, iosb}) == 0);
             CHECK(g.call("NtClose", {out}) == 0);
         }
+        host::finish_file_work();  // the history's copies (and the closes) on a thread of their own
         std::string kept;
         std::getline(std::ifstream(history / "1.bin", std::ios::binary), kept);
         CHECK(kept == "55");
@@ -669,6 +670,10 @@ int main() {
         CHECK(g.call("NtSetInformationFile", {rw, iosb, off, 8, 14}) == 0xC000000D);
         CHECK(g.call("NtSetInformationFile", {rw, iosb, off, 1, 20}) == 0xC0000004);
         CHECK(g.call("NtSetInformationFile", {rw, iosb, off, 0, 13}) == 0xC0000004);
+        // Deleting needs DELETE access, by disposition or on close (GBTGhoulies' checks).
+        g.put32(buf, 1);
+        CHECK(g.call("NtSetInformationFile", {rw, iosb, buf, 1, 13}) == 0xC0000022);
+        CHECK(g.call("NtCreateFile", {handle, 0xC0100000, save_name, iosb, 0, 0x80, 0, 3, 0x1060}) == 0xC0000022);
         CHECK(g.call("NtQueryInformationFile", {rw, iosb, buf, 8, 14}) == 0 && g.u32(buf) == 0 && g.u32(buf + 4) == 0);
         // A handle that isn't one: its IO_STATUS_BLOCK says so too.
         CHECK(g.call("NtReadFile", {0xFFFCu, 0, 0, 0, iosb, buf, 1, 0}) == 0xC0000008 && g.u32(iosb) == 0xC0000008);
@@ -700,6 +705,7 @@ int main() {
         CHECK(g.call("NtSetInformationFile", {doomed, iosb, yes, 1, 13}) == 0);
         CHECK(g.call("NtClose", {doomed}) == 0);
         CHECK(!fs::exists(root / "hdd" / "partition1" / "save.dat"));
+        host::finish_file_work();
         CHECK(fs::file_size(history / "1.bin") == 7);
 #if !defined(_WIN32)
         // A real write failure is never success, and stays one through the
@@ -745,6 +751,7 @@ int main() {
         g.put32(buf, 0);
         CHECK(g.call("NtReadFile", {cfg, 0, 0, 0, iosb, buf, 0x200, off}) == 0 && g.u32(buf) == 0x97315286);
         CHECK(g.call("NtClose", {cfg}) == 0);
+        host::finish_file_work();  // nothing still open on the closer's thread
         fs::remove_all(root, ec);
     }
 
@@ -1086,6 +1093,36 @@ int main() {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 3);
         CHECK(text.find("guest memory access at 7FFE1230") != std::string::npos);
     }
+    // A write to read-only data (protect_guest_pages: the XBE's read-only
+    // sections) stops the runtime, naming the address as read-only data;
+    // reading there is fine.
+    {
+        int out[2];
+        CHECK(pipe(out) == 0);
+        const pid_t child = fork();
+        if (child == 0) {
+            dup2(out[1], 2);
+            std::string why;
+            uint8_t* base = host::map_guest_ram(0x100000, &why);
+            if (!base) std::_Exit(10);
+            base[0x20010] = 7;
+            if (!host::protect_guest_pages(0x1F800, 0x22000, &why)) std::_Exit(12);  // whole host pages only
+            base[0x1F900] = 1;                                 // the partial page before stays writable
+            if (base[0x20010] != 7) std::_Exit(13);            // reads still work
+            volatile uint8_t* ro = base + 0x20010u;
+            *ro = 1;
+            std::_Exit(11);                                    // not reached
+        }
+        close(out[1]);
+        std::string text;
+        char buf[256];
+        for (ssize_t n; (n = read(out[0], buf, sizeof buf)) > 0;) text.append(buf, size_t(n));
+        close(out[0]);
+        int status = 0;
+        waitpid(child, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 3);
+        CHECK(text.find("wrote to read-only data at 00020010") != std::string::npos);
+    }
     // A wrapped register + displacement that faults (here a write to a
     // read-only page in RAM's first 64 KB, protected in the wrap view too)
     // names the wrapped address and says it wrapped.
@@ -1307,6 +1344,8 @@ int main() {
         CHECK(g.u32(previous) == 0);
         g.put32(previous, 0x1234);
         CHECK(g.call("NtReleaseSemaphore", {handle, 0x7FFFFFFF, previous}) == 0xC0000047);
+        CHECK(g.call("RtlNtStatusToDosError", {0xC0000047}) == 298);  // ERROR_TOO_MANY_POSTS
+        CHECK(g.call("RtlNtStatusToDosError", {0xC0000005}) == 998);  // ERROR_NOACCESS
         CHECK(g.u32(previous) == 0x1234);
         CHECK(g.call("NtReleaseSemaphore", {handle, 0, 0}) == 0xC000000D);
         CHECK(g.call("NtWaitForSingleObject", {handle, 0, immediate}) == 0);

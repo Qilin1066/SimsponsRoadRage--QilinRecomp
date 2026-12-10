@@ -245,6 +245,19 @@ public:
     virtual void flush() = 0;
     // Submits what's recorded and waits for all of this renderer's work.
     virtual void finish() = 0;
+    // The guest's BlockUntilIdle (Road Rage's after every Swap): finish,
+    // where the renderer runs on the caller's thread. Through make_threaded
+    // the game's thread doesn't wait: what's recorded is handed on, and the
+    // render thread, when it gets there, waits for the GPU to finish all but
+    // the newest submission (flush_one_behind). Nothing the guest can see
+    // depends on the wait (whatever reads the renderer's results waits for
+    // the render thread itself), and a wait every frame would leave the
+    // render thread nothing to do alongside the game; the render thread's
+    // wait keeps the GPU's queue to one frame when it's the slower, so the
+    // picture isn't the three frames behind its slots would allow.
+    virtual void block_until_idle() { finish(); }
+    // Submits what's recorded, then waits for every submission but the newest.
+    virtual void flush_one_behind() { finish(); }
     // Reports whether an already submitted batch still runs on the GPU.
     virtual bool busy() const = 0;
 
@@ -255,6 +268,8 @@ public:
     virtual bool begin_visibility_test() = 0;
     virtual bool end_visibility_test(uint32_t index) = 0;
     virtual VisibilityStatus visibility_test_result(uint32_t index, uint64_t& samples) = 0;
+    // Whether the device counts samples precisely, which begin_visibility_test needs.
+    virtual bool counts_visibility() const = 0;
 
     // Reads a frame buffer back: the front buffer (the last frame presented)
     // or the back buffer as drawn so far.
@@ -299,7 +314,9 @@ public:
     virtual bool wide_lines() const = 0;
     // New texels for a texture made by create_texture, of the same shape,
     // into its image (draws recorded before see the old ones); false, and
-    // nothing done, for another shape.
+    // nothing done, for another shape. Through make_threaded always true:
+    // one of another shape is made again under the same id (what the caller
+    // does with a refusal: destroy it, make a new one).
     virtual bool update_texture(uint32_t id, const TextureData& data) = 0;
     virtual void destroy_texture(uint32_t id) = 0;
 
@@ -342,6 +359,8 @@ public:
     // stencil. For a draw that reads a depth surface as a colour texture.
     // False where the device can't sample its depth format.
     virtual bool pack_depth(uint32_t depth_target, uint32_t render_target) = 0;
+    // Whether pack_depth can work here at all (the device samples its depth format).
+    virtual bool packs_depth() const = 0;
     // Inverse of pack_depth for a color surface that aliases a D24S8
     // attachment. Both targets have the same dimensions.
     virtual bool unpack_depth(uint32_t render_target, uint32_t depth_target) = 0;
@@ -391,7 +410,21 @@ public:
     virtual void set_resolution_scale(uint32_t x, uint32_t y) = 0;
     virtual uint32_t resolution_scale_x() const = 0;
     virtual uint32_t resolution_scale_y() const = 0;
+
+    // Returns once every overlay callback of the frames presented so far has
+    // run: what it draws from (the menu's draw data) can change after that.
+    // At once where presenting happens in the call itself.
+    virtual void finish_overlay() {}
 };
+
+// The renderer's work on a thread of its own (threaded_renderer.cpp): the
+// same interface, its calls queued for that thread in order, those that
+// answer with what the renderer holds waiting for the queue to empty.
+// The caller's thread runs at most a frame ahead of it.
+std::unique_ptr<Renderer> make_threaded(std::unique_ptr<Renderer> inner);
+// The newest render thread's native handle (a HANDLE on Windows), or null:
+// for QILIN_PROFILE_THREAD=render (host/profiler.cpp).
+void* render_thread_handle();
 
 // Whether the cache's companion library starts with a usable pipeline entry.
 bool has_pipeline_library(const std::string& pipeline_cache);

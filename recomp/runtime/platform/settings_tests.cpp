@@ -157,7 +157,7 @@ int main() {
         CHECK(y == 3 && x >= 3);
     }
     // The keys the program keeps for itself can't be given to the game.
-    CHECK(key_reserved("Escape") && key_reserved("F1") && key_reserved("F11") && !key_reserved("Space"));
+    CHECK(key_reserved("Escape") && key_reserved("F1") && key_reserved("F9") && key_reserved("F11") && !key_reserved("Space"));
 
     // A data folder outside the code page (on Windows, a Japanese or accented
     // user name in LOCALAPPDATA): the folder is the one named, the settings

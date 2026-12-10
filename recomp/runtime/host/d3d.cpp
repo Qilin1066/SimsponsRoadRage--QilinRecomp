@@ -59,6 +59,7 @@
 #include "vsh.hpp"
 #include "clock.hpp"
 #include "host.hpp"
+#include "profiler.hpp"
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
 #include "scarface_build.hpp"
@@ -274,6 +275,16 @@ struct FrontCache {
         s.key = key, s.value = &v;
         return v;
     }
+    // The value under `key`, or null: nothing added.
+    template <class Map>
+    V* find(Map& map, uint64_t key) {
+        Slot& s = slots[KeyHash{}(key) & 255];
+        if (s.value && s.key == key) return s.value;
+        const auto it = map.find(key);
+        if (it == map.end()) return nullptr;
+        s.key = key, s.value = &it->second;
+        return s.value;
+    }
     void clear() { slots.fill({}); }
 };
 
@@ -475,6 +486,11 @@ struct Device {
         uint32_t seen = 0;               // track.gen when they were last found the same (0: compare)
     };
     std::unordered_map<uint64_t, VertexRun, KeyHash> vertex_runs;
+    // Runs seen in one frame only so far, by key: the swap they were first
+    // drawn in. A run takes room in the vertex arena once it's drawn again
+    // in a later frame (stream_from_arena).
+    std::unordered_map<uint64_t, uint32_t, KeyHash> run_candidates;
+    uint64_t runs_admitted = 0, runs_turned_away = 0;
     bool muted = false;  // the sound off while the window lacks the focus (apply_volume)
     uint32_t arena_full = 0;  // runs converted for their draw only, for want of room in the arena
     uint32_t vertex_pressure_sweep = UINT32_MAX;  // the last swap swept for lack of arena space
@@ -489,6 +505,7 @@ struct Device {
         uint64_t guest = 0;     // hash of the guest bytes when last rendered
         uint32_t pitch = 0;     // bytes a row, for a linear one
         uint32_t checked_swap = ~0u, checked_epoch = ~0u;  // when guest was last compared with the memory
+        uint32_t seen = 0;  // the write-tracking generation that comparison vouches for (texture_since; 0 for none)
         bool guest_current = false;  // the GPU image has no unmirrored writes
     };
     std::map<uint32_t, TargetTexture> targets;
@@ -717,6 +734,31 @@ void debug_memory(rt::Context& c, const Device& d) {
 // until just before the refresh (from when the last acquire returned), then
 // the acquire: the processor is held a millisecond or so at most.
 constexpr auto kYield = std::chrono::milliseconds(2);
+// A frame's wait ends at its time: asleep until kFinish before it (the
+// guest's other threads running), then precisely (a spin, holding the
+// processor: the others have the rest of the frame). The scheduler's sleep
+// wakes on the clock thread's next look, a millisecond or two late, which
+// made frames at 60 fps 16.7 ms and 17.7 ms by turns in GBTGhoulies (its
+// self test's 90th percentile was 17.6 ms) and, catching up, shorter ones
+// after. Under virtual time a plain wait to `t`, as before: the clock moves
+// only as the guest does, so there's nothing to correct, and a run stays
+// the same frame for frame.
+constexpr auto kFinish = std::chrono::microseconds(2500);  // the scheduler gave the thread back up to 2.1 ms late
+void pace_to(std::chrono::steady_clock::time_point t) {
+    using Clock = std::chrono::steady_clock;
+    if (host::clock::is_virtual()) {
+        host::sched::sleep_until(t);
+        return;
+    }
+    auto ms = [](Clock::duration x) { return std::chrono::duration<double, std::milli>(x).count(); };
+    double sched_late = 0;
+    if (t - Clock::now() > kFinish) {
+        host::sched::pace_until(t - kFinish);
+        sched_late = std::max(0.0, ms(Clock::now() - (t - kFinish)));
+    }
+    host::sched::precise_wait_until(t);
+    profiler::wait_ended(sched_late, std::max(0.0, ms(Clock::now() - t)));
+}
 void frame_pacing(rt::Context& c, Device& d) {
     debug_memory(c, d);
     using Rate = platform::Settings::FrameRate;
@@ -728,8 +770,7 @@ void frame_pacing(rt::Context& c, Device& d) {
         }
         const uint32_t target = std::max(d.vblanks + d.interval, vblanks_elapsed(d) + 1);
         // The thread blocks until then, as on the console: other guest threads run.
-        host::sched::sleep_until(d.epoch + std::chrono::duration_cast<Clock::duration>(
-                                               std::chrono::duration<double>(double(target) / kVblankHz)));
+        pace_to(d.epoch + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(target) / kVblankHz)));
         d.vblanks = target;
         return;
     }
@@ -744,20 +785,33 @@ void frame_pacing(rt::Context& c, Device& d) {
     const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / hz));
     const auto now = Clock::now();
     bool by_display = false;
+    // A frame with time to spare waits for its time, the guest's other
+    // threads running meanwhile. One that's late gives way for up to kYield
+    // only while they have something to do: in GBTGhoulies a frame of 15 ms
+    // of work then made 18 with an idle processor and missed its time.
+    auto give_way = [&](Clock::time_point wake) {
+        if (wake >= now + kYield) return pace_to(wake);
+        if (wake > now) pace_to(wake);
+        host::sched::yield_until(now + kYield);
+    };
     if (d.picture.vsync && d.config.window && d.frame_rate != Rate::Sixty) {
         const auto before_refresh = d.last_refresh + period - std::chrono::microseconds(1500);
-        host::sched::sleep_until(std::max(now + kYield, before_refresh));
+        give_way(before_refresh);
         by_display = d.renderer->acquire_early();
         if (by_display) d.last_refresh = Clock::now();
     }
     if (!by_display) {
-        auto wake = now + kYield;
         if (d.frame_rate == Rate::Display || d.frame_rate == Rate::Sixty) {
             d.next_frame += period;
             if (d.next_frame < now - period || d.next_frame > now + 2 * period) d.next_frame = now;  // fell behind, or a new start
-            wake = std::max(wake, d.next_frame);
+            give_way(d.next_frame);
+        } else {
+            // Unlimited: the others have up to kYield, but only while one of
+            // them is ready. A sleep of kYield, ending on the clock thread's
+            // next look, was three quarters of a frame in GBTGhoulies' self
+            // test (a median frame of 4.5 ms, 3.2 of them waiting).
+            host::sched::yield_until(now + kYield);
         }
-        if (wake > Clock::now()) host::sched::sleep_until(wake);
     }
     d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
 }
@@ -1044,6 +1098,20 @@ void create_device(rt::Context& c) {
     // park (window.hpp), giving it the processor to get there.
     if (platform::Window* w = d->config.window) w->set_park_pause([] { guest_pause(std::chrono::milliseconds(5)); });
 #endif
+    // Its work on a thread of its own (gfx::make_threaded, GBTGhoulies'
+    // 0.51.0): this thread translates the game's calls and goes on with the
+    // game. Off on Apple's systems for now (the window's calls belong on the
+    // main thread there), and with QILIN_RENDER_THREAD=0;
+    // QILIN_RENDER_THREAD=1 turns it on.
+    {
+        const char* e = std::getenv("QILIN_RENDER_THREAD");
+#if defined(__APPLE__)
+        const bool threaded = e && *e == '1';
+#else
+        const bool threaded = !e || *e != '0';
+#endif
+        if (threaded) d->renderer = gfx::make_threaded(std::move(d->renderer));
+    }
     for (int k = 0; k < 3; ++k)
         for (int i = 0; i < 256; ++i) d->gamma[k][i] = uint8_t(i);
     if (d->config.settings) apply_settings(*d, *d->config.settings);
@@ -1227,6 +1295,11 @@ bool ranges_overlap(const std::map<uint32_t, uint32_t>& set, uint32_t lo, uint32
     return it != set.begin() && std::prev(it)->second > lo;
 }
 
+// The address the tracking keeps a page under: the kernel's two RAM windows
+// (0x80000000, 0xF0000000) are aliases of RAM's physical pages, kept under
+// RAM's own address. The title's virtual memory above RAM (below
+// 0x80000000) is its own.
+uint32_t tracked_address(uint32_t a) { return a >= rt::kRamCachedAlias ? a & 0x0FFFFFFFu : a; }
 uint64_t track_changed_pages(Device::Tracking& t, uint32_t lo, uint64_t bytes) {
     const uint32_t gen = t.paged = ++t.gen;
     const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(t.page_gen.size()) << kTrackPageBits);
@@ -1240,6 +1313,7 @@ uint64_t track_changed_pages(Device::Tracking& t, uint32_t lo, uint64_t bytes) {
 // thread that doesn't draw, whose writes may come at any time.
 void track_write(Device& d, uint32_t lo, uint64_t bytes, bool freed, bool foreign) {
     Device::Tracking& t = d.track;
+    lo = tracked_address(lo);
     const uint64_t hi = track_changed_pages(t, lo, bytes);
     if (lo >= hi) return;
     if (foreign) ranges_add(t.foreign, lo, uint32_t(hi));
@@ -1257,6 +1331,7 @@ Since texture_since(const Device& d, uint32_t lo, uint64_t bytes, uint32_t seen)
     if (!t.exact) return Since::EachFrame;
     // Nothing paged since (the open ranges change only with pages): as it was.
     if (seen && seen >= t.paged) return Since::Same;
+    lo = tracked_address(lo);
     const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(t.page_gen.size()) << kTrackPageBits);
     if (lo >= hi || ranges_overlap(t.freed, lo, uint32_t(hi)) || ranges_overlap(t.foreign, lo, uint32_t(hi))) return Since::EachFrame;
     if (!seen || t.everything > seen) return Since::Compare;
@@ -1369,7 +1444,7 @@ void block_on_time(rt::Context& c) { ret(c, c.eax, 8); }
 void kick_off(rt::Context& c) { ret(c, c.eax, 0); }
 // VOID D3D_KickOffAndWaitForIdle(), also exposed as D3DDevice_BlockUntilIdle.
 void kick_off_and_wait(rt::Context& c) {
-    if (g_device) g_device->renderer->finish();
+    if (g_device) g_device->renderer->block_until_idle();  // (through the render thread: no wait)
     ret(c, c.eax, 0);
 }
 
@@ -1667,7 +1742,12 @@ void capture_step(Device& d) {
              d.renderer->device_name().c_str(), d.renderer->resolution_scale_x(), d.renderer->resolution_scale_y(), s ? s->aspect_w : 0u,
              s ? s->aspect_h : 0u, s ? int(s->frame_rate) : -1, s ? int(s->vsync) : -1, s ? int(s->smaa) : -1, s ? int(s->fsr) : -1, d.swaps,
              d.swaps + gfx::capture::kFrames - 1);
-    gfx::capture::begin(qilin::native_path(d.config.settings_folder), d.swaps, header);
+    const std::filesystem::path folder = qilin::native_path(d.config.settings_folder);
+    if (gfx::capture::begin(folder, d.swaps, header, true)) {  // with the program's output
+        const std::filesystem::path ini = platform::settings_file(folder);
+        std::error_code ec;
+        std::filesystem::copy_file(ini, gfx::capture::dir() / ini.filename(), ec);  // the settings as they are (none yet: nothing)
+    }
 }
 
 // The race's map at a wide shape. The game draws it, flat and 3D, in a
@@ -2065,6 +2145,12 @@ void long_frames(Device& d, std::chrono::steady_clock::time_point present_from) 
                          costs.texture_ms, ms(now - present_from), ms(capture), std::chrono::duration<double>(now.time_since_epoch()).count());
         }
         usual = usual > 0 ? usual + (std::min(total, usual * 4) - usual) * 0.05 : total;
+        // A capture's frames (the one that opened it on) are the capture's
+        // cost, not the game's: the profile (QILIN_PROFILE) keeps them apart.
+        static bool capture_was_open = false;
+        const bool capture_open = gfx::capture::active();
+        profiler::frame(total, ms(present_from - d.frame_began - capture), capture_was_open || capture_open);
+        capture_was_open = capture_open;
     }
     d.frame_began = now;
 }
@@ -2221,6 +2307,8 @@ void swap(rt::Context& c) {
     d.flat_now.clear();
     d.race_before = std::exchange(d.race_now, false);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
+    if (d.swaps % 16 == 0)  // a run not drawn again within 16 frames starts over as new
+        std::erase_if(d.run_candidates, [&](const auto& kv) { return d.swaps - kv.second > 16; });
     // (The render target stays: the back buffer's object is still the back buffer.)
     frame_pacing(c, d);
     service_vblank(c, d);
@@ -2252,11 +2340,12 @@ void swap(rt::Context& c) {
         std::fprintf(stderr,
                      "qilin: frame %u: %llu draws; pipeline binds %.1f%%, descriptor-set binds %.1f%%, vertex-buffer binds in %.1f%% (%llu calls); "
                      "arena at most %u vertices (full %u times, %llu pressure sweeps), %u attribute planes; draws' own vertices in the arena %u times; "
-                     "submissions for room %u\n",
+                     "submissions for room %u; runs admitted to the arena %llu, drawn in one frame only %llu (%zu waiting)\n",
                      d.swaps, static_cast<unsigned long long>(k.draws), double(k.pipeline_binds) * per, double(k.set_binds) * per,
                      double(k.vertex_bind_draws) * per, static_cast<unsigned long long>(k.vertex_binds), k.arena_peak, d.arena_full,
                      static_cast<unsigned long long>(d.vertex_pressure_sweeps), k.planes,
-                     k.own_in_arena, k.room_submissions);
+                     k.own_in_arena, k.room_submissions, static_cast<unsigned long long>(d.runs_admitted),
+                     static_cast<unsigned long long>(d.runs_turned_away), d.run_candidates.size());
     }
     deliver_frame(d);
     pump_audio(c);
@@ -2865,6 +2954,12 @@ void convert_attribute(const uint8_t* p, uint32_t format, float* out) {
 
 // A run of `count` attributes `stride` bytes apart, as convert_attribute
 // converts each, with the format chosen once for the run.
+// A byte over 255 as a float, each the same quotient as the division.
+const std::array<float, 256> kUnorm8 = [] {
+    std::array<float, 256> t{};
+    for (uint32_t k = 0; k < 256; ++k) t[k] = float(k) / 255.0f;
+    return t;
+}();
 // F with `size` floats: each vertex's copied with the size known at compile
 // time (a copy of a run-time size was a call to memcpy for each vertex).
 template <uint32_t size>
@@ -2886,7 +2981,7 @@ void convert_attribute_run(const uint8_t* p, uint32_t stride, uint32_t count, ui
         }
     } else if (type == 0 && size == 4) {  // UB_D3D colour
         for (uint32_t i = 0; i < count; ++i, p += stride, out += 4)
-            out[0] = p[2] / 255.0f, out[1] = p[1] / 255.0f, out[2] = p[0] / 255.0f, out[3] = p[3] / 255.0f;
+            out[0] = kUnorm8[p[2]], out[1] = kUnorm8[p[1]], out[2] = kUnorm8[p[0]], out[3] = kUnorm8[p[3]];
     } else {
         for (uint32_t i = 0; i < count; ++i, p += stride, out += 4) convert_attribute(p, format, out);
     }
@@ -2996,7 +3091,21 @@ bool stream_from_arena(rt::Context& c, Device& d, const VertexDeclaration& decl,
     rt::check(mem(c), src_at, span, 0);
     const uint8_t* src = mem(c).base + src_at;
     const uint64_t key = (uint64_t(stream_at) << 32 | stride) * 0x9E3779B97F4A7C15ull ^ uint64_t(count) * 0xC2B2AE3D27D4EB4Full ^ layout.hash;
-    Device::VertexRun& r = d.vertex_runs_front.get(d.vertex_runs, key);
+    // Admission: a run gets room in the arena only when it is drawn again in
+    // a later frame than its first (GBTGhoulies: meshes made at a new
+    // address every frame filled the arena with runs never drawn again, and
+    // the scenery's draws were converted for their draw only, every frame).
+    // Its first frame a run is converted for each draw, as a run without
+    // room is.
+    Device::VertexRun* run = d.vertex_runs_front.find(d.vertex_runs, key);
+    if (!run) {
+        const auto [candidate, inserted] = d.run_candidates.try_emplace(key, d.swaps);
+        if (inserted || candidate->second == d.swaps) return ++d.runs_turned_away, false;
+        d.run_candidates.erase(candidate);
+        ++d.runs_admitted;
+        run = &d.vertex_runs_front.get(d.vertex_runs, key);
+    }
+    Device::VertexRun& r = *run;
     const bool same_run = r.at == stream_at && r.stride == stride && r.count == count && r.layout == layout.hash && r.base == base;
     if (!same_run) {  // new, or another run under the same key: start over
         forget_vertex_run(d, r);
@@ -3186,9 +3295,16 @@ uint64_t hash_bytes(const uint8_t* p, size_t n, uint64_t h = 0x9E3779B97F4A7C15u
     return h ^ n;
 }
 
+// A byte over 255 as a float, from a table (the same values: GBTGhoulies
+// found its 19 colours a draw, four divisions each, 1.6% of the game's thread).
+const std::array<float, 256> kByteFloat = [] {
+    std::array<float, 256> t{};
+    for (uint32_t i = 0; i < 256; ++i) t[i] = float(i) / 255.0f;
+    return t;
+}();
 void color_to_float(uint32_t argb, float* out) {
-    out[0] = float(argb >> 16 & 0xFF) / 255.0f, out[1] = float(argb >> 8 & 0xFF) / 255.0f, out[2] = float(argb & 0xFF) / 255.0f;
-    out[3] = float(argb >> 24) / 255.0f;
+    out[0] = kByteFloat[argb >> 16 & 0xFF], out[1] = kByteFloat[argb >> 8 & 0xFF], out[2] = kByteFloat[argb & 0xFF];
+    out[3] = kByteFloat[argb >> 24];
 }
 
 gfx::BlendFactor blend_factor(const char* fn, uint32_t v) {
@@ -3266,6 +3382,8 @@ enum Rs : uint32_t {
     kRsPsTextureModes = 117, kRsVertexBlend = 118, kRsFogColor = 119, kRsTwoSidedLighting = 122, kRsNormalizeNormals = 123,
     kRsZEnable = 124, kRsStencilEnable = 125, kRsStencilFail = 126, kRsFrontFace = 127, kRsCullMode = 128, kRsTextureFactor = 129,
     kRsZBias = 130, kRsLineWidth = 138,
+    // Read only to say so when they aren't at their defaults (the draw's notices).
+    kRsFillMode = 120, kRsBackFillMode = 121, kRsLogicOp = 131,
 };
 constexpr uint32_t kRsCount = kRsLineWidth + 1;
 
@@ -3634,6 +3752,8 @@ void cpu_frame_to_guest(rt::Context& c, Device& d, uint32_t index) {
                 q[0] = p[2], q[1] = p[1], q[2] = p[0], q[3] = p[3];  // B, G, R, A in memory
             }
         }
+    // A texture over the frame's memory sees the write (GBTGhoulies' 7a0fc4d).
+    track_write(d, frame.data, uint64_t(frame.pitch) * frame.height, false, false);
     const uint64_t h = cpu_frame_hash(c, d, index);
     for (auto& f : d.cpu_frames)
         if (f.index == index) return void(f.hash = h);
@@ -3729,7 +3849,7 @@ void read_target_to_guest(rt::Context& c, Device& d, uint32_t data, const Device
     // A cached sampling view may predate the render target. Record the
     // readback as a memory write without changing the resource's lock state.
     const SurfaceMemory layout{pixels.width, pixels.height, t.pitch, t.texture.linear};
-    track_changed_pages(d.track, data, layout.bytes());
+    track_changed_pages(d.track, tracked_address(data), layout.bytes());
     ++d.memory_epoch;
 }
 
@@ -3771,7 +3891,12 @@ Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, 
         if (!t.guest_current && target_guest_hash(c, data, t) == t.guest) read_target_to_guest(c, d, data, t);
         d.renderer->destroy_texture(t.texture.id);
     }
-    const bool compare = recreate || t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
+    // Compared once a frame, or not even that while no write event has come
+    // over its memory since (the tracking, as for textures; GBTGhoulies' 259bbdd).
+    const Since since = texture_since(d, data, SurfaceMemory{w, h, pitch, linear}.bytes(), recreate ? 0 : t.seen);
+    const bool compare = recreate || t.checked_epoch != d.memory_epoch || (t.checked_swap != d.swaps && since != Since::Same);
+    if (!compare && since == Since::Same && t.checked_swap != d.swaps && check_tracking() && surface_hash(c, data, w, h, linear, pitch) != t.guest)
+        tracking_missed(d, "a drawn texture", data);
     const uint64_t guest = compare ? surface_hash(c, data, w, h, linear, pitch) : t.guest;
     if (recreate) {
         // Its memory was a depth surface: that's over (as apply_target, the other way round).
@@ -3797,6 +3922,7 @@ Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, 
         t.guest_current = true;
     }
     t.guest = guest;
+    if (compare) t.seen = seen_now(d, since);
     t.checked_swap = d.swaps, t.checked_epoch = d.memory_epoch;
     return t;
 }
@@ -3959,7 +4085,10 @@ const Device::CachedTexture* target_texture(rt::Context& c, Device& d, const Tex
     const uint32_t pitch = ((size >> 24) + 1) * 64;
     const bool same_shape = fmt == t.format && w == t.texture.width && h == t.texture.height &&
                             (!t.texture.linear || pitch == t.pitch) && ((format >> 16) & 0xF) <= 1;
-    const bool compare = !same_shape || t.checked_swap != d.swaps || t.checked_epoch != d.memory_epoch;
+    const Since since = texture_since(d, data, SurfaceMemory{t.texture.width, t.texture.height, t.pitch, t.texture.linear}.bytes(), t.seen);
+    const bool compare = !same_shape || t.checked_epoch != d.memory_epoch || (t.checked_swap != d.swaps && since != Since::Same);
+    if (!compare && since == Since::Same && t.checked_swap != d.swaps && check_tracking() && target_guest_hash(c, data, t) != t.guest)
+        tracking_missed(d, "a drawn texture", data);
     if (compare && target_guest_hash(c, data, t) != t.guest) {
         if (trace_draws(d)) trace_line(strf("dropped %u rt=%08X after guest write\n", d.swaps, data));
         d.renderer->destroy_texture(t.texture.id);
@@ -3973,6 +4102,7 @@ const Device::CachedTexture* target_texture(rt::Context& c, Device& d, const Tex
         t.guest = target_guest_hash(c, data, t);
         t.guest_current = true;
     }
+    if (compare) t.seen = same_shape ? seen_now(d, since) : 0;  // (read back above: written since)
     t.checked_swap = d.swaps, t.checked_epoch = d.memory_epoch;
     return same_shape ? &t.texture : nullptr;
 }
@@ -5202,6 +5332,16 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // texel of alpha 0 in such a stage isn't drawn (gfx/nv2a_ps.cpp).
     for (uint32_t stage = 0; stage < 4; ++stage)
         if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0xB))) cs.alpha_kill |= 1u << stage;
+    // States nothing here models, said once if a draw meets one away from
+    // its default (as GBTGhoulies' 18ff9f9 does).
+    for (const uint32_t fill : {rsv[kRsFillMode], rsv[kRsBackFillMode]})
+        if (fill && fill != 0x1B02u) notice_once(d, "point or wireframe fill (D3DRS_FILLMODE, D3DRS_BACKFILLMODE: drawn solid)");
+    if (rsv[kRsLogicOp]) notice_once(d, "a logic op (D3DRS_LOGICOP: blended as without)");
+    for (uint32_t stage = 0; stage < 4; ++stage) {
+        if (!(cs.texture_modes >> (5 * stage) & 0x1F)) continue;
+        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0x9))) notice_once(d, "colour keys (D3DTSS_COLORKEYOP: texels kept)");
+        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0xA))) notice_once(d, "signed texture channels (D3DTSS_COLORSIGN: read unsigned)");
+    }
     // Two-sided lighting: the GPU colours triangles facing away with the
     // back colours, its front being D3DRS_FRONTFACE's winding on screen
     // (0x900 clockwise). The pipeline's front face is clockwise unless
@@ -5226,7 +5366,11 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (stage && (mode == 6 || mode == 7)) {
             const uint32_t from = fixed_pixels ? stage - 1 : stage;
             auto tsf = [&](uint32_t i) { return std::bit_cast<float>(ld(c, g_d3d_addresses->texture_states + 4 * (32 * from + i))); };
-            for (uint32_t k = 0; k < 4; ++k) fsu[(gfx::nv2a::kFsBumpMat + stage) * 4 + k] = tsf(kTsBumpEnvMat00 + k);
+            // The XDK numbers them MAT00, MAT01, MAT11, MAT10 (22-25, the
+            // order D3D pushes them to the GPU); the shader takes M00, M01,
+            // M10, M11 (GBTGhoulies' 18ff9f9, from its game's own setter).
+            constexpr uint32_t kOrder[4] = {0, 1, 3, 2};
+            for (uint32_t k = 0; k < 4; ++k) fsu[(gfx::nv2a::kFsBumpMat + stage) * 4 + k] = tsf(kTsBumpEnvMat00 + kOrder[k]);
             fsu[(gfx::nv2a::kFsBumpLum + stage) * 4 + 0] = tsf(kTsBumpEnvLScale);
             fsu[(gfx::nv2a::kFsBumpLum + stage) * 4 + 1] = tsf(kTsBumpEnvLOffset);
         }
@@ -5964,6 +6108,44 @@ void draw_vertices_up(rt::Context& c) {
     ret(c, c.eax, 16);
 }
 
+// The lowest and highest of n 16-bit indices (unaligned) into lo and hi,
+// eight at a time where the host has vectors (MSVC left the plain loop
+// scalar: GBTGhoulies measured it a fiftieth of the runtime's time).
+void index_bounds(const uint8_t* src, uint32_t n, uint32_t& lo, uint32_t& hi) {
+    uint32_t k = 0;
+#if defined(QILIN_MMX_SSE2)
+    if (n >= 8) {
+        // Unsigned through signed: the top bit flipped.
+        const __m128i flip = _mm_set1_epi16(INT16_MIN);
+        __m128i vlo = _mm_set1_epi16(0x7FFF), vhi = _mm_set1_epi16(INT16_MIN);
+        for (; k + 8 <= n; k += 8) {
+            const __m128i x = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(src + 2 * size_t(k))), flip);
+            vlo = _mm_min_epi16(vlo, x), vhi = _mm_max_epi16(vhi, x);
+        }
+        alignas(16) uint16_t l[8], h[8];
+        _mm_store_si128(reinterpret_cast<__m128i*>(l), _mm_xor_si128(vlo, flip));
+        _mm_store_si128(reinterpret_cast<__m128i*>(h), _mm_xor_si128(vhi, flip));
+        for (int i = 0; i < 8; ++i) lo = std::min<uint32_t>(lo, l[i]), hi = std::max<uint32_t>(hi, h[i]);
+    }
+#elif defined(QILIN_MMX_NEON)
+    if (n >= 8) {
+        uint16x8_t vlo = vdupq_n_u16(0xFFFF), vhi = vdupq_n_u16(0);
+        for (; k + 8 <= n; k += 8) {
+            uint16_t w[8];
+            std::memcpy(w, src + 2 * size_t(k), 16);
+            const uint16x8_t x = vld1q_u16(w);
+            vlo = vminq_u16(vlo, x), vhi = vmaxq_u16(vhi, x);
+        }
+        lo = std::min<uint32_t>(lo, vminvq_u16(vlo)), hi = std::max<uint32_t>(hi, vmaxvq_u16(vhi));
+    }
+#endif
+    for (; k < n; ++k) {
+        uint16_t i;
+        std::memcpy(&i, src + 2 * size_t(k), 2);
+        lo = std::min<uint32_t>(lo, i), hi = std::max<uint32_t>(hi, i);
+    }
+}
+
 // VOID D3DDevice_DrawIndexedVertices(D3DPRIMITIVETYPE, UINT VertexCount, CONST WORD* pIndexData):
 // relative to the base vertex index SetIndices left at +0x1C.
 void draw_indexed_vertices(rt::Context& c) {
@@ -5972,19 +6154,12 @@ void draw_indexed_vertices(rt::Context& c) {
     const uint32_t primitive = arg(c, 0), count = arg(c, 1), index_data = arg(c, 2);
     const uint32_t base = ld(c, device_storage() + kDevIndexBase);
     consume_dirty_state(c, base);
-    // The whole list checked once, then read in place for its bounds (a
-    // plain loop the compiler vectorises: 16-bit lanes, eight to a 128-bit
-    // register, on AArch64 and with GCC and Clang on x86-64).
+    // The whole list checked once, then read in place for its bounds,
+    // eight at a time (index_bounds).
     rt::check(mem(c), index_data, uint64_t(count) * 2, 0);
     const uint8_t* src = mem(c).base + index_data;
-    uint16_t lo16 = 0xFFFF, hi16 = 0;
-    for (uint32_t k = 0; k < count; ++k) {
-        uint16_t i;
-        std::memcpy(&i, src + 2 * k, 2);
-        lo16 = std::min(lo16, i);
-        hi16 = std::max(hi16, i);
-    }
-    uint32_t lo = lo16, hi = hi16;
+    uint32_t lo = 0xFFFF, hi = 0;
+    index_bounds(src, count, lo, hi);
     if (!count) lo = hi = 0;
     // The vertices from the lowest index on. Points, lines, line strips,
     // triangle lists and strips take the game's indices as they are, the
@@ -6103,6 +6278,7 @@ void shutdown_d3d() {
 }
 
 void shutdown_player() {
+    finish_file_work();  // files the game wrote still being closed, and the save history's copies
     if (platform::Input* input = config_storage().input) input->stop_rumble();
     shutdown_dsound();  // the mixer joined and a --dump-audio file finished, before the sound device goes
     shutdown_d3d();     // before the window and the controllers

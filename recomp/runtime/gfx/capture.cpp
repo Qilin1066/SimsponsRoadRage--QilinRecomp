@@ -1,5 +1,7 @@
 // F9 captures (capture.hpp), from GBTGhoulies--QilinRecomp's Direct3D, with
 // what isn't Direct3D's taken out of it: the files, the bookkeeping, the tar.
+// The program's output copied in at the end (copy_output) is from
+// BarbieWildHorseRescue--QilinRecomp.
 #include "capture.hpp"
 
 #include <chrono>
@@ -11,16 +13,79 @@
 #include <system_error>
 #include <unordered_map>
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <fcntl.h>
+#include <limits.h>
+#endif
+
 #include "gfx.hpp"
 #include "path.hpp"
 
 namespace qilin::gfx::capture {
 namespace {
 
+// The most of each output file a capture takes: its last 16 MB.
+constexpr std::streamoff kMaxOutput = std::streamoff(16) << 20;
+
+// The file descriptor 1 or 2 (stdout, stderr) writes to, if it's a file
+// (the launcher's run.log and run-errors.log); empty for a console or a pipe.
+std::filesystem::path output_file([[maybe_unused]] int which) {
+#if defined(_WIN32)
+    const HANDLE h = GetStdHandle(which == 1 ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+    if (h == nullptr || h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK) return {};
+    std::wstring name(32768, L'\0');
+    const DWORD n = GetFinalPathNameByHandleW(h, name.data(), DWORD(name.size()), FILE_NAME_NORMALIZED);
+    if (n == 0 || n >= name.size()) return {};
+    name.resize(n);
+    return std::filesystem::path(name);
+#elif defined(__APPLE__)
+    char name[PATH_MAX] = {};
+    if (fcntl(which, F_GETPATH, name) == -1) return {};
+    return std::filesystem::path(name);
+#elif defined(__linux__)
+    std::error_code ec;
+    std::filesystem::path name = std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(which), ec);
+    return ec ? std::filesystem::path() : name;
+#else
+    return {};
+#endif
+}
+
+// The program's output so far, flushed first: the files stdout and stderr
+// go to, copied into `dir` under their own names (run.log, run-errors.log),
+// the last kMaxOutput bytes of a longer one. Nothing for a console or a pipe.
+void copy_output(const std::filesystem::path& dir) {
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::filesystem::path done;
+    for (const int which : {1, 2}) {
+        const std::filesystem::path from = output_file(which);
+        std::error_code ec;
+        if (from.empty() || !std::filesystem::is_regular_file(from, ec)) continue;
+        if (!done.empty() && std::filesystem::equivalent(from, done, ec)) continue;  // both into one file
+        done = from;
+        const std::filesystem::path to = dir / from.filename();
+        if (std::filesystem::exists(to, ec)) continue;
+        std::ifstream in(from, std::ios::binary);
+        if (!in) continue;
+        in.seekg(0, std::ios::end);
+        const std::streamoff size = in.tellg();
+        in.seekg(size > kMaxOutput ? size - kMaxOutput : 0);
+        const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::ofstream out(to, std::ios::binary);
+        out.write(data.data(), std::streamsize(data.size()));
+    }
+}
+
 struct State {
     std::filesystem::path dir;
     std::FILE* log = nullptr;  // open while capturing
     uint32_t until = 0;        // the last swap captured
+    bool output = false;       // the program's output is copied in at the end
     // A render target's draws and clears so far, and the count at its last write (plus one).
     std::unordered_map<uint32_t, uint32_t> version, dumped;
     uint32_t files = 0;
@@ -42,7 +107,7 @@ bool active() { return state().log != nullptr; }
 const std::filesystem::path& dir() { return state().dir; }
 uint32_t until() { return state().until; }
 
-bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::string& header) {
+bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::string& header, bool with_output) {
     State& s = state();
     if (s.log) return false;
     const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -58,6 +123,7 @@ bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::
         return false;
     }
     s.until = first + kFrames;
+    s.output = with_output;
     s.version.clear(), s.dumped.clear(), s.files = 0;
     std::fputs(header.c_str(), s.log);
     if (header.empty() || header.back() != '\n') std::fputc('\n', s.log);
@@ -94,6 +160,7 @@ std::optional<std::string> end_if_done(uint32_t swap) {
     std::fclose(s.log);
     s.log = nullptr;
     finish_png_writes();  // its frames, still being compressed
+    if (s.output) copy_output(s.dir);
     const std::string where = qilin::utf8_path(std::filesystem::path(s.dir).concat(".tar"));
     std::string message = pack(s.dir) ? "Captured " + std::to_string(kFrames) + " frames to " + where
                                       : "Captured " + std::to_string(kFrames) + " frames to " + qilin::utf8_path(s.dir) + " (they couldn't be packed)";

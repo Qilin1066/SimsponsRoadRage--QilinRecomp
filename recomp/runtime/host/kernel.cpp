@@ -12,6 +12,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "clock.hpp"
 #include "host.hpp"
@@ -247,7 +248,12 @@ void mm_free_contiguous_memory(rt::Context& c) {
     if (!vm().release(base)) {
         static std::string why;
         why = strf("MmFreeContiguousMemory(%08X): not contiguous memory's base", a);
+#if defined(QILIN_CHECKED_BUILD)
         rt::trap(kernel_addr(171), why.c_str());
+#else
+        static bool said = false;  // a release build leaves it alone (a leak at worst) and says so once
+        if (!std::exchange(said, true)) std::fprintf(stderr, "qilin: %s (left alone; said once)\n", why.c_str());
+#endif
     }
     ret(c, c.eax, 4);
 }
@@ -440,6 +446,9 @@ constexpr StatusMap kDosErrors[] = {
     // doesn't own it, a thread resumed past its limit): XAPI turns them into
     // its last error like any other.
     {0xC0000004, 24},  {0xC0000024, 6},   {0xC0000046, 288}, {0xC000004A, 156},
+    // A buffer outside guest memory (kernel_io's transfers: ERROR_NOACCESS)
+    // and a semaphore released past its limit (ERROR_TOO_MANY_POSTS).
+    {0xC0000005, 998}, {0xC0000047, 298},
 };
 uint32_t dos_error(uint32_t status) {
     const auto it = std::ranges::find(kDosErrors, status, &StatusMap::status);
