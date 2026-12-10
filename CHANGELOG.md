@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
 ### Added
 
 - Sound and controls options, as BillyHatcher--QilinRecomp has them: mute while another window has the focus (`mute_unfocused` in `[sound]`; the Game page), the rumble's strength (0–100%, `rumble_strength`) and a round dead zone for the sticks (0–50%, `stick_deadzone`; the rest of the travel stretched to the full range, 0 the default: the game's own only) on the Controls page. `qilin_platform_tests` checks the dead zone and the strength on a virtual pad, the settings tests the file.
