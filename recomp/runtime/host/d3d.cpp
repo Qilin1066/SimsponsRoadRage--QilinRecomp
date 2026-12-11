@@ -2335,6 +2335,10 @@ void swap(rt::Context& c) {
     // (gfx::Renderer::Counts; docs/graphics.md, "Binding").
     static const bool draw_stats = std::getenv("QILIN_DRAW_STATS") != nullptr;
     if (draw_stats && d.swaps % 300 == 0) {
+        static double cpu_from = 0;  // the game thread's CPU time per frame, its waits left out
+        const double cpu = host::thread_cpu_ms();
+        std::fprintf(stderr, "qilin: the game thread worked %.2f ms a frame over the last 300\n", (cpu - cpu_from) / 300);
+        cpu_from = cpu;
         const gfx::Renderer::Counts k = d.renderer->counts();
         const double per = k.draws ? 100.0 / double(k.draws) : 0.0;
         std::fprintf(stderr,
@@ -5170,6 +5174,421 @@ void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool pas
     }
 }
 
+// The program memory's selected program as D3D's shadow of it holds it
+// (LoadVertexShader and SetVertexShader, lifted, write it there): copied and
+// hashed again only when its bytes differ.
+const Device::VertexMicrocode& selected_microcode(rt::Context& c, Device& d, const char* fn) {
+    const uint32_t dev = device_storage();
+    const uint32_t start = ld(c, dev + draw_fields().vertex_shader + 8);
+    if (start >= Device::kVertexSlots) unmodelled(fn, strf("a vertex program at slot %u", start));
+    const uint32_t shadow = dev + draw_fields().vertex_program;
+    if (uint64_t(shadow) + 16 * Device::kVertexSlots > c.mem_size) unmodelled(fn, "a vertex-program shadow outside guest memory");
+    const uint32_t program_address = shadow + 16 * start, available = Device::kVertexSlots - start;
+    auto& microcode = d.vertex_microcode;
+    if (microcode.start != start ||
+        std::memcmp(microcode.words.data() + 1, c.mem + program_address, size_t(microcode.slots) * 16) != 0) {
+        uint32_t slots = 1;
+        while (slots < available && !(ld(c, program_address + 16 * slots - 4) & 1)) ++slots;
+        microcode.start = start;
+        microcode.slots = slots;
+        microcode.words[0] = 0x2078u | slots << 16;
+        std::memcpy(microcode.words.data() + 1, c.mem + program_address, size_t(slots) * 16);
+        microcode.hash = hash_bytes(reinterpret_cast<const uint8_t*>(microcode.words.data()), 4 + size_t(slots) * 16);
+    }
+    return microcode;
+}
+
+// The textures the stages sample, at every draw: each one's texture (made or
+// updated as its memory has changed, stage_texture) and sampler.
+struct StageBinding {
+    const Device::CachedTexture* t[4] = {};
+    uint32_t textures[4] = {};
+    gfx::SamplerDesc samplers[4];
+    uint8_t dims[4] = {};
+    float scale[4][3] = {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}, {1, 1, 1}};  // 1/size for linear textures, else 1
+    // What the translation took from the textures: the same for another
+    // draw's textures means the same translation.
+    bool same_shape(const StageBinding& o) const {
+        return std::memcmp(dims, o.dims, sizeof dims) == 0 && std::memcmp(scale, o.scale, sizeof scale) == 0;
+    }
+};
+StageBinding bind_stage_textures(rt::Context& c, Device& d, const char* fn, uint32_t modes, uint32_t offscreen) {
+    StageBinding b;
+    const uint32_t dev = device_storage();
+    // Every mode that samples its stage's texture: the projected ones,
+    // the bump maps, the dependent reads and the dot-product lookups.
+    constexpr uint32_t kSamples = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 6 | 1u << 7 | 1u << 9 | 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 15 | 1u << 16;
+    for (uint32_t stage = 0; stage < 4; ++stage) {
+        const uint32_t mode = modes >> (5 * stage) & 0x1F;
+        const uint32_t tex = ld(c, dev + draw_fields().textures + 4 * stage);
+        if (!tex || !(kSamples >> mode & 1)) continue;
+        const TextureHeader header{ld(c, tex + 4), ld(c, tex + 12), ld(c, tex + 16)};
+        const Device::CachedTexture* t = stage_texture(c, d, fn, header, stage, offscreen);
+        b.t[stage] = t;
+        b.dims[stage] = uint8_t(t->dims);
+        b.textures[stage] = t->id;
+        b.samplers[stage] = stage_sampler(c, d, fn, stage, t->linear, std::max(1u, header.format >> 16 & 0xF));
+        if (t->linear) {  // the hardware addresses linear textures in texels
+            b.scale[stage][0] = 1.0f / float(t->width);
+            b.scale[stage][1] = 1.0f / float(t->height);
+            b.scale[stage][2] = 1.0f / float(t->depth);
+        }
+    }
+    return b;
+}
+
+// A draw's state translated (translate_state): the vertex program chosen,
+// the fixed-function program's format and lighting, the combiners and their
+// uniforms, the fixed-function state, the textures bound. Not the vertex
+// uniforms (made at every draw), nor anything of the vertices.
+struct Translated {
+    gfx::DrawCmd cmd;  // the state's fields (not the vertices, indices or uniforms)
+    gfx::nv2a::CombinerSetup cs;
+    std::vector<float> fsu;
+    FixedFunction ff;  // its program moved out
+    bool passthrough = false, fixed_function = false;
+    uint64_t vs_key = 0, fs_key = 0;
+    Device::LastVs vs;
+    const std::vector<uint32_t>* fs_code = nullptr;
+    const gfx::nv2a::CombinerSetup* fs_made_from = nullptr;
+    StageBinding binding;
+};
+
+// `offscreen`: what stage_texture takes for a texture drawn into (0 for the frame buffer).
+void translate_state(rt::Context& c, Device& d, const char* fn, uint32_t prim, const Vertices& v, const RenderStates& rsv,
+                     uint32_t offscreen, Translated& o) {
+    const uint32_t dev = device_storage();
+    gfx::DrawCmd& cmd = o.cmd;
+    cmd = gfx::DrawCmd{};
+    // The vertex program at the selected slot of the GPU's program memory,
+    // or the fixed-function pipeline as one.
+    const uint32_t vs_flags = ld(c, ld(c, dev + draw_fields().vertex_shader) + 4);
+    const bool passthrough = vs_flags & 0x2;  // pre-transformed (XYZRHW) vertices
+    const bool fixed_function = !(vs_flags & 0x10) && !passthrough;
+    uint64_t vs_key = 0;
+    std::optional<gfx::vsh::Program> prog;
+    FixedFunction& ff = o.ff;  // the fixed-function program's key, format and lighting
+    ff = FixedFunction{};
+    auto vs_known = [&](uint64_t key) {
+        if (d.last_vs.code && d.last_vs.key == key) return true;
+        const auto it = d.shaders.find(key);
+        return it != d.shaders.end() && !it->second.empty();
+    };
+    if (passthrough) {
+        // The original's own program for these (0x15D690, in its state
+        // flush): one of three in its image by the fog table mode, scaling by
+        // c-96 and offsetting by c-95, which it loads with it (passthrough_constants).
+        const uint32_t start = rsv[kRsFogTableMode] == 0 ? g_d3d_addresses->passthrough_no_fog :
+                               (ld(c, dev + kDevFlags) & 0x2) ? g_d3d_addresses->passthrough_ortho : g_d3d_addresses->passthrough_perspective;
+        if (!start) unmodelled(fn, "a passthrough vertex shader without verified microcode");
+        const uint32_t dwords = start == g_d3d_addresses->passthrough_ortho ? 0x2Cu : 0x30u;
+        vs_key = 0xF2F0000000000000ull ^ uint64_t(start) ^ (uint64_t(v.mask) << 40);
+        if (!vs_known(vs_key)) {
+            std::array<uint32_t, 0x31> words;
+            words[0] = 0x2078u | (dwords / 4) << 16;
+            for (uint32_t i = 0; i < dwords; ++i) words[i + 1] = ld(c, start + 4 * i);
+            std::string error;
+            prog = gfx::vsh::decode(words.data(), 1 + dwords, &error);
+            if (!prog) unmodelled(fn, "the passthrough program doesn't decode (" + error + ")");
+        }
+    } else if (fixed_function) {
+        const uint64_t mask_bits = uint64_t(v.mask) << 40;
+        ff = fixed_function_program(c, fn, prim == 1, rsv, [&](uint64_t key) { return vs_known(key ^ mask_bits); });
+        vs_key = ff.key ^ mask_bits;
+        if (!ff.program.code.empty()) prog = std::move(ff.program);  // else made already: d.vs_programs has it
+    } else {
+        // The program memory as D3D's shadow of it holds it (LoadVertexShader
+        // and SetVertexShader, lifted, write it there).
+        const Device::VertexMicrocode& microcode = selected_microcode(c, d, fn);
+        vs_key = microcode.hash ^ (uint64_t(v.mask) << 40) ^ 1;
+        if (!vs_known(vs_key)) {
+            std::string error;
+            prog = gfx::vsh::decode(microcode.words.data(), 1 + 4 * microcode.slots, &error);
+            if (!prog) unmodelled(fn, "a vertex program that doesn't decode (" + error + ")");
+        }
+    }
+    if (!d.last_vs.code || d.last_vs.key != vs_key) {
+        if (prog && !passthrough) d.position_matrix[vs_key] = position_matrix_of(*prog);
+        auto& code = d.shaders[vs_key];
+        if (code.empty()) {
+            try {
+                code = d.renderer->vertex_shader(*prog, v.mask);
+            } catch (const std::exception& e) {
+                unmodelled(fn, e.what());
+            }
+            d.vs_programs[vs_key] = *prog;
+        }
+        const auto it = d.vs_programs.find(vs_key);
+        const gfx::vsh::Program* program = it != d.vs_programs.end() ? &it->second : nullptr;
+        const auto runs = d.constant_runs.try_emplace(vs_key);
+        if (runs.second) runs.first->second = constant_runs(program);
+        d.last_vs = {vs_key, &code, program, &runs.first->second};
+    }
+    o.vs = d.last_vs, o.vs_key = vs_key;
+
+    // The register combiners as the render states hold them.
+    gfx::nv2a::CombinerSetup& cs = o.cs;
+    cs = {};
+    for (uint32_t i = 0; i < 8; ++i) {
+        cs.alpha_inputs[i] = rsv[i];
+        cs.alpha_outputs[i] = rsv[kRsPsAlphaOutputs + i];
+        cs.rgb_inputs[i] = rsv[kRsPsRgbInputs + i];
+        cs.rgb_outputs[i] = rsv[kRsPsRgbOutputs + i];
+    }
+    cs.final_abcd = rsv[8], cs.final_efgh = rsv[9];
+    cs.combiner_count = rsv[kRsPsCombinerCount];
+    cs.texture_modes = rsv[kRsPsTextureModes];
+    cs.input_texture = rsv[kRsPsInputTexture], cs.dot_mapping = rsv[kRsPsDotMapping], cs.compare_mode = rsv[kRsPsCompareMode];
+    cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
+
+    std::vector<float>& fsu = o.fsu;
+    fsu.assign(gfx::nv2a::kFsUniformVec4s * 4, 0.0f);
+    const bool fixed_pixels = !ld(c, dev + draw_fields().pixel_shader);  // no pixel shader: the texture-stage operations
+    if (fixed_pixels) {
+        fixed_function_combiners(c, fn, rsv, cs, fsu);
+        cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
+    } else if (!ld(c, dev + draw_fields().pixel_shader + 4)) {
+        default_final_combiner(rsv, cs);  // as the original's flush: fog and specular for shaders without one
+    }
+    const FogUnit fog = fog_unit(c, rsv);
+    cs.fog_mode = fog.mode;
+    cs.point_sprite = prim == 1 && rsv[kRsPointSpriteEnable];
+    // D3DTSS_ALPHAKILL (state 0xB, as the stage states' numbering above): a
+    // texel of alpha 0 in such a stage isn't drawn (gfx/nv2a_ps.cpp).
+    for (uint32_t stage = 0; stage < 4; ++stage)
+        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0xB))) cs.alpha_kill |= 1u << stage;
+    // States nothing here models, said once if a draw meets one away from
+    // its default (as GBTGhoulies' 18ff9f9 does).
+    for (const uint32_t fill : {rsv[kRsFillMode], rsv[kRsBackFillMode]})
+        if (fill && fill != 0x1B02u) notice_once(d, "point or wireframe fill (D3DRS_FILLMODE, D3DRS_BACKFILLMODE: drawn solid)");
+    if (rsv[kRsLogicOp]) notice_once(d, "a logic op (D3DRS_LOGICOP: blended as without)");
+    for (uint32_t stage = 0; stage < 4; ++stage) {
+        if (!(cs.texture_modes >> (5 * stage) & 0x1F)) continue;
+        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0x9))) notice_once(d, "colour keys (D3DTSS_COLORKEYOP: texels kept)");
+        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0xA))) notice_once(d, "signed texture channels (D3DTSS_COLORSIGN: read unsigned)");
+    }
+    // Two-sided lighting: the GPU colours triangles facing away with the
+    // back colours, its front being D3DRS_FRONTFACE's winding on screen
+    // (0x900 clockwise). The pipeline's front face is clockwise unless
+    // D3DCULL_CW culls clockwise ones (see the cull mode below).
+    // Unwritten back colours retain the vertex result defaults (0,0,0,1),
+    // already supplied by the vertex translator, including masked writes.
+    if (rsv[kRsTwoSidedLighting]) {
+        const bool pipeline_front_cw = rsv[kRsCullMode] != 0x900, game_front_cw = rsv[kRsFrontFace] != 0x901;
+        cs.two_sided = pipeline_front_cw == game_front_cw ? 1 : 2;
+    }
+    fsu[gfx::nv2a::kFsFogParams * 4 + 0] = fog.p0;
+    fsu[gfx::nv2a::kFsFogParams * 4 + 1] = fog.p1;
+    for (uint32_t stage = 0; stage < 4; ++stage) {
+        const uint32_t mode = cs.texture_modes >> (5 * stage) & 0x1F;
+        // The bump-environment matrix and luminance terms, from the table
+        // entries of the stage D3D pushed them for: the stage itself under a
+        // pixel shader, else the one before (as D3D's texture-state flush does).
+        if (stage && (mode == 6 || mode == 7)) {
+            const uint32_t from = fixed_pixels ? stage - 1 : stage;
+            auto tsf = [&](uint32_t i) { return std::bit_cast<float>(ld(c, g_d3d_addresses->texture_states + 4 * (32 * from + i))); };
+            // The XDK numbers them MAT00, MAT01, MAT11, MAT10 (22-25, the
+            // order D3D pushes them to the GPU); the shader takes M00, M01,
+            // M10, M11 (GBTGhoulies' 18ff9f9, from its game's own setter).
+            constexpr uint32_t kOrder[4] = {0, 1, 3, 2};
+            for (uint32_t k = 0; k < 4; ++k) fsu[(gfx::nv2a::kFsBumpMat + stage) * 4 + k] = tsf(kTsBumpEnvMat00 + kOrder[k]);
+            fsu[(gfx::nv2a::kFsBumpLum + stage) * 4 + 0] = tsf(kTsBumpEnvLScale);
+            fsu[(gfx::nv2a::kFsBumpLum + stage) * 4 + 1] = tsf(kTsBumpEnvLOffset);
+        }
+    }
+    // The stages' textures (bind_stage_textures): their dimensions in the
+    // setup, the texel scales of linear ones in the uniforms.
+    o.binding = bind_stage_textures(c, d, fn, cs.texture_modes, offscreen);
+    for (uint32_t stage = 0; stage < 4; ++stage) {
+        cs.texture_dims[stage] = o.binding.dims[stage];
+        for (uint32_t k = 0; k < 3; ++k) fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + k] = o.binding.scale[stage][k];
+    }
+    const Device::RecentFs* fs = nullptr;
+    for (const Device::RecentFs& r : d.recent_fs)
+        if (r.code && r.setup == cs) {
+            fs = &r;
+            break;
+        }
+    if (!fs) {
+        if (const char* why = gfx::nv2a::combiners_unsupported(cs)) {
+            std::string formats;
+            for (uint32_t stage = 0; stage < 4; ++stage)
+                if (const uint32_t tex = ld(c, dev + draw_fields().textures + 4 * stage))
+                    formats += strf(" t%u format %#x size %08X data %08X;", stage, ld(c, tex + 12), ld(c, tex + 16), ld(c, tex + 4));
+            unmodelled(fn, std::string(why) + formats);
+        }
+        const uint64_t key = cs.hash() ^ 2;
+        auto& code = d.shaders[key];
+        if (code.empty()) code = d.renderer->fragment_shader(cs), d.fs_setups[key] = cs;
+        const auto it = d.fs_setups.find(key);
+        Device::RecentFs& r = d.recent_fs[d.recent_fs_next];
+        d.recent_fs_next = (d.recent_fs_next + 1) % uint32_t(d.recent_fs.size());
+        r.setup = cs, r.key = key, r.code = &code;
+        r.made_from = it != d.fs_setups.end() ? &it->second : nullptr;
+        fs = &r;
+    }
+    o.fs_key = fs->key, o.fs_code = fs->code, o.fs_made_from = fs->made_from;
+    if (!fixed_pixels) {
+        for (uint32_t i = 0; i < 8; ++i) {
+            color_to_float(rsv[kRsPsConstant0 + i], &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
+            color_to_float(rsv[kRsPsConstant1 + i], &fsu[(gfx::nv2a::kFsC1 + i) * 4]);
+        }
+        color_to_float(rsv[kRsPsFinalC0], &fsu[gfx::nv2a::kFsFinalC0 * 4]);
+        color_to_float(rsv[kRsPsFinalC1], &fsu[gfx::nv2a::kFsFinalC1 * 4]);
+    }
+    color_to_float(rsv[kRsFogColor], &fsu[gfx::nv2a::kFsFogColor * 4]);
+    fsu[gfx::nv2a::kFsAlphaRef * 4] = float(rsv[kRsAlphaRef] & 0xFF);
+
+    // Fixed-function state.
+    cmd.blend = rsv[kRsAlphaBlendEnable];
+    if (cmd.blend) {
+        cmd.src_color = cmd.src_alpha = blend_factor(fn, rsv[kRsSrcBlend]);
+        cmd.dst_color = cmd.dst_alpha = blend_factor(fn, rsv[kRsDestBlend]);
+        cmd.color_op = cmd.alpha_op = blend_op(fn, rsv[kRsBlendOp]);
+    }
+    color_to_float(rsv[kRsBlendColor], cmd.blend_constant);
+    const uint32_t cw = rsv[kRsColorWriteEnable];
+    cmd.write_mask = uint8_t((cw >> 16 & 1) | (cw >> 8 & 1) << 1 | (cw & 1) << 2 | (cw >> 24 & 1) << 3);
+    const uint32_t zenable = rsv[kRsZEnable];
+    if (zenable == 2) notice_once(d, "w-buffering (D3DZB_USEW, drawn as z)");
+    cmd.depth_test = zenable != 0;
+    cmd.depth_write = zenable != 0 && rsv[kRsZWriteEnable];
+    cmd.depth_compare = compare(fn, rsv[kRsZFunc]);
+    cmd.stencil_test = rsv[kRsStencilEnable];
+    if (cmd.stencil_test) {
+        cmd.stencil_compare = compare(fn, rsv[kRsStencilFunc]);
+        cmd.stencil_fail = stencil_op(fn, rsv[kRsStencilFail]);
+        cmd.stencil_depth_fail = stencil_op(fn, rsv[kRsStencilZFail]);
+        cmd.stencil_pass = stencil_op(fn, rsv[kRsStencilPass]);
+        cmd.stencil_ref = uint8_t(rsv[kRsStencilRef]);
+        cmd.stencil_read_mask = uint8_t(rsv[kRsStencilMask]);
+        cmd.stencil_write_mask = uint8_t(rsv[kRsStencilWriteMask]);
+    }
+    const uint32_t cull = rsv[kRsCullMode];
+    // D3D's cull modes name the winding culled as it appears on screen:
+    // D3DCULL_CW culls clockwise triangles, D3DCULL_CCW counter-clockwise
+    // ones (as the sister recomps found it).
+    // D3DRS_ZBIAS, as SetRenderState_ZBias (0x15A520) gives the GPU: a
+    // polygon offset of factor -ZBias/4 and units -ZBias (toward the eye
+    // for a positive bias), for points, lines and fills alike.
+    if (const int32_t zbias = int32_t(rsv[kRsZBias])) {
+        cmd.depth_bias = -float(zbias);
+        cmd.depth_slope = -float(zbias) * 0.25f;
+    }
+    // D3DRS_LINEWIDTH, as SetRenderState_LineWidth (0x15A430) gives the
+    // GPU: the width times the supersampling scale, in eighths of a pixel
+    // up to 63.875. The renderer draws at the guest's resolution, so the
+    // width as set.
+    if (prim >= 2 && prim <= 4) {
+        cmd.line_width = std::clamp(std::bit_cast<float>(rsv[kRsLineWidth]), 0.0f, 63.875f);
+        if (cmd.line_width > 1 && !d.renderer->wide_lines()) notice_once(d, "lines wider than a pixel (this GPU draws only thin lines)");
+    }
+    cmd.cull = cull == 0x900 ? gfx::Cull::Clockwise : cull == 0x901 ? gfx::Cull::CounterClockwise : gfx::Cull::None;
+    // The viewport's rectangle bounds what's drawn.
+    cmd.scissor.x = int32_t(ld(c, dev + boot_fields().viewport));
+    cmd.scissor.y = int32_t(ld(c, dev + boot_fields().viewport + 4));
+    cmd.scissor.w = ld(c, dev + boot_fields().viewport + 8);
+    cmd.scissor.h = ld(c, dev + boot_fields().viewport + 12);
+    o.passthrough = passthrough, o.fixed_function = fixed_function;
+}
+
+// Everything translate_state reads, compared whole: the render states and
+// the texture-stage states (as the draw read them, and where they are), the
+// device's shader, viewport and flags words, the vertex shader's flags and
+// a fixed-function declaration's formats, which stages have a texture (not
+// which, nor its format: the textures are bound at every draw, and what the
+// translation took from them, their dimensions and linear ones' sizes, is
+// compared then: StageBinding::same_shape), the enabled
+// lights and their types, the selected program's hash, the primitive and
+// the vertex inputs. The draw before's translation is this draw's when
+// they're the same.
+struct StateWords {
+    uint32_t vs[3], vs_flags, declaration[16], pixel_shader[2], flags, viewport[4], textures[4];
+    uint32_t lights[kMaxActiveLights][2];
+    uint32_t prim, mask;
+    uint64_t program;
+};
+struct StateInputs {
+    RenderStates render_states;
+    uint8_t texture_states[4 * 32 * 4];
+    StateWords words;
+};
+static_assert(std::is_trivially_copyable_v<StateWords> && sizeof(StateWords) % 8 == 0);
+void state_words(rt::Context& c, Device& d, const char* fn, uint32_t prim, uint32_t mask, const RenderStates& rsv, StateWords& in) {
+    std::memset(&in, 0, sizeof in);
+    const uint32_t dev = device_storage();
+    for (uint32_t k = 0; k < 3; ++k) in.vs[k] = ld(c, dev + draw_fields().vertex_shader + 4 * k);
+    in.vs_flags = ld(c, in.vs[0] + 4);
+    const bool passthrough = in.vs_flags & 0x2, fixed_function = !(in.vs_flags & 0x10) && !passthrough;
+    if (fixed_function && (in.vs[1] & 1u))  // a declaration (vertex_format): its attributes' formats
+        for (uint32_t n = 0; n < 16; ++n) in.declaration[n] = ld(c, in.vs[0] + 0x14 + 16 * n + 8);
+    in.pixel_shader[0] = ld(c, dev + draw_fields().pixel_shader), in.pixel_shader[1] = ld(c, dev + draw_fields().pixel_shader + 4);
+    in.flags = ld(c, dev + kDevFlags);
+    for (uint32_t k = 0; k < 4; ++k) in.viewport[k] = ld(c, dev + boot_fields().viewport + 4 * k);
+    for (uint32_t stage = 0; stage < 4; ++stage)
+        in.textures[stage] = ld(c, dev + draw_fields().textures + 4 * stage) != 0;
+    if (fixed_function && rsv[kRsLighting]) {
+        const auto records = enabled_light_records(c);
+        for (size_t k = 0; k < records.size(); ++k)
+            if (records[k]) in.lights[k][0] = records[k], in.lights[k][1] = ld(c, records[k]);
+    }
+    in.prim = prim, in.mask = mask;
+    if (!passthrough && !fixed_function) in.program = selected_microcode(c, d, fn).hash;
+}
+// QILIN_CHECK_STATE_CACHE=1: each draw whose translation is the draw
+// before's translated again too, any difference reported.
+bool check_state_cache() {
+    static const bool on = std::getenv("QILIN_CHECK_STATE_CACHE") != nullptr;
+    return on;
+}
+struct StateCache {
+    const Device* device = nullptr;  // the Device it is for
+    bool valid = false;
+    StateInputs in;
+    Translated tr;
+    uint64_t hits = 0, misses = 0, checked = 0, differed = 0;
+};
+StateCache& state_cache(const Device& d) {
+    thread_local StateCache cache;
+    if (cache.device != &d) cache.valid = false, cache.device = &d;
+    return cache;
+}
+void compare_translations(const Device& d, const char* fn, StateCache& sc, const Translated& fresh) {
+    const Translated& a = sc.tr;
+    const gfx::DrawCmd &x = a.cmd, &y = fresh.cmd;
+    std::string what;
+    auto differs = [&](bool same, const char* name) { if (!same) what += std::string(what.empty() ? "" : ", ") + name; };
+    differs(a.vs_key == fresh.vs_key && a.fs_key == fresh.fs_key && a.vs.code == fresh.vs.code && a.fs_code == fresh.fs_code &&
+                a.vs.program == fresh.vs.program && a.vs.runs == fresh.vs.runs && a.fs_made_from == fresh.fs_made_from, "shaders");
+    differs(a.cs == fresh.cs, "combiners");
+    differs(a.fsu.size() == fresh.fsu.size() && std::memcmp(a.fsu.data(), fresh.fsu.data(), a.fsu.size() * 4) == 0, "pixel uniforms");
+    differs(a.passthrough == fresh.passthrough && a.fixed_function == fresh.fixed_function, "vertex program kind");
+    differs(a.ff.key == fresh.ff.key && a.ff.fvf == fresh.ff.fvf && a.ff.lit.on == fresh.ff.lit.on && a.ff.lit.active_count == fresh.ff.lit.active_count,
+            "fixed-function program");
+    differs(x.blend == y.blend && x.src_color == y.src_color && x.dst_color == y.dst_color && x.src_alpha == y.src_alpha && x.dst_alpha == y.dst_alpha &&
+                x.color_op == y.color_op && x.alpha_op == y.alpha_op && x.write_mask == y.write_mask &&
+                std::memcmp(x.blend_constant, y.blend_constant, sizeof x.blend_constant) == 0, "blending");
+    differs(std::bit_cast<uint32_t>(x.depth_bias) == std::bit_cast<uint32_t>(y.depth_bias) &&
+                std::bit_cast<uint32_t>(x.depth_slope) == std::bit_cast<uint32_t>(y.depth_slope) &&
+                std::bit_cast<uint32_t>(x.line_width) == std::bit_cast<uint32_t>(y.line_width), "bias or line width");
+    differs(x.depth_test == y.depth_test && x.depth_write == y.depth_write && x.depth_compare == y.depth_compare && x.stencil_test == y.stencil_test &&
+                x.stencil_compare == y.stencil_compare && x.stencil_fail == y.stencil_fail && x.stencil_depth_fail == y.stencil_depth_fail &&
+                x.stencil_pass == y.stencil_pass && x.stencil_ref == y.stencil_ref && x.stencil_read_mask == y.stencil_read_mask &&
+                x.stencil_write_mask == y.stencil_write_mask, "depth or stencil");
+    differs(x.cull == y.cull && x.scissor.x == y.scissor.x && x.scissor.y == y.scissor.y && x.scissor.w == y.scissor.w && x.scissor.h == y.scissor.h,
+            "cull or scissor");
+    bool textures = true;
+    for (uint32_t k = 0; k < 4; ++k)
+        textures = textures && a.binding.textures[k] == fresh.binding.textures[k] && a.binding.samplers[k] == fresh.binding.samplers[k] &&
+                   a.binding.t[k] == fresh.binding.t[k];
+    differs(textures, "textures or samplers");
+    ++sc.checked;
+    if (what.empty()) return;
+    if (++sc.differed <= 20)
+        std::fprintf(stderr, "qilin: state cache: draw %llu of frame %u (%s) kept a translation that differs in %s\n",
+                     (unsigned long long)(sc.hits + sc.misses), d.swaps, fn, what.c_str());
+}
+
 // A draw, as the original's state flush leaves the GPU, into the renderer
 // (`first`: the vertex its vertices start at, base vertex included).
 // `raw`: an indexed draw's 16-bit indices where they are in guest memory,
@@ -5221,211 +5640,58 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         d.race_now = true;
     }
 
-    gfx::DrawCmd cmd;
-    // The vertex program at the selected slot of the GPU's program memory,
-    // or the fixed-function pipeline as one.
-    const uint32_t vs_flags = ld(c, ld(c, dev + draw_fields().vertex_shader) + 4);
-    const bool passthrough = vs_flags & 0x2;  // pre-transformed (XYZRHW) vertices
-    const bool fixed_function = !(vs_flags & 0x10) && !passthrough;
-    uint64_t vs_key = 0;
-    std::optional<gfx::vsh::Program> prog;
-    FixedFunction ff;  // the fixed-function program's key, format and lighting
-    auto vs_known = [&](uint64_t key) {
-        if (d.last_vs.code && d.last_vs.key == key) return true;
-        const auto it = d.shaders.find(key);
-        return it != d.shaders.end() && !it->second.empty();
-    };
-    if (passthrough) {
-        // The original's own program for these (0x15D690, in its state
-        // flush): one of three in its image by the fog table mode, scaling by
-        // c-96 and offsetting by c-95, which it loads with it (passthrough_constants).
-        const uint32_t start = rsv[kRsFogTableMode] == 0 ? g_d3d_addresses->passthrough_no_fog :
-                               (ld(c, dev + kDevFlags) & 0x2) ? g_d3d_addresses->passthrough_ortho : g_d3d_addresses->passthrough_perspective;
-        if (!start) unmodelled(fn, "a passthrough vertex shader without verified microcode");
-        const uint32_t dwords = start == g_d3d_addresses->passthrough_ortho ? 0x2Cu : 0x30u;
-        vs_key = 0xF2F0000000000000ull ^ uint64_t(start) ^ (uint64_t(v.mask) << 40);
-        if (!vs_known(vs_key)) {
-            std::array<uint32_t, 0x31> words;
-            words[0] = 0x2078u | (dwords / 4) << 16;
-            for (uint32_t i = 0; i < dwords; ++i) words[i + 1] = ld(c, start + 4 * i);
-            std::string error;
-            prog = gfx::vsh::decode(words.data(), 1 + dwords, &error);
-            if (!prog) unmodelled(fn, "the passthrough program doesn't decode (" + error + ")");
+    // The draw's state, translated (translate_state): the draw before's
+    // translation when all it is made from is as it was then (StateInputs;
+    // a run of draws of one material, one car's parts), else made again, as
+    // GBTGhoulies' cbac697 has it. The textures are bound at every draw: they
+    // are the same kind as before, but not necessarily the same, and their
+    // memory is tracked on its own.
+    const uint32_t offscreen = frame_buffer ? 0 : drawn_into;
+    StateCache& sc = state_cache(d);
+    StateWords words;
+    state_words(c, d, fn, prim, v.mask, rsv, words);
+    const uint32_t texture_states = g_d3d_addresses->texture_states;
+    rt::check(mem(c), texture_states, sizeof sc.in.texture_states, 0);
+    const uint8_t* stage_states = c.mem + texture_states;
+    bool hit = sc.valid && std::memcmp(&sc.in.words, &words, sizeof words) == 0 &&
+               std::memcmp(sc.in.render_states, rsv, sizeof rsv) == 0 && std::memcmp(sc.in.texture_states, stage_states, sizeof sc.in.texture_states) == 0;
+    if (hit) {
+        const StageBinding b = bind_stage_textures(c, d, fn, sc.tr.cs.texture_modes, offscreen);
+        hit = b.same_shape(sc.tr.binding);
+        if (hit) sc.tr.binding = b;
+    }
+    if (hit) {
+        ++sc.hits;
+        if (check_state_cache()) {
+            Translated fresh;
+            translate_state(c, d, fn, prim, v, rsv, offscreen, fresh);
+            compare_translations(d, fn, sc, fresh);
         }
-    } else if (fixed_function) {
-        const uint64_t mask_bits = uint64_t(v.mask) << 40;
-        ff = fixed_function_program(c, fn, prim == 1, rsv, [&](uint64_t key) { return vs_known(key ^ mask_bits); });
-        vs_key = ff.key ^ mask_bits;
-        if (!ff.program.code.empty()) prog = std::move(ff.program);  // else made already: d.vs_programs has it
     } else {
-        // The program memory as D3D's shadow of it holds it (LoadVertexShader
-        // and SetVertexShader, lifted, write it there).
-        const uint32_t start = ld(c, dev + draw_fields().vertex_shader + 8);
-        if (start >= Device::kVertexSlots) unmodelled(fn, strf("a vertex program at slot %u", start));
-        const uint32_t shadow = dev + draw_fields().vertex_program;
-        if (uint64_t(shadow) + 16 * Device::kVertexSlots > c.mem_size) unmodelled(fn, "a vertex-program shadow outside guest memory");
-        const uint32_t program_address = shadow + 16 * start, available = Device::kVertexSlots - start;
-        auto& microcode = d.vertex_microcode;
-        if (microcode.start != start ||
-            std::memcmp(microcode.words.data() + 1, c.mem + program_address, size_t(microcode.slots) * 16) != 0) {
-            uint32_t slots = 1;
-            while (slots < available && !(ld(c, program_address + 16 * slots - 4) & 1)) ++slots;
-            microcode.start = start;
-            microcode.slots = slots;
-            microcode.words[0] = 0x2078u | slots << 16;
-            std::memcpy(microcode.words.data() + 1, c.mem + program_address, size_t(slots) * 16);
-            microcode.hash = hash_bytes(reinterpret_cast<const uint8_t*>(microcode.words.data()), 4 + size_t(slots) * 16);
-        }
-        vs_key = microcode.hash ^ (uint64_t(v.mask) << 40) ^ 1;
-        if (!vs_known(vs_key)) {
-            std::string error;
-            prog = gfx::vsh::decode(microcode.words.data(), 1 + 4 * microcode.slots, &error);
-            if (!prog) unmodelled(fn, "a vertex program that doesn't decode (" + error + ")");
-        }
+        ++sc.misses;
+        translate_state(c, d, fn, prim, v, rsv, offscreen, sc.tr);
+        std::memcpy(sc.in.render_states, rsv, sizeof rsv);
+        std::memcpy(sc.in.texture_states, stage_states, sizeof sc.in.texture_states);
+        std::memcpy(&sc.in.words, &words, sizeof words);
+        sc.valid = true;
     }
-    if (!d.last_vs.code || d.last_vs.key != vs_key) {
-        if (prog && !passthrough) d.position_matrix[vs_key] = position_matrix_of(*prog);
-        auto& code = d.shaders[vs_key];
-        if (code.empty()) {
-            try {
-                code = d.renderer->vertex_shader(*prog, v.mask);
-            } catch (const std::exception& e) {
-                unmodelled(fn, e.what());
-            }
-            d.vs_programs[vs_key] = *prog;
-        }
-        const auto it = d.vs_programs.find(vs_key);
-        const gfx::vsh::Program* program = it != d.vs_programs.end() ? &it->second : nullptr;
-        const auto runs = d.constant_runs.try_emplace(vs_key);
-        if (runs.second) runs.first->second = constant_runs(program);
-        d.last_vs = {vs_key, &code, program, &runs.first->second};
-    }
-    const std::vector<uint32_t>& vs_code = *d.last_vs.code;
-
-    // The register combiners as the render states hold them.
-    gfx::nv2a::CombinerSetup cs{};
-    for (uint32_t i = 0; i < 8; ++i) {
-        cs.alpha_inputs[i] = rsv[i];
-        cs.alpha_outputs[i] = rsv[kRsPsAlphaOutputs + i];
-        cs.rgb_inputs[i] = rsv[kRsPsRgbInputs + i];
-        cs.rgb_outputs[i] = rsv[kRsPsRgbOutputs + i];
-    }
-    cs.final_abcd = rsv[8], cs.final_efgh = rsv[9];
-    cs.combiner_count = rsv[kRsPsCombinerCount];
-    cs.texture_modes = rsv[kRsPsTextureModes];
-    cs.input_texture = rsv[kRsPsInputTexture], cs.dot_mapping = rsv[kRsPsDotMapping], cs.compare_mode = rsv[kRsPsCompareMode];
-    cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
-
-    thread_local std::vector<float> fsu;
-    fsu.assign(gfx::nv2a::kFsUniformVec4s * 4, 0.0f);
-    const bool fixed_pixels = !ld(c, dev + draw_fields().pixel_shader);  // no pixel shader: the texture-stage operations
-    if (fixed_pixels) {
-        fixed_function_combiners(c, fn, rsv, cs, fsu);
-        cs.alpha_func = rsv[kRsAlphaTestEnable] ? rsv[kRsAlphaFunc] : 0;
-    } else if (!ld(c, dev + draw_fields().pixel_shader + 4)) {
-        default_final_combiner(rsv, cs);  // as the original's flush: fog and specular for shaders without one
-    }
-    const FogUnit fog = fog_unit(c, rsv);
-    cs.fog_mode = fog.mode;
-    cs.point_sprite = prim == 1 && rsv[kRsPointSpriteEnable];
-    // D3DTSS_ALPHAKILL (state 0xB, as the stage states' numbering above): a
-    // texel of alpha 0 in such a stage isn't drawn (gfx/nv2a_ps.cpp).
-    for (uint32_t stage = 0; stage < 4; ++stage)
-        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0xB))) cs.alpha_kill |= 1u << stage;
-    // States nothing here models, said once if a draw meets one away from
-    // its default (as GBTGhoulies' 18ff9f9 does).
-    for (const uint32_t fill : {rsv[kRsFillMode], rsv[kRsBackFillMode]})
-        if (fill && fill != 0x1B02u) notice_once(d, "point or wireframe fill (D3DRS_FILLMODE, D3DRS_BACKFILLMODE: drawn solid)");
-    if (rsv[kRsLogicOp]) notice_once(d, "a logic op (D3DRS_LOGICOP: blended as without)");
-    for (uint32_t stage = 0; stage < 4; ++stage) {
-        if (!(cs.texture_modes >> (5 * stage) & 0x1F)) continue;
-        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0x9))) notice_once(d, "colour keys (D3DTSS_COLORKEYOP: texels kept)");
-        if (ld(c, g_d3d_addresses->texture_states + 4 * (32 * stage + 0xA))) notice_once(d, "signed texture channels (D3DTSS_COLORSIGN: read unsigned)");
-    }
-    // Two-sided lighting: the GPU colours triangles facing away with the
-    // back colours, its front being D3DRS_FRONTFACE's winding on screen
-    // (0x900 clockwise). The pipeline's front face is clockwise unless
-    // D3DCULL_CW culls clockwise ones (see the cull mode below).
-    // Unwritten back colours retain the vertex result defaults (0,0,0,1),
-    // already supplied by the vertex translator, including masked writes.
-    if (rsv[kRsTwoSidedLighting]) {
-        const bool pipeline_front_cw = rsv[kRsCullMode] != 0x900, game_front_cw = rsv[kRsFrontFace] != 0x901;
-        cs.two_sided = pipeline_front_cw == game_front_cw ? 1 : 2;
-    }
-    fsu[gfx::nv2a::kFsFogParams * 4 + 0] = fog.p0;
-    fsu[gfx::nv2a::kFsFogParams * 4 + 1] = fog.p1;
-    const Device::CachedTexture* hud_texture = nullptr;
-    for (uint32_t stage = 0; stage < 4; ++stage) {
-        fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 0] = fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 1] = 1;
-        fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 2] = 1;
-        const uint32_t mode = cs.texture_modes >> (5 * stage) & 0x1F;
-        const uint32_t tex = ld(c, dev + draw_fields().textures + 4 * stage);
-        // The bump-environment matrix and luminance terms, from the table
-        // entries of the stage D3D pushed them for: the stage itself under a
-        // pixel shader, else the one before (as D3D's texture-state flush does).
-        if (stage && (mode == 6 || mode == 7)) {
-            const uint32_t from = fixed_pixels ? stage - 1 : stage;
-            auto tsf = [&](uint32_t i) { return std::bit_cast<float>(ld(c, g_d3d_addresses->texture_states + 4 * (32 * from + i))); };
-            // The XDK numbers them MAT00, MAT01, MAT11, MAT10 (22-25, the
-            // order D3D pushes them to the GPU); the shader takes M00, M01,
-            // M10, M11 (GBTGhoulies' 18ff9f9, from its game's own setter).
-            constexpr uint32_t kOrder[4] = {0, 1, 3, 2};
-            for (uint32_t k = 0; k < 4; ++k) fsu[(gfx::nv2a::kFsBumpMat + stage) * 4 + k] = tsf(kTsBumpEnvMat00 + kOrder[k]);
-            fsu[(gfx::nv2a::kFsBumpLum + stage) * 4 + 0] = tsf(kTsBumpEnvLScale);
-            fsu[(gfx::nv2a::kFsBumpLum + stage) * 4 + 1] = tsf(kTsBumpEnvLOffset);
-        }
-        // Every mode that samples its stage's texture: the projected ones,
-        // the bump maps, the dependent reads and the dot-product lookups.
-        constexpr uint32_t kSamples = 1u << 1 | 1u << 2 | 1u << 3 | 1u << 6 | 1u << 7 | 1u << 9 | 1u << 11 | 1u << 12 | 1u << 13 | 1u << 14 | 1u << 15 | 1u << 16;
-        if (!tex || !(kSamples >> mode & 1)) continue;
-        const TextureHeader header{ld(c, tex + 4), ld(c, tex + 12), ld(c, tex + 16)};
-        const Device::CachedTexture* t = stage_texture(c, d, fn, header, stage, frame_buffer ? 0 : drawn_into);
-        if (stage == 0) hud_texture = t;
-        cs.texture_dims[stage] = uint8_t(t->dims);
-        cmd.textures[stage] = t->id;
-        cmd.samplers[stage] = stage_sampler(c, d, fn, stage, t->linear, std::max(1u, header.format >> 16 & 0xF));
-        if (t->linear) {  // the hardware addresses linear textures in texels
-            fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 0] = 1.0f / float(t->width);
-            fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 1] = 1.0f / float(t->height);
-            fsu[(gfx::nv2a::kFsTexScale + stage) * 4 + 2] = 1.0f / float(t->depth);
-        }
-    }
-    const Device::RecentFs* fs = nullptr;
-    for (const Device::RecentFs& r : d.recent_fs)
-        if (r.code && r.setup == cs) {
-            fs = &r;
-            break;
-        }
-    if (!fs) {
-        if (const char* why = gfx::nv2a::combiners_unsupported(cs)) {
-            std::string formats;
-            for (uint32_t stage = 0; stage < 4; ++stage)
-                if (const uint32_t tex = ld(c, dev + draw_fields().textures + 4 * stage))
-                    formats += strf(" t%u format %#x size %08X data %08X;", stage, ld(c, tex + 12), ld(c, tex + 16), ld(c, tex + 4));
-            unmodelled(fn, std::string(why) + formats);
-        }
-        const uint64_t key = cs.hash() ^ 2;
-        auto& code = d.shaders[key];
-        if (code.empty()) code = d.renderer->fragment_shader(cs), d.fs_setups[key] = cs;
-        const auto it = d.fs_setups.find(key);
-        Device::RecentFs& r = d.recent_fs[d.recent_fs_next];
-        d.recent_fs_next = (d.recent_fs_next + 1) % uint32_t(d.recent_fs.size());
-        r.setup = cs, r.key = key, r.code = &code;
-        r.made_from = it != d.fs_setups.end() ? &it->second : nullptr;
-        fs = &r;
-    }
-    const uint64_t fs_key = fs->key;
-    const std::vector<uint32_t>& fs_code = *fs->code;
-    if (!fixed_pixels) {
-        for (uint32_t i = 0; i < 8; ++i) {
-            color_to_float(rsv[kRsPsConstant0 + i], &fsu[(gfx::nv2a::kFsC0 + i) * 4]);
-            color_to_float(rsv[kRsPsConstant1 + i], &fsu[(gfx::nv2a::kFsC1 + i) * 4]);
-        }
-        color_to_float(rsv[kRsPsFinalC0], &fsu[gfx::nv2a::kFsFinalC0 * 4]);
-        color_to_float(rsv[kRsPsFinalC1], &fsu[gfx::nv2a::kFsFinalC1 * 4]);
-    }
-    color_to_float(rsv[kRsFogColor], &fsu[gfx::nv2a::kFsFogColor * 4]);
-    fsu[gfx::nv2a::kFsAlphaRef * 4] = float(rsv[kRsAlphaRef] & 0xFF);
+    static const bool stats = std::getenv("QILIN_DRAW_STATS") != nullptr;
+    if (stats && (sc.hits + sc.misses) % 100000 == 0)
+        std::fprintf(stderr, "qilin: state cache: %llu draws, %.1f%% translated as the one before%s\n", (unsigned long long)(sc.hits + sc.misses),
+                     100.0 * double(sc.hits) / double(sc.hits + sc.misses),
+                     check_state_cache() ? strf(" (%llu checked, %llu differed)", (unsigned long long)sc.checked, (unsigned long long)sc.differed).c_str() : "");
+    const Translated& tr = sc.tr;
+    gfx::DrawCmd cmd = tr.cmd;
+    for (uint32_t stage = 0; stage < 4; ++stage) cmd.textures[stage] = tr.binding.textures[stage], cmd.samplers[stage] = tr.binding.samplers[stage];
+    const bool passthrough = tr.passthrough, fixed_function = tr.fixed_function;
+    const uint64_t vs_key = tr.vs_key, fs_key = tr.fs_key;
+    d.last_vs = tr.vs;
+    const std::vector<uint32_t>& vs_code = *tr.vs.code;
+    const std::vector<uint32_t>& fs_code = *tr.fs_code;
+    const gfx::nv2a::CombinerSetup& cs = tr.cs;
+    const FixedFunction& ff = tr.ff;
+    const std::vector<float>& fsu = tr.fsu;
+    const Device::CachedTexture* hud_texture = tr.binding.t[0];
 
     // Vertex constants, with the viewport's and the renderer's own.
     thread_local std::vector<float> vsu;
@@ -5623,56 +5889,6 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         offset[1] += hud_offset.y;
     }
 
-    // Fixed-function state.
-    cmd.blend = rsv[kRsAlphaBlendEnable];
-    if (cmd.blend) {
-        cmd.src_color = cmd.src_alpha = blend_factor(fn, rsv[kRsSrcBlend]);
-        cmd.dst_color = cmd.dst_alpha = blend_factor(fn, rsv[kRsDestBlend]);
-        cmd.color_op = cmd.alpha_op = blend_op(fn, rsv[kRsBlendOp]);
-    }
-    color_to_float(rsv[kRsBlendColor], cmd.blend_constant);
-    const uint32_t cw = rsv[kRsColorWriteEnable];
-    cmd.write_mask = uint8_t((cw >> 16 & 1) | (cw >> 8 & 1) << 1 | (cw & 1) << 2 | (cw >> 24 & 1) << 3);
-    const uint32_t zenable = rsv[kRsZEnable];
-    if (zenable == 2) notice_once(d, "w-buffering (D3DZB_USEW, drawn as z)");
-    cmd.depth_test = zenable != 0;
-    cmd.depth_write = zenable != 0 && rsv[kRsZWriteEnable];
-    cmd.depth_compare = compare(fn, rsv[kRsZFunc]);
-    cmd.stencil_test = rsv[kRsStencilEnable];
-    if (cmd.stencil_test) {
-        cmd.stencil_compare = compare(fn, rsv[kRsStencilFunc]);
-        cmd.stencil_fail = stencil_op(fn, rsv[kRsStencilFail]);
-        cmd.stencil_depth_fail = stencil_op(fn, rsv[kRsStencilZFail]);
-        cmd.stencil_pass = stencil_op(fn, rsv[kRsStencilPass]);
-        cmd.stencil_ref = uint8_t(rsv[kRsStencilRef]);
-        cmd.stencil_read_mask = uint8_t(rsv[kRsStencilMask]);
-        cmd.stencil_write_mask = uint8_t(rsv[kRsStencilWriteMask]);
-    }
-    const uint32_t cull = rsv[kRsCullMode];
-    // D3D's cull modes name the winding culled as it appears on screen:
-    // D3DCULL_CW culls clockwise triangles, D3DCULL_CCW counter-clockwise
-    // ones (as the sister recomps found it).
-    // D3DRS_ZBIAS, as SetRenderState_ZBias (0x15A520) gives the GPU: a
-    // polygon offset of factor -ZBias/4 and units -ZBias (toward the eye
-    // for a positive bias), for points, lines and fills alike.
-    if (const int32_t zbias = int32_t(rsv[kRsZBias])) {
-        cmd.depth_bias = -float(zbias);
-        cmd.depth_slope = -float(zbias) * 0.25f;
-    }
-    // D3DRS_LINEWIDTH, as SetRenderState_LineWidth (0x15A430) gives the
-    // GPU: the width times the supersampling scale, in eighths of a pixel
-    // up to 63.875. The renderer draws at the guest's resolution, so the
-    // width as set.
-    if (prim >= 2 && prim <= 4) {
-        cmd.line_width = std::clamp(std::bit_cast<float>(rsv[kRsLineWidth]), 0.0f, 63.875f);
-        if (cmd.line_width > 1 && !d.renderer->wide_lines()) notice_once(d, "lines wider than a pixel (this GPU draws only thin lines)");
-    }
-    cmd.cull = cull == 0x900 ? gfx::Cull::Clockwise : cull == 0x901 ? gfx::Cull::CounterClockwise : gfx::Cull::None;
-    // The viewport's rectangle bounds what's drawn.
-    cmd.scissor.x = int32_t(ld(c, dev + boot_fields().viewport));
-    cmd.scissor.y = int32_t(ld(c, dev + boot_fields().viewport + 4));
-    cmd.scissor.w = ld(c, dev + boot_fields().viewport + 8);
-    cmd.scissor.h = ld(c, dev + boot_fields().viewport + 12);
     if (in_inset) {
         const int32_t x1 = inset.x(cmd.scissor.x, false), x2 = inset.x(cmd.scissor.x + int32_t(cmd.scissor.w), true);
         const int32_t y1 = inset.y(cmd.scissor.y, false), y2 = inset.y(cmd.scissor.y + int32_t(cmd.scissor.h), true);
@@ -5683,7 +5899,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     cmd.primitive = convert_primitive(fn, prim, seq, indexed);
     cmd.vs_key = vs_key, cmd.fs_key = fs_key, cmd.vs_code = &vs_code, cmd.fs_code = &fs_code;
     cmd.vs_program = d.last_vs.program;
-    cmd.fs_setup = fs->made_from;
+    cmd.fs_setup = tr.fs_made_from;
     cmd.inputs = v.mask;
     cmd.vertex_count = v.count;
     for (uint32_t n = 0; n < 16; ++n)
@@ -5697,6 +5913,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     cmd.vs_uniforms = vsu.data();
     cmd.fs_uniforms = fsu.data();
     if (trace_draws(d)) {
+        const uint32_t zenable = rsv[kRsZEnable], cw = rsv[kRsColorWriteEnable], cull = rsv[kRsCullMode];
         std::string t;
         for (uint32_t stage = 0; stage < 4; ++stage)
             if (const uint32_t tex = ld(c, dev + draw_fields().textures + 4 * stage); tex && cmd.textures[stage])

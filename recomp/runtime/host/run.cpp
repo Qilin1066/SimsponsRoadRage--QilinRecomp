@@ -161,6 +161,9 @@ int qilin_run_main(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
 #endif
+#if !defined(QILIN_IOS)
+    host::report_crashes();  // (the iPad has its own: platform/ios.cpp)
+#endif
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();

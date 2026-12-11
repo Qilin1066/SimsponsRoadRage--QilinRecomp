@@ -428,7 +428,7 @@ endif()
 # analysis (they are registered at addresses in the game's XBE).
 add_library(qilin_host STATIC recomp/runtime/host/host.cpp recomp/runtime/host/kernel.cpp recomp/runtime/host/kernel_crypto.cpp
                               recomp/runtime/host/sched.cpp recomp/runtime/host/kernel_io.cpp recomp/runtime/host/call_guest.cpp
-                              recomp/runtime/host/guest_ram.cpp recomp/runtime/host/tsc.cpp recomp/runtime/host/clock.cpp recomp/runtime/host/game_native.cpp recomp/runtime/host/xinput.cpp recomp/runtime/host/input_script.cpp recomp/runtime/host/dsound.cpp
+                              recomp/runtime/host/guest_ram.cpp recomp/runtime/host/crash.cpp recomp/runtime/host/tsc.cpp recomp/runtime/host/clock.cpp recomp/runtime/host/game_native.cpp recomp/runtime/host/xinput.cpp recomp/runtime/host/input_script.cpp recomp/runtime/host/dsound.cpp
                               recomp/runtime/host/d3d.cpp recomp/runtime/host/aspect.cpp recomp/runtime/host/texture_packs.cpp
                               recomp/runtime/host/game_hooks.cpp recomp/runtime/host/crash_fibers.cpp
                               recomp/runtime/host/profiler.cpp recomp/runtime/host/precise_wait.cpp)

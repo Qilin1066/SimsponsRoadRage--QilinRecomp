@@ -4,6 +4,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Crash reports, from ApbArcade--QilinRecomp (Toy Commander's and Metropolis Street Racer's) and Ridge Racer 7: a crash in native code (not a fault in guest memory, which already stops the run naming the guest address) leaves a line on stderr, the launcher's `run.log`, before the system ends the program as it would have. On Windows it gives the exception's code, the module and the offset in it (`qilin_run.exe+0x…`, which the build's PDB turns into a function), the address an access violation read or wrote, and the thread; elsewhere the signal and the address. An exception nobody caught prints its message (a `std::terminate` handler). Every guest thread keeps 64 KB of its stack for that line, so a stack overflow is reported too: before, it ended the program with nothing said (`recomp/runtime/host/crash.cpp`).
+- `QILIN_DRAW_STATS=1` also prints the game thread's CPU time per frame (its work, not its waits) every 300 frames, as GBTGhoulies has it.
+
+### Changed
+
+- A draw's state is translated again only when something it is made from has changed, as GBTGhoulies' cbac697 has it: the vertex program chosen, the fixed-function program, the register combiners and their uniforms, blending, depth, stencil, culling and the scissor are the draw before's when the render states, the texture-stage table, the device's shader, viewport and flags words, which stages have a texture, the lights, the program, the primitive and the vertex inputs are all as they were, and the textures sampled have the same dimensions (`translate_state`, `StateInputs` in `recomp/runtime/host/d3d.cpp`). Unlike Ghoulies' a texture's format isn't compared, only what the translation takes from it: the race's draws change between textures of different formats with all else the same, and with formats compared 16.8% of draws were kept, without 42.7%. On the race script under `--virtual-time` (6,000 frames, three runs each, interleaved) the translation's time fell from 0.77 to 0.60 ms a frame in the race (892 draws a frame), and the game thread's work from 4.11 to 3.88 ms a frame; the frames and the sound are the same, byte for byte. `QILIN_CHECK_STATE_CACHE=1` translates every such draw afresh too and reports any difference: none in 1.2 million. `QILIN_DRAW_STATS=1` prints the share.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

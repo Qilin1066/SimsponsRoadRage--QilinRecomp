@@ -285,8 +285,18 @@ uint32_t scripted_ports();
 // Direct3D layer counts each with frame_shown().
 uint64_t frames_shown();
 void frame_shown();
+// The calling thread's CPU time in ms (its work, not its waits).
+double thread_cpu_ms();
 // The kernel replacements, registered at kernel_addr(ordinal) (kernel.cpp).
 void register_kernel();
+// A crash in native code, or an exception nobody caught, said on stderr
+// before the program ends as it would have (crash.cpp): once, at the start,
+// before guest RAM is mapped (its fault handler passes faults outside guest
+// memory on to the one before it).
+void report_crashes();
+// Room on the calling thread's stack for that line after a stack overflow
+// (Windows; nothing elsewhere). Every guest thread's host thread calls it.
+void guard_thread_stack();
 void register_kernel_crypto();  // XcSHA*, XcHMAC (kernel_crypto.cpp); register_kernel calls it
 // The I/O manager (kernel_io.cpp): \\Device\\CdRom0 is `disc` (read-only), the
 // hard disk's partitions are data/partition1..6.
