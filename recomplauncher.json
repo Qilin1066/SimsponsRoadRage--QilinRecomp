@@ -1,0 +1,430 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "The Simpsons: Road Rage",
+  "repo": "Qilin1066/SimsponsRoadRage--QilinRecomp",
+  "inputs": [
+    {
+      "id": "roadrage",
+      "label": "The Simpsons: Road Rage (EA-019) — USA",
+      "help": "Select the extracted Xbox disc folder containing default.xbe and the game's files.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "file": "default.xbe"
+      }
+    },
+    {
+      "id": "crash-tag-team-racing",
+      "label": "Crash Tag Team Racing (VU-065) — USA",
+      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dark-summit",
+      "label": "Dark Summit (TQ-004) — USA",
+      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hit-and-run",
+      "label": "The Simpsons: Hit & Run (VU-021, revision 2) — Europe",
+      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scarface",
+      "label": "Scarface: The World Is Yours (VU-063) — USA/Europe",
+      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "Play Road Rage.exe",
+      "Play Road Rage",
+      "Road Rage.app"
+    ],
+    "args": [
+      "--recomplauncher-play"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Play Road Rage.exe",
+      "Play Road Rage",
+      "Road Rage.app"
+    ],
+    "args": [
+      "--recomplauncher-prepare",
+      "--disc=roadrage:{input:roadrage}",
+      "--disc=crash-tag-team-racing:{input:crash-tag-team-racing}",
+      "--disc=dark-summit:{input:dark-summit}",
+      "--disc=hit-and-run:{input:hit-and-run}",
+      "--disc=scarface:{input:scarface}"
+    ],
+    "label": "Build the recomp from your game files"
+  },
+  "config": [
+    {
+      "id": "roadrage",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/roadrage/roadrage.ini"
+        }
+      ]
+    },
+    {
+      "id": "crashtagteamracing",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/crash-tag-team-racing/roadrage.ini"
+        }
+      ]
+    },
+    {
+      "id": "darksummit",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/dark-summit/roadrage.ini"
+        }
+      ]
+    },
+    {
+      "id": "hitandrun",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/hit-and-run/roadrage.ini"
+        }
+      ]
+    },
+    {
+      "id": "scarface",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/scarface/roadrage.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "roadrage_fullscreen",
+      "label": "Fullscreen",
+      "in": "roadrage",
+      "group": "The Simpsons: Road Rage",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "roadrage_volume",
+      "label": "Volume",
+      "in": "roadrage",
+      "group": "The Simpsons: Road Rage",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    },
+    {
+      "id": "crashtagteamracing_fullscreen",
+      "label": "Fullscreen",
+      "in": "crashtagteamracing",
+      "group": "Crash Tag Team Racing",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "crashtagteamracing_volume",
+      "label": "Volume",
+      "in": "crashtagteamracing",
+      "group": "Crash Tag Team Racing",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    },
+    {
+      "id": "darksummit_fullscreen",
+      "label": "Fullscreen",
+      "in": "darksummit",
+      "group": "Dark Summit",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "darksummit_volume",
+      "label": "Volume",
+      "in": "darksummit",
+      "group": "Dark Summit",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    },
+    {
+      "id": "hitandrun_fullscreen",
+      "label": "Fullscreen",
+      "in": "hitandrun",
+      "group": "The Simpsons: Hit & Run",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hitandrun_volume",
+      "label": "Volume",
+      "in": "hitandrun",
+      "group": "The Simpsons: Hit & Run",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    },
+    {
+      "id": "scarface_fullscreen",
+      "label": "Fullscreen",
+      "in": "scarface",
+      "group": "Scarface: The World Is Yours",
+      "defaults": {
+        "display/fullscreen": "false"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "false"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "true"
+          }
+        }
+      ]
+    },
+    {
+      "id": "scarface_volume",
+      "label": "Volume",
+      "in": "scarface",
+      "group": "Scarface: The World Is Yours",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    }
+  ],
+  "games": [
+    {
+      "id": "roadrage",
+      "name": "The Simpsons: Road Rage",
+      "args": [
+        "--game=roadrage"
+      ],
+      "inputs": [
+        "roadrage"
+      ],
+      "saves": [
+        "{data}/roadrage/partition1"
+      ]
+    },
+    {
+      "id": "crashtagteam",
+      "name": "Crash Tag Team Racing",
+      "args": [
+        "--game=crash-tag-team-racing"
+      ],
+      "inputs": [
+        "crash-tag-team-racing"
+      ],
+      "saves": [
+        "{data}/crash-tag-team-racing/partition1"
+      ]
+    },
+    {
+      "id": "darksummit",
+      "name": "Dark Summit",
+      "args": [
+        "--game=dark-summit"
+      ],
+      "inputs": [
+        "dark-summit"
+      ],
+      "saves": [
+        "{data}/dark-summit/partition1"
+      ]
+    },
+    {
+      "id": "hitandrun",
+      "name": "The Simpsons: Hit & Run",
+      "args": [
+        "--game=hit-and-run"
+      ],
+      "inputs": [
+        "hit-and-run"
+      ],
+      "saves": [
+        "{data}/hit-and-run/partition1"
+      ]
+    },
+    {
+      "id": "scarface",
+      "name": "Scarface: The World Is Yours",
+      "args": [
+        "--game=scarface"
+      ],
+      "inputs": [
+        "scarface"
+      ],
+      "saves": [
+        "{data}/scarface/partition1"
+      ]
+    }
+  ],
+  "folders": {
+    "logs": [
+      {
+        "path": "{data}/roadrage"
+      },
+      {
+        "path": "{data}/crash-tag-team-racing"
+      },
+      {
+        "path": "{data}/dark-summit"
+      },
+      {
+        "path": "{data}/hit-and-run"
+      },
+      {
+        "path": "{data}/scarface"
+      }
+    ]
+  }
+}
