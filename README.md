@@ -26,6 +26,8 @@ Hit & Run supports the PAL executable (VU02102E, version 2), whose `default.xbe`
 
 The settings are in the game's own menu (F1 or Esc; on a controller, Back and Start together).
 
+In F1, tick **Original** to compare the original picture with your current display settings. Untick it to restore your settings.
+
 ### Picture
 
 - **Widescreen and ultrawide** — 4:3, 16:10, 16:9, 21:9 and 32:9, or the screen's own shape; every camera sees more at the sides rather than stretching.
