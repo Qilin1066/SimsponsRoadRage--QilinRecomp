@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ const char* control_label(Control c);  // as the menu shows it: "Left stick up"
 bool key_reserved(const std::string& sdl_key_name);
 
 struct Settings {
+    std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     // [display]
     bool fullscreen = false;           // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     enum class Scaling : uint8_t { Integer, Fit, Stretch } scaling = Scaling::Fit;
@@ -114,6 +116,7 @@ std::filesystem::path settings_file(const std::filesystem::path& folder);
 std::filesystem::path default_data_folder();
 
 // The text, and reading it (problems into `warnings`, one per line).
+void set_original_display(Settings& s, bool original);
 std::string settings_text(const Settings& s);
 Settings parse_settings(const std::string& text, std::vector<std::string>& warnings);
 
