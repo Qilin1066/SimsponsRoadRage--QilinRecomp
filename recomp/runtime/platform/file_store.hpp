@@ -7,7 +7,9 @@
 // crash or a power cut leaves the old file or the new one, never a part.
 // From GBTGhoulies--QilinRecomp (0.44.0, 0.46.0).
 #pragma once
+#include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -16,6 +18,10 @@ namespace qilin::platform {
 bool read_file(const std::filesystem::path& path, std::string& bytes);
 // `text` as the whole of `destination`, through the checked replacement.
 bool atomic_write(const std::filesystem::path& destination, std::string_view text);
+// Publish a complete new file only if no entry already exists at the destination.
+bool atomic_create(const std::filesystem::path& destination, std::string_view text);
+// Publish after the emitter, file sync and close all succeed.
+bool atomic_create(const std::filesystem::path& destination, const std::function<bool(std::FILE*)>& emit);
 // A regular file copied over `destination` in 64 KB pieces (never held whole
 // in memory), through the same checked replacement; a file onto itself is
 // left as it is.

@@ -144,11 +144,11 @@ int main() {
         CHECK(hold_key("Space", false));
         input.rumble(0, 12345, 23456);
         CHECK(motors.left == 12345 && motors.right == 23456);
-        input.set_rumble_strength(50);  // the settings' strength scales both motors
-        input.rumble(0, 12345, 23456);
+        input.set_rumble_strength(50);
         CHECK(motors.left == 6172 && motors.right == 11728);
+        input.set_rumble_strength(0);
+        CHECK(!motors.left && !motors.right);
         input.set_rumble_strength(100);
-        input.rumble(0, 12345, 23456);
         CHECK(motors.left == 12345 && motors.right == 23456);
         input.set_rumble(false);
         CHECK(!motors.left && !motors.right);
@@ -205,6 +205,17 @@ int main() {
         for (SDL_JoystickID joystick : extra) CHECK(SDL_DetachVirtualJoystick(joystick));
         pump();
         CHECK(input.connected_ports() == 1);  // the keyboard's alone
+    }
+    {
+        // Focus events still reach the keyboard when gamepad support did not start.
+        Input keyboard_only;
+        SDL_Event focus{};
+        focus.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+        keyboard_only.on_event(focus);
+        CHECK(!keyboard_only.focused());
+        focus.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+        keyboard_only.on_event(focus);
+        CHECK(keyboard_only.focused());
     }
     SDL_Quit();
 

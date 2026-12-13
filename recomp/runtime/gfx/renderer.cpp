@@ -278,15 +278,15 @@ public:
     Image read_back_buffer() override { return read(back_buffer()); }
     Image read_shown(uint32_t width, uint32_t height) override;
     Image read_presented(uint32_t width, uint32_t height) override;
-    Image read_frame_buffer(uint32_t index) override { return read(frame_buffer(index)); }
-    void write_frame_buffer(uint32_t index, const Image& image) override { write(frame_buffer(index), image); }
+    Image read_frame_buffer(uint32_t index) override { return index < color_.size() ? read(frame_buffer(index)) : Image{}; }
+    void write_frame_buffer(uint32_t index, const Image& image) override { if (index < color_.size()) write(frame_buffer(index), image); }
     void write_frame_buffer_rect(uint32_t index, uint32_t x, uint32_t y, const Image& image) override {
-        write(frame_buffer(index), image, x, y);
+        if (index < color_.size()) write(frame_buffer(index), image, x, y);
     }
     Image read_back_buffer_samples() override { return read(back_buffer(), false, true); }
     void write_back_buffer_samples(uint32_t x, uint32_t y, const Image& image) override { write(back_buffer(), image, x, y, true); }
-    Image read_render_target(uint32_t id) override { return read(render_targets_.at(id)); }
-    void write_render_target(uint32_t id, const Image& image) override { write(render_targets_.at(id), image); }
+    Image read_render_target(uint32_t id) override { const auto it = render_targets_.find(id); return it != render_targets_.end() ? read(it->second) : Image{}; }
+    void write_render_target(uint32_t id, const Image& image) override { if (const auto it = render_targets_.find(id); it != render_targets_.end()) write(it->second, image); }
     void show_front() override {
         end_pass(EndWhy::Show);
         show(color_[front_]);
@@ -1964,7 +1964,8 @@ bool VulkanRenderer::write_pipeline_cache() {
     size_t size = 0;
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS || !size) return false;
     std::vector<char> data(size);
-    if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS) return false;
+    const VkResult result = vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data());
+    if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size()) return false;
     const std::filesystem::path to = qilin::native_path(config_.pipeline_cache);
     std::error_code ec;
     std::filesystem::create_directories(to.parent_path(), ec);
@@ -2819,8 +2820,8 @@ void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView vi
 // height, without one: an image of the window's format (B8G8R8A8 with no
 // window yet) drawn as present_through_pass draws, read back.
 Image VulkanRenderer::read_presented(uint32_t width, uint32_t height) {
-    end_pass(EndWhy::Read);
     if (width == 0 || height == 0 || width > 16384 || height > 16384) return {};
+    end_pass(EndWhy::Read);
     const VkFormat format = swap_format_ != VK_FORMAT_UNDEFINED ? swap_format_ : VK_FORMAT_B8G8R8A8_UNORM;
     Target t = create_image(format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, width, height);
     int32_t dx = 0, dy = 0;
@@ -3534,7 +3535,7 @@ VkBuffer VulkanRenderer::staging_buffer(const void* data, VkDeviceSize bytes) {
 // The CPU's pixels into a frame buffer (RGBA in, the image's BGRA out).
 void VulkanRenderer::write(Target& t, const Image& im) {
     // At the game's size: each pixel becomes sx × sy of the image's.
-    if (im.width * t.sx != t.width || im.height * t.sy != t.height) return;
+    if (im.width != t.width / t.sx || im.height != t.height / t.sy) return;
     write(t, im, 0, 0);
 }
 
@@ -3548,9 +3549,11 @@ bool VulkanRenderer::can_blit(VkFormat format) {
 // The same into a rectangle of logical pixels or packed samples.
 void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0, bool samples) {
     const uint32_t sx = samples ? t.sx / t.samples_x : t.sx;
-    const uint64_t right = (uint64_t(x0) + im.width) * sx, bottom = (uint64_t(y0) + im.height) * t.sy;
-    if (!im.width || !im.height || right > t.width || bottom > t.height ||
-        uint64_t(im.width) * im.height * 4 > im.rgba.size()) return;
+    if (!im.width || !im.height ||
+        uint64_t{x0} + im.width > t.width / sx ||
+        uint64_t{y0} + im.height > t.height / t.sy ||
+        uint64_t{im.width} * im.height > im.rgba.size() / 4) return;
+    const uint32_t right = (x0 + im.width) * sx, bottom = (y0 + im.height) * t.sy;
     const bool was_open = pass_open_;
     end_pass(EndWhy::Write);
     record();
@@ -3644,6 +3647,7 @@ void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0,
 // the picture's settings say (the CRT look, the scaling and the gamma ramp
 // left out). At the frame's own size with neither.
 Image VulkanRenderer::read_shown(uint32_t width, uint32_t height) {
+    if (width == 0 || height == 0 || width > 16384 || height > 16384) return {};
     end_pass(EndWhy::Read);
     Target& frame = color_[front_];
     const bool fsr = picture_.fsr && (width > frame.width || height > frame.height);
@@ -4903,6 +4907,7 @@ VkComponentMapping packing_swizzle(Packing p) {
 }
 
 uint32_t VulkanRenderer::create_texture(const TextureData& t) {
+    if (!t.has_complete_data() || (t.blocks != Blocks::None && (!takes_blocks_ || t.depth > 1))) return 0;
     struct Timed {  // into costs_
         Costs& c;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
@@ -4990,6 +4995,7 @@ VkImageView VulkanRenderer::unpacked_view(uint32_t id) {
 }
 
 bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
+    if (!t.has_complete_data()) return false;
     struct Timed {  // into costs_
         Costs& c;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
@@ -5122,6 +5128,17 @@ bool VulkanRenderer::copy_between_frame_buffers(uint32_t source, uint32_t destin
     Target& dst = destination == back_ && packed_back_.image ? packed_back_ : color_[destination];
     const uint32_t sx = src.sx / src.samples_x, sy = src.sy;
     if (sx != dst.sx / dst.samples_x || sy != dst.sy) return false;
+    bool copies_pixels = false;
+    for (const CopyRegion& region : regions) {
+        if (!region.width || !region.height) continue;
+        if (uint64_t{region.sx} + region.width > src.width / sx ||
+            uint64_t{region.sy} + region.height > src.height / sy ||
+            uint64_t{region.dx} + region.width > dst.width / sx ||
+            uint64_t{region.dy} + region.height > dst.height / sy)
+            return false;
+        copies_pixels = true;
+    }
+    if (!copies_pixels) return true;
     end_pass(EndWhy::Copy);
     record();
     transition(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
@@ -5149,21 +5166,28 @@ void VulkanRenderer::copy_frame_to_target(uint32_t frame_index, uint32_t target_
     const uint32_t sx = raw ? from.sx / from.samples_x : from.sx;
     const uint32_t expand_x = raw ? 1 : samples_x;
     if (to.sx != sx || to.sy != from.sy) return;
-    if (target_id == current_rt_) end_pass(EndWhy::Copy), current_rt_ = 0, rt_depth_ = Renderer::kDeviceDepth;  // not drawn into while it's copied into
-    end_pass(EndWhy::Copy);
-    if (packed && !raw) resolve_back_buffer(from);
-    record();
-    transition(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     const VkImageSubresourceLayers color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    // FSR 3's scene drawn smaller in the back buffer: the rectangles from
-    // where it is, scaled to their size.
     const bool smaller = frame_index == back_ && !packed && in_scene() && (scene_.scale_x != 1 || scene_.scale_y != 1);
+    bool copying = false;
     for (CopyRegion r : regions) {
+        const uint64_t right = uint64_t{r.sx} + r.width, bottom = uint64_t{r.sy} + r.height;
+        if (!r.width || !r.height ||
+            right > uint64_t{from.width / sx} * expand_x || bottom > uint64_t{from.height / from.sy} * samples_y ||
+            right > UINT32_MAX / sx || bottom > UINT32_MAX / from.sy ||
+            uint64_t{r.dx} + r.width > to.width / sx || uint64_t{r.dy} + r.height > to.height / from.sy) continue;
+        if (!copying) {
+            end_pass(EndWhy::Copy);
+            if (target_id == current_rt_) {
+                current_rt_ = 0;
+                rt_depth_ = Renderer::kDeviceDepth;
+            }
+            if (packed && !raw) resolve_back_buffer(from);
+            record();
+            transition(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            copying = true;
+        }
         r.sx *= sx, r.dx *= sx, r.width *= sx;
         r.sy *= from.sy, r.dy *= from.sy, r.height *= from.sy;
-        if (!r.width || !r.height || r.sx + r.width > from.width * expand_x || r.sy + r.height > from.height * samples_y ||
-            r.dx + r.width > to.width || r.dy + r.height > to.height)
-            continue;
         // A later rectangle may overwrite pixels written by an earlier one.
         transition(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkOffset3D dst{int32_t(r.dx), int32_t(r.dy), 0};
@@ -5176,15 +5200,41 @@ void VulkanRenderer::copy_frame_to_target(uint32_t frame_index, uint32_t target_
             const VkImageCopy c{color, {int32_t(r.sx), int32_t(r.sy), 0}, color, dst, {r.width, r.height, 1}};
             vkCmdCopyImage(cmd_, from.image, from.layout, to.image, to.layout, 1, &c);
         } else {
-            // Resolve is already represented in the frame image. Replicate
-            // each resolved pixel into the sample positions it covers.
-            const VkImageBlit b{color, {{int32_t(r.sx / expand_x), int32_t(r.sy / samples_y), 0},
-                                       {int32_t((r.sx + r.width) / expand_x), int32_t((r.sy + r.height) / samples_y), 1}},
-                                color, {dst, {int32_t(r.dx + r.width), int32_t(r.dy + r.height), 1}}};
-            vkCmdBlitImage(cmd_, from.image, from.layout, to.image, to.layout, 1, &b, VK_FILTER_NEAREST);
+            // In a resolved frame each source pixel supplies a run of samples.
+            // Split off partial runs at both ends before blitting the aligned middle.
+            struct SampleSpan {
+                uint32_t begin, end, source_begin, source_end;
+            };
+            const auto spans = [](uint32_t begin, uint32_t end, uint32_t factor) {
+                std::array<SampleSpan, 3> result{};
+                size_t count = 0;
+                if (const uint32_t phase = begin % factor) {
+                    const uint32_t next = begin + std::min(end - begin, factor - phase);
+                    result[count++] = {begin, next, begin / factor, begin / factor + 1};
+                    begin = next;
+                }
+                const uint32_t aligned = end - end % factor;
+                if (begin < aligned) {
+                    result[count++] = {begin, aligned, begin / factor, aligned / factor};
+                    begin = aligned;
+                }
+                if (begin < end) result[count] = {begin, end, begin / factor, begin / factor + 1};
+                return result;
+            };
+            for (const auto& by : spans(r.sy, r.sy + r.height, samples_y)) {
+                if (by.begin == by.end) break;
+                for (const auto& bx : spans(r.sx, r.sx + r.width, expand_x)) {
+                    if (bx.begin == bx.end) break;
+                    const VkImageBlit b{color, {{int32_t(bx.source_begin), int32_t(by.source_begin), 0},
+                                               {int32_t(bx.source_end), int32_t(by.source_end), 1}},
+                                        color, {{int32_t(r.dx + (bx.begin - r.sx)), int32_t(r.dy + (by.begin - r.sy)), 0},
+                                                {int32_t(r.dx + (bx.end - r.sx)), int32_t(r.dy + (by.end - r.sy)), 1}}};
+                    vkCmdBlitImage(cmd_, from.image, from.layout, to.image, to.layout, 1, &b, VK_FILTER_NEAREST);
+                }
+            }
         }
     }
-    transition(to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    if (copying) transition(to, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 void VulkanRenderer::set_resolution_scale(uint32_t x, uint32_t y) {
