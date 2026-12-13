@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-13
+
 ### Added
 
 - **AMD FSR 3** (FidelityFX Super Resolution 3.1.6, from AMD's FidelityFX SDK v2.4.0, MIT): temporal anti-aliasing and upscaling of the 3D scene, the HUD drawn whole after it (`antialiasing = fsr3`, `fsr3_mode = native | quality | balanced | performance`, and the settings menu's Anti-aliasing list; off by default), and frame generation (`fsr3_frame_generation = on`, in a window: a frame made between each two). The scene is drawn with AMD's sub-pixel jitter, and smaller in the upscaling modes (1.5, 1.7 or 2 times). Motion vectors come from Direct3D's own transforms: the depth buffer is reprojected by the fixed-function pipeline's view and projection (which also give the lens), and each 3D draw whose position constants (its world × view × projection) differ from last frame's at the same draw is drawn again into the motion image with both frames' (`host/scene_motion.hpp`, `nv2a::motion_vertex_program`, `gfx/fsr3/`). The shaders are AMD's HLSL compiled once with DXC by `tools/fsr3_sdk.py` (pinned files and SHA-256s; the `.inc` files are committed). See `docs/graphics.md`, "FSR 3".
