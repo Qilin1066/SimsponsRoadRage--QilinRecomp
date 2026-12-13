@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace qilin {
 inline std::filesystem::path native_path(std::string_view text) {
@@ -37,6 +38,27 @@ inline std::string environment_utf8(const char* name) {
     const char* value = std::getenv(name);
     return value ? std::string(value) : std::string();
 #endif
+}
+
+// Keep an exact path when it exists. Otherwise return a unique match for
+// the last component, ignoring ASCII case, or leave the path unresolved.
+inline std::filesystem::path existing_any_case(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) return path;
+    const auto lower = [](std::string s) {
+        for (char& ch : s)
+            if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+        return s;
+    };
+    const std::string want = lower(utf8_path(path.filename()));
+    const std::filesystem::path folder = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+    std::filesystem::path match;
+    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        if (lower(utf8_path(it->path().filename())) != want) continue;
+        if (!match.empty()) return path;
+        match = it->path();
+    }
+    return ec || match.empty() ? path : match;
 }
 
 } // namespace qilin

@@ -94,7 +94,7 @@ std::string utf16le_to_utf8(std::span<const uint8_t> p, size_t max_units) {
 }  // namespace
 
 std::expected<Xbe, std::string> Xbe::load(const std::string& path) {
-    const auto data = read_xbe_file(native_path(path));
+    const auto data = read_xbe_file(existing_any_case(native_path(path)));
     if (!data) return std::unexpected(data.error());
     return parse(*data);
 }
