@@ -94,9 +94,6 @@ std::optional<fs::directory_entry> find_entry(const fs::path& dir, std::string_v
     return std::nullopt;
 }
 
-// Whether `file` is an Xbox disc image (its file system reads).
-bool is_xiso(const fs::path& file) { return Xiso::open(utf8_path(file)).has_value(); }
-
 // Why a folder with no default.xbe can't be used, as helpfully as it can
 // say: a disc image in it (not yet extracted), or the extracted disc one
 // folder further down.
@@ -108,12 +105,12 @@ std::string no_xbe(const fs::path& folder) {
         std::error_code entry_ec;
         if (it->is_directory(entry_ec)) {
             if (!inner) {
-                const auto xbe = find_entry(it->path(), "default.xbe");
-                if (xbe && xbe->is_regular_file(entry_ec)) inner = name;
+                const auto xbe = find_extracted_xbe(it->path());
+                if (xbe && !xbe->empty()) inner = name;
             }
         } else if (!image && it->is_regular_file(entry_ec)) {
             const std::string ext = lower(utf8_path(it->path().extension()));
-            if ((ext == ".iso" || ext == ".xiso") && is_xiso(it->path())) image = name;
+            if ((ext == ".iso" || ext == ".xiso") && Xiso::has_volume_descriptor(it->path())) image = name;
         }
     }
     if (inner) return std::format("There's no default.xbe in this folder, but the folder {} inside it has one: choose that folder.", *inner);
@@ -233,10 +230,10 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
     fs::path folder, xbe_path;
     if (fs::is_directory(status)) {
         folder = input;
-        // Whatever its case, as `qilin lift` and the runtime find it.
-        const auto entry = find_entry(folder, "default.xbe");
-        if (!entry || !entry->is_regular_file(ec)) return answer(2, no_xbe(folder));
-        xbe_path = entry->path();
+        const auto executable = find_extracted_xbe(folder);
+        if (!executable) return answer(2, executable.error());
+        if (executable->empty()) return answer(2, no_xbe(folder));
+        xbe_path = *executable;
     } else {
         // A file: default.xbe itself (its folder is the disc's), else the
         // disc image, or something that isn't an Xbox disc at all.
@@ -256,7 +253,7 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
                     return answer(2, std::format("This is the right build, but the disc image has no {} folder.", missing));
                 return result;
             }
-            if (is_xiso(input))
+            if (Xiso::has_volume_descriptor(input))
                 return answer(2, "This is the disc image, not a folder: extract it first (with extract-xiso or xdvdfs, for example), "
                                  "then choose the folder that holds default.xbe.");
             return answer(2, "This is a file, not a folder. Choose the folder you extracted your disc into, the one holding default.xbe.");
@@ -281,15 +278,9 @@ namespace {
 constexpr std::uintmax_t kMaxScannedXbe = 64ull * 1024 * 1024;
 
 const SupportedBuild* match_extracted_disc(const fs::path& executable) {
-    std::error_code ec;
-    const auto size = fs::file_size(executable, ec);
-    if (ec || !size || size > kMaxScannedXbe) return nullptr;
-    std::ifstream file(executable, std::ios::binary);
-    if (!file) return nullptr;
-    std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())) ||
-        file.peek() != std::char_traits<char>::eof()) return nullptr;
-    const SupportedBuild* build = find_game_hash(sha256_hex(bytes));
+    const auto bytes = read_xbe_file(executable);
+    if (!bytes) return nullptr;
+    const SupportedBuild* build = find_game_hash(sha256_hex(*bytes));
     return build && missing_disc_folder(*build, executable.parent_path()).empty() ? build : nullptr;
 }
 
@@ -324,7 +315,7 @@ std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::p
         const fs::directory_iterator end;
         fs::directory_iterator entry(dir, ec);
         if (ec && dir == root) return std::unexpected("Can't read the disc library folder " + utf8_path(root) + ": " + ec.message());
-        bool extracted = false;
+        bool has_executable = false;
         for (; !ec && entry != end; entry.increment(ec)) {
             const fs::path& path = entry->path();
             std::error_code type_error;
@@ -334,12 +325,7 @@ std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::p
                 subdirs.push_back(path);
             } else if (fs::is_regular_file(type)) {
                 if (lower(utf8_path(path.filename())) == "default.xbe") {
-                    if (!extracted) {
-                        if (const auto* build = match_extracted_disc(path)) {
-                            matches.push_back({build->key, dir});
-                            extracted = true;
-                        }
-                    }
+                    has_executable = true;
                 } else {
                     const std::string ext = lower(utf8_path(path.extension()));
                     if (ext == ".iso" || ext == ".xiso")
@@ -347,7 +333,16 @@ std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::p
                 }
             }
         }
-        if (!extracted) pending.insert(pending.end(), subdirs.begin(), subdirs.end());
+        if (has_executable && !ec) {
+            const auto executable = find_extracted_xbe(dir);
+            if (executable && !executable->empty()) {
+                if (const auto* build = match_extracted_disc(*executable)) {
+                    matches.push_back({build->key, dir});
+                    continue;
+                }
+            }
+        }
+        pending.insert(pending.end(), subdirs.begin(), subdirs.end());
     }
     std::ranges::sort(matches, [](const DiscMatch& a, const DiscMatch& b) {
         return a.game == b.game ? a.path < b.path : a.game < b.game;
