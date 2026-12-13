@@ -16,6 +16,8 @@ namespace qilin::platform {
 bool read_file(const std::filesystem::path& path, std::string& bytes);
 // `text` as the whole of `destination`, through the checked replacement.
 bool atomic_write(const std::filesystem::path& destination, std::string_view text);
+// Publish a complete new file only if no entry already exists at the destination.
+bool atomic_create(const std::filesystem::path& destination, std::string_view text);
 // A regular file copied over `destination` in 64 KB pieces (never held whole
 // in memory), through the same checked replacement; a file onto itself is
 // left as it is.

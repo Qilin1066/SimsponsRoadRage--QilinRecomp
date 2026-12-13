@@ -101,6 +101,10 @@ uint32_t handle_object(uint32_t handle);
 // NtClose on a kernel object's handle: true if it was one.
 bool close_handle(uint32_t handle);
 
+// Allocating RTL conversions use the same kernel pool as ExAllocatePoolWithTag.
+uint32_t allocate_pool(uint32_t bytes);
+void free_pool(uint32_t address);
+
 void register_kernel_sched();
 
 }  // namespace qilin::host::sched

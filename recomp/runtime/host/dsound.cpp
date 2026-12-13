@@ -384,22 +384,23 @@ void mixer_thread() {
 // nBlockAlign, wBitsPerSample, cbSize. The game's sounds are all Xbox
 // ADPCM (tag 0x69: its own format builder, 0x1249A0, 64 samples and 36
 // bytes a channel per block), Bink's 16-bit PCM.
-audio::Format read_format(rt::Context& c, uint32_t wfx, const char* fn) {
+std::optional<audio::Format> read_format(rt::Context& c, uint32_t wfx) {
+    if (!wfx) return std::nullopt;
     audio::Format f;
-    const uint32_t tag = ld16(c, wfx), channels = ld16(c, wfx + 2), bits = ld16(c, wfx + 14);
+    const uint32_t tag = ld16(c, wfx), bits = ld16(c, wfx + 14);
+    f.channels = ld16(c, wfx + 2);
     f.rate = ld(c, wfx + 4);
-    f.channels = channels;
-    if (channels < 1 || channels > 2) unmodelled(fn, strf("%u channels", channels));
+    if (!f.rate || f.channels < 1 || f.channels > 2) return std::nullopt;
     if (tag == 1 && (bits == 8 || bits == 16)) {
         f.codec = audio::Format::Codec::Pcm;
-        f.bits = bits;
-    } else if (tag == 0x69) {
+    } else if (tag == 0x69 && bits == 4) {
         f.codec = audio::Format::Codec::XboxAdpcm;
-        f.bits = 4;
     } else {
-        unmodelled(fn, strf("wave format tag %#x with %u bits", tag, bits));
+        return std::nullopt;
     }
-    if (ld16(c, wfx + 12) != f.block_bytes()) unmodelled(fn, strf("a block alignment of %u bytes", ld16(c, wfx + 12)));
+    f.bits = bits;
+    const uint32_t declared_alignment = ld16(c, wfx + 12);
+    if (declared_alignment && declared_alignment != f.block_bytes()) return std::nullopt;
     return f;
 }
 
@@ -994,7 +995,9 @@ void create_sound_buffer(rt::Context& c) {
         unmodelled(fn, strf("a submix or effects-input buffer (flags %#x)", flags));
     if ((flags & 0x10) && !pal && !g_layout->spatial) unmodelled(fn, "a title-specific 3D buffer");
     if (!wfx) unmodelled(fn, "a buffer without a format");
-    const audio::Format format = read_format(c, wfx, fn);
+    const auto parsed = read_format(c, wfx);
+    if (!parsed) return ret(c, kDsInvalidParam, 16);
+    const audio::Format format = *parsed;
     if ((pal || g_layout == &kDarkSummitLayout) && (flags & 0x10) && format.channels != 1)
         unmodelled(fn, "a 3D buffer with more than one channel");
     const int32_t pitch = calculate_pitch(c, ld(c, wfx + 4));  // guest code: before the lock
