@@ -619,6 +619,12 @@ if(QILIN_PLAYER_KIT)
             set(kit_link_options -static -Wl,--stack,16777216)
             set(kit_icon " $kit/lib/icon.o")
             set(kit_native "")  # the launcher's default, -march=native
+        elseif(ANDROID)
+            set(kit_system_libraries android log OpenSLES dl m)
+            set(kit_ldflags "")
+            set(kit_link_options -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+            set(kit_icon "")
+            set(kit_native "")
         elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             # SDL3 loads X11, Wayland, the sound servers and Vulkan at run
             # time: the game links only glibc's own libraries (and zig's libc++).
@@ -653,9 +659,15 @@ if(QILIN_PLAYER_KIT)
             "ldflags = ${kit_ldflags}\n"
             "libs = $kit/lib/libroadrage_kit.a${kit_icon} ${kit_system_text}\n")
         # Linked with stand-ins for the lifted code: the kit is complete.
-        add_executable(roadrage_kit_link_check tools/player-kit/link_check.cpp)
+        if(ANDROID)
+            add_library(roadrage_kit_link_check SHARED tools/player-kit/link_check.cpp)
+            target_link_libraries(roadrage_kit_link_check PRIVATE "-Wl,--whole-archive" "${kit_archive}"
+                                  "-Wl,--no-whole-archive" ${kit_system_libraries})
+        else()
+            add_executable(roadrage_kit_link_check tools/player-kit/link_check.cpp)
+            target_link_libraries(roadrage_kit_link_check PRIVATE "${kit_archive}" ${kit_system_libraries})
+        endif()
         target_include_directories(roadrage_kit_link_check PRIVATE recomp/runtime)
-        target_link_libraries(roadrage_kit_link_check PRIVATE "${kit_archive}" ${kit_system_libraries})
         target_link_options(roadrage_kit_link_check PRIVATE ${kit_link_options})
         add_dependencies(roadrage_kit_link_check roadrage_kit)
         if(WIN32)
@@ -664,7 +676,7 @@ if(QILIN_PLAYER_KIT)
             install(FILES $<TARGET_OBJECTS:qilin_game_icon> DESTINATION kit/lib RENAME icon.o COMPONENT player)
         endif()
     endif()
-    if(NOT QILIN_IOS)  # (the iOS kit is laid out by tools/player-kit/package-ios-kit.sh)
+    if(NOT QILIN_IOS AND NOT ANDROID)  # Optional profiles use the desktop launcher.
         get_target_property(runner_shared_libraries roadrage_kit_link_check LINK_LIBRARIES)
         get_target_property(runner_link_options roadrage_kit_link_check LINK_OPTIONS)
         # Each optional profile links its own entry point ahead of the
