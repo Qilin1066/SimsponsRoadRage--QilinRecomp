@@ -53,6 +53,22 @@ bool read_file(const std::filesystem::path& path, std::string& bytes) {
 
 namespace {
 
+void remove_staging_file(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    for (int attempt = 0;; ++attempt) {
+        if (DeleteFileW(path.c_str())) return;
+        const DWORD error = GetLastError();
+        if (attempt == 50 || (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            return;
+        Sleep(10);
+    }
+#else
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+#endif
+}
+
+
 // `write(FILE*)` fills a new temporary beside `destination`, which replaces it
 // only once the write, flush, sync and close have all succeeded.
 enum class WriteMode { Replace, Create };
@@ -124,16 +140,12 @@ bool publish_file(const std::filesystem::path& requested, WriteMode mode, Write 
         if (!file && errno != EEXIST) break;
     }
     if (!file) return false;
-    const auto remove_temporary = [&] {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-    };
     bool ok = false;
     try {
         ok = write(file) && std::fflush(file) == 0 && std::ferror(file) == 0;
     } catch (...) {
         std::fclose(file);
-        remove_temporary();
+        remove_staging_file(temporary);
         throw;
     }
 #ifdef _WIN32
@@ -163,7 +175,7 @@ bool publish_file(const std::filesystem::path& requested, WriteMode mode, Write 
         }
 #endif
     }
-    if (!ok) remove_temporary();
+    if (!ok) remove_staging_file(temporary);
     return ok;
 }
 
