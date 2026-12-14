@@ -45,6 +45,19 @@ struct Language {
 // whatever the choice.
 constexpr Language kLanguages[] = {{1, "English"}, {3, "Deutsch"}, {4, "Fran\xc3\xa7" "ais"}, {5, "Espa\xc3\xb1ol"}, {6, "Italiano"}};
 
+void apply_menu_size(SDL_Window* window) {
+    int height = 0;
+    if (!SDL_GetWindowSize(window, nullptr, &height) || height <= 0) return;
+    const float scale = std::clamp(float(height) / 720.0f, 1.0f, 3.0f) * 1.25f;
+    auto& current = ImGui::GetStyle();
+    if (current.FontScaleMain == scale) return;
+    ImGuiStyle style;
+    ImGui::StyleColorsDark(&style);
+    style.ScaleAllSizes(scale);
+    style.FontScaleMain = scale;
+    current = style;
+}
+
 }  // namespace
 
 Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings& settings, std::filesystem::path folder,
@@ -58,13 +71,7 @@ Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // no layout file: the settings are roadrage.ini
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    ImGui::StyleColorsDark();
-    // Readable at the window's size: the menu was laid out for 720 lines.
-    int w = 0, h = 0;
-    SDL_GetWindowSize(window_.sdl(), &w, &h);
-    const float scale = std::clamp(float(h) / 720.0f, 1.0f, 3.0f) * 1.25f;
-    ImGui::GetStyle().ScaleAllSizes(scale);
-    ImGui::GetStyle().FontScaleMain = scale;
+    apply_menu_size(window_.sdl());
     if (!ImGui_ImplSDL3_InitForVulkan(window_.sdl())) return;
     // Every controller works the menu, not only the first one SDL lists
     // (which can be a virtual pad, or a wheel's base).
@@ -167,7 +174,7 @@ bool Menu::handle(const SDL_Event& e) {
         }
         default: break;
     }
-    if (open_) ImGui_ImplSDL3_ProcessEvent(&e);
+    if (open_ || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED) ImGui_ImplSDL3_ProcessEvent(&e);
     if (!open_) return false;
     switch (e.type) {  // the game doesn't see input while the menu is up
         case SDL_EVENT_KEY_DOWN:
@@ -192,6 +199,7 @@ void Menu::toggle() {
     open_ = true;
     hint_until_ = 0;
     ImGui::GetIO().ClearInputKeys();
+    ImGui::GetIO().ClearInputMouse();
 }
 
 void Menu::close() {
@@ -225,6 +233,7 @@ void Menu::tick() {
     // (on the render thread), stay as they are until that's done.
     if (std::exchange(textures_waiting_, false)) renderer_.finish_overlay();
     ImGui_ImplVulkan_NewFrame();
+    apply_menu_size(window_.sdl());
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
 #if defined(QILIN_IOS)
@@ -326,10 +335,14 @@ void Menu::draw_menu() {
     ImGui::Text("%s - settings (the game is paused)", game_title_.c_str());
     // Close and Quit, top right on every page, as in the other recomps.
     const ImGuiStyle& st = ImGui::GetStyle();
-    const float buttons = ImGui::CalcTextSize("Close (Esc)").x + ImGui::CalcTextSize("Quit the game").x + 4 * st.FramePadding.x + st.ItemSpacing.x;
-    ImGui::SameLine(ImGui::GetContentRegionAvail().x - buttons + ImGui::GetCursorPosX());
+    const float buttons = ImGui::CalcTextSize("Close (Esc)").x + ImGui::CalcTextSize("Quit the game").x +
+                          4 * st.FramePadding.x + st.ItemSpacing.x;
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float offset = available - buttons;
+    if (offset >= ImGui::GetItemRectMax().x - ImGui::GetCursorScreenPos().x + st.ItemSpacing.x)
+        ImGui::SameLine(ImGui::GetCursorPosX() + offset);
     if (ImGui::Button("Close (Esc)")) close_asked_ = true;
-    ImGui::SameLine();
+    if (available >= buttons) ImGui::SameLine();
     if (ImGui::Button("Quit the game")) {
         close();
         quit_ = true;
