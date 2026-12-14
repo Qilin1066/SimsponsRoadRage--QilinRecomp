@@ -5,6 +5,8 @@
 // A hint names the keys for the first seconds of a run.
 #pragma once
 
+#include "menu_shortcut.hpp"
+
 #include "frame_times.hpp"
 #include <string>
 #include <utility>
@@ -61,6 +63,7 @@ public:
     void banner(std::string text);
 
 private:
+    qilin::MenuShortcut menu_shortcut_;
     void toggle();
     void close();
     void draw_menu();
