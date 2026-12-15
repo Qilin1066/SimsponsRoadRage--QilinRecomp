@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-15
+
+- Include the runtime and player-kit fixes integrated on main since the last release candidate.
+
 ## [0.6.3] - 2026-12-14
 
 - Fix Windows launchers reporting a complete player kit as incomplete
