@@ -91,7 +91,10 @@ private:
     uint64_t hint_until_ = 0;
     FrameTimes frame_times_;
     std::vector<std::string> frame_details_;
-    int capture_ = -1;            // the control waiting for a key, or -1
+    int capture_ = -1;            // the control waiting for a key (or a controller's button), or -1
+    bool capture_pad_ = false;    // capture_ waits for a controller's button, stick direction or trigger
+    bool pad_quiet_ = false;      // the menu ignores the controllers until the button just bound is let go
+    uint32_t axes_pushed_ = 0;    // bit 2a: axis a pushed past half way positive, 2a+1 negative
     uint64_t capture_until_ = 0;  // when waiting gives up
     std::string note_;
     bool capture_frames_ = false;

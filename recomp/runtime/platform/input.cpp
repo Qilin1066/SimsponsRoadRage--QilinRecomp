@@ -334,6 +334,7 @@ PadState Input::state(uint32_t port) const {
         stick_dead_zone(&s.thumbs[0], &s.thumbs[1], stick_deadzone_);
         stick_dead_zone(&s.thumbs[2], &s.thumbs[3], stick_deadzone_);
     }
+    s = remap_pad(s, pad_);
     if (!focused_) {  // connected, with nothing held (the keyboard's keys SDL has already let go)
         const bool connected = s.connected;
         s = PadState{};
@@ -346,6 +347,43 @@ PadState Input::state(uint32_t port) const {
         for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], k.analog[i]);
         for (int i = 0; i < 4; ++i) s.thumbs[i] = stronger(s.thumbs[i], k.thumbs[i]);
     }
+    return s;
+}
+
+PadState remap_pad(const PadState& raw, const PadMap& map) {
+    if (map == default_pad_map()) return raw;
+    // Each control's push, 0 to 32767: buttons fully, triggers scaled, a
+    // stick direction its half of the axis.
+    auto push = [&](uint32_t c) -> int {
+        static constexpr uint16_t kBits[] = {kPadStart, kPadBack, kPadUp, kPadDown, kPadLeft, kPadRight};
+        static constexpr uint16_t kThumbBits[] = {kPadLeftThumb, kPadRightThumb};
+        if (c <= kCtlRightTrigger) return raw.analog[c] * 32767 / 255;  // A to the right trigger: PadAnalog's order
+        if (c <= kCtlRight) return (raw.buttons & kBits[c - kCtlStart]) ? 32767 : 0;
+        if (c <= kCtlRightStickRight) {
+            const uint32_t d = c - kCtlLeftStickUp;  // up, down, left, right; left stick then right
+            const int v = raw.thumbs[(d / 4) * 2 + ((d % 4) < 2 ? 1 : 0)];
+            const bool positive = d % 4 == 0 || d % 4 == 3;  // up and right
+            return std::min(std::max(positive ? v : -v, 0), 32767);
+        }
+        if (c < kControlCount) return (raw.buttons & kThumbBits[c - kCtlLeftThumb]) ? 32767 : 0;
+        return 0;
+    };
+    PadState s;
+    s.connected = raw.connected;
+    int pushed[kControlCount];
+    for (uint32_t c = 0; c < kControlCount; ++c) pushed[c] = push(map[c]);
+    constexpr int kPressed = 32767 / 4;
+    for (uint32_t c = kCtlA; c <= kCtlRightTrigger; ++c)  // from a button or trigger as it is, else scaled
+        s.analog[c] = map[c] <= kCtlRightTrigger ? raw.analog[map[c]] : uint8_t(pushed[c] * 255 / 32767);
+    static constexpr std::pair<Control, uint16_t> kButtons[] = {
+        {kCtlStart, kPadStart}, {kCtlBack, kPadBack}, {kCtlUp, kPadUp}, {kCtlDown, kPadDown}, {kCtlLeft, kPadLeft},
+        {kCtlRight, kPadRight}, {kCtlLeftThumb, kPadLeftThumb}, {kCtlRightThumb, kPadRightThumb}};
+    for (const auto& [c, bit] : kButtons)
+        if (pushed[c] >= kPressed) s.buttons |= bit;
+    s.thumbs[0] = int16_t(pushed[kCtlLeftStickRight] - pushed[kCtlLeftStickLeft]);
+    s.thumbs[1] = int16_t(pushed[kCtlLeftStickUp] - pushed[kCtlLeftStickDown]);
+    s.thumbs[2] = int16_t(pushed[kCtlRightStickRight] - pushed[kCtlRightStickLeft]);
+    s.thumbs[3] = int16_t(pushed[kCtlRightStickUp] - pushed[kCtlRightStickDown]);
     return s;
 }
 

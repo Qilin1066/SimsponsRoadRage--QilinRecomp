@@ -85,6 +85,25 @@ int main() {
         CHECK(back.keys[kCtlB] == std::vector<std::string>({"I"}));
         CHECK(warnings.size() == 1);
 
+        // The controllers' buttons: each control its own by default (a file
+        // from before they were saved reads so), any of them or none by hand,
+        // and back to the defaults with the keys.
+        CHECK(default_settings().pad == default_pad_map());
+        warnings.clear();
+        back = parse_settings("[controls]\na = Space\n", warnings);
+        CHECK(warnings.empty() && back.pad == default_pad_map());
+        s.pad[kCtlA] = kCtlRightTrigger;
+        s.pad[kCtlRightTrigger] = kCtlA;
+        s.pad[kCtlLeftThumb] = kControlCount;
+        back = parse_settings(settings_text(s), warnings);
+        CHECK(warnings.empty() && back.pad == s.pad);
+        CHECK(has(settings_text(s), "pad_a = right_trigger") && has(settings_text(s), "pad_left_stick_click = none"));
+        back = parse_settings("[controls]\npad_b = left_stick_up\npad_x = start\npad_y = nothing\npad_nothing = a\n", warnings);
+        CHECK(back.pad[kCtlB] == kCtlLeftStickUp && back.pad[kCtlX] == kCtlStart && back.pad[kCtlY] == kCtlY && warnings.size() == 2);
+        default_keys(back);
+        CHECK(back.pad == default_pad_map());
+        s.pad = default_pad_map();
+
         uint32_t x = 0, y = 0;
         s.resolution = 0;
         resolution_scale(s, std::numeric_limits<float>::quiet_NaN(), UINT32_MAX, &x, &y);

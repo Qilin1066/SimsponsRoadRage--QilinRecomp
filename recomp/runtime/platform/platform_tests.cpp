@@ -121,6 +121,34 @@ int main() {
         CHECK((zoned(1234, -4321, 0) == std::array<int16_t, 2>{1234, -4321}));
     }
 
+    // The controllers' buttons moved (the settings menu's Controls): each
+    // control reads the one it's given, sticks and triggers as buttons past a
+    // quarter of the way, buttons as sticks and triggers fully; unchanged
+    // with the defaults.
+    {
+        PadState raw;
+        raw.connected = true;
+        raw.analog[kPadA] = 255;
+        raw.analog[kPadRightTrigger] = 40;
+        raw.buttons = kPadStart;
+        raw.thumbs[0] = -32768;
+        raw.thumbs[1] = 12000;
+        CHECK(remap_pad(raw, default_pad_map()) == raw);
+        PadMap map = default_pad_map();
+        map[kCtlA] = kCtlB;                 // A on B (not pressed), B on A
+        map[kCtlB] = kCtlA;
+        map[kCtlUp] = kCtlLeftStickLeft;    // the d-pad's up on the stick pushed left
+        map[kCtlDown] = kCtlRightTrigger;   // a trigger pulled too little to press a button
+        map[kCtlLeftTrigger] = kCtlStart;   // the left trigger on Start
+        map[kCtlStart] = kControlCount;     // Start on nothing
+        map[kCtlLeftStickLeft] = kCtlLeftStickRight;
+        map[kCtlLeftStickRight] = kCtlLeftStickLeft;
+        const PadState moved = remap_pad(raw, map);
+        CHECK(moved.connected && moved.analog[kPadA] == 0 && moved.analog[kPadB] == 255 && moved.analog[kPadLeftTrigger] == 255);
+        CHECK(moved.analog[kPadRightTrigger] == 40 && moved.buttons == kPadUp);
+        CHECK(moved.thumbs[0] == 32767 && moved.thumbs[1] == 12000);
+    }
+
     // Rumble: set, stopped when the setting goes off, by the settings menu,
     // and when the controllers go (the player's shutdown).
     CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_EVENTS));

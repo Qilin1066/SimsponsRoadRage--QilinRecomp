@@ -7,6 +7,7 @@
 // line that can't be read is named in the log and left at its default.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -25,6 +26,15 @@ enum Control : uint32_t {
 };
 const char* control_name(Control c);   // as the file names it: "left_stick_up"
 const char* control_label(Control c);  // as the menu shows it: "Left stick up"
+// Which of a controller's own controls (in the Xbox layout, so the same
+// names) presses each control: kControlCount for none. The default is each
+// control's own; the settings menu and the file's pad_ lines change it.
+using PadMap = std::array<Control, kControlCount>;
+constexpr PadMap default_pad_map() {
+    PadMap m{};
+    for (uint32_t c = 0; c < kControlCount; ++c) m[c] = Control(c);
+    return m;
+}
 // Keys kept for the program: Escape and F1 (the menu), F3 (the frame times), F9 (a
 // capture), F11 (full screen).
 bool key_reserved(const std::string& sdl_key_name);
@@ -84,6 +94,7 @@ struct Settings {
     // 0-50 percent, the rest stretched over the whole range; 0: the game's own only.
     uint32_t stick_deadzone = 0;
     std::vector<std::string> keys[kControlCount];  // SDL's key names ("Space", "W")
+    PadMap pad = default_pad_map();                // the controllers' (pad_a = a ... in the file)
     // [sound]
     uint32_t volume = 100;             // 0-100
     bool mute_unfocused = false;       // silent while another window has the focus
@@ -104,7 +115,7 @@ float aspect_ratio(const Settings& s, float screen);
 void resolution_scale(const Settings& s, float aspect, uint32_t shown_lines, uint32_t* x, uint32_t* y);
 
 Settings default_settings();
-void default_keys(Settings& s);  // the keyboard's controls back to the defaults (settings.cpp's control table)
+void default_keys(Settings& s);  // the keyboard's keys and the controllers' buttons back to the defaults
 
 // roadrage.ini in `folder`: read it, or write the defaults there if it's missing.
 Settings load_settings(const std::filesystem::path& folder);

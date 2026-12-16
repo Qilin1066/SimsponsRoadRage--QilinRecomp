@@ -506,6 +506,7 @@ int main(int argc, char** argv) {
             runner_input = std::make_unique<platform::Input>();
             runner_input->start();
             runner_input->set_keys(settings.keys);
+            runner_input->set_pad(settings.pad);
             runner_input->set_rumble(settings.rumble);
             d3d.window = runner_window.get();
             d3d.input = runner_input.get();
@@ -550,6 +551,7 @@ int main(int argc, char** argv) {
             input = std::make_unique<platform::Input>();
             input->start();
             input->set_keys(settings.keys);
+            input->set_pad(settings.pad);
             input->set_rumble(settings.rumble);
         }
         d3d.window = window.get();

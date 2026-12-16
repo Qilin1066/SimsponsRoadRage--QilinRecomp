@@ -2004,7 +2004,7 @@ void mute_follows_focus(Device& d) {
 }
 
 // The settings in effect: the picture and texture filtering, the volume,
-// the keyboard's keys and rumble (the settings menu calls it as they change).
+// the keyboard's keys, the controllers' buttons and rumble (the settings menu calls it as they change).
 void apply_settings(Device& d, const platform::Settings& s) {
     gfx::Picture& p = d.picture;
     p.scaling = gfx::Picture::Scaling(uint8_t(s.scaling));
@@ -2034,6 +2034,7 @@ void apply_settings(Device& d, const platform::Settings& s) {
     apply_volume(d, s);
     if (platform::Input* in = d.config.input) {
         in->set_keys(s.keys);
+        in->set_pad(s.pad);
         in->set_rumble(s.rumble);
         in->set_rumble_strength(s.rumble_strength);
         in->set_stick_deadzone(s.stick_deadzone);

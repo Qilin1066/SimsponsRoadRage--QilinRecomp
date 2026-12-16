@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Rebind each control's controller button, stick direction or trigger on the settings menu's Controls page, next to its keys (saved as `pad_` lines in roadrage.ini)
+
 ## [0.6.5] - 2026-12-15
 
 - Include the runtime and player-kit fixes integrated on main since the last release candidate.

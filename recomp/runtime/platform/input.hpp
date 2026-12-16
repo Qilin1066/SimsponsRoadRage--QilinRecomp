@@ -79,6 +79,8 @@ public:
     void stop_rumble();
     // The keyboard's keys for each control (SDL's key names).
     void set_keys(const std::vector<std::string> (&names)[kControlCount]);
+    // The controllers' button for each control (Settings::pad), on every port.
+    void set_pad(const PadMap& map) { pad_ = map; }
 
 private:
     struct Port {
@@ -92,6 +94,7 @@ private:
     bool focused_ = true;  // the window has the keyboard focus (true with no window)
     uint32_t rumble_strength_ = 100, stick_deadzone_ = 0;
     std::array<std::vector<int>, kControlCount> keys_;  // SDL scancodes
+    PadMap pad_ = default_pad_map();
     void attach(uint32_t id);
     void detach(uint32_t id);
     bool any_sdl_pad() const;  // a gamepad is open through SDL (Windows' XInput is read directly only when none is)
@@ -101,6 +104,12 @@ private:
 // keys this way): `name` is SDL's name for it ("Return", "Space", "W",
 // "Keypad 4"). False if SDL knows no such key.
 bool hold_key(const std::string& name, bool down);
+
+// A controller's state with its controls moved as `map` has them: control c
+// reads the controller's own control map[c] (none: idle). A button pressed
+// by a stick direction or trigger needs it pushed a quarter of the way; a
+// stick direction or trigger pressed by a button is pushed fully.
+PadState remap_pad(const PadState& raw, const PadMap& map);
 
 // A stick's dead zone, round: within `percent` (0-50) of its travel from
 // the centre it reads as the centre; beyond, the rest of its travel is

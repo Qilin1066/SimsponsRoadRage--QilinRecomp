@@ -165,6 +165,7 @@ bool key_reserved(const std::string& name) {
 
 void default_keys(Settings& s) {
     for (uint32_t c = 0; c < kControlCount; ++c) s.keys[c] = info(Control(c)).keys;
+    s.pad = default_pad_map();
 }
 
 float aspect_ratio(const Settings& s, float screen) {
@@ -328,6 +329,10 @@ std::string settings_text(const Settings& s) {
         for (size_t k = 0; k < s.keys[c].size(); ++k) o << (k ? ", " : "") << write_string(s.keys[c][k]);
         o << "\n";
     }
+    o << "# The controllers' button (or stick direction, or trigger) for each control:\n"
+         "# one of the names above (the controller's own, in the Xbox layout), or none.\n";
+    for (uint32_t c = 0; c < kControlCount; ++c)
+        o << "pad_" << control_name(Control(c)) << " = " << (s.pad[c] < kControlCount ? control_name(s.pad[c]) : "none") << "\n";
     o << "\n[sound]\n"
          "# 0-100.\n"
          "volume = " << s.volume << "\n"
@@ -428,6 +433,15 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = read_uint(v, 0, 100, &s.rumble_strength);
             } else if (key == "stick_deadzone") {
                 ok = read_uint(v, 0, 50, &s.stick_deadzone);
+            } else if (key.starts_with("pad_")) {
+                const auto control_named = [](std::string_view name) {
+                    uint32_t c = 0;
+                    while (c < kControlCount && name != control_name(Control(c))) ++c;
+                    return c;
+                };
+                const uint32_t c = control_named(std::string_view(key).substr(4)), from = v == "none" ? uint32_t(kControlCount) : control_named(v);
+                ok = c < kControlCount && (from < kControlCount || v == "none");
+                if (ok) s.pad[c] = Control(from);
             } else {
                 uint32_t c = 0;
                 while (c < kControlCount && key != control_name(Control(c))) ++c;
