@@ -23,9 +23,23 @@ for arg in "$@"; do
         -h|--help)
             echo "usage: tools/build-roadrage.sh [disc-folder] [--run]"
             exit 0 ;;
-        *) disc=$arg ;;
+        -*)
+            # A mistyped option (--rnu) was taken for the disc folder, and
+            # the error then blamed the disc.
+            echo "unknown option $arg (usage: tools/build-roadrage.sh [disc-folder] [--run])" >&2
+            exit 2 ;;
+        *)
+            if [ -n "$disc" ]; then
+                echo "one disc folder only: \"$disc\" and \"$arg\" (a folder with spaces in its name needs quotes)" >&2
+                exit 2
+            fi
+            disc=$arg ;;
     esac
 done
+if ! command -v cmake >/dev/null 2>&1; then
+    echo "cmake isn't installed (or not on PATH): this script needs CMake 3.25 or later and GCC 14 or Clang 19; see Building in README.md" >&2
+    exit 1
+fi
 
 if [ -z "$disc" ] && [ -f "$build/disc-folder.txt" ]; then
     disc=$(cat "$build/disc-folder.txt")
@@ -49,9 +63,19 @@ cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release -DQILIN_GEN_DIR="$build/
 printf '%s\n' "$disc" > "$build/disc-folder.txt"
 step "Building the recompiler"
 cmake --build "$build" --target qilin --parallel
-step "Checking default.xbe"
-if ! "$build/qilin" info "$disc/default.xbe" --any-build | grep -q "build: the supported build"; then
-    echo "$disc/default.xbe isn't the supported build: this port needs The Simpsons: Road Rage, the USA release" >&2
+step "Checking the disc"
+# identify (recomp/src/identify.hpp) says what the folder is in a sentence
+# for the player: another game or release, a damaged or incomplete copy, a
+# folder it can't read. (Exit 0: the supported build; 3: another one; 2:
+# unusable.) Its JSON's "message" is shown as it is. --build, as the
+# launcher passes it: without it, another game the recompiler knows for
+# analysis only (Crash Tag Team Racing, ...) answers 0 too, and the lift
+# then failed with a research message.
+identity=$("$build/qilin" identify "$disc" --json --build roadrage) && status=0 || status=$?
+if [ "$status" != 0 ]; then
+    message=$(printf '%s\n' "$identity" | sed -n 's/.*"message": "\(.*\)"}$/\1/p' | sed 's/\\"/"/g; s/\\\\/\\/g')
+    echo "${message:-$disc can't be used (qilin identify: $identity)}" >&2
+    echo "This port needs The Simpsons: Road Rage, the USA release (EA-019), extracted to a folder." >&2
     exit 1
 fi
 step "Recompiling default.xbe into C++"

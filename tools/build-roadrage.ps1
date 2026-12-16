@@ -35,23 +35,35 @@ $onWindows = ($PSVersionTable.PSEdition -eq "Desktop") -or $IsWindows   # Window
 $exe = if ($onWindows) { ".exe" } else { "" }
 
 function Find-Built([string]$name) {
-    @((Join-Path $build "Release/$name$exe"), (Join-Path $build "$name$exe")) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    @((Join-Path $build "Release/$name$exe"), (Join-Path $build "$name$exe")) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
+
+# Paths are named with -LiteralPath: -Path reads [ and ] as wildcards, and an
+# extracted disc's folder is often named like "Road Rage (USA) [!]", which
+# then matched nothing (default.xbe "missing", asked for again and again).
+# Start-Process reads its folder and redirect paths as wildcards too, so
+# those are given escaped (a log file must exist for its escaped name to
+# resolve). Its argument list is joined into one command line unquoted, so
+# a folder with a space in it is quoted; backslashes before the closing
+# quote are doubled so a drive's root stays whole.
+function Get-LiteralPattern([string]$path) { [Management.Automation.WildcardPattern]::Escape($path) }
+function Quote-GamePath([string]$path) { '"' + [regex]::Replace($path, '(\\+)$', '$1$1') + '"' }
 
 function Start-Game([string]$game, [string]$disc) {
     if ($onWindows) {
         $command = "`"`"$game`" `"$disc`" > `"$log`" 2>&1`""
-        Start-Process -FilePath "cmd.exe" -ArgumentList @("/s", "/c", $command) -WorkingDirectory (Split-Path -Parent $game) -WindowStyle Hidden
+        Start-Process -FilePath "cmd.exe" -ArgumentList @("/s", "/c", $command) -WorkingDirectory (Get-LiteralPattern (Split-Path -Parent $game)) -WindowStyle Hidden
     } else {
-        Start-Process -FilePath $game -ArgumentList @($disc) -RedirectStandardOutput $log
+        Set-Content -LiteralPath $log -Value $null
+        Start-Process -FilePath $game -ArgumentList @((Quote-GamePath $disc)) -RedirectStandardOutput (Get-LiteralPattern $log)
     }
     Write-Host "The game's messages go to $log"
 }
 
 if ($Play) {
     $built = Find-Built "qilin_run"
-    if ($built -and (Test-Path $discFile)) {
-        Start-Game $built (Get-Content $discFile -Raw).Trim()
+    if ($built -and (Test-Path -LiteralPath $discFile -PathType Leaf)) {
+        Start-Game $built (Get-Content -LiteralPath $discFile -Raw).Trim()
         exit 0
     }
     Write-Host "The Simpsons: Road Rage isn't built yet: building it now. The first build takes 10 to 40 minutes."
@@ -68,7 +80,7 @@ function Invoke-Step([string]$what, [string]$program, [string[]]$arguments) {
 function Add-Tool([string]$name, [string[]]$folders) {
     if (Get-Command $name -ErrorAction SilentlyContinue) { return $true }
     foreach ($f in $folders) {
-        if ($f -and (Test-Path (Join-Path $f "$name.exe"))) {
+        if ($f -and (Test-Path -LiteralPath (Join-Path $f "$name.exe"))) {
             $env:PATH = "$f;$env:PATH"
             return $true
         }
@@ -78,7 +90,7 @@ function Add-Tool([string]$name, [string[]]$folders) {
 if ($onWindows) {
     $vs = ""
     $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (Test-Path $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
+    if (Test-Path -LiteralPath $vswhere) { $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1 }
     $ide = if ($vs) { Join-Path $vs "Common7\IDE\CommonExtensions\Microsoft" } else { "" }
     $haveCmake = Add-Tool "cmake" @($(if ($ide) { Join-Path $ide "CMake\CMake\bin" }), (Join-Path $env:ProgramFiles "CMake\bin"))
     $haveGit = Add-Tool "git" @((Join-Path $env:ProgramFiles "Git\cmd"), $(if ($ide) { Join-Path $ide "TeamFoundation\Team Explorer\Git\cmd" }))
@@ -96,8 +108,8 @@ if ($Pull) {
 }
 
 # The extracted disc: the one used last, else ask.
-if (-not $Disc -and -not $ChooseDisc -and (Test-Path $discFile)) { $Disc = (Get-Content $discFile -Raw).Trim() }
-while (-not $Disc -or -not (Test-Path (Join-Path $Disc "default.xbe"))) {
+if (-not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $discFile -PathType Leaf)) { $Disc = (Get-Content -LiteralPath $discFile -Raw).Trim() }
+while (-not $Disc -or -not (Test-Path -LiteralPath (Join-Path $Disc "default.xbe") -PathType Leaf)) {
     if ($Disc) { Write-Host "$Disc has no default.xbe: choose the extracted disc's folder (it holds default.xbe, the .rcf files and the art, movies and sound folders)." -ForegroundColor Yellow }
     if (-not $onWindows) { throw "give the extracted disc with -Disc <folder>" }
     Add-Type -AssemblyName System.Windows.Forms
@@ -112,11 +124,11 @@ $xbe = Join-Path $Disc "default.xbe"
 
 # The recompiler first, then the lift, then the game from the lifted code.
 $configure = @("-S", $root, "-B", $build, "-DQILIN_GEN_DIR=$gen")
-if ($onWindows -and -not (Test-Path (Join-Path $build "CMakeCache.txt"))) { $configure += @("-G", "Visual Studio 17 2022", "-A", "x64") }
+if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.txt"))) { $configure += @("-G", "Visual Studio 17 2022", "-A", "x64") }
 if (-not $onWindows) { $configure += "-DCMAKE_BUILD_TYPE=Release" }
 New-Item -ItemType Directory -Force -Path $gen | Out-Null
 Invoke-Step "Configuring" "cmake" $configure
-Set-Content -Path $discFile -Value $Disc -Encoding UTF8
+Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8
 Invoke-Step "Building the recompiler" "cmake" @("--build", $build, "--config", "Release", "--target", "qilin", "--parallel")
 $qilin = Find-Built "qilin"
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }

@@ -40,6 +40,7 @@
 #include "fsr3/fsr3_fg.hpp"
 #include "gfx.hpp"
 #include "nv2a_shaders.hpp"
+#include "build_line.hpp"
 #include "file_store.hpp"
 #include "path.hpp"
 #include "shader_cache.hpp"
@@ -98,9 +99,49 @@ struct QuincunxParams {
     uint32_t width, height, scale_x, scale_y;
 };
 
+// A VkResult by its name (the log read in a bug report said only "-4"),
+// with what the player can do about the common failures.
+std::string vk_result_text(VkResult r) {
+    const char* name = nullptr;
+    const char* hint = nullptr;
+    switch (r) {
+        case VK_ERROR_OUT_OF_HOST_MEMORY: name = "VK_ERROR_OUT_OF_HOST_MEMORY"; hint = "the computer ran out of memory: close other programs"; break;
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+            name = "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+            hint = "the graphics card ran out of memory: lower the render resolution in the settings menu";
+            break;
+        case VK_ERROR_INITIALIZATION_FAILED: name = "VK_ERROR_INITIALIZATION_FAILED"; hint = "update the graphics driver"; break;
+        case VK_ERROR_DEVICE_LOST:
+            name = "VK_ERROR_DEVICE_LOST";
+            hint = "the graphics driver stopped or reset the GPU: update the driver; if it keeps happening, report it with this log";
+            break;
+        case VK_ERROR_MEMORY_MAP_FAILED: name = "VK_ERROR_MEMORY_MAP_FAILED"; break;
+        case VK_ERROR_LAYER_NOT_PRESENT: name = "VK_ERROR_LAYER_NOT_PRESENT"; break;
+        case VK_ERROR_EXTENSION_NOT_PRESENT: name = "VK_ERROR_EXTENSION_NOT_PRESENT"; hint = "update the graphics driver"; break;
+        case VK_ERROR_FEATURE_NOT_PRESENT: name = "VK_ERROR_FEATURE_NOT_PRESENT"; hint = "update the graphics driver"; break;
+        case VK_ERROR_INCOMPATIBLE_DRIVER:
+            name = "VK_ERROR_INCOMPATIBLE_DRIVER";
+            hint = "the graphics driver has no Vulkan 1.3: update it (on macOS, MoltenVK)";
+            break;
+        case VK_ERROR_TOO_MANY_OBJECTS: name = "VK_ERROR_TOO_MANY_OBJECTS"; break;
+        case VK_ERROR_FORMAT_NOT_SUPPORTED: name = "VK_ERROR_FORMAT_NOT_SUPPORTED"; break;
+        case VK_ERROR_FRAGMENTED_POOL: name = "VK_ERROR_FRAGMENTED_POOL"; break;
+        case VK_ERROR_OUT_OF_POOL_MEMORY: name = "VK_ERROR_OUT_OF_POOL_MEMORY"; break;
+        case VK_ERROR_SURFACE_LOST_KHR: name = "VK_ERROR_SURFACE_LOST_KHR"; break;
+        case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR: name = "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR"; break;
+        case VK_ERROR_OUT_OF_DATE_KHR: name = "VK_ERROR_OUT_OF_DATE_KHR"; break;
+        case VK_ERROR_UNKNOWN: name = "VK_ERROR_UNKNOWN"; break;
+        default: break;
+    }
+    std::string text = name ? std::string(name) + " (" + std::to_string(int(r)) + ")" : "VkResult " + std::to_string(int(r));
+    if (hint) text += std::string("; ") + hint;
+    return text;
+}
+
 [[noreturn]] void fatal(const char* what, VkResult r) {
     std::fflush(stdout);
-    std::fprintf(stderr, "qilin: Vulkan: %s failed (VkResult %d)\n", what, int(r));
+    qilin::say_build_line(stderr);
+    std::fprintf(stderr, "qilin: Vulkan: %s failed: %s\n", what, vk_result_text(r).c_str());
     std::fflush(stderr);
     // At once, without exit's destructors: they wait on the render thread
     // and the GPU, which after a lost device never answer (the window hung).
@@ -1091,7 +1132,7 @@ bool VulkanRenderer::create_instance(std::string* error) {
     info.enabledExtensionCount = uint32_t(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
     if (const VkResult r = vkCreateInstance(&info, nullptr, &instance_); r != VK_SUCCESS) {
-        *error = "can't create a Vulkan instance (VkResult " + std::to_string(int(r)) + ")";
+        *error = "can't create a Vulkan instance: " + vk_result_text(r);
         return false;
     }
     volkLoadInstance(instance_);

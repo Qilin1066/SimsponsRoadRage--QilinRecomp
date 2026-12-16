@@ -25,7 +25,8 @@ enum Control : uint32_t {
 };
 const char* control_name(Control c);   // as the file names it: "left_stick_up"
 const char* control_label(Control c);  // as the menu shows it: "Left stick up"
-// Keys kept for the program: Escape and F1 (the menu), F9 (a capture), F11 (full screen).
+// Keys kept for the program: Escape and F1 (the menu), F3 (the frame times), F9 (a
+// capture), F11 (full screen).
 bool key_reserved(const std::string& sdl_key_name);
 
 struct Settings {
@@ -103,7 +104,7 @@ float aspect_ratio(const Settings& s, float screen);
 void resolution_scale(const Settings& s, float aspect, uint32_t shown_lines, uint32_t* x, uint32_t* y);
 
 Settings default_settings();
-void default_keys(Settings& s);  // the keyboard's controls back to the defaults (docs/input.md)
+void default_keys(Settings& s);  // the keyboard's controls back to the defaults (settings.cpp's control table)
 
 // roadrage.ini in `folder`: read it, or write the defaults there if it's missing.
 Settings load_settings(const std::filesystem::path& folder);

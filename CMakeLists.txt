@@ -324,11 +324,15 @@ target_link_libraries(qilin_audio_tests PRIVATE qilin_audio qilin_warnings)
 add_test(NAME qilin_audio_tests COMMAND qilin_audio_tests)
 
 # ---- Platform: the window, input and audio output, through SDL3 ----
-# A system SDL3 (3.2 or later) is used if CMake finds one; otherwise a pinned
+# A system SDL3 (3.4 or later) is used if CMake finds one; otherwise a pinned
 # release is fetched and built static, with only what the runtime uses.
+# 3.4, not 3.2: the texture packs read and write PNG files with SDL's own
+# coder (SDL_LoadPNG_IO, SDL_SavePNG_IO: host/texture_packs.cpp), new in
+# 3.4.0, so an older system SDL (Debian 13's 3.2) failed the build there;
+# now it is passed over for the pinned release.
 option(QILIN_SYSTEM_SDL "Use an installed SDL3 if there is one" ON)
 if(QILIN_SYSTEM_SDL)
-    find_package(SDL3 3.2 CONFIG QUIET COMPONENTS SDL3)
+    find_package(SDL3 3.4 CONFIG QUIET COMPONENTS SDL3)
 endif()
 if(NOT TARGET SDL3::SDL3)
     include(FetchContent)
@@ -404,6 +408,11 @@ target_link_libraries(qilin_menu_preview PRIVATE qilin_ui qilin_warnings)
 # Run for a few frames with the menu open, where there is a display and Vulkan (else skipped).
 add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-data --frames 30 --open-menu)
 set_tests_properties(qilin_menu_preview PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+# The menu's logic without a window: the controller shortcut and the frame-time figures (header-only).
+add_executable(qilin_ui_logic_tests recomp/runtime/ui/ui_logic_tests.cpp)
+target_include_directories(qilin_ui_logic_tests PRIVATE recomp/runtime/ui)
+target_link_libraries(qilin_ui_logic_tests PRIVATE qilin_warnings)
+add_test(NAME qilin_ui_logic_tests COMMAND qilin_ui_logic_tests)
 add_executable(qilin_settings_tests recomp/runtime/platform/settings_tests.cpp)
 target_include_directories(qilin_settings_tests PRIVATE recomp/runtime)
 target_link_libraries(qilin_settings_tests PRIVATE qilin_platform qilin_warnings)
@@ -449,12 +458,14 @@ add_library(qilin_host STATIC recomp/runtime/host/host.cpp recomp/runtime/host/k
                               recomp/runtime/host/game_hooks.cpp recomp/runtime/host/crash_fibers.cpp
                               recomp/runtime/host/profiler.cpp recomp/runtime/host/precise_wait.cpp)
 target_include_directories(qilin_host PUBLIC recomp/runtime/host PRIVATE recomp/src)
+target_compile_definitions(qilin_host PRIVATE QILIN_VERSION="${PROJECT_VERSION}")  # the build's line (host/crash.cpp)
 target_link_libraries(qilin_host PUBLIC qilin_runtime qilin_gfx qilin_audio qilin_platform qilin_ui PRIVATE qilin_warnings)
 if(WIN32)
     target_link_libraries(qilin_host PRIVATE dbghelp)  # QILIN_PROFILE's names (host/profiler.cpp)
 endif()
 add_executable(qilin_host_tests recomp/runtime/host/host_tests.cpp recomp/runtime/dispatch.cpp tools/player-kit/link_check.cpp)
 target_link_libraries(qilin_host_tests PRIVATE qilin_host qilin_warnings)
+target_compile_definitions(qilin_host_tests PRIVATE QILIN_VERSION="${PROJECT_VERSION}")  # the build's line
 add_test(NAME qilin_host_tests COMMAND qilin_host_tests)
 
 add_executable(qilin_d3d_vertex_cache_tests recomp/runtime/host/d3d_vertex_cache_tests.cpp

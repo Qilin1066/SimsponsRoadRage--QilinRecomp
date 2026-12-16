@@ -113,7 +113,8 @@ int16_t stronger(int16_t a, int16_t b) { return std::abs(int(a)) >= std::abs(int
 // Keys a test run holds (hold_key), by scancode.
 std::array<bool, SDL_SCANCODE_COUNT> g_held{};
 
-// The keyboard, as a controller, by the settings' keys (docs/input.md has the defaults).
+// The keyboard, as a controller, by the settings' keys (the defaults: settings.cpp's control table, and the
+// players' READMEs' Controls).
 PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, bool focused) {
     PadState k;
     int key_count = 0;
@@ -411,7 +412,12 @@ void Input::rumble(uint32_t port, uint16_t left, uint16_t right) {
     }
 #endif
     if (!slot.pad) return;
-    if (SDL_RumbleGamepad(slot.pad, scale(left), scale(right), 250)) {
+    // XInputSetState's motors run until the game sets them again (as the
+    // XInput path above has them), so the rumble is held as long as SDL
+    // allows (about 65 s) rather than 250 ms: a game that starts the motors
+    // and stops them later felt only a tap. A pause stops them (stop_rumble).
+    constexpr uint32_t kUntilChanged = 0xFFFF;
+    if (SDL_RumbleGamepad(slot.pad, scale(left), scale(right), kUntilChanged)) {
         slot.left = left;
         slot.right = right;
     } else {

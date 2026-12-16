@@ -111,7 +111,7 @@ The whole project is **C++23**. You need CMake 3.25 or later and one of:
 
 CMake stops with a clear message if the compiler is older.
 
-The one other dependency is **SDL3**. CMake uses an installed SDL3 (3.2 or later), or else downloads SDL 3.4.20, checks its SHA-256 and builds it static. On Linux, SDL needs these development headers for a window and sound (Debian, Ubuntu, Raspberry Pi OS):
+The one other dependency is **SDL3**. CMake uses an installed SDL3 (3.4 or later: the texture packs use its PNG coder), or else downloads SDL 3.4.20, checks its SHA-256 and builds it static. On Linux, SDL needs these development headers for a window and sound (Debian, Ubuntu, Raspberry Pi OS):
 
 ```sh
 sudo apt install libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \

@@ -144,6 +144,11 @@ int main() {
         CHECK(hold_key("Space", false));
         input.rumble(0, 12345, 23456);
         CHECK(motors.left == 12345 && motors.right == 23456);
+        // The motors run until the game changes them, as XInputSetState's do:
+        // still on well after a moment (SDL ends a rumble when its time is up).
+        SDL_Delay(400);
+        SDL_UpdateJoysticks();
+        CHECK(motors.left == 12345 && motors.right == 23456);
         input.set_rumble_strength(50);
         CHECK(motors.left == 6172 && motors.right == 11728);
         input.set_rumble_strength(0);

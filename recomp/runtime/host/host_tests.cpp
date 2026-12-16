@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <cstdint>
 #include <cstring>
@@ -29,6 +30,7 @@
 #include "texcoord_routes.hpp"
 #include "strf.hpp"
 #include "time.hpp"
+#include "build_line.hpp"
 #include "host.hpp"
 #include "input.hpp"
 #include "hud_placement.hpp"
@@ -130,6 +132,17 @@ void fake_create_file(rt::Context& c) {  // stdcall, two arguments: returns thei
 }  // namespace
 
 int main() {
+    // The build's line (build_line.hpp), the log's first: the game, the
+    // project's version, the system and processor; made by the first call.
+    {
+        host::announce_build("Test Game");
+        const std::string line = std::string("Test Game QilinRecomp ") + QILIN_VERSION + " (" + qilin::kBuildSystem + " " +
+                                 qilin::kBuildProcessor + ")";
+        CHECK(qilin::g_build_line == line && qilin::g_build_line_size == line.size());
+        CHECK(!line.contains("unknown"));
+        host::announce_build("Another Game");
+        CHECK(qilin::g_build_line == line);
+    }
     // Destination texture stages select source UV sets independently of TEXn.
     {
         const auto identity = host::TexcoordRoutes::make(2, {0, 1, 2, 3});
@@ -664,6 +677,28 @@ int main() {
         CHECK(g.call("NtClose", {guarded}) == 0);
         CHECK(fs::file_size(root / "hdd" / "partition1" / "save.dat") == 2);
         fs::remove(root / "hdd" / "save-history");
+        // A copy the closer's thread can't publish: that change has gone
+        // ahead (stderr says so), and until a copy is published again each
+        // later change makes its copy first on the game thread, or is refused.
+        fs::create_directories(history / "1.bin" / "blocked");
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, save_name, iosb, 0, 0x60}) == 0);
+        const uint32_t unkept = g.u32(handle);
+        CHECK(g.call("NtWriteFile", {unkept, 0, 0, 0, iosb, text, 1, 0}) == 0);
+        CHECK(g.call("NtClose", {unkept}) == 0);
+        host::finish_file_work();
+        CHECK(fs::is_directory(history / "1.bin" / "blocked"));  // the history there was, untouched
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, save_name, iosb, 0, 0x60}) == 0);
+        const uint32_t refused = g.u32(handle);
+        CHECK(g.call("NtWriteFile", {refused, 0, 0, 0, iosb, text, 1, 0}) == 0xC0000022 && g.u32(iosb + 4) == 0);
+        CHECK(g.call("NtClose", {refused}) == 0);
+        fs::remove_all(history / "1.bin");
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, save_name, iosb, 0, 0x60}) == 0);
+        const uint32_t kept_first = g.u32(handle);
+        CHECK(g.call("NtWriteFile", {kept_first, 0, 0, 0, iosb, text, 1, 0}) == 0);
+        CHECK(fs::is_regular_file(history / "1.bin") && fs::file_size(history / "1.bin") == 2);  // before the write returned
+        CHECK(g.call("NtClose", {kept_first}) == 0);
+        host::finish_file_work();
+        CHECK(fs::file_size(root / "hdd" / "partition1" / "save.dat") == 2);
 
         CHECK(g.call("NtOpenFile", {handle, 0xC0100000, save_name, iosb, 0, 0x60}) == 0);
         const uint32_t rw = g.u32(handle);
@@ -897,6 +932,25 @@ int main() {
         CHECK((g.call("RtlTimeFieldsToTime", {fields, back}) & 0xFF) == 0 && get64(back) == 0x1234);
         std::memcpy(g.ram.get() + fields, bad2, 16);
         CHECK((g.call("RtlTimeFieldsToTime", {fields, back}) & 0xFF) == 0);
+    }
+
+    // The whole user section of the settings (XC_MAX_OS) agrees with the
+    // single settings it holds: language, video, the parental controls, the
+    // misc flags and the DVD region (0 there was a region-free console).
+    {
+        host::register_kernel();
+        Guest g;
+        const uint32_t type = g.alloc(4), section = g.alloc(0x60), one = g.alloc(4), length = g.alloc(4);
+        std::memset(g.ram.get() + section, 0xCC, 0x60);
+        CHECK(g.call("ExQueryNonVolatileSetting", {0xFF, type, section, 0x60, length}) == 0);
+        CHECK(g.u32(type) == 3 && g.u32(length) == 0x60);
+        const std::pair<uint32_t, uint32_t> settings[] = {{0x007, 0x30}, {0x008, 0x34}, {0x00A, 0x3C}, {0x00B, 0x40},
+                                                          {0x00C, 0x44}, {0x011, 0x58}, {0x012, 0x5C}};
+        for (const auto& [index, offset] : settings) {
+            CHECK(g.call("ExQueryNonVolatileSetting", {index, type, one, 4, length}) == 0);
+            CHECK(g.u32(section + offset) == g.u32(one));
+        }
+        CHECK(g.u32(section + 0x5C) == 1);  // DVD region 1, as the single setting says
     }
 
     // Virtual time (last: it can't be switched off): still until the guest
@@ -1384,13 +1438,22 @@ int main() {
                 CHECK(g.call("RtlCompareString", {lhs, rhs, 0}) > 0);
                 CHECK(g.call("RtlCompareString", {lhs, rhs, 1}) == 0);
                 CHECK((g.call("RtlEqualString", {lhs, rhs, 1}) & 0xFF) == 1);
+                // Case-insensitive order folds to upper case: '_' (0x5F) sorts after 'A' (0x41).
+                const uint32_t underscore = g.object_string("_"), letter = g.object_string("a");
+                CHECK(int32_t(g.call("RtlCompareString", {underscore, letter, 1})) > 0);
+                CHECK(int32_t(g.call("RtlCompareString", {underscore, letter, 0})) < 0);
 
                 const uint32_t work = g.alloc(16);
                 g.put32(destination, 0x00020000);
                 g.put32(destination + 4, work);
                 g.put32(work, 0xCCCCCCCC);
                 g.call("RtlCopyString", {destination, lhs});
-                CHECK(g.u32(destination) == 0x00020002 && g.u32(work) == 0xCCCC6261);
+                CHECK(g.u32(destination) == 0x00020002 && g.u32(work) == 0xCCCC6261);  // no room for a NUL: none
+                g.put32(destination, 0x00040000);
+                g.call("RtlCopyString", {destination, lhs});
+                CHECK(g.u32(destination) == 0x00040002 && g.u32(work) == 0xCC006261);  // NUL-terminated where it fits
+                g.put32(work, 0xCCCC6261);
+                g.put32(destination, 0x00020002);
                 CHECK(g.call("RtlAppendStringToString", {destination, rhs}) == 0xC0000023);
                 CHECK(g.u32(destination) == 0x00020002 && g.u32(work) == 0xCCCC6261);
                 g.put32(destination, 0x00040002);
@@ -1437,7 +1500,7 @@ int main() {
             CHECK(g.call("RtlNtStatusToDosError", {0xC0000001}) == 31);
             CHECK(g.call("RtlNtStatusToDosError", {0xC000004B}) == 5);
             CHECK(g.call("RtlNtStatusToDosError", {0x102}) == 1460);
-            CHECK(g.call("RtlNtStatusToDosError", {0xDEADBEEF}) == 317);
+            CHECK(g.call("RtlNtStatusToDosError", {0xC0000056}) == 5);
             CHECK(g.call("RtlNtStatusToDosError", {0xD0000008}) == 6);
             CHECK(g.call("RtlNtStatusToDosError", {0x80070005}) == 5);
             CHECK(g.call("RtlNtStatusToDosError", {0xE0000001}) == 0xE0000001);

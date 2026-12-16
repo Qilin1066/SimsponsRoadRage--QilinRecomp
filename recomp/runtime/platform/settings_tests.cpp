@@ -93,6 +93,17 @@ int main() {
         CHECK(x == 8 && y == 2);
     }
 
+    // On and off as a hand-edited file may spell them: any case; anything
+    // else is still named and left at its default.
+    {
+        std::vector<std::string> warnings;
+        const Settings d = default_settings();
+        Settings s = parse_settings("[display]\nfullscreen = True\nvsync = OFF\nsmooth = Yes\n[sound]\nmute_unfocused = nO\n", warnings);
+        CHECK(warnings.empty() && s.fullscreen && !s.vsync && s.smooth && !s.mute_unfocused);
+        s = parse_settings("[display]\nfullscreen = truee\nvsync = 2\n", warnings);
+        CHECK(warnings.size() == 2 && s.fullscreen == d.fullscreen && s.vsync == d.vsync);
+    }
+
 
     // The defaults: written, read back, written again: the same text, no warnings.
     {
@@ -201,7 +212,15 @@ int main() {
         CHECK(y == 3 && x >= 3);
     }
     // The keys the program keeps for itself can't be given to the game.
-    CHECK(key_reserved("Escape") && key_reserved("F1") && key_reserved("F9") && key_reserved("F11") && !key_reserved("Space"));
+    CHECK(key_reserved("Escape") && key_reserved("F1") && key_reserved("F3") && key_reserved("F9") && key_reserved("F11") &&
+          !key_reserved("Space"));
+    {
+        // F3 switches the frame times at every press: a control given it in
+        // the file keeps only its other keys.
+        std::vector<std::string> warnings;
+        const Settings parsed = parse_settings("[controls]\na = F3, Space\n", warnings);
+        CHECK(warnings.empty() && parsed.keys[kCtlA] == std::vector<std::string>{"Space"});
+    }
 
     // A data folder outside the code page (on Windows, a Japanese or accented
     // user name in LOCALAPPDATA): the folder is the one named, the settings

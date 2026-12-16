@@ -121,9 +121,13 @@ bool same_key(std::string_view a, std::string_view b) {
     return std::ranges::equal(a, b, [&](char x, char y) { return lower(x) == lower(y); });
 }
 
+// In any case ("On", "TRUE"): roadrage.ini is edited by hand too (the
+// players' READMEs say so), and "fullscreen = True" was ignored with a warning.
 bool read_bool(const std::string& v, bool* out) {
-    if (v == "on" || v == "true" || v == "yes" || v == "1") return *out = true, true;
-    if (v == "off" || v == "false" || v == "no" || v == "0") return *out = false, true;
+    for (const char* yes : {"on", "true", "yes", "1"})
+        if (same_key(v, yes)) return *out = true, true;
+    for (const char* no : {"off", "false", "no", "0"})
+        if (same_key(v, no)) return *out = false, true;
     return false;
 }
 bool read_uint(std::string_view v, uint32_t lo, uint32_t hi, uint32_t* out) {
@@ -153,7 +157,10 @@ bool read_aspect(const std::string& v, uint32_t* w, uint32_t* h) {
 const char* control_name(Control c) { return info(c).name; }
 const char* control_label(Control c) { return info(c).label; }
 bool key_reserved(const std::string& name) {
-    return same_key(name, "Escape") || same_key(name, "F1") || same_key(name, "F9") || same_key(name, "F11");
+    // F3 too: every press switches the frame times on or off (and saves the
+    // settings), so a control on it did that each time it was pressed.
+    return same_key(name, "Escape") || same_key(name, "F1") || same_key(name, "F3") || same_key(name, "F9") ||
+           same_key(name, "F11");
 }
 
 void default_keys(Settings& s) {

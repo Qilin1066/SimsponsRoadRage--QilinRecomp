@@ -61,6 +61,7 @@
 #include "vsh.hpp"
 #include "clock.hpp"
 #include "host.hpp"
+#include "build_line.hpp"
 #include "profiler.hpp"
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
@@ -1136,6 +1137,7 @@ void create_device(rt::Context& c) {
     d->renderer = gfx::Renderer::create(gc, &error);
     if (!d->renderer) {
         std::fflush(stdout);
+        qilin::say_build_line(stderr);
         std::fprintf(stderr, "qilin: can't start the renderer: %s\n", error.c_str());
         host::shutdown_player();  // the sound and controllers, which are up already
 #if defined(QILIN_IOS)

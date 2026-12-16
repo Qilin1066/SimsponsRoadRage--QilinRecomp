@@ -19,6 +19,7 @@
 #include <string>
 #include <system_error>
 
+#include "build_line.hpp"
 #include "path.hpp"
 #include "settings.hpp"
 
@@ -142,7 +143,10 @@ void start() {
         tell(title.c_str(), (last_stop + "\n\nIf it happens again, look at the log before starting the game once more. " + kWhereTheLogIs).c_str());
     };
     const char* log = std::getenv("QILIN_LOG");
-    if (log && std::strcmp(log, "console") == 0) return say_last_stop();
+    if (log && std::strcmp(log, "console") == 0) {
+        say_build_line(stdout);  // the console's first line, made before start (build_line.hpp)
+        return say_last_stop();
+    }
     // Nobody sees an app's output: it goes to the data folder, which the
     // Files app shows, for a report. (The self test's too: CI reads it from
     // the Simulator's app container.) The runtime writes to both streams.
@@ -154,6 +158,7 @@ void start() {
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         std::setvbuf(stderr, nullptr, _IONBF, 0);
     }
+    say_build_line(stdout);  // the log's first line, made before start (build_line.hpp)
     say_last_stop();
 }
 
@@ -190,6 +195,10 @@ void keep_stop(const char* message, size_t length) {
     const int fd = open(g_last_stop_file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     [[maybe_unused]] const ssize_t written = write(fd, message, length);
+    if (g_build_line_size) {  // which build stopped (build_line.hpp)
+        [[maybe_unused]] const ssize_t gap = write(fd, "\n\n", 2);
+        [[maybe_unused]] const ssize_t build = write(fd, g_build_line, g_build_line_size);
+    }
     close(fd);
 }
 
@@ -205,7 +214,8 @@ void show_fatal(const char* message) {
         keep_stop(message, std::strlen(message));
         return;
     }
-    const std::string text = std::string(message) + "\n\n" + kWhereTheLogIs;
+    std::string text = std::string(message) + "\n\n" + kWhereTheLogIs;
+    if (g_build_line_size) text += std::string("\n\n") + g_build_line;  // which build (build_line.hpp)
     const std::string title = std::string(kTitle) + " stopped";
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr))
         std::fprintf(stderr, "qilin_run: can't show the message: %s\n", SDL_GetError());

@@ -165,6 +165,7 @@ int qilin_run_main(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
 #endif
+    host::announce_build(std::string(kRunnerBuild.game).c_str());  // the log's first line (iPadOS: made already)
 #if !defined(QILIN_IOS)
     host::report_crashes();  // (the iPad has its own: platform/ios.cpp)
 #endif
@@ -734,6 +735,7 @@ char* g_args[3];
 }  // namespace
 
 int main(int argc, char** argv) {
+    host::announce_build(std::string(kRunnerBuild.game).c_str());  // log.txt's first line once start has made it the output
     platform::ios::start();
     std::printf("qilin_run: %s for iPadOS; data folder %s\n", std::string(game::kTitle).c_str(),
                 qilin::utf8_path(platform::default_data_folder()).c_str());

@@ -390,8 +390,10 @@ void ex_query_non_volatile_setting(rt::Context& c) {
         // it): checksum, time zone bias, standard and daylight names, their
         // change dates and biases, language, video and audio flags, parental
         // controls, and the network settings, 0x60 bytes. Built from the same
-        // values the single settings return; the time zone is UTC with no
-        // daylight saving, and what has no single setting is zero.
+        // values the single settings return (the misc flags at 0x58 and the
+        // DVD region at 0x5C too: region 0 there was a region-free console);
+        // the time zone is UTC with no daylight saving, and what has no
+        // single setting is zero.
         constexpr uint32_t kUserSection = 0x60;
         if (len < kUserSection) {
             ret(c, 0xC0000023, 20);  // STATUS_BUFFER_TOO_SMALL
@@ -406,7 +408,10 @@ void ex_query_non_volatile_setting(rt::Context& c) {
         st(c, value + 0x34, g_widescreen ? 0x00410000u : 0x00400000u);
         st(c, value + 0x38, g_audio_flags);
         st(c, value + 0x3C, setting(0x00A));
+        st(c, value + 0x40, setting(0x00B));  // parental control password
         st(c, value + 0x44, setting(0x00C));
+        st(c, value + 0x58, setting(0x011));  // misc flags
+        st(c, value + 0x5C, setting(0x012));  // DVD region, as XC_DVD_REGION answers
         if (ptype) st(c, ptype, 3);  // REG_BINARY
         if (plen) st(c, plen, kUserSection);
         ret(c, kStatusSuccess, 20);
@@ -429,8 +434,13 @@ void ex_query_non_volatile_setting(rt::Context& c) {
 
 // ---------------------------------------------------------------- Rtl
 // ULONG RtlNtStatusToDosError(NTSTATUS) (301): the Win32 error XAPI stores as
-// the last error. The local table covers the statuses used by the runtime;
-// unlisted codes without a DOS mapping use ERROR_MR_MID_NOT_FOUND.
+// the last error. As NT's: a customer code (bit 29) is returned as it is,
+// severity 0xD is read as 0xC, and facilities 0xC001, 0x8007 and 0xC007 carry
+// their Win32 error in the low word. Otherwise the table: NT's mapping for
+// every status the runtime and its file system return. A status outside it
+// stops the runtime, since NT maps most statuses to an error of their own
+// and answering ERROR_MR_MID_NOT_FOUND for one it maps would hide a gap in
+// the table.
 struct StatusMap {
     uint32_t status, error;
 };
@@ -450,6 +460,8 @@ constexpr StatusMap kDosErrors[] = {
     // A buffer outside guest memory (kernel_io's transfers: ERROR_NOACCESS)
     // and a semaphore released past its limit (ERROR_TOO_MANY_POSTS).
     {0xC0000005, 998}, {0xC0000047, 298},
+    // A file marked for deletion (ERROR_ACCESS_DENIED).
+    {0xC0000056, 5},
 };
 uint32_t dos_error(uint32_t status) {
     if (status & 0x20000000u) return status;  // customer-defined codes
@@ -457,7 +469,12 @@ uint32_t dos_error(uint32_t status) {
     const uint32_t facility = status >> 16;
     if (facility == 0xC001 || facility == 0x8007 || facility == 0xC007) return status & 0xFFFFu;
     const auto it = std::ranges::find(kDosErrors, status, &StatusMap::status);
-    return it == std::end(kDosErrors) ? 317u : it->error;
+    if (it == std::end(kDosErrors)) {
+        static std::string why;
+        why = strf("RtlNtStatusToDosError: status %08X isn't in the table yet", status);
+        rt::trap(kernel_addr(301), why.c_str());
+    }
+    return it->error;
 }
 void rtl_nt_status_to_dos_error(rt::Context& c) { ret(c, dos_error(arg(c, 0)), 4); }
 
@@ -544,8 +561,12 @@ void rtl_copy_string(rt::Context& c) {
         if constexpr (Wide) count &= ~1u;
         const uint32_t dst = ld(c, d + 4);
         copy_string_bytes(m, dst, ld(c, s + 4), count);
+        // NT ends the copy with a NUL where there's room past it, the ANSI
+        // string's as the Unicode one's (RtlAppendStringToString doesn't).
         if constexpr (Wide) {
             if (count + 2 <= max) rt::st16(m, dst + count, 0, 0);
+        } else {
+            if (count < max) rt::st8(m, dst + count, 0, 0);
         }
     }
     rt::st16(m, d, uint16_t(count), 0);
@@ -606,9 +627,9 @@ void rtl_compare_string(rt::Context& c) {
         const uint32_t offset = i * width;
         uint16_t x = Wide ? rt::ld16(m, pa + offset, 0) : rt::ld8(m, pa + offset, 0);
         uint16_t y = Wide ? rt::ld16(m, pb + offset, 0) : rt::ld8(m, pb + offset, 0);
-        if (fold) {
-            if (x >= 'A' && x <= 'Z') x = uint16_t(x + ('a' - 'A'));
-            if (y >= 'A' && y <= 'Z') y = uint16_t(y + ('a' - 'A'));
+        if (fold) {  // RtlUpperChar / RtlUpcaseUnicodeChar: the order puts "_" after "A", as the kernel's does
+            x = upper_string_char(x);
+            y = upper_string_char(y);
         }
         if (x != y) {
             difference = int32_t(x) - int32_t(y);
