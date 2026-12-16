@@ -4,7 +4,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-16
+
 - Rebind each control's controller button, stick direction or trigger on the settings menu's Controls page, next to its keys (saved as `pad_` lines in roadrage.ini)
+- The build's version and platform are now the first line of every log and crash report
+- Take controller and keyboard input in the settings menu every time it is opened, not only the first time
+- Stop F3 from being bound to a game control, since it always toggles the frame-time overlay
+- Keep controller rumble running for as long as the game asks, instead of stopping after 250 ms
+- Find a disc or project folder whose name contains [ or ]; on Linux and macOS, keep a disc path with spaces in one piece, show the exact reason a disc is not accepted, reject mistyped build options, name a missing cmake, and fall back to the bundled SDL when the system's SDL3 is older than 3.4
+- Name fatal graphics errors and say what the player can do, instead of showing a bare number
+- Accept on/off values in roadrage.ini in any case (True, OFF, Yes)
+- Start Play sooner: the launcher remembers fingerprints of the game's files instead of reading them all again on every start
+- Keep Windows builds going when an antivirus or the search indexer briefly holds a file, and start correctly from frontends that pass `\\?\` paths or extra arguments of their own
+- Clear away folders left by an interrupted update at the next start, and replace the unpacked copy of a changed disc image instead of keeping both
 
 ## [0.6.5] - 2026-12-15
 
