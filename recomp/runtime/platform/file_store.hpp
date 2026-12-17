@@ -26,4 +26,14 @@ bool atomic_create(const std::filesystem::path& destination, const std::function
 // in memory), through the same checked replacement; a file onto itself is
 // left as it is.
 bool atomic_copy(const std::filesystem::path& source, const std::filesystem::path& destination);
+// The data folder held by this process to its end, through the lock file
+// `name` in it: false while another process holds it, once wait_ms have
+// passed (time for a copy that is closing to finish). Two copies of the game
+// on one folder would write each other's saves and settings over. A lock
+// that can't be made at all (a read-only folder) doesn't stop the game:
+// true, with *error saying why.
+bool lock_folder(const std::filesystem::path& folder, const char* name, unsigned wait_ms, std::string* error = nullptr);
+// Lets go of the folders lock_folder took (for tests: the game holds its lock to its end).
+// On Windows the lock file is deleted when let go, or when the process ends however it ends.
+void unlock_folder();
 }  // namespace qilin::platform

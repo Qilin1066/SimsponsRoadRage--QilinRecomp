@@ -4,6 +4,41 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- `qilin identify` names the release with `build.hpp`'s `select_build` (Road Rage's; the other games are still known by their SHA-256 alone): the USA build by its `default.xbe`'s SHA-256 (it went by the title ID and timestamp, leaving a changed `default.xbe` to `qilin_run`); a PAL disc as an unchecked release, with its SHA-256, timestamp, title ID and regions, and that it can't be built yet (exit 3); the USA certificate on another SHA-256 as changed or damaged. Its JSON adds `"build"` and `"checked"`. `qilin_run` runs the `default.xbe` the game was lifted from (the lift records its SHA-256 in `gen/build.cpp`, `kBuildSha256`), not only the USA one.
+- Licences: XbSymbolDatabase is compiled into the download's `qilin` now. Its library is MIT, but its signature database files are marked ODbL-1.0, whose text upstream doesn't ship: `third_party/xbsymboldatabase/ODbL-1.0.txt` is added, and every download carries `LICENSES/XbSymbolDatabase` with `LICENSE.txt`, `ODbL-1.0.txt` and a README saying what is included (it said "None of its code is included"). The Windows, Linux and macOS checks and the Android packager look for them.
+- README, "Your disc": the releases (USA supported, PAL unchecked), what identify says about each, what to report, and the shared save folder (same title ID; whether another release takes USA saves depends on its signature key, untested).
+- Groundwork for the PAL release: `build.hpp` describes Road Rage's releases (the USA build pinned by its SHA-256, PAL unchecked, known by its certificate), picked by hash, then title ID, region and timestamp. `qilin lift` runs XbSymbolDatabase's scan itself (now vendored in `third_party/xbsymboldatabase`) instead of reading the committed `xdk_symbols.inc`, finds every code address `game.hpp` records by its XDK symbol or a byte pattern (`recomp/src/anchors.inc`, made by the new `qilin anchors`), derives `.text`'s regions and the libraries' ranges from them, and writes what it found into `gen/build.cpp`, from which the runtime takes its XDK symbols, D3D's device pointer and state tables, and the addresses it hooks. On the USA build every finding is checked against the recorded value (the lift output is byte-identical); an unchecked build stops with what wasn't found and what the runtime still knows only by the USA addresses. `qilin xdk-symbols <game>` prints the scan. The other games' lifts write their own scan into `gen/build.cpp` too.
+- Tests no longer fail only because other builds are loading the computer: qilin_gfx_tests_threaded waits up to 30 s for the render thread's visibility result instead of 100,000 yields.
+- The intro movies keep their own 4:3 shape on a wide window, with bars at the sides, instead of being stretched across it; races and menus are still widened as before.
+- The window opens at three quarters of the screen's usable area each way (it opened at 90%: about 2985x1289 on a 3440x1440 screen, nearly all of it).
+- `qilin identify` names what a wrong choice is: a disc image chosen where the folder is asked for (Road Rage on Linux and macOS), or lying in the folder chosen, is read for its default.xbe (another game or release named, the right one told to be extracted), and another game's message says whether it is an extracted disc or an image, with its version; another release's gives its ID. The README's new "Your disc" section lists the supported discs, what to choose and what the check says
+- Read roadrage.ini's section names, setting names and words in any case (`[Display]`, `Scaling = Fit`), as hand edits may write them
+- Stop Alt+Enter from also pressing Start (Enter) in the game when it switches full screen
+- Keep saves and settings in the folder `QILIN_SAVE_DIR` names, instead of one beside it named roadrage
+- Stop with a message when the game's window can't be opened, instead of running unseen with sound and no way to close it
+- Save the settings menu's changes when the window is closed while the menu is open
+- Stop a one-off `--fullscreen` start from being saved as the full-screen setting
+- "Back to the defaults" cancels a key or button binding still waiting for a press, and binding a key moves it from other controls whatever its case in roadrage.ini
+- Say when qilin_run is given two game paths (usually a path with spaces, unquoted), and list every option in its usage
+- Open the disc's root correctly when the disc folder or `--data-dir` is given as a relative path
+- Log a missing sound device once, not every second while it is retried
+- Stop the game's ordinary streaming reads from filling the error log as slow reads; only reads slower than the disk's usual speed are listed
+- From the source on Windows, check the disc folder with `qilin identify` before building (another game or release, or a copy missing its art, movies or sound folders, is named straight away instead of after the build), and ask for the folder again when the remembered one has moved; a relative `-Disc` folder or a drive's root now reaches the game whole
+- List the controller-button rebinding, rumble strength, stick dead zone and sound device in the Windows download's README, and say in README.md that the Windows launcher takes a disc image (.iso, .xiso) as well as an extracted folder
+- With FSR 3 upscaling (Quality, Balanced, Performance), decals and projected shadows sit on their surfaces as at native resolution: their depth offset no longer grows by the upscale factor
+- Keep the game's texture LOD bias within what the graphics device supports
+- The log lists every Vulkan device (its number for `--gpu`, kind and Vulkan version) and which one draws; a wrong `--gpu` number lists the ones there are, and a driver older than Vulkan 1.3 is named with a hint to update it
+- When the game asks for a disc file the folder lacks, the log says to extract the whole disc again (every file and folder, not only default.xbe)
+- Say in a sentence when default.xbe is another release than the supported one, and refuse a `--game-dir` that isn't a folder at once instead of showing the game's disc error
+- On wide screens, the pause menu's Sound Settings keep the volume bar's right arrow on the board beside the bar instead of out at the screen's right
+- On wide screens, the GAME OVER bar's red light stays on its stand instead of being drawn off to one side
+- A second copy of the game started on the same data folder (a second double-click, a shortcut while the launcher's copy runs) says the game is already running and stops, instead of running alongside and writing over the first one's saves and settings
+- Stop the launcher losing a step's result when a build it queued fails at once (its notice, such as "Looking for discs...", stayed on screen)
+- Linux and macOS launcher: stop reporting a dropped download as GitHub limiting requests because "403" or "429" appeared somewhere in the error text
+- macOS launcher: stop the Xcode, App Store and help buttons leaving a stopped process behind for each click
+- The launcher: a build that fails because the drive filled up says so, naming the drive and its free space (it said only "failed (exit code 1)", with "No space left on device" in build.log), and its text wraps only between words (a file type such as `.wbfs` was split as "(." and "wbfs").
+- Windows: the data folder's `.lock` file is no longer left behind after the game closes. It is deleted when it is let go, by the game or by Windows however the game ends, as in Billy Hatcher; a player took the one left there for a sign the game hadn't closed properly.
+
 ## [0.6.6] - 2026-12-16
 
 - Rebind each control's controller button, stick direction or trigger on the settings menu's Controls page, next to its keys (saved as `pad_` lines in roadrage.ini)

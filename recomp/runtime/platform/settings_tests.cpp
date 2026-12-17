@@ -122,6 +122,18 @@ int main() {
         s = parse_settings("[display]\nfullscreen = truee\nvsync = 2\n", warnings);
         CHECK(warnings.size() == 2 && s.fullscreen == d.fullscreen && s.vsync == d.vsync);
     }
+    // Sections, names and words in any case too; key names keep theirs.
+    {
+        std::vector<std::string> warnings;
+        const Settings s = parse_settings("[Display]\nScaling = Fit\nLook = CRT\nAntialiasing = FSR3\nFSR3_Mode = Quality\n"
+                                          "Frame_Rate = Unlimited\nAspect = Auto\nResolution = AUTO\nHUD = Middle\n"
+                                          "[CONTROLS]\nA = Space, K\nPad_B = Right_Trigger\n",
+                                          warnings);
+        CHECK(warnings.empty());
+        CHECK(s.scaling == Settings::Scaling::Fit && s.look == Settings::Look::Crt && s.fsr3 == Settings::Fsr3::Quality);
+        CHECK(s.frame_rate == Settings::FrameRate::Unlimited && s.aspect_w == 0 && s.resolution == 0 && s.hud == Settings::Hud::Middle);
+        CHECK(s.keys[kCtlA] == std::vector<std::string>({"Space", "K"}) && s.pad[kCtlB] == kCtlRightTrigger);
+    }
 
 
     // The defaults: written, read back, written again: the same text, no warnings.

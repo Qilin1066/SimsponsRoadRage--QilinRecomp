@@ -110,8 +110,8 @@ write_desktop_game_profiles() (
 # and the vendored third_party/ code the kit's library and the launcher are
 # built from (third_party/README.md): Dear ImGui, Vulkan-Headers, volk,
 # Zydis with Zycore (qilin), FidelityFX FSR 1, FidelityFX FSR 3 and SMAA
-# (the renderer's passes), nxdk's kernel export list (CC0-1.0) and XbSymbolDatabase (the
-# XDK function names the runtime carries).
+# (the renderer's passes), nxdk's kernel export list (CC0-1.0) and XbSymbolDatabase
+# (compiled into qilin: its library MIT, its signature database ODbL-1.0).
 #   common_licenses <LICENSES folder> <build folder> <repository root>
 common_licenses() {
     lic=$1 build=$2 root=$3
@@ -130,6 +130,7 @@ common_licenses() {
     cp "$root/third_party/fsr3/LICENSE.txt" "$lic/FidelityFX FSR 3/"
     cp "$root/third_party/smaa/LICENSE.txt" "$lic/SMAA/"
     cp "$root/third_party/xbsymboldatabase/LICENSE" "$lic/XbSymbolDatabase/LICENSE.txt"
+    cp "$root/third_party/xbsymboldatabase/ODbL-1.0.txt" "$lic/XbSymbolDatabase/ODbL-1.0.txt"
     cat > "$lic/nxdk/README.txt" <<'NXDK'
 The runtime's Xbox kernel export list (names, ordinals and argument sizes)
 was made from nxdk's lib/xboxkrnl/xboxkrnl.exe.def
@@ -141,11 +142,19 @@ fafbe41b48fa00a31b79dd49ad1f86a30adcdd9e), whose header says:
 
 CC0 1.0 Universal: https://creativecommons.org/publicdomain/zero/1.0/
 NXDK
-    cat > "$lic/XbSymbolDatabase/README.txt" <<'XBSDB'
-The runtime carries the addresses and names of the XDK library functions in
-the game's default.xbe (recomp/runtime/host/xdk_symbols.inc), found once
-with XbSymbolDatabase (https://github.com/Cxbx-Reloaded/XbSymbolDatabase,
-commit 20eced544726f5558c5a408458f38a086cc4e543), under the MIT licence:
-LICENSE.txt. None of its code is included.
+    cat > "$lic/XbSymbolDatabase/README.txt" <<XBSDB
+qilin, the recompiler in this download, includes XbSymbolDatabase
+(https://github.com/Cxbx-Reloaded/XbSymbolDatabase, commit
+20eced544726f5558c5a408458f38a086cc4e543), compiled in. When the game is
+built, it names the XDK library functions in your copy's default.xbe.
+
+Its library code is under the MIT licence: LICENSE.txt.
+
+Contains information from XbSymbolDatabase's signature database (its
+src/OOVPADatabase and include/xref files), which is made available here
+under the Open Database License (ODbL) 1.0: ODbL-1.0.txt. The database is
+included unchanged, compiled into qilin; in its original form it is at the
+address above, and in this project's source as third_party/xbsymboldatabase
+(https://github.com/$REPO).
 XBSDB
 }

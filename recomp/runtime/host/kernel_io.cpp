@@ -165,11 +165,14 @@ struct Resolved {
 
 // A file the game looks for on a read-only device (the disc) that isn't in
 // the game folder: said once, since a folder copied without it shows up
-// as the game's disc-error screen.
+// as the game's disc-error screen. The first one says what to do about it.
 void note_missing(const Resolved& r) {
     static std::set<std::string> said;
     if (r.device && !r.device->writable && said.insert(r.object).second)
-        std::printf("qilin_run: %s isn't in the game folder\n", r.object.c_str());
+        std::printf("qilin_run: %s isn't in the game folder%s\n", r.object.c_str(),
+                    said.size() == 1 ? " (if the game shows a disc error, extract the whole disc again: every file and folder, "
+                                       "not only default.xbe)"
+                                     : "");
 }
 
 // Files the disc doesn't have, and the file there that stands in for each
@@ -995,9 +998,12 @@ void transfer(rt::Context& c, bool write, const char* fn) {
             g_game_reads.fetch_sub(1, std::memory_order_relaxed);
             const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(io1 - io0).count());
             g_io_ns += ns;
-            // Reads over 3 ms are logged (the first 300): a stutter while a scene loads is often the disk.
+            // Slow reads are logged (the first 300): a stutter while a scene
+            // loads is often the disk. Slow is over 3 ms plus the time the
+            // bytes take at 50 MB/s, so a large read at an ordinary disk's
+            // speed (the game's 100 KB streaming reads in 3.1 ms) doesn't fill the error log.
             static uint32_t slow = 0;
-            if (ns > 3'000'000 && slow < 300)
+            if (ns > 3'000'000 + uint64_t(len) * 20 && slow < 300)
                 ++slow, std::fprintf(stderr, "qilin: reading %u bytes at %llu of %s took %.1f ms\n", len, static_cast<unsigned long long>(off),
                                      utf8_path(h->host.filename()).c_str(), double(ns) / 1e6);
         }

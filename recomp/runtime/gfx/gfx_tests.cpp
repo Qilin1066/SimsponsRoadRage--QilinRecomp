@@ -9,6 +9,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <chrono>
 #include <thread>
 #include <utility>
 #if defined(_WIN32)
@@ -1124,8 +1125,10 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
                 CHECK(r->begin_visibility_test());
                 CHECK(r->end_visibility_test(index));
                 Status empty = r->visibility_test_result(index, samples);
-                // (Through the render thread pending until it has caught up.)
-                for (int poll = 0; threaded && empty == Status::Pending && poll < 100000; ++poll)
+                // (Through the render thread pending until it has caught up: up to 30 s, a bound on a hang. A budget
+                // of 100,000 yields, tens of milliseconds on a free core, ran out under load.)
+                for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                     threaded && empty == Status::Pending && std::chrono::steady_clock::now() < until;)
                     std::this_thread::yield(), empty = r->visibility_test_result(index, samples);
                 CHECK(empty == Status::Ready && samples == 0);
                 CHECK(r->validation_errors() == 0);

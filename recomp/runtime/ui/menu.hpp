@@ -43,6 +43,8 @@ public:
 
     bool ok() const { return ok_; }  // the menu can draw (a window that takes a UI)
     bool open() const { return open_; }
+    // Closes the menu, saving its settings, as leaving it does (for the window closing while it's open).
+    void close_and_save() { close(); }
     bool quit_requested() const { return quit_; }
 
     // An event from the window, first: true if the menu takes it (the game
@@ -87,6 +89,9 @@ private:
     bool custom_hud_ = false;
     bool ok_ = false, sdl_backend_ = false, vulkan_backend_ = false;
     bool open_ = false, quit_ = false, close_asked_ = false, peek_ = false, drawing_ = false;
+    // The window's full screen as last seen: what the player changes (F11,
+    // Alt+Enter, macOS's green button) is kept, a --fullscreen start alone isn't.
+    bool window_full_ = false;
     bool focus_next_ = false;  // focus the settings window at the next draw (each visit's first)
     bool textures_waiting_ = false;  // the last frame's overlay uploads ImGui's textures: the next waits for it
     uint64_t hint_until_ = 0;

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -280,26 +281,76 @@ void set_current(rt::Context* c) { g_current = c; }
 rt::Context* current_context() { return g_current; }
 
 namespace {
-// XDK library symbols found by signature (tools/gen/xdk_symbols.py, run on
-// the supported build), then the ones identified by reading them, which the
-// signature database lacks. Empty until the game has been analysed; the
-// first entry only keeps the table from being empty.
-constexpr XdkSymbol kXdkSymbols[] = {
-    {0, "", ""},
-#include "xdk_symbols.inc"
-    // Identified by reading them.
-    {0x0015B530, "D3D8", "D3DDevice_BlockUntilIdle"},  // a jump to D3D_KickOffAndWaitForIdle (0x15E310); the game calls it from 0x1382AE
+// The XDK library symbols XbSymbolDatabase found in this build when it was
+// lifted, then those game.hpp identifies by reading them (which the
+// database lacks), found by their byte patterns: gen::kXdkSymbols. A deque:
+// the tests' tables grow while pointers into them are held.
+struct BuildTables {
+    std::deque<XdkSymbol> symbols;
+    std::deque<std::string> names;  // the tests' made-up symbols' names
+    std::vector<BuildAddress> addresses;
+    bool test = false;
 };
+BuildTables& build_tables() {
+    static BuildTables t;
+    return t;
+}
 }  // namespace
 
+void set_build_tables(std::vector<XdkSymbol> symbols, std::vector<BuildAddress> addresses) {
+    BuildTables& t = build_tables();
+    t.symbols.assign(symbols.begin(), symbols.end());
+    t.addresses = std::move(addresses);
+    t.test = false;
+}
+
+void use_test_build_tables() {
+    BuildTables& t = build_tables();
+    // D3D's variables, which the replacements read and write: where the
+    // pinned build has them, inside the tests' guest memory.
+    t.symbols = {
+        {0x001788C0, "D3D8", "D3D_g_DeferredTextureState"}, {0x00178AC0, "D3D8", "D3D_g_RenderState"},
+        {0x00178C94, "D3D8", "D3D_g_ComplexRenderState"},   {0x001786B0, "D3D8", "D3D_g_pDevice"},
+        {0x001786C0, "D3D8", "D3D_g_Stream"},               {0x001B021C, "XAPILIB", "g_DeviceType_Gamepad"},
+    };
+    t.names.clear();
+    t.addresses.clear();
+    t.test = true;
+}
+
+uint32_t find_build_address(std::string_view name) {
+    BuildTables& t = build_tables();
+    for (const BuildAddress& a : t.addresses)
+        if (a.name == name) return a.address;
+    if (t.test) {
+        t.addresses.push_back({std::string(name), 0x00F80000u + 16u * uint32_t(t.addresses.size())});
+        return t.addresses.back().address;
+    }
+    return 0;
+}
+
+uint32_t build_address(std::string_view name) {
+    if (const uint32_t a = find_build_address(name)) return a;
+    static std::string why;
+    why = strf("the lift didn't record where this build has %.*s (gen/build.cpp): lift the game again with this qilin",
+               int(name.size()), name.data());
+    rt::trap(0, why.c_str());
+}
+
 const XdkSymbol* xdk_symbol(uint32_t a) {
-    for (const XdkSymbol& s : kXdkSymbols)
-        if (s.address == a && a != 0) return &s;
+    for (const XdkSymbol& s : build_tables().symbols)
+        if (s.address == a) return &s;
     return nullptr;
 }
-const XdkSymbol* xdk_symbol(std::string_view name) {
-    for (const XdkSymbol& s : kXdkSymbols)
-        if (s.address != 0 && name == s.name) return &s;
+const XdkSymbol* xdk_symbol(std::string_view name, bool made_up) {
+    BuildTables& t = build_tables();
+    for (const XdkSymbol& s : t.symbols)
+        if (name == s.name) return &s;
+    if (t.test && made_up) {
+        const std::string& kept = t.names.emplace_back(name);
+        t.symbols.push_back({0x00F00000u + 16u * uint32_t(t.names.size() - 1), "TEST", kept.c_str()});
+        return &t.symbols.back();
+    }
     return nullptr;
 }
 

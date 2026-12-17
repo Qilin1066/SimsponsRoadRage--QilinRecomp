@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "path.hpp"
+#include "game.hpp"
 #include "game_file.hpp"
 #include "sha256.hpp"
 #include "xbe.hpp"
@@ -22,6 +23,8 @@
 namespace qilin {
 
 namespace fs = std::filesystem;
+
+const SupportedBuild& detect_build(const std::vector<uint8_t>& bytes);
 
 namespace {
 
@@ -94,12 +97,27 @@ std::optional<fs::directory_entry> find_entry(const fs::path& dir, std::string_v
     return std::nullopt;
 }
 
+// "This is" or "This <kind> is": what the player chose, where it's known.
+std::string this_is(std::string_view kind) { return kind.empty() ? std::string("This is") : std::format("This {} is", kind); }
+
+// A disc image's default.xbe, read out of the image (nothing is extracted),
+// identified against `build` (null: the build it is, else Road Rage):
+// nothing when the image has no readable one.
+std::optional<Identity> identify_image(const fs::path& image, const SupportedBuild* build, std::span<const game::BuildDescription> releases) {
+    const auto bytes = load_game_executable(utf8_path(image));
+    if (!bytes) return std::nullopt;
+    Identity i = identify_xbe(*bytes, {}, build ? *build : detect_build(*bytes), "Xbox disc image", releases);
+    if (i.code == 2) return std::nullopt;
+    return i;
+}
+
 // Why a folder with no default.xbe can't be used, as helpfully as it can
-// say: a disc image in it (not yet extracted), or the extracted disc one
-// folder further down.
-std::string no_xbe(const fs::path& folder) {
+// say: a disc image in it (not yet extracted; another game's or release's
+// named), or the extracted disc one folder further down.
+Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<const game::BuildDescription> releases) {
     std::error_code ec;
     std::optional<std::string> image, inner;
+    fs::path image_path;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = utf8_path(it->path().filename());
         std::error_code entry_ec;
@@ -110,16 +128,39 @@ std::string no_xbe(const fs::path& folder) {
             }
         } else if (!image && it->is_regular_file(entry_ec)) {
             const std::string ext = lower(utf8_path(it->path().extension()));
-            if ((ext == ".iso" || ext == ".xiso") && Xiso::has_volume_descriptor(it->path())) image = name;
+            if ((ext == ".iso" || ext == ".xiso") && Xiso::has_volume_descriptor(it->path())) {
+                image = name;
+                image_path = it->path();
+            }
         }
     }
-    if (inner) return std::format("There's no default.xbe in this folder, but the folder {} inside it has one: choose that folder.", *inner);
-    if (image)
-        return std::format("This folder holds the disc image {}, not the extracted disc. {}", *image, kExtract);
-    return "There's no default.xbe in this folder. " + std::string(kExtract);
+    if (inner) return answer(2, std::format("There's no default.xbe in this folder, but the folder {} inside it has one: choose that folder.", *inner));
+    if (image) {
+        const std::string holds = std::format("This folder holds the disc image {}, not the extracted disc.", *image);
+        if (auto found = identify_image(image_path, build, releases)) {
+            if (found->code == 3) {
+                found->message = holds + " " + found->message;
+                return *found;
+            }
+            found->code = 2;
+            found->ok = false;
+            found->message = std::format("{} It is {}. {}", holds, found->title, kExtract);
+            return *found;
+        }
+        return answer(2, std::format("{} {}", holds, kExtract));
+    }
+    return answer(2, "There's no default.xbe in this folder. " + std::string(kExtract));
 }
 
 std::string describe(const SupportedBuild& b) { return std::format("{}, {} (built {})", b.title, b.product, xbe_date(b.timestamp)); }
+
+// "the USA release": what the pinned description is, for the messages
+// about the others.
+std::string pinned_release(std::span<const game::BuildDescription> releases) {
+    for (const game::BuildDescription& b : releases)
+        if (b.pinned()) return std::format("the {} release", b.name);
+    return "no release";
+}
 
 }  // namespace
 
@@ -139,7 +180,8 @@ std::string xbe_date(uint32_t timestamp) {
     return std::format("{} {} {}", day, kMonths[size_t(month - 1)], year);
 }
 
-Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_folder, const SupportedBuild& build) {
+Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_folder, const SupportedBuild& build, std::string_view kind,
+                      std::span<const game::BuildDescription> releases) {
     const std::string wanted = " This download is for " + describe(build) + ".";
     auto xbe = Xbe::parse(bytes);
     if (!xbe)
@@ -154,27 +196,87 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_f
     if (cert.title_id != build.title_id) {
         i.code = 3;
         i.ok = false;
-        i.message = std::format("This is {} ({}), not {}.{}", name, region.empty() ? i.id : region + ", " + i.id, build.game, wanted);
+        i.message = std::format("{} {} ({}, version {}), not {}.{}", this_is(kind), name, region.empty() ? i.id : region + ", " + i.id, i.version,
+                                build.game, wanted);
         return i;
     }
-    if (xbe->timestamp != build.timestamp) {
-        i.code = 3;
-        i.ok = false;
-        i.message = std::format("This is {}{}, but another release of it: its default.xbe was built {}, version {}.{}", build.game,
-                                region.empty() ? std::string() : " (" + region + ")", xbe_date(xbe->timestamp), i.version, wanted);
-        return i;
-    }
-    const std::string hash = build.playable ? std::string() : sha256_hex(bytes);
-    if (!build.playable && !build.matches_hash(hash)) {
-        i.code = 3;
-        i.ok = false;
-        i.message = std::format(
-            "This default.xbe has the expected title ID and build date, but its SHA-256 differs from the recorded build of {}. "
-            "The product code {} / title ID {:08X} identifies the game, not the exact executable. "
-            "Expected SHA-256: {}. Found SHA-256: {}. "
-            "Use the original, unmodified default.xbe from your disc. If it still fails, include these hashes in your issue report.",
-            build.title, build.product, build.title_id, build.sha256, hash);
-        return i;
+    if (build.key == kRoadRage.key) {
+        // Road Rage's release (build.hpp): the pinned one by its SHA-256,
+        // another by its certificate, unchecked. (The other games: their
+        // pinned build alone, below.)
+        const std::string hash = sha256_hex(bytes);
+        const game::SelectedBuild selected = game::select_build(releases, hash, cert.title_id, cert.region, xbe->timestamp);
+        const std::string facts = std::format("SHA-256 {}, timestamp {} (built {}), title ID {:08X}, regions {}{}", hash, xbe->timestamp,
+                                              xbe_date(xbe->timestamp), cert.title_id, cert.region, region.empty() ? "" : " (" + region + ")");
+        if (selected.match == game::BuildMatch::None) {
+            i.code = 3;
+            i.ok = false;
+            i.message = std::format("{} {} ({}{}), but a release this port doesn't know: its default.xbe was built {}, version {} ({}). Please "
+                                    "report it with its SHA-256.{}",
+                                    this_is(kind), build.game, region.empty() ? std::string() : region + ", ", i.id, xbe_date(xbe->timestamp),
+                                    i.version, facts, wanted);
+            return i;
+        }
+        const game::BuildDescription& release = *selected.build;
+        i.build = std::string(release.name);
+        if (selected.match == game::BuildMatch::Unchecked && release.pinned()) {
+            // The pinned build's certificate (and timestamp, where recorded), not its bytes.
+            i.code = 3;
+            i.ok = false;
+            i.message = std::format("{} {} by its certificate, but its default.xbe isn't the one this port was checked against: its SHA-256 "
+                                    "is {}, not {}. It has been changed (patched) or damaged: extract it from your disc again.{}",
+                                    this_is(kind), release.title, hash, release.sha256, wanted);
+            return i;
+        }
+        i.title = std::string(release.title);
+        if (selected.match == game::BuildMatch::Unchecked) {
+            // Another release, known by its certificate: built only once
+            // nothing the runtime needs is held for the pinned build alone.
+            const bool buildable = game::kRuntimePinned.empty();
+            i.code = buildable ? 0 : 3;
+            i.ok = buildable;
+            const std::string what = std::format("{} {}, {} version {}: a release this port knows by its certificate ({}), but has only been "
+                                                 "checked against {}.",
+                                                 this_is(kind), release.title, i.id, i.version, facts, pinned_release(releases));
+            if (!buildable) {
+                i.message = what + " It can't be built yet: the game still needs some things this port knows only at the USA release's "
+                                   "addresses (`qilin lift` lists them, and anything it can't find in it). Please report it with its SHA-256." +
+                            wanted;
+                return i;
+            }
+            if (!missing_folder.empty()) {
+                i.code = 2;
+                i.ok = false;
+                i.message = std::format("{} The folder has no {} folder beside it: extract the whole disc, not just default.xbe, and choose the "
+                                        "folder that holds both.",
+                                        what, missing_folder);
+                return i;
+            }
+            i.message = what + " It is built unchecked: anything this port can't find in it stops the build with a message. Please report "
+                               "how it goes, with its SHA-256.";
+            return i;
+        }
+        i.checked = true;
+    } else {
+        if (xbe->timestamp != build.timestamp) {
+            i.code = 3;
+            i.ok = false;
+            i.message = std::format("{} {} ({}{}), but another release of it: its default.xbe was built {}, version {}.{}", this_is(kind), build.game,
+                                    region.empty() ? std::string() : region + ", ", i.id, xbe_date(xbe->timestamp), i.version, wanted);
+            return i;
+        }
+        const std::string hash = build.playable ? std::string() : sha256_hex(bytes);
+        if (!build.playable && !build.matches_hash(hash)) {
+            i.code = 3;
+            i.ok = false;
+            i.message = std::format(
+                "This default.xbe has the expected title ID and build date, but its SHA-256 differs from the recorded build of {}. "
+                "The product code {} / title ID {:08X} identifies the game, not the exact executable. "
+                "Expected SHA-256: {}. Found SHA-256: {}. "
+                "Use the original, unmodified default.xbe from your disc. If it still fails, include these hashes in your issue report.",
+                build.title, build.product, build.title_id, build.sha256, hash);
+            return i;
+        }
     }
     i.title = std::string(build.title);
     if (!missing_folder.empty()) {
@@ -220,7 +322,7 @@ std::string_view missing_disc_folder(const SupportedBuild& build, const Xiso& di
     });
 }
 
-Identity identify(const fs::path& input, std::string_view want, bool allow_disc_image) {
+Identity identify(const fs::path& input, std::string_view want, bool allow_disc_image, std::span<const game::BuildDescription> releases) {
     const SupportedBuild* build = want.empty() ? nullptr : find_game_build(want);
     if (!want.empty() && !build) return answer(2, "This recompiler knows no build called " + std::string(want) + ".");
     std::error_code ec;
@@ -232,7 +334,7 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
         folder = input;
         const auto executable = find_extracted_xbe(folder);
         if (!executable) return answer(2, executable.error());
-        if (executable->empty()) return answer(2, no_xbe(folder));
+        if (executable->empty()) return no_xbe(folder, build, releases);
         xbe_path = *executable;
     } else {
         // A file: default.xbe itself (its folder is the disc's), else the
@@ -247,15 +349,23 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
                 const auto bytes = disc->read(*executable);
                 if (!bytes) return answer(2, "Can't read default.xbe from the disc image: " + bytes.error());
                 if (!build) build = &detect_build(*bytes);
-                Identity result = identify_xbe(*bytes, {}, *build);
+                Identity result = identify_xbe(*bytes, {}, *build, "Xbox disc image", releases);
                 if (!result.ok) return result;
                 if (const auto missing = missing_disc_folder(*build, *disc); !missing.empty())
                     return answer(2, std::format("This is the right build, but the disc image has no {} folder.", missing));
                 return result;
             }
-            if (Xiso::has_volume_descriptor(input))
-                return answer(2, "This is the disc image, not a folder: extract it first (with extract-xiso or xdvdfs, for example), "
-                                 "then choose the folder that holds default.xbe.");
+            if (Xiso::has_volume_descriptor(input)) {
+                const std::string extract = "extract it first (with extract-xiso or xdvdfs, for example), then choose the folder that holds default.xbe.";
+                if (auto found = identify_image(input, build, releases)) {
+                    if (found->code == 3) return *found;
+                    found->code = 2;
+                    found->ok = false;
+                    found->message = std::format("This is the disc image of {}, not a folder: {}", found->title, extract);
+                    return *found;
+                }
+                return answer(2, "This is the disc image, not a folder: " + extract);
+            }
             return answer(2, "This is a file, not a folder. Choose the folder you extracted your disc into, the one holding default.xbe.");
         }
         xbe_path = input;
@@ -268,7 +378,7 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
     const auto& bytes = *read;
     if (!build) build = &detect_build(bytes);
 
-    return identify_xbe(bytes, missing_disc_folder(*build, folder), *build);
+    return identify_xbe(bytes, missing_disc_folder(*build, folder), *build, "extracted disc", releases);
 }
 
 namespace {
@@ -363,7 +473,8 @@ std::string library_json(std::span<const DiscMatch> discs, std::string_view mess
 
 std::string to_json(const Identity& i) {
     return std::string("{\"ok\": ") + (i.ok ? "true" : "false") + ", \"title\": " + json_string(i.title) + ", \"id\": " + json_string(i.id) +
-           ", \"version\": " + json_string(i.version) + ", \"message\": " + json_string(i.message) + "}\n";
+           ", \"version\": " + json_string(i.version) + ", \"build\": " + json_string(i.build) + ", \"checked\": " + (i.checked ? "true" : "false") +
+           ", \"message\": " + json_string(i.message) + "}\n";
 }
 
 }  // namespace qilin

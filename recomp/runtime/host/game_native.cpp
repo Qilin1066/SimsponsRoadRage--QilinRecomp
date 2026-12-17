@@ -91,9 +91,9 @@ void register_scarface_bink() {
 }
 
 void register_game_natives() {
-    register_hle(0x0D3F10, "Pure3D's debug break", debug_break);
-    register_debug_output(0x137BD0);
-    register_hle(0x1A5210, "Bink's MMX probe", bink_has_mmx);
+    register_hle(build_address("Pure3D debug break"), "Pure3D's debug break", debug_break);
+    register_debug_output(build_address("OutputDebugStringA"));
+    register_hle(build_address("Bink MMX probe"), "Bink's MMX probe", bink_has_mmx);
 }
 
 }  // namespace qilin::host

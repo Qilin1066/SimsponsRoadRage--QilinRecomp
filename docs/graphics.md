@@ -208,6 +208,8 @@ The movie player (around `0x1282A0`) has Bink decode each frame (`BinkCopyToBuff
 
 The width is the game's multisample type's: with `0x1121` (two samples across) the console's back buffer holds 1280×480 samples, and the game addresses it so. Here the frame buffers are 640×480 (Multisampling, above), so a copy into one takes the mean of each pixel's samples, as the console's filter does at Swap; the movies' doubled pixels come out exact. A rectangle that splits a pixel's samples, or a copy out of a multisampled frame buffer, stops the runtime.
 
+A movie keeps its 4:3 shape on a wider picture (`show_movie_shape`): a frame whose back buffer got a whole picture from the CPU's memory this way and no draws is shown at 4:3, with bars at the sides, and the next frame with draws at the game's shape again. Only the 3D is widened for a wide picture (the cameras, above); the movies were stretched across the window before.
+
 ### The frame clock
 **The clock:** the game times its frames in whole milliseconds of `GetTickCount` (`0x15310`, a jump to XAPI's `0x960B2`, which reads `KeTickCount`).
 

@@ -3,7 +3,7 @@
 //
 // From GBTGhoulies--QilinRecomp's, against this game's XDK 4034 build of the
 // library. XbSymbolDatabase finds XPP's functions by signature and files
-// them under XAPILIB (xdk_symbols.inc: g_DeviceType_Gamepad 0x1B021C,
+// them under XAPILIB (the USA build's scan: g_DeviceType_Gamepad 0x1B021C,
 // XInitDevices 0x1B0447, XGetDevices 0x1B0F81, XGetDeviceChanges 0x1B0FA3,
 // XInputOpen 0x1B6837, XInputClose 0x1B68AC, XInputGetState 0x1B68B8,
 // XInputSetState 0x1B6929, XMountMUA 0x1B1463, XUnmountMU 0x1B1572, all in
@@ -313,14 +313,14 @@ void register_xinput(platform::Input* input) {
         const XdkSymbol* s = xdk_symbol(name);
         if (!s) {
             static std::string why;
-            why = strf("the controller library's %s isn't in xdk_symbols.inc", name);
+            why = strf("the controller library's %s isn't among this build's XDK symbols", name);
             rt::trap(0, why.c_str());
         }
         return s->address;
     };
     g_gamepad = symbol("g_DeviceType_Gamepad");
     g_set_last_error = symbol("SetLastError");
-    register_hle(0x1B0F7C, "XInitDevices", x_init_devices);  // the library's jump to it, which the game calls (0x11779B)
+    register_hle(build_address("XInitDevices jump"), "XInitDevices", x_init_devices);  // the library's jump to it, which the game calls (0x11779B)
     register_hle(symbol("XInitDevices"), "XInitDevices", x_init_devices);
     register_hle(symbol("XGetDevices"), "XGetDevices", x_get_devices);
     register_hle(symbol("XGetDeviceChanges"), "XGetDeviceChanges", x_get_device_changes);

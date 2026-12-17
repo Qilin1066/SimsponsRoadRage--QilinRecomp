@@ -152,6 +152,30 @@ add_library(qilin_xbe STATIC recomp/src/xbe.cpp recomp/src/xiso.cpp recomp/src/s
 target_include_directories(qilin_xbe PUBLIC recomp/src recomp/runtime)
 target_link_libraries(qilin_xbe PRIVATE qilin_warnings)
 
+# ---- XbSymbolDatabase (vendored; library MIT, signature database ODbL-1.0): the XDK symbol scan `qilin lift` runs ----
+# Its library and signature database only (third_party/xbsymboldatabase), C11.
+set(QILIN_XBSDB third_party/xbsymboldatabase)
+add_library(qilin_xbsdb STATIC
+    ${QILIN_XBSDB}/src/lib/libXbSymbolDatabase.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/D3D8_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/D3D8LTCG_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/DSound_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/JVS_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/XActEng_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/XGraphic_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/XNet_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/XOnline_OOVPA.c
+    ${QILIN_XBSDB}/src/OOVPADatabase/Xapi_OOVPA.c)
+target_include_directories(qilin_xbsdb PUBLIC ${QILIN_XBSDB}/include PRIVATE ${QILIN_XBSDB}/src/OOVPADatabase)
+target_compile_definitions(qilin_xbsdb PRIVATE _CRT_SECURE_NO_WARNINGS)
+set_target_properties(qilin_xbsdb PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+if(MSVC)
+    target_compile_options(qilin_xbsdb PRIVATE /W0)
+else()
+    target_compile_options(qilin_xbsdb PRIVATE -w)
+endif()
+qilin_tool(qilin_xbsdb)
+
 # ---- Recompiler core ----
 add_library(qilin_core STATIC
     recomp/src/xbe_json.cpp
@@ -160,9 +184,12 @@ add_library(qilin_core STATIC
     recomp/src/vrange.cpp
     recomp/src/lifter.cpp
     recomp/src/identify.cpp
+    recomp/src/xdk_scan.cpp
+    recomp/src/shape.cpp
+    recomp/src/build_facts.cpp
 )
 target_include_directories(qilin_core PUBLIC recomp/src)
-target_link_libraries(qilin_core PUBLIC qilin_xbe Zydis qilin_runtime PRIVATE qilin_warnings)
+target_link_libraries(qilin_core PUBLIC qilin_xbe Zydis qilin_runtime PRIVATE qilin_xbsdb qilin_warnings)
 qilin_tool(qilin_core)
 
 add_executable(qilin recomp/src/main.cpp)
@@ -735,7 +762,7 @@ target_link_libraries(qilin_make_test_xbe PRIVATE qilin_warnings)
 function(qilin_add_program name expect)
     set(dir ${CMAKE_BINARY_DIR}/programs/${name})
     set(gen ${dir}/gen)
-    set(sources ${gen}/lifted_000.cpp ${gen}/stubs.cpp ${gen}/table.cpp)
+    set(sources ${gen}/lifted_000.cpp ${gen}/stubs.cpp ${gen}/table.cpp ${gen}/build.cpp)
     add_custom_command(OUTPUT ${dir}/disc/default.xbe ${sources} ${gen}/functions.hpp
         COMMAND ${CMAKE_COMMAND} -E make_directory ${dir}/disc
         COMMAND qilin_make_test_xbe ${name} ${dir}/disc/default.xbe

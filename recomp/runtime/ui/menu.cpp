@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -120,6 +121,7 @@ Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings
            std::function<void(const platform::Settings&)> apply, std::string game_title, bool fixed_game_aspect, bool custom_hud)
     : window_(window), renderer_(renderer), s_(settings), folder_(std::move(folder)), apply_(std::move(apply)),
       game_title_(std::move(game_title)), fixed_game_aspect_(fixed_game_aspect), custom_hud_(custom_hud) {
+    window_full_ = window_.fullscreen();
     gfx::Overlay o;
     if (!renderer_.overlay(o)) return;
     IMGUI_CHECKVERSION();
@@ -262,9 +264,14 @@ bool Menu::handle(const SDL_Event& e) {
             } else if (name && *name && !platform::key_reserved(name)) {
                 const std::string key = name;
                 note_.clear();
+                // In any case, as the settings file is read ("a = space" by hand
+                // was left on A, and Space then pressed both).
+                const auto same = [&](const std::string& k) {
+                    return std::ranges::equal(k, key, [](char x, char y) { return std::tolower(uint8_t(x)) == std::tolower(uint8_t(y)); });
+                };
                 for (uint32_t c = 0; c < platform::kControlCount; ++c) {  // a key presses one control
                     auto& list = s_.keys[c];
-                    if (std::erase(list, key) && int(c) != capture_)
+                    if (std::erase_if(list, same) && int(c) != capture_)
                         note_ = key + " moved here from " + platform::control_label(platform::Control(c)) + ".";
                 }
                 s_.keys[capture_].push_back(key);
@@ -337,7 +344,9 @@ void Menu::toggle() {
 }
 
 void Menu::close() {
-    s_.fullscreen = window_.fullscreen();
+    // (Saved from the window as it was, a one-off --fullscreen became
+    // fullscreen = on for every start after.)
+    if (const bool full = window_.fullscreen(); full != window_full_) window_full_ = full, s_.fullscreen = full;
     if (!platform::save_settings(folder_, s_))
         std::printf("qilin_run: the settings can't be saved to %s\n", qilin::utf8_path(platform::settings_file(folder_)).c_str());
     if (open_) ImGui::SetWindowFocus(nullptr);
@@ -758,6 +767,7 @@ void Menu::controls_page() {
     }
     if (ImGui::Button("Back to the defaults")) {
         platform::default_keys(s_);
+        capture_ = -1, capture_pad_ = false;  // a binding under way would land on top of the defaults
         note_.clear();
         changed();
     }

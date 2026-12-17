@@ -54,6 +54,26 @@ int main() {
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root);
+    {
+        // One copy of the game at a time on a data folder (run.cpp): a second
+        // lock on it is refused while it's held; let go, the lock file is gone
+        // on Windows (none left behind after a run) and it can be taken again.
+        const fs::path held = fs::temp_directory_path() / "qilin-roadrage-lock-test";
+        fs::create_directories(held);
+        std::string why;
+        CHECK(lock_folder(held, "test.lock", 0, &why) && why.empty());
+        CHECK(!lock_folder(held, "test.lock", 0, &why));
+        CHECK(lock_folder(held / "missing" / "deeper", "test.lock", 0, &why) && !why.empty());  // can't be made: the game goes on
+        CHECK(fs::exists(held / "test.lock"));
+        unlock_folder();
+#ifdef _WIN32
+        CHECK(!fs::exists(held / "test.lock"));  // deleted on close
+#endif
+        CHECK(lock_folder(held, "test.lock", 0, &why) && why.empty());
+        unlock_folder();
+        std::error_code held_ec;
+        fs::remove_all(held, held_ec);
+    }
 
     // The settings: written, replaced (Windows too), read back; a BOM from an editor accepted.
     Settings s = default_settings();

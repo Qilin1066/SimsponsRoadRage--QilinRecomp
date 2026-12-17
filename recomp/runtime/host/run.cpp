@@ -31,6 +31,8 @@
 #include "build.hpp"
 #include "clock.hpp"
 #include "command_line.hpp"
+#include "file_store.hpp"
+#include <SDL3/SDL_messagebox.h>
 #include "game_file.hpp"
 #include "gfx.hpp"
 #include "host.hpp"
@@ -137,7 +139,13 @@ constexpr ShaderWarmup shader_warmup(std::string_view sha256) {
     return {kRunnerBuild, 120, "", false};
 }
 
+// The data folder: QILIN_SAVE_DIR as it is (the launcher passes the game's
+// own folder there, its name already added; a player's D:\Saves\RR was
+// made D:\Saves\roadrage, the launcher's crash report and the game then
+// looking in different folders), else qilin/<the build's key>.
 std::filesystem::path runner_data_folder() {
+    const char* save_dir = std::getenv("QILIN_SAVE_DIR");
+    if (save_dir && *save_dir) return platform::default_data_folder();
     return platform::default_data_folder().parent_path() / native_path(kRunnerBuild.key);
 }
 
@@ -272,6 +280,8 @@ int main(int argc, char** argv) {
         } else if (!path) {
             path = argv[k];
         } else {
+            // Said, not only the usage: most often a path with a space in it, unquoted.
+            std::fprintf(stderr, "qilin_run: one game path only: \"%s\" and \"%s\" (a path with spaces needs quotes)\n", path, argv[k]);
             path = nullptr;
             break;
         }
@@ -279,7 +289,8 @@ int main(int argc, char** argv) {
     if (!path) {
         std::fprintf(stderr,
                      "usage: qilin_run [--ram-mb N] [--game-dir DIR] [--data-dir DIR] [--dump-audio FILE.wav] [--mute] [--audio-channels 2|6]\n"
-                     "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT] [--virtual-time] [--gpu N] [--any-build] <game>\n"
+                     "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT]\n"
+                     "                 [--press-port N SCRIPT] [--prepare-shaders DIR] [--virtual-time] [--gpu N] [--any-build] [--] <game>\n"
                      "  <game>           an extracted disc's folder, or its default.xbe\n"
                      "  --ram-mb N       guest RAM in MB (%u by default, as the retail Xbox)\n"
                      "  --game-dir DIR   the extracted disc (default: default.xbe's directory)\n"
@@ -313,12 +324,30 @@ int main(int argc, char** argv) {
         return 2;
     }
     const std::string sha256 = sha256_hex(*file);
-    const bool matches = kRunnerBuild.matches_hash(sha256);
+    // Road Rage's lift records the SHA-256 of what it lifted (gen/build.cpp):
+    // the pinned USA build, or a release lifted unchecked (build.hpp's
+    // kBuilds, named in kBuildName); that one runs too. The other games'
+    // lifts name no release: their pinned SHA-256 alone.
+    const bool road_rage_lift = kRunnerBuild.key == kRoadRage.key && gen::kBuildName[0];
+    const bool lifted_release = road_rage_lift && sha256 == gen::kBuildSha256;
+    const std::string lifted_name =
+        road_rage_lift ? std::string(kRoadRage.game) + " (" + gen::kBuildName + ")" : std::string(kRunnerBuild.title);
+    const bool matches = kRunnerBuild.matches_hash(sha256) || lifted_release;
     const bool supported = matches && kRunnerBuild.key == kRoadRage.key;
     if (!matches && (shader_disk || !any_build || kRunnerBuild.key != kRoadRage.key)) {
-        std::fprintf(stderr, "qilin_run: expected %s (%s), found XBE SHA-256 %s\n",
-                     std::string(kRunnerBuild.title).c_str(), std::string(kRunnerBuild.sha256).c_str(), sha256.c_str());
+        std::fprintf(stderr,
+                     "qilin_run: this is not the build the game was made from, %s: its SHA-256 is %s, not %s.\n"
+                     "  Give that release's extracted disc folder%s.\n",
+                     lifted_name.c_str(), sha256.c_str(), road_rage_lift ? gen::kBuildSha256 : std::string(kRunnerBuild.sha256).c_str(),
+                     !shader_disk && kRunnerBuild.key == kRoadRage.key ? ", or --any-build to try this one all the same" : "");
         return 4;
+    }
+    // A --game-dir that isn't a folder would only show when the game first
+    // opens a file from it, as that file missing (the game's disc-error
+    // screen): said here instead, before the window and the sound device open.
+    if (std::error_code ec; game_dir && !std::filesystem::is_directory(native_path(game_dir), ec)) {
+        std::fprintf(stderr, "qilin_run: the disc folder %s isn't a folder%s%s\n", game_dir, ec ? ": " : "", ec ? ec.message().c_str() : "");
+        return 2;
     }
     namespace fs = std::filesystem;
     const fs::path player_data = data_dir ? native_path(data_dir) : runner_data_folder();
@@ -378,6 +407,17 @@ int main(int argc, char** argv) {
         return 2;
     }
     const Xbe& xbe = *loaded;
+    // What the lift found in this build: its XDK symbols and the addresses
+    // the runtime hooks or calls by name (gen/build.cpp), before anything
+    // registers by them.
+    {
+        std::vector<host::XdkSymbol> symbols;
+        for (size_t k = 0; k < gen::kXdkSymbolCount; ++k)
+            symbols.push_back({gen::kXdkSymbols[k].address, gen::kXdkSymbols[k].library, gen::kXdkSymbols[k].name});
+        std::vector<host::BuildAddress> addresses;
+        for (size_t k = 0; k < gen::kBuildAddressCount; ++k) addresses.push_back({gen::kBuildAddresses[k].name, gen::kBuildAddresses[k].address});
+        host::set_build_tables(std::move(symbols), std::move(addresses));
+    }
     host::set_memory_map(host::MemoryMap{ram_mb << 20});
     const host::MemoryMap& mm = host::memory_map();
     if (xbe.image_end() > mm.stack_bottom()) {
@@ -454,12 +494,14 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Code regions, for naming what the game calls.
+    // Code regions, for naming what the game calls: .text's as the lift found
+    // them (Road Rage's; another game's lift records none).
     std::vector<host::Region> regions;
     if (supported)
-        for (const auto& r : game::kTextRegions) regions.push_back({r.lo, r.hi, r.name});
+        for (size_t k = 0; k < gen::kBuildRegionCount; ++k)
+            regions.push_back({gen::kBuildRegions[k].lo, gen::kBuildRegions[k].hi, gen::kBuildRegions[k].name});
     for (const auto& s : xbe.sections)
-        if (s.code && (s.name != ".text" || !supported || game::kTextRegions.empty())) regions.push_back({s.va, s.va + s.vsize, s.name});
+        if (s.code && (s.name != ".text" || !supported || gen::kBuildRegionCount == 0)) regions.push_back({s.va, s.va + s.vsize, s.name});
     host::set_regions(std::move(regions), supported);
 
     // RAM between the image and the main stack, for contiguous memory.
@@ -529,6 +571,20 @@ int main(int argc, char** argv) {
         host::register_game_natives();
         // The settings (roadrage.ini in the data folder): written with the defaults the first time.
         static platform::Settings settings = shader_disk ? platform::default_settings() : platform::load_settings(player_data);
+        // One copy of the game at a time on the data folder (a second
+        // double-click, a shortcut while the launcher's copy runs): two would
+        // write over each other's saves and settings.
+        if (std::string note; !shader_disk && !platform::lock_folder(player_data, "qilin_run.lock", 3000, &note)) {
+            std::error_code note_ec;
+            const std::string text = std::string(game::kTitle) + " is already running with the data folder " +
+                                     utf8_path(std::filesystem::absolute(player_data, note_ec)) +
+                                     ". Close it first: two copies would write over each other's saves and settings.";
+            std::fprintf(stderr, "qilin_run: %s\n", text.c_str());
+            if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(game::kTitle).c_str(), text.c_str(), nullptr);
+            return 5;
+        } else if (!note.empty()) {
+            std::printf("qilin_run: %s\n", note.c_str());
+        }
         fullscreen = fullscreen || settings.fullscreen;
         if (!audio_channels) audio_channels = settings.channels;
         // The game's text language (game_hooks.cpp), and the console's.
@@ -543,7 +599,14 @@ int main(int argc, char** argv) {
         if (!headless) {
             std::string why;
             window = platform::Window::create(std::string(game::kTitle).c_str(), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why);
-            if (!window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str());
+            // Without one there's no input, menu or way to close it: the game
+            // ran on unseen, with sound, until ended in the task manager. A
+            // run that stops by itself (--frames) goes on as --headless does.
+            if (!window && !d3d.max_frames) {
+                std::fprintf(stderr, "qilin_run: can't open the game's window (%s); check the graphics driver supports Vulkan 1.3\n", why.c_str());
+                return 3;
+            }
+            if (!window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
         }
         // Controllers, read through the window's events; without a window, none.
         static std::unique_ptr<platform::Input> input;
@@ -573,6 +636,15 @@ int main(int argc, char** argv) {
                                  : std::filesystem::is_directory(qilin::native_path(path)) ? qilin::native_path(path)
                                                                                        : qilin::native_path(path).parent_path();
     if (disc.empty()) disc = ".";
+    // Whole paths: a relative one ("disc", from a script's folder) made the
+    // drive's root a path with no parent, and the game's open of the disc's
+    // root (\Device\CdRom0\) failed as if the folder weren't there.
+    if (std::error_code ec; disc.is_relative()) {
+        if (auto whole = std::filesystem::absolute(disc, ec); !ec) disc = whole;
+    }
+    if (std::error_code ec; data.is_relative()) {
+        if (auto whole = std::filesystem::absolute(data, ec); !ec) data = whole;
+    }
     // A test run (selftest.txt, which the Direct3D side plays) gets a hard
     // disk of its own, empty each time: the player's saves aren't touched,
     // and the run starts the same way every time.

@@ -51,7 +51,7 @@ function Quote-GamePath([string]$path) { '"' + [regex]::Replace($path, '(\\+)$',
 
 function Start-Game([string]$game, [string]$disc) {
     if ($onWindows) {
-        $command = "`"`"$game`" `"$disc`" > `"$log`" 2>&1`""
+        $command = "`"`"$game`" $(Quote-GamePath $disc) > `"$log`" 2>&1`""
         Start-Process -FilePath "cmd.exe" -ArgumentList @("/s", "/c", $command) -WorkingDirectory (Get-LiteralPattern (Split-Path -Parent $game)) -WindowStyle Hidden
     } else {
         Set-Content -LiteralPath $log -Value $null
@@ -62,11 +62,15 @@ function Start-Game([string]$game, [string]$disc) {
 
 if ($Play) {
     $built = Find-Built "qilin_run"
-    if ($built -and (Test-Path -LiteralPath $discFile -PathType Leaf)) {
-        Start-Game $built (Get-Content -LiteralPath $discFile -Raw).Trim()
+    $last = if (Test-Path -LiteralPath $discFile -PathType Leaf) { (Get-Content -LiteralPath $discFile -Raw).Trim() } else { "" }
+    # A disc folder moved or renamed since: the game started hidden and
+    # stopped at once with nothing on the screen. Asked for again below.
+    if ($built -and $last -and (Test-Path -LiteralPath (Join-Path $last "default.xbe") -PathType Leaf)) {
+        Start-Game $built $last
         exit 0
     }
-    Write-Host "The Simpsons: Road Rage isn't built yet: building it now. The first build takes 10 to 40 minutes."
+    if ($built -and $last) { Write-Host "$last isn't there any more: choose the disc's folder again." -ForegroundColor Yellow }
+    else { Write-Host "The Simpsons: Road Rage isn't built yet: building it now. The first build takes 10 to 40 minutes." }
     $Run = $true
 }
 
@@ -119,7 +123,10 @@ while (-not $Disc -or -not (Test-Path -LiteralPath (Join-Path $Disc "default.xbe
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { throw "no disc folder chosen" }
     $Disc = $dialog.SelectedPath
 }
-$Disc = $Disc.TrimEnd('\')
+# Whole: a relative -Disc was saved and passed as it was, and the game,
+# started in its own folder, then looked for the disc there; and "E:\"
+# trimmed to "E:" named that drive's current folder, not its root.
+$Disc = (Resolve-Path -LiteralPath $Disc).ProviderPath
 $xbe = Join-Path $Disc "default.xbe"
 
 # The recompiler first, then the lift, then the game from the lifted code.
@@ -132,7 +139,20 @@ Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8
 Invoke-Step "Building the recompiler" "cmake" @("--build", $build, "--config", "Release", "--target", "qilin", "--parallel")
 $qilin = Find-Built "qilin"
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
+# What the folder is, in a sentence for the player, as build-roadrage.sh
+# asks it: another game or release, or a copy missing its art, movies or
+# sound (which built for half an hour, then showed the game's disc error).
+Write-Host "== Checking the disc" -ForegroundColor Cyan
+$identity = (& $qilin identify $Disc --json --build roadrage) -join "`n"
+if ($LASTEXITCODE -ne 0) {
+    $message = try { ($identity | ConvertFrom-Json).message } catch { "" }
+    if (-not $message) { $message = "$Disc can't be used (qilin identify: $identity)" }
+    throw "$message This port needs The Simpsons: Road Rage, the USA release (EA-019), extracted to a folder."
+}
 Invoke-Step "Recompiling default.xbe into C++" $qilin @("lift", $xbe, "--out", $gen)
+if ((Test-Path -LiteralPath (Join-Path $gen "failures.txt") -PathType Leaf) -and (Get-Item -LiteralPath (Join-Path $gen "failures.txt")).Length -gt 0) {
+    throw "qilin couldn't recompile all of default.xbe (see $(Join-Path $gen "failures.txt"))"
+}
 Invoke-Step "Configuring with the recompiled code" "cmake" @("-S", $root, "-B", $build)
 Invoke-Step "Building The Simpsons: Road Rage (the first time compiles the whole game: 10 to 40 minutes)" "cmake" @("--build", $build, "--config", "Release", "--target", "qilin_run", "--parallel")
 $game = Find-Built "qilin_run"

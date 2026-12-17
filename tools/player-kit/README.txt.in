@@ -75,8 +75,9 @@ F1 or Esc, or Back and Start together on a controller: the settings menu
 (the game pauses): the display (full screen, the aspect ratio, the HUD on
 wide screens, the render resolution, SMAA, AMD FSR 1, a CRT look, vsync,
 the frame rate, a frame rate counter on F3, texture filtering), the
-controls (rumble, the keyboard's keys, set by pressing them) and the game
-(volume, stereo or 5.1, and the console's language).
+controls (rumble and its strength, the stick dead zone, and each control's
+keys and controller button, set by pressing them) and the game (volume,
+stereo or 5.1, the sound device, and the console's language).
 F11 or Alt+Enter: full screen. The window can be resized: the picture keeps
 its shape.
 F9: a capture of the next few frames (the captures folder beside your

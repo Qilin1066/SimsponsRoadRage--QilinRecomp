@@ -8,6 +8,37 @@ It has the same requirements and scope as its sister projects, down to the same 
 
 > **No game data is included, and none ever will be.** You need your own copy of each game. The Road Rage player kit uses the USA release (EA-019). The tools read your disc image, or the files extracted from it, from a path you give them. `.gitignore` keeps game files and generated output out of the repo.
 
+## Your disc
+
+**Supported releases** (`recomp/src/game_builds.hpp`):
+
+| Game | Release | Product (title ID) | `default.xbe` built |
+|---|---|---|---|
+| The Simpsons: Road Rage | USA | `EA-019` (`45410013`) | 27 October 2001 |
+| Crash Tag Team Racing (experimental) | USA | `VU-065` (`56550041`) | 18 August 2005 |
+| Dark Summit (experimental) | USA | `TQ-004` (`54510004`) | 26 October 2001 |
+| Scarface: The World Is Yours (experimental) | USA, Europe | `VU-063` (`5655003F`) | 4 August 2006 |
+| The Simpsons: Hit & Run (experimental) | PAL, version 2 | `VU-021` (`56550015`) | 3 September 2003 |
+
+**Road Rage's releases** (`recomp/src/build.hpp`, `kBuilds`):
+
+| Release | Title ID | Certificate regions | `default.xbe` | This port |
+|---|---|---|---|---|
+| **USA**, `EA-019` | `45410013` | 1 (North America) | built 27 October 2001, SHA-256 `ffd49eb830977e2dad636792626e31da44718b68385ee3cf22d0c73e9b459410` | ✅ supported (pinned by its SHA-256) |
+| PAL | `45410013` (assumed: no disc read; EA's PAL releases sometimes have their own) | 4 (the rest of the world) | not read yet | ⚠️ unchecked: recognised, can't be built yet |
+
+An unchecked release of Road Rage is recognised by its certificate (title ID and game regions), but it can't be built yet: this port has only been checked against the USA release, and the game still needs some addresses the runtime knows only in the USA build (`recomp/src/game.hpp`, `kRuntimePinned`). `qilin identify` names it as such, with its `default.xbe`'s SHA-256, timestamp, title ID and regions (exit 3, `"build"` and `"checked": false` in its JSON); `qilin lift` goes as far as it can and lists what it found and what is missing. A `default.xbe` with the USA certificate whose SHA-256 isn't the USA one is refused as changed or damaged: extract it from your disc again. `qilin_run` runs only the `default.xbe` the game was built from (the SHA-256 the lift records in `gen/build.cpp`).
+
+**Please report another release:** open an issue with what the launcher or `qilin identify <folder> --json` says (its SHA-256, timestamp, title ID and regions), and if you build from source, the end of what `qilin lift <folder>/default.xbe --out gen` prints. That is what's needed to describe and pin it.
+
+**Saves:** the game's saves are kept by the certificate's title ID (`hdd/partition1/UDATA/45410013/` in the data folder), so a release with the same title ID uses the same save folder as the USA one. Whether it accepts the USA release's saves depends on its certificate's signature key, which the game signs its saves with: untested, as no other release's disc has been read. A release with another key would take the USA saves for damaged ones, so back the folder up before trying one. (The experimental games are known by their SHA-256 alone.)
+
+**What to choose:** an Xbox disc image (`.iso` or `.xiso`), which the launcher extracts once on your computer with the download's own `qilin extract`, or the extracted disc folder (`default.xbe` with the game's folders: Road Rage's `art`, `movies` and `sound`). On Linux and macOS, Road Rage takes the extracted folder only. Nothing is uploaded.
+
+**Make one from your own console:** dump your own disc (this repository has no dumping guide); [`docs/platforms.md`](docs/platforms.md) says what the downloads take.
+
+**Check your dump:** `default.xbe`'s SHA-256 (Road Rage's USA release and the experimental games: the tables' builds, [below](#games)), else Road Rage's certificate title ID and regions, and the disc's folders. `qilin identify <disc> --json` checks it (the launcher runs it when you choose the disc) and prints `This is The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001): the right disc.` (an experimental game's ends `recognised for analysis.`). Another game is named from its own `default.xbe` ("This Xbox disc image is <game> (<region>, <ID>, version <n>), not The Simpsons: Road Rage. This download is for …"); another release of Road Rage as "… The Simpsons: Road Rage (PAL), EA-019 version <n>: a release this port knows by its certificate (SHA-256 …, timestamp …, title ID 45410013, regions 4 (Europe)), but has only been checked against the USA release. It can't be built yet: … Please report it with its SHA-256."; a changed one as "… isn't the one this port was checked against: its SHA-256 is …, not …. It has been changed (patched) or damaged: extract it from your disc again.".
+
 ## Games
 
 | Game | Xbox build | Progress |
@@ -87,7 +118,7 @@ Each release on the [Releases page](https://github.com/Qilin1066/SimsponsRoadRag
 | Linux ARM64: Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS) | `SimsponsRoadRage--QilinRecomp-<version>-linux-arm64.tar.gz` | the same |
 | macOS 14.5 or later, Apple silicon or Intel | `SimsponsRoadRage--QilinRecomp-<version>-macos.dmg` | drag the app onto Applications and open it; the first time, Privacy & Security's **Open Anyway** |
 
-Then you choose the folder you extracted your disc into (the one holding `default.xbe`, the `.rcf` files and the `art`, `movies` and `sound` folders), or drag it onto the window: it says straight away if it's another game, another release, or a disc image still to be extracted (with extract-xiso or xdvdfs). The first start builds the game from it on your computer, in a few minutes (longer on a Raspberry Pi); after that, **Play** starts it. Each download's `README.txt` has the details, the controls and where saves go. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere. The game's code is built from your copy and never distributed. [`docs/platforms.md`](docs/platforms.md) describes the downloads.
+Then you choose the folder you extracted your disc into (the one holding `default.xbe`, the `.rcf` files and the `art`, `movies` and `sound` folders), or drag it onto the window: it says straight away if it's another game, another release, or a disc image still to be extracted (with extract-xiso or xdvdfs). On Windows the disc image itself (`.iso` or `.xiso`) can be chosen too: the launcher extracts it once, into its work folder. The first start builds the game from it on your computer, in a few minutes (longer on a Raspberry Pi); after that, **Play** starts it. Each download's `README.txt` has the details, the controls and where saves go. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere. The game's code is built from your copy and never distributed. [`docs/platforms.md`](docs/platforms.md) describes the downloads.
 
 ### From the source
 
@@ -183,7 +214,7 @@ On Windows, with Visual Studio 2022 17.10 or later ("Desktop development with C+
 | `tools/difftest/` | The differential test |
 | `tools/gen/` | Generators for committed tables and shaders |
 | `tools/analyse-game.ps1` | What `Analyse game.bat` runs |
-| `third_party/` | Vendored dependencies: Zydis and Zycore, Dear ImGui, FSR 1, the FidelityFX SDK's licence (FSR 3), SMAA and volk (MIT), the Vulkan headers (Apache-2.0 or MIT), nxdk's kernel export list (CC0), XbSymbolDatabase's licence (MIT; the XDK function names). See `third_party/README.md` |
+| `third_party/` | Vendored dependencies: Zydis and Zycore, Dear ImGui, FSR 1, the FidelityFX SDK's licence (FSR 3), SMAA and volk (MIT), the Vulkan headers (Apache-2.0 or MIT), nxdk's kernel export list (CC0), XbSymbolDatabase (its library MIT, its signature database ODbL-1.0; compiled into `qilin`, which names the XDK functions with it). See `third_party/README.md` |
 | `docs/` | The roadmap and design targets, the recompiler core, the runtime, graphics, the executable and code analysis, naming, prior art, the downloads |
 
 ## Versions and changes
