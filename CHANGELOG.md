@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- The launcher's Fullscreen choice for each game is written as `on`/`off`, as the game writes it, so after the game saves its settings the launcher still shows which is chosen
 - Setting a key in the menu: a key kept for the menu (F1, F3, F9, F11, Esc) or one with no name says so instead of the press doing nothing; a key on two controls from a hand edit is named on the Controls page
 - A controller only Windows' XInput sees (SDL lists none) now opens the settings menu with Back and Start, moves about it, comes back from looking at the picture, can have its buttons set on the Controls page, and is listed there instead of "None connected"
 - `Analyse game.bat` also finds Visual Studio 2026 and passes over one without the C++ tools, needs Git only with `-Pull`, and opens its file picker on top of the console

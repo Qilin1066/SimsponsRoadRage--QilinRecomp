@@ -171,19 +171,19 @@
       "in": "roadrage",
       "group": "The Simpsons: Road Rage",
       "defaults": {
-        "display/fullscreen": "false"
+        "display/fullscreen": "off"
       },
       "choices": [
         {
           "label": "Windowed",
           "set": {
-            "display/fullscreen": "false"
+            "display/fullscreen": "off"
           }
         },
         {
           "label": "Fullscreen",
           "set": {
-            "display/fullscreen": "true"
+            "display/fullscreen": "on"
           }
         }
       ]
@@ -206,19 +206,19 @@
       "in": "crashtagteamracing",
       "group": "Crash Tag Team Racing",
       "defaults": {
-        "display/fullscreen": "false"
+        "display/fullscreen": "off"
       },
       "choices": [
         {
           "label": "Windowed",
           "set": {
-            "display/fullscreen": "false"
+            "display/fullscreen": "off"
           }
         },
         {
           "label": "Fullscreen",
           "set": {
-            "display/fullscreen": "true"
+            "display/fullscreen": "on"
           }
         }
       ]
@@ -241,19 +241,19 @@
       "in": "darksummit",
       "group": "Dark Summit",
       "defaults": {
-        "display/fullscreen": "false"
+        "display/fullscreen": "off"
       },
       "choices": [
         {
           "label": "Windowed",
           "set": {
-            "display/fullscreen": "false"
+            "display/fullscreen": "off"
           }
         },
         {
           "label": "Fullscreen",
           "set": {
-            "display/fullscreen": "true"
+            "display/fullscreen": "on"
           }
         }
       ]
@@ -276,19 +276,19 @@
       "in": "hitandrun",
       "group": "The Simpsons: Hit & Run",
       "defaults": {
-        "display/fullscreen": "false"
+        "display/fullscreen": "off"
       },
       "choices": [
         {
           "label": "Windowed",
           "set": {
-            "display/fullscreen": "false"
+            "display/fullscreen": "off"
           }
         },
         {
           "label": "Fullscreen",
           "set": {
-            "display/fullscreen": "true"
+            "display/fullscreen": "on"
           }
         }
       ]
@@ -311,19 +311,19 @@
       "in": "scarface",
       "group": "Scarface: The World Is Yours",
       "defaults": {
-        "display/fullscreen": "false"
+        "display/fullscreen": "off"
       },
       "choices": [
         {
           "label": "Windowed",
           "set": {
-            "display/fullscreen": "false"
+            "display/fullscreen": "off"
           }
         },
         {
           "label": "Fullscreen",
           "set": {
-            "display/fullscreen": "true"
+            "display/fullscreen": "on"
           }
         }
       ]
