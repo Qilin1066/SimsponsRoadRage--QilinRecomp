@@ -1,6 +1,6 @@
 # default.xbe: first analysis
 
-Source: the owner's extracted disc of *The Simpsons: Road Rage* (USA). `default.xbe` is 2,158,592 bytes. Everything here was read from it with `qilin info`, `imports`, `cfg`, `align`, `coverage`, `suspects` and `lift`, and with XbSymbolDatabase (`tools/gen/xdk_symbols.py`). The regions of `.text`, what is lifted and what is native are in `code-analysis.md`.
+Source: the owner's extracted disc of *The Simpsons: Road Rage* (USA). `default.xbe` is 2,158,592 bytes. Everything here was read from it with `qilin info`, `imports`, `cfg`, `align`, `coverage`, `suspects` and `lift`, and with XbSymbolDatabase (`qilin xdk-symbols`, compiled into `qilin`). The regions of `.text`, what is lifted and what is native are in `code-analysis.md`.
 
 ## Identity
 - **Type:** retail XBE (the entry point and the kernel thunk table decode with the retail keys).
