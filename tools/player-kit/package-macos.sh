@@ -37,9 +37,9 @@
 set -eu
 [ $# -eq 2 ] || { echo "usage: $0 <version> <out.dmg>" >&2; exit 2; }
 version=$1
-out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+out=$(CDPATH= cd "$(dirname "$2")" && pwd)/$(basename "$2")
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd "$here/../.." && pwd)
 . "$here/games.sh"
 EXE=${EXE%.exe}  # no .exe on macOS
 build=${BUILD_DIR:-$root/build-player-kit-macos}
@@ -103,7 +103,7 @@ cat > "$contents/Info.plist" <<EOF
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.games</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>13.3</string>
+	<string>14.5</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

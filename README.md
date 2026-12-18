@@ -186,13 +186,13 @@ build/qilin_run      <extracted disc> [--data-dir DIR] [--ram-mb N]   # run it (
 
 Another build is refused unless `--any-build` is given. `qilin_run` with no arguments lists its other options, including `--headless`, `--press`, `--dump-frames` and `--virtual-time`, which makes a scripted run repeatable frame for frame ([`docs/runtime.md`](docs/runtime.md)).
 
-`build/qilin_menu_preview` shows the settings menu (F1 or Esc) over a test card, with no game needed.
+`build/qilin_menu_preview` shows the settings menu (F1 or Esc) over a test card, with no game needed. `ctest` runs it for 30 frames with `--hidden`: drawn and presented in a window that is never shown, so a test run puts nothing on the desktop.
 
 Code that compiles lifted C++ must link the `qilin_runtime` target (or pass `-ffp-contract=off`): SSE results are bit-exact only without fused multiply-add. `-DQILIN_CHECKED_MEMORY=ON` bounds-checks every guest memory access.
 
 ### Checks
 
-- **`ctest`**: unit tests on a synthetic XBE and disc image, and three hand-assembled programs lifted, built and run. No game files needed.
+- **`ctest`**: unit tests on a synthetic XBE and disc image, and four hand-assembled programs lifted, built and run ([`docs/runtime.md`](docs/runtime.md)). No game files needed.
 - **Decoder check** (`tools/check/verify_decoder.py`): Zydis against LLVM on the game's `qilin insns` listings (all 494,978 reachable instructions agree).
 - **x87 checks** (`tools/check/x87/`): x87 arithmetic against exact results and mpmath. No game needed.
 - **Differential test** (`tools/difftest/`): every lifted function against the original x86 under Unicorn on random states, registers and written memory compared bit for bit ([`docs/recompiler-core.md`](docs/recompiler-core.md)).

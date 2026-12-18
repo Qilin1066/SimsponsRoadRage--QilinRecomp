@@ -250,7 +250,11 @@ def fetch_dxc(work):
         sys.exit("no pinned DXC for this OS: pass --dxc")
     url, digest, exe = DXC[system]
     root = work / f"dxc-{DXC_VERSION}"
-    if not (root / exe).exists():
+    # Complete only once marked: an extraction cut short (the executable
+    # written, its libraries not) is made again, not used broken.
+    done = root / ".complete"
+    if not done.exists():
+        shutil.rmtree(root, ignore_errors=True)
         data = download(url)
         if sha256(data) != digest:
             sys.exit(f"{url}: SHA-256 mismatch")
@@ -266,6 +270,7 @@ def fetch_dxc(work):
             with tarfile.open(fileobj=io.BytesIO(data)) as t:
                 t.extractall(root, filter="data")
         os.chmod(root / exe, 0o755)
+        done.write_bytes(b"")
     return str(root / exe)
 
 

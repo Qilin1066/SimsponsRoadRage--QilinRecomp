@@ -22,9 +22,9 @@
 set -eu
 [ $# -eq 2 ] || { echo "usage: $0 <version> <out.zip>" >&2; exit 2; }
 version=$1
-out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+out=$(CDPATH= cd "$(dirname "$2")" && pwd)/$(basename "$2")
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd "$here/../.." && pwd)
 . "$here/games.sh"
 build=${BUILD_DIR:-$root/build-player-kit}
 stage=$(mktemp -d)

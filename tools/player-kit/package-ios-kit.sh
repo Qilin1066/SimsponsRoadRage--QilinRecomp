@@ -29,7 +29,7 @@ destination_parent=$(dirname "$destination_arg")
 destination_name=$(basename "$destination_arg")
 case "$destination_name" in .|..|/) echo "Choose a named output directory" >&2; exit 2 ;; esac
 mkdir -p "$destination_parent"
-destination=$(cd "$destination_parent" && pwd -P)/$destination_name
+destination=$(CDPATH= cd "$destination_parent" && pwd -P)/$destination_name
 if [ -L "$destination" ] || { [ -e "$destination" ] && [ ! -d "$destination" ]; }; then
     echo "Kit output must be a directory: $destination" >&2
     exit 2
@@ -43,8 +43,8 @@ if [ -d "$destination" ] && { [ ! -f "$destination/README-ios.txt" ] || [ ! -f "
     done
 fi
 sdk=${3:-device}
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd "$here/../.." && pwd)
 . "$here/games.sh"
 EXE=${EXE%.exe}
 case "$sdk" in

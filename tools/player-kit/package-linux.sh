@@ -26,11 +26,11 @@
 set -eu
 [ $# -eq 2 ] || { echo "usage: $0 <version> <out.tar.gz>" >&2; exit 2; }
 version=$1
-out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+out=$(CDPATH= cd "$(dirname "$2")" && pwd)/$(basename "$2")
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd "$here/../.." && pwd)
 . "$here/games.sh"
-zig_dir=$(cd "${ZIG_DIR:?set ZIG_DIR to the unpacked zig release}" && pwd)
+zig_dir=$(CDPATH= cd "${ZIG_DIR:?set ZIG_DIR to the unpacked zig release}" && pwd)
 build=${BUILD_DIR:-$root/build-player-kit-linux}
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"; if [ -n "${archive_stage:-}" ]; then rm -rf "$archive_stage"; fi' EXIT
@@ -40,7 +40,7 @@ exe=${EXE%.exe}   # RoadRage: no .exe on Linux
 # zig as CMake's compilers and archiver, through wrappers (CMake wants one
 # program per tool).
 mkdir -p "$build"
-build=$(cd "$build" && pwd -P)
+build=$(CDPATH= cd "$build" && pwd -P)
 tools="$build/zig-tools"
 mkdir -p "$tools"
 zig_program=$(printf '%s' "$zig_dir/zig" | sed "s/'/'\\\\''/g")

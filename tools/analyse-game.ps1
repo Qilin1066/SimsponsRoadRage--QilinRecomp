@@ -1,6 +1,6 @@
 # Builds the qilin tool and runs the first analysis on your copy of the game.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\analyse-game.ps1 [-Game <path>] [-ChooseGame] [-Pull]
+#   powershell -ExecutionPolicy Bypass -File tools\analyse-game.ps1 [-Game <path>] [-ChooseGame] [-Pull] [-AnyBuild]
 #
 # On Windows, "Analyse game.bat" in the project's folder runs it for you:
 # double-click it. It needs Visual Studio 2022 17.10 or newer, or Visual
@@ -18,7 +18,10 @@
 param(
     [string]$Game = "",
     [switch]$ChooseGame,
-    [switch]$Pull
+    [switch]$Pull,
+    # Another release than the supported one (the European, say): read all
+    # the same. Without it qilin stops at the first step with exit code 4.
+    [switch]$AnyBuild
 )
 $ErrorActionPreference = "Stop"
 trap {   # any failure: say what in one red line, and end with an error code
@@ -123,7 +126,11 @@ if (-not $Game -or -not (Test-Path -LiteralPath $Game)) {
     $dialog.Filter = "Xbox game (*.iso;*.xiso;*.xbe)|*.iso;*.xiso;*.xbe|All files (*.*)|*.*"
     $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }   # else the picker can open behind the console
     try { $answer = $dialog.ShowDialog($owner) } finally { $owner.Dispose() }
-    if ($answer -ne [System.Windows.Forms.DialogResult]::OK) { throw "no game chosen" }
+    if ($answer -ne [System.Windows.Forms.DialogResult]::OK) {
+        # Cancelled: what the player asked for, not a failure in red.
+        Write-Host "Nothing chosen: nothing analysed."
+        exit 0
+    }
     $Game = $dialog.FileName
 }
 
@@ -140,9 +147,15 @@ $exe = if ($onWindows) { ".exe" } else { "" }
 $qilin = @((Join-Path $build "Release/qilin$exe"), (Join-Path $build "qilin$exe")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
 
-$info = & $qilin info $Game
+$any = @(if ($AnyBuild) { "--any-build" })
+$info = & $qilin (@("info", $Game) + $any)
+if ($LASTEXITCODE -eq 4 -and -not $AnyBuild) {
+    # (It was "Reading the executable failed (exit code 4)", with no way on.)
+    throw "this copy isn't the release the project supports (qilin says why above). Run it again with -AnyBuild to analyse it all the same."
+}
 if ($LASTEXITCODE -ne 0) { throw "Reading the executable failed (exit code $LASTEXITCODE)" }
 $gameKey = $info | ForEach-Object { if ($_ -match '^game key: ([a-z0-9-]+)$') { $Matches[1] } }
+if (-not $gameKey -and $AnyBuild) { $gameKey = "other-build" }   # a release no game key names
 if (-not $gameKey) { throw "The executable did not match a registered game. Run qilin games for the list." }
 $out = Join-Path $out $gameKey
 New-Item -ItemType Directory -Force -Path $out | Out-Null
@@ -154,13 +167,13 @@ if (-not $isFolder -and $Game -notmatch '\.xbe$') {
     Save-Output "What the disc holds" $qilin @("disc", $Game) (Join-Path $out "disc.txt")
     Invoke-Step "Extracting default.xbe" $qilin @("extract", $Game, "--out", (Join-Path $out "extracted"), "--only", "default.xbe")
 }
-Save-Output "Its kernel imports" $qilin @("imports", $Game) (Join-Path $out "imports.txt")
-Save-Output "Its functions and control flow (this one can take a few minutes)" $qilin @("cfg", $Game) (Join-Path $out "cfg.txt")
-Save-Output "How its functions are aligned" $qilin @("align", $Game) (Join-Path $out "align.txt")
-Save-Output "The byte accounting" $qilin @("coverage", $Game, "--list") (Join-Path $out "coverage.txt") 3
-Save-Output "Functions to review" $qilin @("suspects", $Game) (Join-Path $out "suspects.txt")
-Invoke-Step "Every reachable instruction" $qilin @("insns", $Game, "-o", (Join-Path $out "reach.insns.txt"))
-Invoke-Step "Every code section, swept" $qilin @("insns", $Game, "--linear", "-o", (Join-Path $out "linear.insns.txt"))
+Save-Output "Its kernel imports" $qilin (@("imports", $Game) + $any) (Join-Path $out "imports.txt")
+Save-Output "Its functions and control flow (this one can take a few minutes)" $qilin (@("cfg", $Game) + $any) (Join-Path $out "cfg.txt")
+Save-Output "How its functions are aligned" $qilin (@("align", $Game) + $any) (Join-Path $out "align.txt")
+Save-Output "The byte accounting" $qilin (@("coverage", $Game, "--list") + $any) (Join-Path $out "coverage.txt") 3
+Save-Output "Functions to review" $qilin (@("suspects", $Game) + $any) (Join-Path $out "suspects.txt")
+Invoke-Step "Every reachable instruction" $qilin (@("insns", $Game, "-o", (Join-Path $out "reach.insns.txt")) + $any)
+Invoke-Step "Every code section, swept" $qilin (@("insns", $Game, "--linear", "-o", (Join-Path $out "linear.insns.txt")) + $any)
 
 Write-Host ""
 Write-Host "Done. The results are in $out" -ForegroundColor Green

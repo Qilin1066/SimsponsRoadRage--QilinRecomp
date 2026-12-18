@@ -113,6 +113,7 @@ With a window, the disc's files are read through once in the background as the g
 | Program | What it does | Passes when |
 |---|---|---|
 | `hello` | calls the kernel through its thunk table, loops, writes its BSS | the entry point returns 42 |
+| `x87` | keeps a value on the x87 stack over a call to a function that returns one in ST0, and joins a call on one path with a push on another | the entry point returns 87 |
 | `files` | opens `\Device\CdRom0\HELLO.TXT`, reads it, closes it | it returns the sum of the file's bytes |
 | `missing` | calls a kernel function the runtime lacks | the runtime stops naming `DbgPrint`, its ordinal and the caller |
 

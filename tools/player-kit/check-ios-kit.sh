@@ -13,10 +13,10 @@
 # and draw with MoltenVK.
 set -eu
 [ $# -eq 1 ] || [ $# -eq 2 ] || { echo "usage: $0 <ios-kit> [<simulator ios-kit>]" >&2; exit 2; }
-kit=$(cd "$1" && pwd)
+kit=$(CDPATH= cd "$1" && pwd)
 sim=
-[ $# -ge 2 ] && sim=$(cd "$2" && pwd)
-here=$(cd "$(dirname "$0")" && pwd)
+[ $# -ge 2 ] && sim=$(CDPATH= cd "$2" && pwd)
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
 . "$here/games.sh"
 . "$here/smoke-flags.sh"
 EXE=${EXE%.exe}

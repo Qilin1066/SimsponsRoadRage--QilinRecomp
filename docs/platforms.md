@@ -19,14 +19,14 @@ The files are named `Road Rage` (as the clone's `Play Road Rage.bat` is) because
 
 An extracted disc: the folder holding `default.xbe`, the game's `.rcf` archives and its `art`, `movies` and `sound` folders (`input=folder` in `game.txt`; about 310 MB), made with extract-xiso or xdvdfs.
 
-A folder rather than the disc image because the runtime reads the game's files from that folder while it runs (`qilin_run <folder>`; `kernel_io.cpp` maps the disc onto it). Taking the image would mean a first step extracting all of it into `work/` (a second copy on the player's disk), and a player who already has an extracted folder couldn't use it. `qilin identify` makes the image case plain instead: a folder holding an Xbox disc image, or the image itself, is told to be extracted first, and a folder one level above the extracted disc is told which folder to choose.
+A folder rather than the disc image because the runtime reads the game's files from that folder while it runs (`qilin_run <folder>`; `kernel_io.cpp` maps the disc onto it). Taking the image would mean a first step extracting all of it into `work/` (a second copy on the player's disk), and a player who already has an extracted folder couldn't use it. `qilin identify` makes the image case plain instead: a folder holding an Xbox disc image, or the image itself, is told to be extracted first (where the launcher extracts images itself, `--allow-disc-image`, the image is accepted, and a folder holding the right one is told to choose it), and a folder one level above the extracted disc is told which folder to choose.
 
 The launcher runs `qilin identify <folder> --json --build "The Simpsons: Road Rage (USA)"` (`recomp/src/identify.cpp`) when the folder is chosen and at every start:
 
 | Exit | When |
 |---|---|
-| 0 | the certificate's title ID is 45410013 (EA-019) and the XBE's timestamp 1004156422 (27 October 2001): the USA release |
-| 3 | another title ID (the message names the game the certificate names, its regions and ID, and what this download is for), or the same title ID with another timestamp (another release: its regions and build date, and the one needed) |
+| 0 | `default.xbe`'s SHA-256 is the USA release's (`recomp/src/build.hpp`, `kBuilds`): title ID 45410013 (EA-019), built 27 October 2001 |
+| 3 | another title ID (the message names the game the certificate names, its regions and ID, and what this download is for); the USA release's certificate with another SHA-256 (a changed or damaged `default.xbe`: extract it again); another release known by its certificate (the PAL one), which can't be built while the runtime still holds addresses of the USA release's alone (`game.hpp`, `kRuntimePinned`); or a release of the game this port doesn't know (report it with its SHA-256) |
 | 2 | no such folder; a disc image, chosen itself or lying in the folder; another file; no `default.xbe` (any case), with the folder inside that has one if there is; an XBE that doesn't parse; one of the disc's folders missing (any case) |
 
 `title`, `id` (the certificate's title ID, as "EA-019") and `version` (the certificate's version: 1 on the USA disc) describe what was chosen. Nothing is written; only `default.xbe` is read, or a candidate image's file system.

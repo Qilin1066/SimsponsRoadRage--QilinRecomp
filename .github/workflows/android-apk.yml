@@ -10,8 +10,10 @@ on:
     branches: ['android/**']
   workflow_dispatch:
 
+# Read-only by default: only the release job writes (the emulator job runs a
+# third-party action, which shouldn't hold a token that can change the repo).
 permissions:
-  contents: write   # the release's download
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -41,7 +43,8 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-apk-${{ hashFiles('tools/player-kit/android/**/*.gradle', 'tools/player-kit/android/gradle.properties') }}
+          # package-android.py sets the Gradle version: a new one, a new cache.
+          key: gradle-apk-${{ hashFiles('tools/player-kit/android/**/*.gradle', 'tools/player-kit/android/gradle.properties', 'tools/player-kit/package-android.py') }}
           restore-keys: gradle-apk-
       - name: Tools
         run: |
@@ -63,7 +66,11 @@ jobs:
           echo "QILIN_ANDROID_BUILD=/mnt/build-android" >> "$GITHUB_ENV"
       - name: Version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            # As the other downloads: the tag is the version CMake builds in (qilin --version).
+            cmake_version="$(sed -nE 's/^project\([^ ]+ VERSION ([0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' CMakeLists.txt)"
+            [[ "$version" == "$cmake_version" ]] || { echo "Tag $GITHUB_REF_NAME and CMakeLists.txt's version ($cmake_version) disagree" >&2; exit 1; }
           else version="$(git describe --tags --always --match 'v*')"; version="${version#v}"; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Release key
@@ -124,6 +131,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     timeout-minutes: 60
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # the release's download
     steps:
       - uses: actions/download-artifact@v4
         with:

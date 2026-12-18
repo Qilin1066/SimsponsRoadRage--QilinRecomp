@@ -22,7 +22,7 @@
 set -euo pipefail
 [ $# = 2 ] || { echo "usage: $0 <version> <output folder>" >&2; exit 2; }
 version=$1; out=$(mkdir -p "$2" && cd "$2" && pwd)
-root=$(cd "$(dirname "$0")/../.." && pwd)
+root=$(CDPATH= cd "$(dirname "$0")/../.." && pwd)
 here=$root/tools/player-kit
 builds=${QILIN_ANDROID_BUILD:-$root/build-android}
 
@@ -51,13 +51,17 @@ build_apk() {
     rm -rf "$stage/licences-$abi"
     common_licenses "$stage/licences-$abi" "$build" "$root"
     project=$stage/project-$abi
-    python3 "$here/package-android.py" "$build" --sdl "$build/_deps/sdl3-src" --licenses "$stage/licences-$abi" \
+    # SDL's source as CMake has it: a local checkout (FETCHCONTENT_SOURCE_DIR_SDL3,
+    # for an offline build) or the fetched one, as common_licenses reads it.
+    sdl=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_SDL3:PATH=//p' "$build/CMakeCache.txt")
+    [ -n "$sdl" ] || sdl="$build/_deps/sdl3-src"
+    python3 "$here/package-android.py" "$build" --sdl "$sdl" --licenses "$stage/licences-$abi" \
         --ndk "$ANDROID_NDK" --device-zig "$zig" --abi "$abi" --output "$project"
     if [ "$abi" = x86_64 ]; then  # the self-test APK: its tracer, for a program the system call filter stops
         "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android33-clang" -O2 -Wall -Werror \
             "$here/android/selftest-trace.c" -o "$(find "$project" -type d -path "*jniLibs/x86_64")/libqilin_trace.so"
     fi
-    cp "$build/_deps/sdl3-src/android-project/gradlew" "$project/"
+    cp "$sdl/android-project/gradlew" "$project/"
     chmod +x "$project/gradlew"
     (cd "$project" && ./gradlew --no-daemon --max-workers 2 -PqilinVersion="$version" -PqilinVersionCode="$code" \
         -PqilinNdk="$ANDROID_NDK" -PqilinAbi="$abi" "$@")

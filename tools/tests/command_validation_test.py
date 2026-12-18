@@ -14,6 +14,8 @@ def run(args, expected, message="", cwd=None):
     return result
 
 
+if mode not in ("tool", "runner", "runner-options"):
+    raise AssertionError(mode)
 if mode == "tool":
     for args, message in [
         (["info", "missing", "--typo"], "unsupported option"),
@@ -53,10 +55,18 @@ elif mode == "runner":
         run([option, "--headless", "missing"], 2, "missing value")
         run([option, "", "missing"], 2, "missing value")
     run([""], 2, "empty game path")
+if mode in ("runner", "runner-options"):
+    # Options that would be ignored or replaced without a word (any runner,
+    # the hand-assembled test programs' too: refused before anything loads).
+    run(["--frames", "0", "missing"], 2, "positive integer")
+    run(["--frames", "5", "--frames", "6", "missing"], 2, "--frames given twice")
+    run(["--data-dir", "a", "--data-dir", "b", "missing"], 2, "--data-dir given twice")
+    run(["--press", "", "missing"], 2, "missing value")
+    run(["--press", "10:a", "--press-port", "1", "20:b", "missing"], 2, "two scripts for controller port 1")
+    run(["--press", "10:a", "--press-port", "2", "20:b", "--dump-every", "5", "missing"], 2, "--dump-frames")
+if mode == "runner":
     with tempfile.TemporaryDirectory() as directory:
         (pathlib.Path(directory) / "--test.xbe").write_bytes(b"XBEH!")
         # Getting as far as the hash rejection proves '--' ended option parsing.
         run(["--", "--test.xbe"], 4, "SHA-256", cwd=directory)
-else:
-    raise AssertionError(mode)
 print(f"{mode} command validation passed")

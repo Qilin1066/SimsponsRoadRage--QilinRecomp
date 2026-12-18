@@ -464,8 +464,10 @@ target_compile_definitions(qilin_ui PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
 add_executable(qilin_menu_preview recomp/runtime/ui/menu_preview.cpp)
 target_include_directories(qilin_menu_preview PRIVATE recomp/runtime)
 target_link_libraries(qilin_menu_preview PRIVATE qilin_ui qilin_warnings)
-# Run for a few frames with the menu open, where there is a display and Vulkan (else skipped).
-add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-data --frames 30 --open-menu)
+# Run for a few frames with the menu open, where there is a display and Vulkan (else skipped):
+# in a hidden window, drawn and presented as a shown one, so a test run never
+# puts a window on the desktop or takes the focus.
+add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-data --frames 30 --open-menu --hidden)
 set_tests_properties(qilin_menu_preview PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # The menu's logic without a window: the controller shortcut and the frame-time figures (header-only).
 add_executable(qilin_ui_logic_tests recomp/runtime/ui/ui_logic_tests.cpp)
@@ -482,6 +484,11 @@ find_program(QILIN_POWERSHELL NAMES pwsh powershell)
 if(QILIN_POWERSHELL)
     add_test(NAME qilin_powershell_syntax_test COMMAND ${QILIN_POWERSHELL} -NoProfile -ExecutionPolicy Bypass
              -File ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/powershell_syntax_test.ps1)
+endif()
+# The shell scripts (build-roadrage.sh, the packaging) parsed by sh and bash.
+if(Python3_Interpreter_FOUND)
+    add_test(NAME qilin_shell_syntax_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/shell_syntax_test.py)
+    set_tests_properties(qilin_shell_syntax_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 # The player's files replaced whole, rumble stopped, a fifth controller taking a
 # freed port, the sound output through an outage (SDL's virtual controllers and
@@ -581,6 +588,11 @@ if(QILIN_GEN_DIR)
     file(GLOB QILIN_GEN_SOURCES CONFIGURE_DEPENDS "${QILIN_GEN_DIR}/*.cpp")
     qilin_runner(qilin_run ${QILIN_GEN_SOURCES})
     target_include_directories(qilin_run PRIVATE "${QILIN_GEN_DIR}")
+    if(Python3_Interpreter_FOUND)
+        # The game's own runner refuses bad options before loading anything.
+        add_test(NAME qilin_run_command_validation COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/command_validation_test.py runner $<TARGET_FILE:qilin_run>)
+    endif()
 endif()
 
 function(qilin_bringup_runner target game_key title)
@@ -814,4 +826,9 @@ qilin_add_program(x87 "the entry point returned 87")
 qilin_add_program(files "the entry point returned 1818")
 # A kernel function the runtime doesn't provide stops it, named, with its caller.
 qilin_add_program(missing "no replacement for kernel DbgPrint \\(ordinal 8\\), called from 0001100B")
+if(Python3_Interpreter_FOUND)
+    # Options that would be ignored or replaced, unsaid, are refused (any runner: here a test program's).
+    add_test(NAME qilin_run_option_refusals COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/command_validation_test.py runner-options $<TARGET_FILE:qilin_program_hello>)
+endif()
 

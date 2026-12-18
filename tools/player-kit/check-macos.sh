@@ -13,7 +13,7 @@
 set -eu
 [ $# -eq 1 ] || { echo "usage: $0 <download.dmg>" >&2; exit 2; }
 dmg=$1
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
 . "$here/games.sh"
 . "$here/smoke-flags.sh"
 EXE=${EXE%.exe}
