@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Developer tools: the shader generators (`tools/gen/*_spirv.sh`) no longer empty the committed `.inc` and hide glslangValidator's error when a shader fails, and run from any folder; `kernel_exports.py` and `xdk_ret_bytes.py` write LF line ends on Windows (they rewrote every line of the committed file) and `kernel_exports.py -h` no longer regenerates; `verify_decoder.py` picks the newest LLVM by number (llvm-9 beat llvm-18 as text); the x87 checks remove their temporary driver folders and the transcendental check fails if the driver answers fewer cases
+- Packaging scripts print their usage on missing arguments instead of failing on an unset variable; `android-selftest.sh` says when no `.device` package was installed; `package-android.py` names a wrong NDK or several host toolchains instead of a traceback
 ## [0.7.0] - 2026-12-17
 
 - `qilin identify` names the release with `build.hpp`'s `select_build` (Road Rage's; the other games are still known by their SHA-256 alone): the USA build by its `default.xbe`'s SHA-256 (it went by the title ID and timestamp, leaving a changed `default.xbe` to `qilin_run`); a PAL disc as an unchecked release, with its SHA-256, timestamp, title ID and regions, and that it can't be built yet (exit 3); the USA certificate on another SHA-256 as changed or damaged. Its JSON adds `"build"` and `"checked"`. `qilin_run` runs the `default.xbe` the game was lifted from (the lift records its SHA-256 in `gen/build.cpp`, `kBuildSha256`), not only the USA one.

@@ -12,6 +12,7 @@
 # guest's memory (4 GB reserved, RAM at its three addresses), open its window
 # and draw with MoltenVK.
 set -eu
+[ $# -eq 1 ] || [ $# -eq 2 ] || { echo "usage: $0 <ios-kit> [<simulator ios-kit>]" >&2; exit 2; }
 kit=$(cd "$1" && pwd)
 sim=
 [ $# -ge 2 ] && sim=$(cd "$2" && pwd)
