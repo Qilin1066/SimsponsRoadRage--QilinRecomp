@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-18
+
+- Run the Android packaging scripts' syntax checks with Bash and continue checking POSIX scripts with both shells.
+
 ## [0.7.1] - 2026-12-18
 
 - Tests: `qilin_menu_preview`'s ctest run draws and presents in a hidden window (`--hidden`), so running the tests never puts a window on the desktop or takes the focus; `qilin_menu_preview` reads its arguments as UTF-8 on Windows (a data folder outside the code page)
