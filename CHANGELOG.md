@@ -4,6 +4,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Kernel: events, mutants and semaphores the game creates are freed when their last handle closes (only timers were, so each one leaked); creating one makes its handle under the same lock, so a close on another thread can't free it first; alertable waits look only at the wait-mode byte, so queued completions are delivered whatever the caller left above it
+- Kernel: `NtQueryFullAttributesFile` answers a missing folder on the way as "path not found" (a file on the way: "not a directory"), as opening the file does; file reads, writes and directory queries refuse an Event handle that isn't an event instead of signalling a semaphore or timer
+- A save-history copy left half-published by a run that was stopped is recovered on the next save; a hard-disk folder that can't be made is named once in the log with the reason
+- qilin_run names an unusable data folder at the start (a file in the way, no permission; `--data-dir` stops with exit 2), and warns when the disc folder has no default.xbe at its top
+- Crash reports name divide-by-zero, illegal-instruction and page-read errors (Windows) and SIGSEGV/SIGBUS/SIGILL/SIGFPE (Linux, macOS); a stop in the game names the guest thread that was running; a failed guest-memory mapping on Windows names its address in hex
+- D3D: CopyRects with more rectangles than guest memory holds, and vertex counts past guest memory, stop with the call named instead of running out of memory
 - A rumble the game sets once no longer stops after SDL's 65-second limit; the game's rumble resumes when the window gets the focus back, after the settings menu and after the app returns from the background (it stayed off until the game set it again)
 - The press that closes the settings menu (Start, A on Close, Enter) no longer also reaches the game, which could pause it again or choose in its menus
 - roadrage.ini saved as UTF-16 (Notepad's "Unicode") or with old Mac CR line ends is read instead of every setting falling back to its default; whole-line `;` comments are skipped; warnings say what the setting takes ("0-100 expected"), a name not in that section, or a section the file doesn't have

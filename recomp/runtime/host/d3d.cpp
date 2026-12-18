@@ -2228,7 +2228,7 @@ bool parked_now(Device& d) {
 // again at the next present (the renderer's park).
 void park_in_background(Device& d) {
     if (!parked_now(d)) return;
-    if (d.config.input) d.config.input->stop_rumble();
+    if (d.config.input) d.config.input->pause_rumble(true);  // (taken up again on return, as after the menu)
     const auto paused = host::clock::now();
     host::game_clock_pause(true);
     pause_audio(true);
@@ -2236,6 +2236,7 @@ void park_in_background(Device& d) {
         pump_window(d);
         guest_pause(std::chrono::milliseconds(20));
     }
+    if (d.config.input) d.config.input->pause_rumble(false);
     pause_audio(false);
     d.epoch += host::clock::now() - paused;
     host::game_clock_pause(false);
@@ -2400,6 +2401,7 @@ void swap(rt::Context& c) {
     if (d.menu && d.menu->take_reload_textures()) d.packs.reload();
     d.packs.update();  // (texture packs: the settings' changes, and the replacements read since)
     mute_follows_focus(d);
+    if (d.config.input) d.config.input->keep_rumbling();  // (SDL ends a rumble after 65 s; the game's lasts until changed)
     // The settings menu, once the window has shown a frame (it draws with the window's images).
     if (!d.menu && d.config.window && d.config.settings) {
         auto m = std::make_unique<ui::Menu>(*d.config.window, *d.renderer, *d.config.settings, qilin::native_path(d.config.settings_folder),
@@ -2414,7 +2416,9 @@ void swap(rt::Context& c) {
     // with the menu over it until it closes; the time it was open is taken off
     // the game's clock (its vblanks) and the sound's, so nothing jumps.
     if (d.menu && d.menu->open()) {
-        if (d.config.input) d.config.input->stop_rumble();  // the game paused: its motors stop with it
+        // The motors rest under the menu and take up the game's rumble after
+        // (stopped, it stayed off until the game set it again).
+        if (d.config.input) d.config.input->pause_rumble(true);
         const auto paused = host::clock::now();
         host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
@@ -2429,6 +2433,10 @@ void swap(rt::Context& c) {
             d.menu->tick();
             d.renderer->present_again();
             guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)
+        }
+        if (d.config.input) {
+            d.config.input->pause_rumble(false);
+            d.config.input->hold_until_released();  // the press that closed the menu isn't also the game's
         }
         pause_audio(false);
         d.epoch += host::clock::now() - paused;  // (in virtual time, the pauses' time)
@@ -2566,6 +2574,9 @@ void copy_rects(rt::Context& c) {
         trace_line(strf("copy %u from=%08X %ux%u fb=%d to=%08X %ux%u count=%u\n", d.swaps, from.data, from.width, from.height, from.frame_buffer, to.data,
                         to.width, to.height, count));
     if (count == 0 && rects) unmodelled(fn, "a rectangle list with no rectangles");
+    // (Before the list is sized by it: more rectangles than guest memory
+    // holds were a bad_alloc, not a guest fault naming the call.)
+    if (rects && uint64_t(count) * 16 > c.mem_size) unmodelled(fn, strf("%u rectangles", count));
     // A frame buffer's memory on the console holds the game's multisample
     // type's samples (twice as wide for its 0x1121), and that is how the game
     // addresses it: its movies are copied out twice as wide (Bink's
@@ -3377,12 +3388,17 @@ Vertices& vertex_arrays(rt::Context& c, const char* fn, uint32_t base, uint32_t 
         }
         const uint64_t at = uint64_t(stream_at) + slot.offset;
         v.mask |= 1u << n;
-        v.attr[n].resize(size_t(count) * 4);
-        if (!count) continue;
-        // The whole run, checked once (as the byte loads it replaces were), then read in place.
+        if (!count) {
+            v.attr[n].clear();
+            continue;
+        }
+        // The whole run, checked once (as the byte loads it replaces were),
+        // then read in place; checked before the floats are sized by the
+        // count (a count past guest memory was a bad_alloc, not a guest fault).
         const uint64_t span = uint64_t(stride) * (count - 1) + slot.bytes;
         if (at + span > 0x100000000ull) unmodelled(fn, strf("vertex attribute %u runs past 4 GB", n));
         rt::check(mem(c), uint32_t(at), span, 0);
+        v.attr[n].resize(size_t(count) * 4);
         convert_attribute_run(mem(c).base + at, stride, count, slot.format, v.attr[n].data());
     }
     return v;

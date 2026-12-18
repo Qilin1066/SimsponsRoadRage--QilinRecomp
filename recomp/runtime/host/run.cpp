@@ -349,8 +349,45 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "qilin_run: the disc folder %s isn't a folder%s%s\n", game_dir, ec ? ": " : "", ec ? ec.message().c_str() : "");
         return 2;
     }
+    // A folder that isn't the extracted disc (its parent, or another game's)
+    // shows only as the game's disc-error screen: every extracted disc has
+    // its default.xbe at the top.
+    if (std::error_code ec; game_dir && !std::filesystem::exists(qilin::existing_any_case(native_path(game_dir) / "default.xbe"), ec))
+        std::fprintf(stderr, "qilin_run: the disc folder %s has no default.xbe: is it the extracted disc's own folder?\n", game_dir);
     namespace fs = std::filesystem;
     const fs::path player_data = data_dir ? native_path(data_dir) : runner_data_folder();
+    // The data folder holds the saves, the settings and the game's caches.
+    // One that can't be made (a file by that name, no permission) only showed
+    // as the game failing to save: said here. A --data-dir given stops the
+    // run, as a --game-dir that isn't a folder does; the default goes on,
+    // the game as it would be with a damaged hard disk.
+    if (std::error_code made_ec, folder_ec;
+        !shader_disk && !fs::create_directories(player_data, made_ec) && !fs::is_directory(player_data, folder_ec)) {
+        std::error_code absolute_ec;
+        const fs::path shown = fs::absolute(player_data, absolute_ec);
+        // A file where the folder (or one it's in) would be: said as that,
+        // not as the system's "a file already exists".
+        fs::path in_the_way;
+        for (fs::path p = player_data; !p.empty(); p = p.parent_path()) {
+            std::error_code exists_ec;
+            if (fs::exists(p, exists_ec)) {
+                if (!fs::is_directory(p, exists_ec)) in_the_way = p;
+                break;
+            }
+            if (p == p.parent_path()) break;
+        }
+        const std::string why = !in_the_way.empty() ? "a file, " + utf8_path(in_the_way) + ", is where a folder should be"
+                                : made_ec          ? made_ec.message()
+                                : folder_ec        ? folder_ec.message()
+                                                   : "it isn't a folder";
+        const std::string text = "The data folder " + utf8_path(absolute_ec ? player_data : shown) + " can't be used (" + why +
+                                 "): the game's saves, settings and caches are kept there.";
+        if (data_dir) {
+            std::fprintf(stderr, "qilin_run: %s Give --data-dir a folder that can be written to.\n", text.c_str());
+            return 2;
+        }
+        std::fprintf(stderr, "qilin_run: %s The game runs without them.\n", text.c_str());
+    }
     fs::path data = player_data;
     if (matches) d3d.pipeline_cache = utf8_path(player_data / "vulkan_pipelines.cache");
     if (shader_disk) {
