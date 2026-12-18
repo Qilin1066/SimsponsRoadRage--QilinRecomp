@@ -4,6 +4,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- `Play Road Rage.bat`, `Update Road Rage.bat` and `Analyse game.bat` work when the project folder is on a network share (`\\server\...`), where `cd` can't go and the script wasn't found
+- The build script finds Visual Studio 2026 and uses its generator (an older CMake on the PATH that doesn't know it is passed over for Visual Studio's own), and passes over a Visual Studio without the C++ tools, saying what to add
+- The disc folder (and Analyse game's game path) remembered with an accented letter in its name is read back correctly in Windows PowerShell
+- Starting the game while it's already running says so instead of starting a second copy; a rebuild while it runs stops with "close it" instead of a link error
+- `Update Road Rage.bat` says why it can't update (a downloaded .zip, a branch that follows nothing), runs the updated build script after pulling, and needs Git only when updating
+- Choosing a disc image instead of the extracted folder says to extract it; the folder picker opens on top of the console window
 - Kernel: events, mutants and semaphores the game creates are freed when their last handle closes (only timers were, so each one leaked); creating one makes its handle under the same lock, so a close on another thread can't free it first; alertable waits look only at the wait-mode byte, so queued completions are delivered whatever the caller left above it
 - Kernel: `NtQueryFullAttributesFile` answers a missing folder on the way as "path not found" (a file on the way: "not a directory"), as opening the file does; file reads, writes and directory queries refuse an Event handle that isn't an event instead of signalling a semaphore or timer
 - A save-history copy left half-published by a run that was stopped is recovered on the next save; a hard-disk folder that can't be made is named once in the log with the reason

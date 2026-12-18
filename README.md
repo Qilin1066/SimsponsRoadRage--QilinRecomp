@@ -127,7 +127,7 @@ Each release has an Android app, `SimsponsRoadRage--QilinRecomp-<version>-androi
 
 ### From the source
 
-On Windows with Visual Studio 2022, **`Play Road Rage.bat`** in a clone builds and starts the game; **`Update Road Rage.bat`** pulls the latest code first. Both run `tools/build-roadrage.ps1`. On Linux and macOS, from a clone, with CMake 3.25 and GCC 14 or Clang 19 (Xcode 16 on macOS; on Linux, the SDL packages under [Building](#building)):
+On Windows with Visual Studio 2022 (17.10 or later) or Visual Studio 2026, with "Desktop development with C++", **`Play Road Rage.bat`** in a clone builds and starts the game; **`Update Road Rage.bat`** pulls the latest code first. Both run `tools/build-roadrage.ps1`. On Linux and macOS, from a clone, with CMake 3.25 and GCC 14 or Clang 19 (Xcode 16 on macOS; on Linux, the SDL packages under [Building](#building)):
 
 ```sh
 tools/build-roadrage.sh <disc folder> --run

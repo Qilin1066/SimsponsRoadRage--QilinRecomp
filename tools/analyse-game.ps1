@@ -80,7 +80,7 @@ if ($Pull) {
 # Your copy of the game: the one used last, else ask. (-LiteralPath: a disc
 # image is often named like "Road Rage (USA) [!].iso", whose [ and ] -Path
 # reads as a wildcard, and it then wasn't found.)
-if (-not $Game -and -not $ChooseGame -and (Test-Path -LiteralPath $gameFile)) { $Game = (Get-Content -LiteralPath $gameFile -Raw).Trim() }
+if (-not $Game -and -not $ChooseGame -and (Test-Path -LiteralPath $gameFile)) { $Game = ([string](Get-Content -LiteralPath $gameFile -Raw -Encoding UTF8)).Trim() }
 if (-not $Game -or -not (Test-Path -LiteralPath $Game)) {
     if ($Game) { Write-Host "$Game isn't there any more: choose your copy again." -ForegroundColor Yellow }
     if (-not $onWindows) { throw "give your copy of the game with -Game <path>" }
