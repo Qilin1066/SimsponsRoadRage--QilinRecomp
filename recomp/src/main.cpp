@@ -214,7 +214,9 @@ int usage() {
                "  qilin library  <folder> --json\n"
                "  qilin games\n"
                "  qilin --version\n"
-               "  --any-build: inspect an unrecognised executable or attempt an experimental lift\n");
+               "  --any-build: inspect an unrecognised executable or attempt an experimental lift\n"
+               "exit status: 0 done, 1 an error (a game that can't be read, output that can't be written), 2 a usage error,\n"
+               "  3 a check that failed, 4 not the supported build; identify: 0 this game, 2 can't be used, 3 another build\n");
     return 2;
 }
 

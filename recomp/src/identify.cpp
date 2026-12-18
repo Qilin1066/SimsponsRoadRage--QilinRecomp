@@ -73,14 +73,18 @@ std::string lower(std::string s) {
     return s;
 }
 
-// The entry of `dir` named `name`, whatever its case (an extraction may
-// change the disc's capitals, and Linux and macOS tell them apart).
-std::optional<fs::directory_entry> find_entry(const fs::path& dir, std::string_view name) {
+// Whether `dir` has a folder named `name`, whatever its case (an extraction
+// may change the disc's capitals, and Linux and macOS tell them apart).
+// Every entry of that name is looked at: where case counts, a file `Movies`
+// beside the folder `movies` was found first and the folder reported missing.
+bool has_folder_named(const fs::path& dir, std::string_view name) {
     const std::string want = lower(std::string(name));
     std::error_code ec;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-        if (lower(utf8_path(it->path().filename())) == want) return *it;
-    return std::nullopt;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code type_error;
+        if (lower(utf8_path(it->path().filename())) == want && it->is_directory(type_error)) return true;
+    }
+    return false;
 }
 
 // "This is" or "This <kind> is": what the player chose, where it's known.
@@ -103,7 +107,8 @@ std::optional<Identity> identify_image(const fs::path& image, const SupportedBui
 // images (or folders), the one that is this game is told of, whichever
 // order the folder lists them in: the right disc first, then another
 // release of it, then any readable one, else the first by name.
-Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<const game::BuildDescription> releases) {
+Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<const game::BuildDescription> releases,
+               bool allow_disc_image) {
     std::error_code ec;
     std::vector<std::pair<std::string, fs::path>> images;
     std::vector<std::string> inner;
@@ -153,9 +158,14 @@ Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<c
                 best_found->message = holds + " " + best_found->message;
                 return *best_found;
             }
+            // Where the image itself can be chosen (the Windows launcher
+            // reads it), that's what to do: no other tool needed.
+            const bool choose_image = allow_disc_image && best_found->code == 0;
             best_found->code = 2;
             best_found->ok = false;
-            best_found->message = std::format("{} It is {}. {}", holds, best_found->title, kExtract);
+            best_found->message = choose_image ? std::format("{} It is {}, the right disc: choose the disc image {} itself.", holds,
+                                                             best_found->title, images[best].first)
+                                               : std::format("{} It is {}. {}", holds, best_found->title, kExtract);
             return *best_found;
         }
         return answer(2, std::format("{} {}", holds, kExtract));
@@ -324,11 +334,7 @@ std::string_view missing_folder(const SupportedBuild& build, HasFolder has_folde
 }
 
 std::string_view missing_disc_folder(const SupportedBuild& build, const fs::path& folder) {
-    return missing_folder(build, [&](std::string_view needed) {
-        std::error_code ec;
-        const auto entry = find_entry(folder, needed);
-        return entry && entry->is_directory(ec);
-    });
+    return missing_folder(build, [&](std::string_view needed) { return has_folder_named(folder, needed); });
 }
 
 std::string_view missing_disc_folder(const SupportedBuild& build, const Xiso& disc) {
@@ -350,7 +356,7 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
         folder = input;
         const auto executable = find_extracted_xbe(folder);
         if (!executable) return answer(2, executable.error());
-        if (executable->empty()) return no_xbe(folder, build, releases);
+        if (executable->empty()) return no_xbe(folder, build, releases, allow_disc_image);
         xbe_path = *executable;
     } else {
         // A file: default.xbe itself (its folder is the disc's), else the
