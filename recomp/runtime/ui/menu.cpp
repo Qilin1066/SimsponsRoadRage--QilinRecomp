@@ -267,6 +267,12 @@ bool Menu::handle(const SDL_Event& e) {
                 s_.keys[capture_].push_back(key);
                 capture_ = -1;
                 changed();
+            } else if (name && *name) {
+                // The menu's and the runner's own keys: said, rather than the press doing nothing.
+                note_ = std::string(name) + " is kept for the menu and the runner (F1, F3, F9, F11, Esc). Press another key, or Esc to cancel.";
+            } else {
+                // A key SDL has no name for can't be written to the file or read back.
+                note_ = "That key can't be used (it has no name to keep it by). Press another key, or Esc to cancel.";
             }
         }
         return true;
@@ -827,6 +833,10 @@ void Menu::controls_page() {
                        "The keyboard is controller 1; click a control's keys to add one, right-click a key to remove it. "
                        "Click a controller button to change it, then press the new one (or push a stick or trigger); right-click it for none.");
     if (!note_.empty()) ImGui::TextColored(ImVec4(1, 0.85f, 0.4f, 1), "%s", note_.c_str());
+    // A key on two controls (a hand edit; the menu moves a key it's given)
+    // presses both: said here, not only in the log.
+    for (const std::string& shared : platform::shared_keys(s_))
+        ImGui::TextColored(ImVec4(1, 0.85f, 0.4f, 1), "%s (right-click it under one of them to remove it there).", shared.c_str());
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthFixed, ImGui::GetContentRegionAvail().x * 0.25f);
         ImGui::TableSetupColumn("Keys");
