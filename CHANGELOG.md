@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-18
+
 - Tests: `qilin_menu_preview`'s ctest run draws and presents in a hidden window (`--hidden`), so running the tests never puts a window on the desktop or takes the focus; `qilin_menu_preview` reads its arguments as UTF-8 on Windows (a data folder outside the code page)
 - macOS, Linux and Android: the game's threads get a 16 MB stack, as on Windows (512 KB on macOS, about 1 MB on Android, which the game's deepest calls can outgrow); Linux and macOS: a crash from a stack overflow is said in run-errors.log (the crash handler runs on a stack of its own)
 - A stop the port reports (a part of the game it doesn't do yet) first finishes writing the files the game wrote and the save history's copies, so a save the game had just begun rewriting isn't lost with its backup
