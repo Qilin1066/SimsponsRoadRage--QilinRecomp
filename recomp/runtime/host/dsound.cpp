@@ -778,6 +778,10 @@ void direct_sound_create(rt::Context& c) {
         std::memset(c.mem + d.apu, 0, kApuBytes);
         make_listener(c, d.apu);
         d.epoch = host::clock::now();
+        // The device opened seconds ago and its queue has run dry: the
+        // cushion put back, so the first blocks don't arrive at an empty
+        // queue and crackle while the slow trim rebuilds it.
+        if (d.out) d.out->prime();
         d.mixed = 0;
         d.limiter = audio::Limiter{};
         d.paused = false;
@@ -1429,6 +1433,7 @@ void pause_audio(bool paused) {
     } else {
         d.epoch += host::clock::now() - d.paused_at;
         d.paused = false;
+        if (d.out) d.out->prime();
     }
 }
 

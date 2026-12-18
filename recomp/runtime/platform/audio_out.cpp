@@ -19,16 +19,14 @@ std::mutex audio_subsystem_mutex;
 SDL_AudioDeviceID find_playback_device(const std::string& device) {
     int count = 0;
     SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
-    SDL_AudioDeviceID found = 0;
-    for (int i = 0; ids && i < count; ++i) {
-        const char* name = SDL_GetAudioDeviceName(ids[i]);
-        if (name && device == name) {
-            found = ids[i];
-            break;
-        }
-    }
+    std::vector<std::string> names;
+    std::vector<SDL_AudioDeviceID> named;
+    for (int i = 0; ids && i < count; ++i)
+        if (const char* name = SDL_GetAudioDeviceName(ids[i]); name && *name) names.emplace_back(name), named.push_back(ids[i]);
     SDL_free(ids);
-    return found;
+    const std::vector<std::string> listed = AudioOut::numbered_names(names);
+    const auto it = std::find(listed.begin(), listed.end(), device);
+    return it == listed.end() ? 0 : named[size_t(it - listed.begin())];
 }
 
 bool still_connected(SDL_AudioDeviceID id) {
@@ -48,12 +46,21 @@ std::vector<std::string> AudioOut::playback_devices() {
     int n = 0;
     if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n)) {
         for (int i = 0; i < n; ++i)
-            if (const char* name = SDL_GetAudioDeviceName(ids[i]); name && *name &&
-                std::find(names.begin(), names.end(), name) == names.end()) names.emplace_back(name);
+            if (const char* name = SDL_GetAudioDeviceName(ids[i]); name && *name) names.emplace_back(name);
         SDL_free(ids);
     }
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    return names;
+    return numbered_names(names);
+}
+
+std::vector<std::string> AudioOut::numbered_names(const std::vector<std::string>& system_names) {
+    std::vector<std::string> listed;
+    listed.reserve(system_names.size());
+    for (size_t i = 0; i < system_names.size(); ++i) {
+        const auto k = std::count(system_names.begin(), system_names.begin() + std::ptrdiff_t(i) + 1, system_names[i]);
+        listed.push_back(k == 1 ? system_names[i] : system_names[i] + " (" + std::to_string(k) + ")");
+    }
+    return listed;
 }
 
 bool AudioOut::start(uint32_t rate, uint32_t channels, const std::string& device) {
@@ -167,6 +174,13 @@ void AudioOut::failed() {
     if (selected_device_id_) rejected_device_id_ = selected_device_id_;
     close_device();
     retry_at_ = SDL_GetTicks() + kDeviceCheckMs;
+}
+
+void AudioOut::prime() {
+    const int queued = queued_frames();
+    if (queued < 0 || uint32_t(queued) >= target_frames_) return;
+    const std::vector<float> silence(size_t(target_frames_ - uint32_t(queued)) * channels_, 0.0f);
+    if (!SDL_PutAudioStreamData(stream_, silence.data(), int(silence.size() * sizeof(float)))) failed();
 }
 
 int AudioOut::queued_frames() const {
