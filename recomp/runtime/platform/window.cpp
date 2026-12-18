@@ -123,7 +123,7 @@ bool SDLCALL on_app_event(void*, SDL_Event* e) {
 }  // namespace
 
 std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width, uint32_t height, bool fullscreen,
-                                       std::string* error) {
+                                       std::string* error, bool hidden) {
 #if !defined(QILIN_IOS)
     if (!valid_window_size(width, height)) {
         if (error) *error = "invalid window dimensions";
@@ -136,7 +136,7 @@ std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width,
     // screen's own pixels; its surface from a Metal layer (create_surface).
     // The view is made here, on the main thread, as UIKit wants: the
     // renderer is made on the game's thread.
-    (void)width, (void)height, (void)fullscreen;
+    (void)width, (void)height, (void)fullscreen, (void)hidden;
     std::unique_ptr<Window> w(new Window);
     w->window_ = SDL_CreateWindow(title.c_str(), 0, 0, SDL_WINDOW_METAL | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_FULLSCREEN);
     if (!w->window_) {
@@ -153,6 +153,7 @@ std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width,
 #else
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless, at the desktop's mode
+    if (hidden) flags = (flags & ~SDL_WINDOW_FULLSCREEN) | SDL_WINDOW_HIDDEN;
     int w0 = int(width), h0 = int(height);
     SDL_Rect usable{};
     if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable)) fit_window_size(w0, h0, usable);
@@ -256,14 +257,18 @@ void Window::pixel_size(uint32_t* width, uint32_t* height) const {
 bool Window::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
 bool Window::fullscreen() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0; }
-void Window::set_fullscreen(bool on) {
-    if (on != fullscreen()) SDL_SetWindowFullscreen(window_, on);
+bool Window::set_fullscreen(bool on) {
+    if (on == fullscreen()) return true;
+    if (SDL_SetWindowFullscreen(window_, on)) return true;
+    std::printf("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());
+    std::fflush(stdout);
+    return false;
 }
 #else
 // In the background the window shows nothing: the renderer presents nothing.
 bool Window::minimized() const { return g_background.load(); }
 bool Window::fullscreen() const { return true; }  // the whole screen, always
-void Window::set_fullscreen(bool) {}
+bool Window::set_fullscreen(bool) { return true; }
 #endif
 
 bool Window::take_fullscreen_switch(bool* on) {

@@ -205,6 +205,9 @@ bool read_aspect(const std::string& v, uint32_t* w, uint32_t* h) {
     if (colon == std::string::npos || !read_uint(trim(v.substr(0, colon)), 1, 10000, &a) ||
         !read_uint(trim(v.substr(colon + 1)), 1, 10000, &b))
         return false;
+    // 4:3 to 4:1, as the file's comment says: a narrower or wider shape was
+    // read without a word, then drawn at 4:3 or 4:1 while the menu showed it.
+    if (uint64_t(a) * 3 < uint64_t(b) * 4 || uint64_t(a) > uint64_t(b) * 4) return false;
     return *w = a, *h = b, true;
 }
 
@@ -466,6 +469,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         auto warn = [&](const std::string& why) { warnings.push_back("line " + std::to_string(n) + ": " + why + " (ignored)"); };
         if (eq == std::string::npos) {
             warn("not a setting");
+            s.dropped_lines = true;
             continue;
         }
         // Names and words are read whatever their case ("Scaling = Fit", as a
@@ -529,7 +533,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
             else if (key == "texture_packs") ok = flag(&s.texture_packs);
             else if (key == "dump_textures") ok = flag(&s.dump_textures);
             else if (key == "aspect") {
-                expect = "auto or width:height";
+                expect = "auto or width:height from 4:3 to 4:1";
                 ok = read_aspect(lv, &s.aspect_w, &s.aspect_h);
             }
             else if (key == "hud") {
@@ -621,6 +625,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         // here). A value that can't be read is a known setting's: written
         // back with the setting's value in effect.
         if (!known && !section.empty()) s.unknown.emplace_back(section, line);
+        else s.dropped_lines = true;
         // Said so a hand edit can be put right: a name no section has, or a
         // section no file has, or the values the setting takes.
         if (!known && section.empty()) warn("\"" + line + "\" is before any [section]");
@@ -691,6 +696,14 @@ Settings load_settings(const std::filesystem::path& folder) {
     Settings s = parse_settings(text, warnings);
     for (const std::string& w : warnings) std::printf("qilin_run: %s, %s\n", qilin::utf8_path(path).c_str(), w.c_str());
     for (const std::string& k : shared_keys(s)) std::printf("qilin_run: %s: the keyboard's %s\n", qilin::utf8_path(path).c_str(), k.c_str());
+    // The lines that couldn't be read go when the menu next writes the file:
+    // the file as it was is kept beside it, so a hand edit isn't lost.
+    if (s.dropped_lines) {
+        std::filesystem::path backup = path;
+        backup += ".bak";
+        if (atomic_write(backup, text))
+            std::printf("qilin_run: the settings file as it was is kept in %s\n", qilin::utf8_path(backup).c_str());
+    }
     return s;
 }
 

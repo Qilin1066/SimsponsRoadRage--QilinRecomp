@@ -3857,7 +3857,15 @@ FrameMemory frame_memory(const rt::Context& c, const Device& d, uint32_t index) 
     const bool linear = d.supplied_frames ? size != 0 : format != kFmtR5G6B5;
     const auto [width, height] = d.supplied_frames ? surface_size(c, surf) : std::pair{d.width, d.height};
     const uint32_t pitch = linear ? ((size >> 24) + 1) * 64 : width * (rgb565 ? 2 : 4);
-    return {ld(c, surf + 4), width, height, pitch, rgb565 ? 2u : 4u, linear};
+    const uint32_t data = ld(c, surf + 4), bytes = rgb565 ? 2u : 4u;
+    // Checked as the other surface paths check theirs: rows past the end of
+    // guest memory stop, named, instead of the CPU copies (hash, read, write
+    // back) reaching host memory past it.
+    const uint64_t extent = linear ? std::max(uint64_t(pitch) * height, uint64_t(pitch) * (height ? height - 1 : 0) + uint64_t(width) * bytes)
+                                   : uint64_t(std::bit_ceil(width)) * std::bit_ceil(height) * bytes;
+    if (uint64_t(data) + extent > c.mem_size)
+        unmodelled("the frame buffer", strf("%ux%u at %08X, pitch %u, outside guest memory", width, height, data, pitch));
+    return {data, width, height, pitch, bytes, linear};
 }
 
 FrameMemory supplied_depth_memory(const rt::Context& c, const Device& d) {
@@ -3922,8 +3930,9 @@ void cpu_frame_to_guest(rt::Context& c, Device& d, uint32_t index) {
     const bool raw = supplied_sample_back(d) && index == d.renderer->back_index();
     const gfx::Image im = raw ? d.renderer->read_back_buffer_samples() : d.renderer->read_frame_buffer(index);
     const FrameMemory frame = frame_memory(c, d, index);
-    for (uint32_t y = 0; y < im.height; ++y)
-        for (uint32_t x = 0; x < im.width; ++x) {
+    // Within the frame's memory: the picture read back is no larger.
+    for (uint32_t y = 0; y < std::min(im.height, frame.height); ++y)
+        for (uint32_t x = 0; x < std::min(im.width, frame.width); ++x) {
             const uint8_t* p = &im.rgba[(size_t(y) * im.width + x) * 4];
             const uint32_t at = frame.pixel(x, y);
             if (frame.pixel_bytes == 2) {

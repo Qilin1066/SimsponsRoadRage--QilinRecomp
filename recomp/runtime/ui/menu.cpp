@@ -28,6 +28,17 @@
 namespace qilin::ui {
 namespace {
 
+// A key as the player's keyboard layout names it: the settings keep SDL's
+// scancode names (the key's place on a US keyboard), which on AZERTY or
+// QWERTZ name another key than the one written on it (AZERTY's A key
+// was shown as "Q").
+std::string key_label(const std::string& scancode_name) {
+    const SDL_Scancode scancode = SDL_GetScancodeFromName(scancode_name.c_str());
+    if (scancode == SDL_SCANCODE_UNKNOWN) return scancode_name;
+    const char* name = SDL_GetKeyName(SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false));
+    return name && *name ? std::string(name) : scancode_name;
+}
+
 VkFormat g_format = VK_FORMAT_UNDEFINED;  // the window's, which ImGui's pipeline info points at while it lives
 
 void check_vk(VkResult r) {
@@ -262,14 +273,14 @@ bool Menu::handle(const SDL_Event& e) {
                 for (uint32_t c = 0; c < platform::kControlCount; ++c) {  // a key presses one control
                     auto& list = s_.keys[c];
                     if (std::erase_if(list, same) && int(c) != capture_)
-                        note_ = key + " moved here from " + platform::control_label(platform::Control(c)) + ".";
+                        note_ = key_label(key) + " moved here from " + platform::control_label(platform::Control(c)) + ".";
                 }
                 s_.keys[capture_].push_back(key);
                 capture_ = -1;
                 changed();
             } else if (name && *name) {
                 // The menu's and the runner's own keys: said, rather than the press doing nothing.
-                note_ = std::string(name) + " is kept for the menu and the runner (F1, F3, F9, F11, Esc). Press another key, or Esc to cancel.";
+                note_ = key_label(name) + " is kept for the menu and the runner (F1, F3, F9, F11, Esc). Press another key, or Esc to cancel.";
             } else {
                 // A key SDL has no name for can't be written to the file or read back.
                 note_ = "That key can't be used (it has no name to keep it by). Press another key, or Esc to cancel.";
@@ -310,6 +321,12 @@ bool Menu::handle(const SDL_Event& e) {
     if (!sync_backend && (open_ || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED))
         ImGui_ImplSDL3_ProcessEvent(&e);
     if (!open_) return false;
+    // F11 and Alt+Enter switch full screen with the menu up too, as its
+    // Full screen entry says (the window does it: window.cpp); they were
+    // taken here with every other key and did nothing.
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+        (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))))
+        return false;
     switch (e.type) {  // the game doesn't see input while the menu is up
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
@@ -697,8 +714,9 @@ void Menu::display_page() {
     ImGui::SeparatorText("Window");
     bool full = window_.fullscreen();
     if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) {
-        window_.set_fullscreen(full);
-        s_.fullscreen = full;
+        // Saved only as the window is: a switch the system refused isn't
+        // kept as full screen for the next start.
+        if (window_.set_fullscreen(full)) s_.fullscreen = full;
     }
 #endif
     ImGui::SeparatorText("Picture");
@@ -851,7 +869,10 @@ void Menu::controls_page() {
             auto& list = s_.keys[c];
             for (size_t k = 0; k < list.size(); ++k) {
                 ImGui::PushID(int(k));
-                ImGui::SmallButton(list[k].c_str());
+                // Shown as the keyboard's layout names the key (AZERTY's "A"
+                // for the key saved by its US position, "Q"); saved as before.
+                const std::string label = key_label(list[k]) + "##key";
+                ImGui::SmallButton(label.c_str());
                 if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
                     list.erase(list.begin() + long(k));
                     changed();

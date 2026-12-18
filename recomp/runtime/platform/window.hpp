@@ -24,8 +24,10 @@ class Window {
 public:
     // A window for a picture of the given dimensions, scaled to fit the
     // main display, ready for a Vulkan surface. Returns null on failure.
+    // `hidden`: never shown (nor focused), for checks run without a person:
+    // it is drawn and presented to all the same.
     static std::unique_ptr<Window> create(const std::string& title, uint32_t width, uint32_t height, bool fullscreen,
-                                          std::string* error);
+                                          std::string* error, bool hidden = false);
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
@@ -50,7 +52,7 @@ public:
     // On desktop, F11 and Alt+Enter toggle fullscreen.
     void pump(Input* input = nullptr, const std::function<bool(const SDL_Event&)>& hook = {});
     bool fullscreen() const;
-    void set_fullscreen(bool on);
+    bool set_fullscreen(bool on);  // false if the system refused (logged)
     // F11 or Alt+Enter switched full screen since the last call: true once,
     // with *on what was asked for (the window may still be on its way), so
     // the setting can follow it.

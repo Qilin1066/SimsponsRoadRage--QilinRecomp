@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "audio.hpp"
@@ -191,6 +192,8 @@ int main(int argc, char** argv) {
     uint32_t audio_channels = 0;  // the device's own
     uint32_t ram_mb = host::kRetailRamMb;
     bool options = true;
+    std::vector<std::string_view> given;  // the options seen, each allowed once
+    std::array<bool, 4> pressed{};        // the ports a --press script was given for
     const auto number = [](const char* text, auto& value) {
         const std::string_view input(text);
         const auto [end, error] = std::from_chars(input.data(), input.data() + input.size(), value);
@@ -210,9 +213,19 @@ int main(int argc, char** argv) {
         if (a.starts_with('-') && !std::ranges::contains(valued, a) && !std::ranges::contains(switches, a)) {
             std::fprintf(stderr, "qilin_run: unknown option %s\n", argv[k]); return 2;
         }
-        if (std::ranges::contains(valued, a) && (k + 1 >= argc || std::string_view(argv[k + 1]).starts_with("--") ||
-            (a != "--press" && std::string_view(argv[k + 1]).empty()))) {
+        // (--press "" too: an empty variable in a script ran with no presses, unsaid.)
+        if (std::ranges::contains(valued, a) &&
+            (k + 1 >= argc || std::string_view(argv[k + 1]).starts_with("--") || std::string_view(argv[k + 1]).empty())) {
             std::fprintf(stderr, "qilin_run: missing value for %s\n", argv[k]); return 2;
+        }
+        // An option given twice: the second replaced the first, unsaid
+        // (--frames twice, --data-dir twice).
+        if (a.starts_with("--") && a != "--press" && a != "--press-port") {
+            if (std::ranges::contains(given, a)) {
+                std::fprintf(stderr, "qilin_run: %s given twice\n", argv[k]);
+                return 2;
+            }
+            given.push_back(a);
         }
         if (a.empty()) { std::fprintf(stderr, "qilin_run: empty game path\n"); return 2; }
         if (a == "--ram-mb" && k + 1 < argc) {
@@ -245,8 +258,13 @@ int main(int argc, char** argv) {
                 }
                 port = uint32_t(value.front() - '1');
             }
-            if (k + 1 >= argc) {
+            if (k + 1 >= argc || !*argv[k + 1]) {
                 std::fprintf(stderr, "qilin_run: controller presses require a script\n");
+                return 2;
+            }
+            if (std::exchange(pressed[port], true)) {
+                // The second replaced the first, unsaid.
+                std::fprintf(stderr, "qilin_run: two scripts for controller port %u: give one\n", port + 1);
                 return 2;
             }
             std::string why;
@@ -268,8 +286,8 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "qilin_run: --dump-every requires a positive integer\n"); return 2;
             }
         } else if (a == "--frames" && k + 1 < argc) {
-            if (!number(argv[++k], d3d.max_frames)) {
-                std::fprintf(stderr, "qilin_run: --frames requires a nonnegative integer\n"); return 2;
+            if (!number(argv[++k], d3d.max_frames) || !d3d.max_frames) {  // (0 meant never stopping)
+                std::fprintf(stderr, "qilin_run: --frames requires a positive integer\n"); return 2;
             }
         } else if (a == "--gpu" && k + 1 < argc) {
             if (!number(argv[++k], d3d.gpu) || d3d.gpu < 0) {
@@ -285,6 +303,10 @@ int main(int argc, char** argv) {
             path = nullptr;
             break;
         }
+    }
+    if (d3d.dump_every > 1 && d3d.dump_dir.empty()) {
+        std::fprintf(stderr, "qilin_run: --dump-every goes with --dump-frames DIR\n");
+        return 2;
     }
     if (!path) {
         std::fprintf(stderr,
@@ -621,6 +643,12 @@ int main(int argc, char** argv) {
             return 5;
         } else if (!note.empty()) {
             std::printf("qilin_run: %s\n", note.c_str());
+        } else if (!shader_disk) {
+            // What a crash or a power cut in the middle of a write left (the
+            // settings, the pipeline cache): the folder is this run's alone now.
+            if (const size_t stale = platform::remove_stale_temporaries(player_data))
+                std::printf("qilin_run: removed %zu unfinished temporary file%s left in the data folder by an earlier run\n", stale,
+                            stale == 1 ? "" : "s");
         }
         fullscreen = fullscreen || settings.fullscreen;
         if (!audio_channels) audio_channels = settings.channels;

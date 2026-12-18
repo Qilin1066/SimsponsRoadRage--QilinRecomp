@@ -111,6 +111,10 @@ struct Settings {
     // held by another program, no permission): these are the defaults, and
     // save_settings won't write them over the player's own.
     bool unread = false;
+    // Lines the file had that a save leaves out (a value that can't be read,
+    // "vsync = of"; a line that isn't a setting): load_settings keeps the
+    // file as it was beside it, as roadrage.ini.bak, so a hand edit isn't lost.
+    bool dropped_lines = false;
 };
 
 // How many times smaller FSR 3 draws the scene in each mode (1 off and native).

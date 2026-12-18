@@ -4,10 +4,12 @@
 // CRT look, vsync, full screen, the keys) are tried before the game runs,
 // and it reads and writes the real settings file.
 //
-//   qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--gpu N]
+//   qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]
 //
 // --frames N stops after N frames (for checks without a person);
-// --open-menu opens the menu at start, as F1 would.
+// --open-menu opens the menu at start, as F1 would; --hidden never shows the
+// window (ctest's run: drawn and presented all the same, nothing on screen,
+// the focus left where it is).
 #include <SDL3/SDL.h>
 
 #include <chrono>
@@ -20,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include "command_line.hpp"
 #include "gfx.hpp"
 #include "input.hpp"
 #include "menu.hpp"
@@ -83,18 +86,24 @@ void draw_card(gfx::Renderer& r, uint64_t frame) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // On Windows the arguments as UTF-16 made UTF-8 (a data folder outside
+    // the code page), as qilin_run reads them.
+    const qilin::CommandLine command_line(argc, argv);
+    argc = command_line.count();
+    argv = command_line.values();
     std::filesystem::path folder = platform::default_data_folder();
     long frames = -1;
-    bool open_menu = false;
+    bool open_menu = false, hidden = false;
     int gpu = -1;
     for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
-        if (a == "--data-dir" && k + 1 < argc) folder = argv[++k];
+        if (a == "--data-dir" && k + 1 < argc) folder = qilin::native_path(argv[++k]);
         else if (a == "--frames" && k + 1 < argc) frames = std::atol(argv[++k]);
         else if (a == "--gpu" && k + 1 < argc) gpu = std::atoi(argv[++k]);
         else if (a == "--open-menu") open_menu = true;
+        else if (a == "--hidden") hidden = true;
         else {
-            std::fprintf(stderr, "usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--gpu N]\n");
+            std::fprintf(stderr, "usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]\n");
             return 2;
         }
     }
@@ -104,7 +113,7 @@ int main(int argc, char** argv) {
     const float aspect = platform::aspect_ratio(settings, platform::Window::main_screen_aspect());
     std::string why;
     std::unique_ptr<platform::Window> window = platform::Window::create(
-        "The Simpsons: Road Rage", uint32_t(480.0f * (aspect > 0 ? aspect : 4.0f / 3.0f) + 0.5f), 480, settings.fullscreen, &why);
+        "The Simpsons: Road Rage", uint32_t(480.0f * (aspect > 0 ? aspect : 4.0f / 3.0f) + 0.5f), 480, settings.fullscreen, &why, hidden);
     if (!window) {
         std::fprintf(stderr, "qilin_menu_preview: no window: %s\n", why.c_str());
         return 77;  // nothing to show it on: skipped, not failed

@@ -95,6 +95,38 @@ int main() {
         CHECK(load_settings(locked).volume == default_settings().volume);
         CHECK(fs::is_directory(settings_file(locked)));
     }
+    // A file with a line that can't be read (a hand edit, "vsync = of") is
+    // kept as roadrage.ini.bak, as the next save leaves that line out; one
+    // with only a newer version's setting (kept on save) isn't copied.
+    {
+        const fs::path edited = root / "edited", newer = root / "newer";
+        fs::create_directories(edited);
+        fs::create_directories(newer);
+        std::ofstream(settings_file(edited), std::ios::binary) << "[display]\nvsync = of\n";
+        std::ofstream(settings_file(newer), std::ios::binary) << "[display]\nhdr_glow = 3\n";
+        fs::path backup = settings_file(edited), newer_backup = settings_file(newer);
+        backup += ".bak";
+        newer_backup += ".bak";
+        CHECK(load_settings(edited).dropped_lines && !load_settings(newer).dropped_lines);
+        std::string kept;
+        CHECK(read_file(backup, kept) && kept.contains("vsync = of"));
+        CHECK(!fs::exists(newer_backup));
+        CHECK(no_temporaries(edited));
+    }
+    // Temporaries a crash left mid-write are removed at the next start; other
+    // files, and temporaries in subfolders, are left alone.
+    {
+        const fs::path crashed = root / "crashed";
+        fs::create_directories(crashed / "partition1");
+        std::ofstream(crashed / ".qilin.tmp.write.123.0", std::ios::binary) << "half";
+        std::ofstream(crashed / ".qilin.tmp.write.123.1", std::ios::binary) << "half";
+        std::ofstream(crashed / "keep.bin", std::ios::binary) << "keep";
+        std::ofstream(crashed / "partition1" / ".qilin.tmp.write.9.0", std::ios::binary) << "x";
+        CHECK(remove_stale_temporaries(crashed) == 2);
+        CHECK(fs::exists(crashed / "keep.bin") && fs::exists(crashed / "partition1" / ".qilin.tmp.write.9.0"));
+        CHECK(!fs::exists(crashed / ".qilin.tmp.write.123.0") && remove_stale_temporaries(crashed) == 0);
+        CHECK(remove_stale_temporaries(root / "no-such-folder") == 0);
+    }
 
     // file_store: a destination that can't be replaced isn't, and leaves no temporary.
     const fs::path blocked = root / "blocked";
@@ -332,8 +364,22 @@ int main() {
         output.prepare_catch_up(480);
         output.push(samples, 480);
         CHECK(output.pushed() - pushed == 3360);
+        // Once the queue has played out, prime() puts the cushion back
+        // (silence, not counted as pushed); a full queue is left alone.
+        SDL_Delay(200);
+        output.prime();
+        CHECK(output.queued_frames() >= 1800 && output.queued_frames() <= 2880);
+        output.prime();
+        CHECK(output.queued_frames() <= 2880 && output.pushed() - pushed == 3360);
     }
     CHECK(!SDL_WasInit(SDL_INIT_AUDIO));
+    {
+        // Two sound devices of one name are both listed, numbered in the
+        // system's order; other names are left as they are.
+        const std::vector<std::string> listed = AudioOut::numbered_names({"Headset", "Speakers", "Headset", "Headset"});
+        CHECK(listed == std::vector<std::string>({"Headset", "Speakers", "Headset (2)", "Headset (3)"}));
+        CHECK(AudioOut::numbered_names({}).empty());
+    }
     // What the settings menu binds from a controller read through Windows'
     // XInput directly: each button, analog button, trigger and stick
     // direction as its own control, the stick's y positive up; a light
