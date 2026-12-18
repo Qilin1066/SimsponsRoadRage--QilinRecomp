@@ -86,6 +86,22 @@ namespace smaa_tables {
 }  // namespace smaa_tables
 namespace {
 
+// Where red is in a 4-byte texel of an 8-bit colour format: byte 0 (RGBA
+// order: R8G8B8A8 and the packed A8B8G8R8, whose low byte is red), byte 2
+// (BGRA: B8G8R8A8), or -1 for a format of another size, which read() can't
+// take as it is.
+int red_byte(VkFormat f) {
+    switch (f) {
+        case VK_FORMAT_R8G8B8A8_UNORM:
+        case VK_FORMAT_R8G8B8A8_SRGB:
+        case VK_FORMAT_A8B8G8R8_UNORM_PACK32:
+        case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return 0;
+        case VK_FORMAT_B8G8R8A8_UNORM:
+        case VK_FORMAT_B8G8R8A8_SRGB: return 2;
+        default: return -1;
+    }
+}
+
 // How long an acquire waits for a window image before the frame goes unshown.
 constexpr uint64_t kAcquireWaitNs = 250'000'000;
 
@@ -523,6 +539,12 @@ private:
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat swap_format_ = VK_FORMAT_UNDEFINED;
     VkExtent2D swap_extent_{};
+    // The window's size in pixels the swapchain was made for: what each frame
+    // compares with. The surface may give an extent of its own (a window
+    // past maxImageExtent, a compositor's clamp, points against pixels on a
+    // HiDPI display), and comparing with that made the swapchain again,
+    // with a wait for the device, every frame.
+    VkExtent2D swap_asked_{};
     std::vector<VkImage> swap_images_;
     std::vector<VkImageView> swap_views_;  // when the window's images can be drawn into (present_pass_)
     bool present_pass_ = false;
@@ -567,6 +589,10 @@ public:
     bool wide_lines_ = false;
     float line_width_max_ = 1;
     float lod_bias_max_ = 2;  // the device's maxSamplerLodBias (Vulkan promises at least 2)
+    // The device's maxImageDimension2D (Vulkan promises 4096; phones often
+    // have 4096 or 8192): a larger texture is shrunk to it (shrink_to_fit).
+    uint32_t max_image_2d_ = 4096;
+    bool told_shrunk_ = false;
     bool update_texture(uint32_t id, const TextureData& t) override;
 private:
     uint32_t unsaved_pipelines_ = 0;
@@ -1311,6 +1337,7 @@ void VulkanRenderer::create_device() {
         vkGetPhysicalDeviceProperties(gpu_, &props);
         line_width_max_ = wide_lines_ ? props.limits.lineWidthRange[1] : 1.0f;
         lod_bias_max_ = props.limits.maxSamplerLodBias;
+        max_image_2d_ = std::max(4096u, props.limits.maxImageDimension2D);
     }
     // BC1-3 sampled with filtering, where the device has them; QILIN_NO_BC=1 decodes them on the CPU instead.
     if (have.textureCompressionBC && !(std::getenv("QILIN_NO_BC") && *std::getenv("QILIN_NO_BC") == '1')) {
@@ -2128,7 +2155,7 @@ void VulkanRenderer::recreate_surface() {
     swap_images_.clear();
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = VK_NULL_HANDLE;
-    swap_extent_ = {};
+    swap_extent_ = swap_asked_ = {};
     vkDestroySurfaceKHR(instance_, surface_, nullptr);
     std::string error;
     surface_ = VkSurfaceKHR(config_.surface.create(instance_, &error));
@@ -2160,7 +2187,7 @@ bool VulkanRenderer::acquire_early() {
     if (!surface_ || !swapchain_ || swap_stale_ || surface_lost_ || early_index_ >= 0) return false;
     uint32_t w = 0, h = 0;
     if (config_.surface.size) config_.surface.size(&w, &h);
-    if (w != swap_extent_.width || h != swap_extent_.height) return false;  // the next present makes the swapchain again
+    if (w != swap_asked_.width || h != swap_asked_.height) return false;  // the next present makes the swapchain again
     uint32_t index = 0;
     const VkSemaphore sem = take_acquire_semaphore();
     const VkResult got = vkAcquireNextImageKHR(device_, swapchain_, kAcquireWaitNs, sem, VK_NULL_HANDLE, &index);
@@ -2416,6 +2443,7 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = made;
     swap_extent_ = extent;
+    swap_asked_ = {width, height};
     swap_stale_ = false;
 
     vkGetSwapchainImagesKHR(device_, swapchain_, &n, nullptr);
@@ -2472,8 +2500,9 @@ void VulkanRenderer::show(Target& frame) {
     uint32_t w = 0, h = 0;
     if (config_.surface.size) config_.surface.size(&w, &h);
     if (w == 0 || h == 0) return submit();  // minimised: nothing to show
-    if (w != swap_extent_.width || h != swap_extent_.height) suboptimal_remakes_ = 0;  // a new size: a new count
-    if (!swapchain_ || swap_stale_ || surface_lost_ || (w != swap_extent_.width || h != swap_extent_.height))
+    const bool resized = w != swap_asked_.width || h != swap_asked_.height;
+    if (resized) suboptimal_remakes_ = 0;  // a new size: a new count
+    if (!swapchain_ || swap_stale_ || surface_lost_ || resized)
         if (!make_swapchain(w, h)) return submit();
     uint32_t index = 0;
     if (early_index_ >= 0) {  // taken already (acquire_early)
@@ -2885,9 +2914,11 @@ void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView vi
 // height, without one: an image of the window's format (B8G8R8A8 with no
 // window yet) drawn as present_through_pass draws, read back.
 Image VulkanRenderer::read_presented(uint32_t width, uint32_t height) {
-    if (width == 0 || height == 0 || width > 16384 || height > 16384) return {};
+    if (width == 0 || height == 0 || width > std::min(16384u, max_image_2d_) || height > std::min(16384u, max_image_2d_)) return {};
     end_pass(EndWhy::Read);
-    const VkFormat format = swap_format_ != VK_FORMAT_UNDEFINED ? swap_format_ : VK_FORMAT_B8G8R8A8_UNORM;
+    // (A window format that isn't 4 bytes a pixel, 10-bit or half floats, is
+    // drawn as B8G8R8A8 here: read() copies 4 bytes a pixel.)
+    const VkFormat format = swap_format_ != VK_FORMAT_UNDEFINED && red_byte(swap_format_) >= 0 ? swap_format_ : VK_FORMAT_B8G8R8A8_UNORM;
     Target t = create_image(format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, width, height);
     int32_t dx = 0, dy = 0;
     uint64_t dw = 0, dh = 0;
@@ -3712,7 +3743,8 @@ void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0,
 // the picture's settings say (the CRT look, the scaling and the gamma ramp
 // left out). At the frame's own size with neither.
 Image VulkanRenderer::read_shown(uint32_t width, uint32_t height) {
-    if (width == 0 || height == 0 || width > 16384 || height > 16384) return {};
+    // (Past the device's images, FSR's would fail to be made, ending the run.)
+    if (width == 0 || height == 0 || width > std::min(16384u, max_image_2d_) || height > std::min(16384u, max_image_2d_)) return {};
     end_pass(EndWhy::Read);
     Target& frame = color_[front_];
     const bool fsr = picture_.fsr && (width > frame.width || height > frame.height);
@@ -3781,7 +3813,9 @@ Image VulkanRenderer::read(Target& t, bool full, bool samples) {
         vkUnmapMemory(device_, readback_memory_);
     }
     const uint8_t* bgra = host.data();
-    const int r = t.format == VK_FORMAT_R8G8B8A8_UNORM ? 0 : 2, b = 2 - r;  // the frame buffers' BGRA, or FSR's and SMAA's RGBA
+    // The frame buffers' BGRA, or RGBA (FSR's and SMAA's images, and a
+    // window's R8G8B8A8 or A8B8G8R8 images read by read_presented).
+    const int r = red_byte(t.format) == 0 ? 0 : 2, b = 2 - r;
 
     Image out;
     if (full) {  // as rendered
@@ -4974,8 +5008,19 @@ VkComponentMapping packing_swizzle(Packing p) {
     return {I, I, I, I};
 }
 
-uint32_t VulkanRenderer::create_texture(const TextureData& t) {
-    if (!t.has_complete_data() || (t.blocks != Blocks::None && (!takes_blocks_ || t.depth > 1))) return 0;
+uint32_t VulkanRenderer::create_texture(const TextureData& data) {
+    if (!data.has_complete_data() || (data.blocks != Blocks::None && (!takes_blocks_ || data.depth > 1))) return 0;
+    // Larger than the device's images (a texture pack's replacement):
+    // shrunk to fit, rather than vkCreateImage failing and ending the run.
+    TextureData shrunk;
+    if (data.dims() == 2 && (data.width > max_image_2d_ || data.height > max_image_2d_)) {
+        shrunk = data;
+        if (!shrink_to_fit(shrunk, max_image_2d_)) return 0;  // (blocks: nothing the game makes)
+        if (!std::exchange(told_shrunk_, true))
+            std::fprintf(stderr, "qilin: a %ux%u texture is larger than %s's %u-texel images: drawn at %ux%u (said once)\n", data.width,
+                         data.height, device_name_.c_str(), max_image_2d_, shrunk.width, shrunk.height);
+    }
+    const TextureData& t = shrunk.width ? shrunk : data;
     struct Timed {  // into costs_
         Costs& c;
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();

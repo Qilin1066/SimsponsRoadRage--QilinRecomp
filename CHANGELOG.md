@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- The window's swapchain is no longer rebuilt (with a wait for the GPU) every frame when the system gives it a size other than the window's own (a compositor's clamp, a HiDPI display); screenshots and read-backs of a window in RGBA order no longer swap red and blue, and a 10-bit or HDR window format is read back as 8-bit instead of past the buffer
+- A texture pack's picture larger than the GPU's largest image (8192 on many phones) is drawn shrunk to fit instead of ending the run; read-backs larger than the GPU allows are refused instead of failing
+- PNG files (screenshots, texture dumps) are written to a `.part` file and renamed, so a full disk leaves no cut-short picture and keeps the one there before
+- Texture-pack load errors say what's wrong with the file (too short, not a PNG, its size, can't be decoded)
+- F9 capture archives carry the time they were made, not 1 January 1970, once extracted
 - `qilin`: JSON output (`info`, `cfg --json`, `identify`, read by the launcher) stays valid when a name isn't UTF-8 (a debug path, a section's name, a Linux file name); `info`'s `title_id_str` no longer prints a NUL for a title ID whose top bytes aren't letters
 - `qilin`: a command with no game, an unknown command, an option before the game, `lift --out` naming a file and `identify --build` without a title each say what's wrong; `lift --only` at an address where no function starts fails (exit 3) instead of lifting nothing; `--json`, `image` and `insns -o` refuse to write over the game's own file; a closed output pipe or full disk is reported instead of an internal error; `qilin help` prints the usage
 - `qilin`: a folder holding several disc images names the right one (then another release, then any readable one) whichever is listed first, and several extracted discs one folder down are all named; a disc image whose `default.xbe` is damaged is said to need a new copy, not re-extracting; a folder holding only a disc image names it and says to extract it; a missing path says it doesn't exist
