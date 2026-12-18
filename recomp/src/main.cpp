@@ -240,9 +240,11 @@ std::optional<uint32_t> parse_dec(std::string_view s) {
     return v;
 }
 
+constexpr std::array<std::string_view, 13> kCommands = {"info",  "imports", "disc",     "extract",     "cfg",    "align", "suspects",
+                                                       "insns", "lift",    "image",    "coverage",    "xdk-symbols", "anchors"};
+
 std::optional<std::string> validate_command(std::string_view command, std::span<const std::string_view> args) {
-    constexpr std::array commands = {"info", "imports", "disc", "extract", "cfg", "align", "suspects", "insns", "lift", "image", "coverage", "xdk-symbols", "anchors"};
-    if (!std::ranges::contains(commands, command)) return "unknown command: " + std::string(command);
+    if (!std::ranges::contains(kCommands, command)) return "unknown command: " + std::string(command);
     std::set<std::string_view> seen;
     size_t positional = 0;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -287,9 +289,22 @@ bool generated_shard_name(std::string_view name) {
     return name.size() >= 3 && parse_dec(name).has_value();
 }
 
+// The game's own files, as given (the path, and an extracted disc's
+// default.xbe): an output path naming one of them (`qilin info default.xbe
+// --json default.xbe`) is refused rather than written over.
+std::vector<std::filesystem::path> g_inputs;
+void refuse_input(const std::filesystem::path& out) {
+    for (const std::filesystem::path& in : g_inputs) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(out, in, ec))
+            throw Failure{"refusing to write over the game's own file " + qilin::utf8_path(out) + ": choose another output path"};
+    }
+}
+
 // A file whose text is unchanged is left alone, so a build after an update
 // recompiles only what the update changed.
 void write_file(const std::filesystem::path& path, std::string_view s) {
+    refuse_input(path);
     {
         std::ifstream old(path, std::ios::binary | std::ios::ate);
         if (old && old.tellg() == std::streamoff(s.size())) {
@@ -313,6 +328,7 @@ void write_file(const std::filesystem::path& path, std::string_view s) {
 using File = std::unique_ptr<FILE, int (*)(FILE*)>;
 File open_out(std::optional<std::string_view> path) {
     if (!path) return File(stdout, [](FILE*) { return 0; });
+    refuse_input(qilin::native_path(*path));  // (before "wb" empties it)
 #ifdef _WIN32
     FILE* f = _wfopen(native_path(*path).c_str(), L"wb");
 #else
@@ -528,16 +544,29 @@ int cmd_lift(const Xbe& xbe, std::span<const uint8_t> file, const game::Selected
         return !replaced(a) && !is_native(a) && std::ranges::any_of(ranges, [&](const Range& r) { return a >= r.lo && a < r.hi; });
     };
 
+    // The output folder first: a path that can't be one is said before the analysis.
+    const std::filesystem::path dir = native_path(*outdir);
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(dir, ec) && !std::filesystem::is_directory(dir, ec))
+            throw Failure{std::format("--out {} is a file, not a folder", *outdir)};
+        std::filesystem::create_directories(dir, ec);
+        if (ec) throw Failure{std::format("cannot make the output folder {}: {}", *outdir, ec.message())};
+    }
     Cfg cfg(xbe, dec, cfg_config(xbe));
     cfg.run();
     if (auto bad = check_declared_entries(cfg); !bad.empty()) {
         for (auto& b : bad) std::println(stderr, "qilin: error: {}", b);
         return 3;
     }
+    // --only names a function's entry, or nothing would be lifted (and the
+    // output would hold none of it without a word).
+    if (only && !cfg.functions().contains(*only)) {
+        std::println(stderr, "qilin: error: --only {:08X}: no function starts there (`qilin cfg --json` lists them)", *only);
+        return 3;
+    }
     const Conventions conv = conventions();
     Lifter lifter(dec, &conv);
-    const std::filesystem::path dir = native_path(*outdir);
-    std::filesystem::create_directories(dir);
     const auto build_marker = dir / "lift-game.txt";
     std::filesystem::remove(build_marker);
 
@@ -707,12 +736,16 @@ int cmd_lift(const Xbe& xbe, std::span<const uint8_t> file, const game::Selected
     // Chunks a bigger lift wrote before (into the same folder) go, or they'd be built too.
     {
         std::vector<std::filesystem::path> stale;
-        for (const auto& e : std::filesystem::directory_iterator(dir)) {
-            const std::string name = e.path().filename().string();
-            if (generated_shard_name(name) && !written_shards.contains(name) && e.is_regular_file())
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+            // (utf8_path: a file named outside the code page doesn't stop the lift)
+            const std::string name = qilin::utf8_path(e.path().filename());
+            if (generated_shard_name(name) && !written_shards.contains(name) && e.is_regular_file(ec))
                 stale.push_back(e.path());
         }
-        for (const auto& path : stale) std::filesystem::remove(path);
+        for (const auto& path : stale)
+            if (std::error_code rm; !std::filesystem::remove(path, rm) && rm)
+                throw Failure{std::format("cannot remove the stale chunk {}: {}", qilin::utf8_path(path), rm.message())};
     }
 
     // Targets without a lifted body (library code, game code that doesn't
@@ -849,11 +882,16 @@ int cmd_identify(int argc, char** argv) {
         if (a == "--json") json = true;
         else if (a == "--allow-disc-image") allow_disc_image = true;
         else if (a == "--build" && i + 1 < argc) build = argv[++i];
+        else if (a == "--build") {
+            if (problem.empty()) problem = "identify: --build needs a build's title";
+        }
         else if (!a.starts_with("-") && !path) path = std::string(a);
-        else problem = std::format("identify: unexpected argument {}", a);
+        else if (problem.empty()) problem = std::format("identify: unexpected argument {}", a);
     }
-    if (!path) problem = allow_disc_image ? "identify takes one disc image or folder" : "identify takes one folder";
-    if (!json) problem = "identify needs --json";
+    // The first problem is the one told (an empty name is no folder).
+    if (problem.empty() && (!path || path->empty()))
+        problem = allow_disc_image ? "identify takes one disc image or folder" : "identify takes one folder";
+    if (problem.empty() && !json) problem = "identify needs --json";
     Identity id;
     if (!problem.empty()) {
         id.message = problem;
@@ -891,6 +929,13 @@ int cmd_library(int argc, char** argv) {
 int run(std::string_view cmd, const std::string& path, std::span<const std::string_view> args) {
     if (cmd == "disc") return cmd_disc(path);
     if (cmd == "extract") return cmd_extract(path, args);
+    {
+        const std::filesystem::path given = existing_any_case(native_path(path));
+        g_inputs.push_back(given);
+        std::error_code ec;
+        if (std::filesystem::is_directory(given, ec))
+            if (const auto executable = find_extracted_xbe(given); executable && !executable->empty()) g_inputs.push_back(*executable);
+    }
     auto bytes = load_game_executable(path);
     if (!bytes) throw Failure{bytes.error()};
     const std::vector<uint8_t>& file = *bytes;
@@ -1049,6 +1094,8 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
             cfg.run();
             for (uint32_t a : cfg.all_instructions()) emit(out.get(), dec, *dec.decode(a));
         }
+        // A full disk or a closed pipe: said, not a listing cut short in silence.
+        if (std::fflush(out.get()) != 0 || std::ferror(out.get())) throw Failure{std::format("cannot write {}", opt(args, "-o").value_or("the listing"))};
         return 0;
     }
     if (cmd == "coverage") {
@@ -1078,7 +1125,10 @@ int main(int argc, char** argv) {
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
-    if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) { usage(); return 0; }
+    if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h" || std::string_view(argv[1]) == "help")) {
+        usage();
+        return 0;
+    }
     if (argc == 2 && (std::string_view(argv[1]) == "--version" || std::string_view(argv[1]) == "version")) {
         std::println("qilin {}", QILIN_VERSION);
         return 0;
@@ -1090,18 +1140,39 @@ int main(int argc, char** argv) {
             std::println("{}\t{}\t{}\t{}", build->key, build->title, build->product, build->playable ? "playable" : "analysis");
         return 0;
     }
+    if (argc == 2) {
+        // What's wrong, then how it's used.
+        const std::string_view command = argv[1];
+        if (!std::ranges::contains(kCommands, command)) std::println(stderr, "qilin: unknown command: {}", command);
+        else if (command == "disc" || command == "extract") std::println(stderr, "qilin: {} needs a disc image", command);
+        else std::println(stderr, "qilin: {} needs the game: a disc image, an extracted disc's folder, or its default.xbe", command);
+    }
     if (argc < 3) return usage();
     const std::vector<std::string_view> args(argv + 3, argv + argc);
+    if (std::ranges::contains(kCommands, std::string_view(argv[1])) && std::string_view(argv[2]).starts_with('-')) {
+        std::println(stderr, "qilin: the game comes right after the command, before {}: qilin {} <game> [options]", argv[2], argv[1]);
+        return 2;
+    }
     if (const auto error = validate_command(argv[1], args)) {
         std::println(stderr, "qilin: {}", *error);
         return 2;
     }
     try {
-        return run(argv[1], argv[2], args);
+        const int code = run(argv[1], argv[2], args);
+        // Standard output that couldn't be written (a full disk, a closed
+        // pipe) is a failure, not a success with half the output.
+        if (std::fflush(stdout) != 0 || std::ferror(stdout)) {
+            std::println(stderr, "qilin: error: cannot write the output");
+            return 1;
+        }
+        return code;
     } catch (const Failure& f) {
         std::println(stderr, "qilin: error: {}", f.message);
     } catch (const std::exception& e) {
-        std::println(stderr, "qilin: internal error: {}", e.what());
+        // std::print throws when standard output fails (a pipe its reader
+        // closed, `| head`): that's the output, not qilin, going wrong.
+        if (std::ferror(stdout)) std::println(stderr, "qilin: error: cannot write the output ({})", e.what());
+        else std::println(stderr, "qilin: internal error: {}", e.what());
     }
     return 1;
 }

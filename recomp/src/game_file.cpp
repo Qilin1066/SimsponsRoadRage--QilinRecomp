@@ -73,10 +73,26 @@ std::expected<std::vector<uint8_t>, std::string> load_game_executable(const std:
     if (fs::is_directory(status)) {
         auto executable = find_extracted_xbe(p);
         if (!executable) return std::unexpected(std::move(executable.error()));
-        if (executable->empty()) return std::unexpected(path + " holds no default.xbe");
+        if (executable->empty()) {
+            // A disc image there, not yet extracted: named, with what to do.
+            std::string image;
+            std::error_code list_error;
+            for (fs::directory_iterator it(p, list_error), end; !list_error && it != end; it.increment(list_error)) {
+                std::error_code entry_error;
+                if (!it->is_regular_file(entry_error)) continue;
+                const std::string name = utf8_path(it->path().filename());
+                if (Xiso::has_volume_descriptor(it->path()) && (image.empty() || name < image)) image = name;
+            }
+            if (!image.empty())
+                return std::unexpected(path + " holds no default.xbe, but the disc image " + image +
+                                       ": extract it (qilin extract <image> --out <folder>) and give the folder it was extracted to");
+            return std::unexpected(path + " holds no default.xbe: give the folder the disc was extracted to, the one holding default.xbe");
+        }
         return read_xbe_file(*executable);
     }
-    if (!fs::is_regular_file(status)) return std::unexpected("cannot open " + path);
+    // Said apart, so a mistyped path isn't taken for a file that can't be read.
+    if (status.type() == fs::file_type::not_found) return std::unexpected(path + " doesn't exist");
+    if (!fs::is_regular_file(status)) return std::unexpected("cannot open " + path + (ec ? ": " + ec.message() : std::string()));
     if (!has_non_xbe_prefix(p)) return read_xbe_file(p);
     auto iso = Xiso::open(utf8_path(p));
     if (!iso) return std::unexpected(path + ": " + iso.error());

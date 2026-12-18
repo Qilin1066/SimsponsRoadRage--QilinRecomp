@@ -37,6 +37,7 @@
 #include "lifter.hpp"
 #include "sha256.hpp"
 #include "shape.hpp"
+#include "vrange.hpp"
 #include "xbe.hpp"
 #include "xiso.hpp"
 #include "xdk_scan.hpp"
@@ -590,8 +591,54 @@ void test_identify() {
     CHECK(i.code == 2 && i.id == "EA-019" && i.message.starts_with("This is the disc image of The Simpsons: Road Rage (USA), not a folder"));
     i = id(mine);
     CHECK(i.code == 2 && i.message.contains("It is The Simpsons: Road Rage (USA).") && i.message.contains("extract-xiso"));
+    // Several images: the right one is told of, whichever the folder lists
+    // first (another game's, an unreadable one).
+    {
+        const fs::path several = top / "several";
+        fs::create_directories(several);
+        put(several / "A Other.iso", make_disc_with(other_game, {"art", "movies", "sound"}));
+        put(several / "B Broken.iso", make_disc_with(std::vector<uint8_t>{9, 0}, {}));
+        put(several / "C Road Rage.iso", make_disc_with(right, {"art", "movies", "sound"}));
+        i = id(several);
+        CHECK(i.code == 2 && i.id == "EA-019" &&
+              i.message.starts_with("This folder holds the disc image C Road Rage.iso (and 2 other disc images), not the extracted disc. "
+                                    "It is The Simpsons: Road Rage (USA)."));
+        fs::remove(several / "C Road Rage.iso", ec);
+        i = id(several);  // none of them this game: the readable one is named
+        CHECK(i.code == 3 && i.message.starts_with("This folder holds the disc image A Other.iso (and 1 other disc image), not the "
+                                                   "extracted disc. This Xbox disc image is T"));
+        // Two extracted discs one folder down: both named.
+        fs::remove_all(several, ec);
+        fs::create_directories(several / "disc 2");
+        fs::create_directories(several / "disc 1");
+        put(several / "disc 1" / "default.xbe", right);
+        put(several / "disc 2" / "default.xbe", right);
+        i = id(several);
+        CHECK(i.code == 2 && i.message.contains("the folders disc 1 and disc 2 inside it each have one"));
+        fs::remove_all(several, ec);
+    }
     i = id(mine / "Road Rage.iso", "The Simpsons: Road Rage (USA)", true);
     CHECK(i.code == 0 && i.ok && i.message.ends_with(": the right disc."));
+    // An image whose default.xbe is damaged: said of the image (it wasn't
+    // extracted, so being told to extract it again misleads).
+    put(mine / "Broken.iso", make_disc_with(std::vector<uint8_t>{9, 0}, {"art", "movies", "sound"}));
+    i = id(mine / "Broken.iso", {}, true);
+    CHECK(i.code == 2 && !i.ok && i.message.starts_with("This Xbox disc image's default.xbe isn't a readable Xbox program"));
+    fs::remove(mine / "Broken.iso", ec);
+    // qilin's own reading of the game: a missing path, a folder holding only
+    // a disc image (named, with what to do), an empty folder.
+    {
+        auto loaded = load_game_executable(utf8_path(top / "nowhere"));
+        CHECK(!loaded && loaded.error().ends_with("doesn't exist"));
+        const fs::path only_image = top / "only-image";
+        fs::create_directories(only_image / "empty");
+        put(only_image / "game.iso", make_disc_with(right, {"art", "movies", "sound"}));
+        loaded = load_game_executable(utf8_path(only_image));
+        CHECK(!loaded && loaded.error().contains("holds no default.xbe, but the disc image game.iso: extract it"));
+        loaded = load_game_executable(utf8_path(only_image / "empty"));
+        CHECK(!loaded && loaded.error().contains("holds no default.xbe: give the folder the disc was extracted to"));
+        fs::remove_all(only_image, ec);
+    }
     // Another game extracted: said to be the extracted disc.
     const fs::path other_dir = top / "other-dir";
     for (const char* sub : {"art", "movies", "sound"}) fs::create_directories(other_dir / sub);
@@ -806,9 +853,11 @@ void trap(uint32_t, const char* why) { throw std::runtime_error(why); }
 
 int main(int argc, char** argv) {
     // `qilin_tests --write-xbe <file>`: the synthetic XBE as a file, for the
-    // tests that run the qilin tool itself (CMakeLists.txt).
-    if (argc == 3 && std::string_view(argv[1]) == "--write-xbe") {
-        const std::vector<uint8_t> d = make_xbe();
+    // tests that run the qilin tool itself (CMakeLists.txt); `--write-disc
+    // <file>`, a disc image holding it and the game's three folders.
+    if (argc == 3 && (std::string_view(argv[1]) == "--write-xbe" || std::string_view(argv[1]) == "--write-disc")) {
+        const std::vector<uint8_t> d =
+            std::string_view(argv[1]) == "--write-xbe" ? make_xbe() : make_disc_with(make_xbe(), {"art", "movies", "sound"});
         std::FILE* f = std::fopen(argv[2], "wb");
         if (!f || std::fwrite(d.data(), 1, d.size(), f) != d.size() || std::fclose(f) != 0) {
             std::println(stderr, "cannot write {}", argv[2]);
@@ -1082,6 +1131,24 @@ int main(int argc, char** argv) {
             CHECK(fn.jtabs[0].how == "cmp+bytetable");
             CHECK(fn.jtabs[0].index_table == 0x11200 && fn.jtabs[0].index_count == 0x84);
             CHECK((fn.jtabs[0].entries == std::vector<uint32_t>{0x11119, 0x1111C}));
+        }
+    }
+
+    {
+        // The summary's share of non-padding bytes decoded: an immediate
+        // made of 0x90 bytes is code, not padding (it read 300% here).
+        auto bytes = make_xbe();
+        std::fill(bytes.begin() + 0x1000, bytes.begin() + 0x1400, uint8_t(0xCC));
+        constexpr std::array<uint8_t, 6> code = {0xB8, 0x90, 0x90, 0x90, 0x90, 0xC3};  // mov eax, 0x90909090; ret
+        std::copy(code.begin(), code.end(), bytes.begin() + 0x1000);
+        auto x5 = Xbe::parse(bytes);
+        CHECK(x5.has_value());
+        if (x5) {
+            Decoder d5(*x5);
+            Cfg c5(*x5, d5, cc);
+            c5.run();
+            const std::string summary = c5.summary();
+            CHECK(summary.contains(" /     1024  (100.0% of non-pad)"));
         }
     }
 
@@ -1417,6 +1484,85 @@ int main(int argc, char** argv) {
             fn.insns = {0x11000, 0x11003, 0x11004};
             auto lifted = Lifter(cx_decoder).lift(fn);
             CHECK(lifted.has_value() && lifted->contains("if ((ecx & 0xFFFFu) == 0u) { goto L_00011004; }"));
+        }
+    }
+    // Registers written by implicit operands (writes_reg: the switch-bound
+    // walk and the value ranges stop at them), and F2 on movs and stos, which
+    // repeats them as F3 does (Zydis marks it repne there).
+    {
+        auto bytes = make_xbe();
+        constexpr std::array<uint8_t, 19> code = {
+            0x66, 0x98,        // 11000 cbw
+            0x66, 0x99,        // 11002 cwd
+            0xD7,              // 11004 xlat
+            0x0F, 0xB1, 0x11,  // 11005 cmpxchg [ecx], edx
+            0x0F, 0x31,        // 11008 rdtsc
+            0xC9,              // 1100A leave
+            0x50,              // 1100B push eax
+            0x5B,              // 1100C pop ebx
+            0xF2, 0xA5,        // 1100D repne movsd (rep)
+            0xF2, 0xAB,        // 1100F repne stosd (rep)
+            0xA5,              // 11011 movsd
+            0xC3,              // 11012 ret
+        };
+        std::copy(code.begin(), code.end(), bytes.begin() + 0x1000);
+        auto image = Xbe::parse(bytes);
+        CHECK(image.has_value());
+        if (image) {
+            Decoder d2(*image);
+            auto writes = [&](uint32_t a, ZydisRegister r) {
+                const Insn* in = d2.decode(a);
+                return in && writes_reg(*in, r);
+            };
+            CHECK(writes(0x11000, ZYDIS_REGISTER_EAX) && writes(0x11002, ZYDIS_REGISTER_EDX) && writes(0x11004, ZYDIS_REGISTER_EAX));
+            CHECK(writes(0x11005, ZYDIS_REGISTER_EAX) && !writes(0x11005, ZYDIS_REGISTER_EDX) && !writes(0x11005, ZYDIS_REGISTER_ECX));
+            CHECK(writes(0x11008, ZYDIS_REGISTER_EAX) && writes(0x11008, ZYDIS_REGISTER_EDX));
+            CHECK(writes(0x1100A, ZYDIS_REGISTER_EBP) && writes(0x1100A, ZYDIS_REGISTER_ESP));
+            CHECK(writes(0x1100B, ZYDIS_REGISTER_ESP) && !writes(0x1100B, ZYDIS_REGISTER_EAX));
+            CHECK(writes(0x1100C, ZYDIS_REGISTER_ESP) && writes(0x1100C, ZYDIS_REGISTER_EBX));
+            const Insn* rep_movs = d2.decode(0x1100D);
+            const Insn* rep_stos = d2.decode(0x1100F);
+            const Insn* movs = d2.decode(0x11011);
+            CHECK(rep_movs && rep_movs->has_rep() && writes(0x1100D, ZYDIS_REGISTER_ECX));
+            CHECK(rep_stos && rep_stos->has_rep() && movs && !movs->has_rep() && !writes(0x11011, ZYDIS_REGISTER_ECX));
+            Function fn;
+            fn.start = 0x1100D;
+            fn.insns = {0x1100D, 0x1100F, 0x11011, 0x11012};
+            auto lifted = Lifter(d2).lift(fn);
+            CHECK(lifted.has_value() && lifted->contains("rt::rep_movs(m, esi, edi, ecx, 4u, 0x1100Du);") &&
+                  lifted->contains("rt::rep_stos32(m, edi, ecx, eax, 0x1100Fu);"));
+        }
+    }
+    {
+        // The value ranges forget a register an implicit operand writes: eax
+        // is 0x80 before cbw (0xFF80 after it) and 2 before a cmpxchg that
+        // may load it from memory; a table jump indexed by it is unbounded.
+        auto bytes = make_xbe();
+        constexpr std::array<uint8_t, 29> code = {
+            0xB8, 0x80, 0x00, 0x00, 0x00,              // 11000 mov eax, 0x80
+            0x66, 0x98,                                // 11005 cbw
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x01, 0x00,  // 11007 jmp [4*eax + 0x12000]
+            0xB8, 0x02, 0x00, 0x00, 0x00,              // 1100E mov eax, 2
+            0x0F, 0xB1, 0x11,                          // 11013 cmpxchg [ecx], edx
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x01, 0x00,  // 11016 jmp [4*eax + 0x12000]
+        };
+        std::copy(code.begin(), code.end(), bytes.begin() + 0x1000);
+        auto image = Xbe::parse(bytes);
+        CHECK(image.has_value());
+        if (image) {
+            Decoder d3(*image);
+            for (const auto& [lo, jump] : {std::pair{0x11000u, 0x11007u}, std::pair{0x1100Eu, 0x11016u}}) {
+                std::map<uint32_t, const Insn*> insns;
+                for (uint32_t a = lo; a <= jump;) {
+                    const Insn* in = d3.decode(a);
+                    if (!in) break;
+                    insns[a] = in;
+                    a = in->end();
+                }
+                const uint32_t entry[] = {lo}, want[] = {jump};
+                const auto facts = index_ranges(*image, insns, entry, {}, want);
+                CHECK(facts.contains(jump) && facts.at(jump).index.is_top());
+            }
         }
     }
     // The displacement form of the memory helpers is the 32-bit sum's access.
@@ -1913,6 +2059,30 @@ int main(int argc, char** argv) {
         // (kept out of CHECK: MSVC's preprocessor mangles raw strings when stringizing)
         const std::string expected = R"({"a":7,"b":true,"s":"x\"y","n":null})";
         CHECK(j.str() == expected);
+    }
+    {
+        // Bytes that aren't UTF-8 (a debug path, a section's name, a file
+        // name on Linux) come out as U+FFFD, each: the JSON still parses.
+        JsonWriter j;
+        j.value(std::string_view("a\xFF" "b\xC3\xA9" "\xC0\xAF" "\xF0\x9F\x98\x80" "\xED\xA0\x80" "\xE2\x82"));
+        const std::string r = "\xEF\xBF\xBD";
+        CHECK(j.str() == "\"a" + r + "b\xC3\xA9" + r + r + "\xF0\x9F\x98\x80" + r + r + r + r + r + "\"");
+        Identity named;
+        named.message = "Can't find /tmp/\xFF.";
+        CHECK(to_json(named).contains("\"message\": \"Can't find /tmp/" + r + ".\"}"));
+        // qilin info's JSON: a debug path in another code page, and a title
+        // ID whose top bytes aren't letters (a NUL there once cut the string).
+        auto bytes = make_xbe();
+        put32(bytes, 0x408, 0x00000001);
+        put32(bytes, 0x14C, kBase + 0x310);
+        std::memcpy(&bytes[0x310], "D:\\\xFF.exe", 8);
+        const auto other = Xbe::parse(bytes);
+        CHECK(other.has_value());
+        if (other) {
+            const std::string json = other->to_json();
+            CHECK(json.contains("\"title_id_str\": \"00000001\""));
+            CHECK(json.contains("\"debug_path\": \"D:\\\\" + r + ".exe\""));
+        }
     }
 
     // ---------------------------------------------------------------- game.hpp
