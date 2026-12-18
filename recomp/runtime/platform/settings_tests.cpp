@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <random>
 #include <limits>
 #include <string>
 #include <vector>
@@ -251,6 +252,138 @@ int main() {
         std::vector<std::string> warnings;
         const Settings parsed = parse_settings("[controls]\na = F3, Space\n", warnings);
         CHECK(warnings.empty() && parsed.keys[kCtlA] == std::vector<std::string>{"Space"});
+    }
+
+    // A file saved as UTF-16 (Notepad's "Unicode", either byte order, with
+    // its byte-order mark) reads as the same text in UTF-8, characters
+    // outside the basic plane too; and lines ended by a lone CR (an old Mac
+    // editor's) are lines.
+    {
+        const std::u16string text = u"[sound]\r\nvolume = 33\r\ndevice = Kopfh\u00f6rer \U0001F3A7\r\n[display]\r\nvsync = off\r\n";
+        for (const bool big : {false, true}) {
+            std::string bytes = big ? "\xfe\xff" : "\xff\xfe";
+            for (const char16_t unit : text) {
+                const char high = char(unit >> 8), low = char(unit & 0xFF);
+                bytes.push_back(big ? high : low);
+                bytes.push_back(big ? low : high);
+            }
+            std::vector<std::string> warnings;
+            const Settings s = parse_settings(bytes, warnings);
+            CHECK(warnings.empty() && s.volume == 33 && !s.vsync);
+            CHECK(s.sound_device == "Kopfh\xc3\xb6rer \xf0\x9f\x8e\xa7");
+        }
+        std::vector<std::string> warnings;
+        const Settings mac = parse_settings("[sound]\rvolume = 44\r[display]\rvsync = off\r", warnings);
+        CHECK(warnings.empty() && mac.volume == 44 && !mac.vsync);
+    }
+    // Comments in either INI convention, '#' after a value or ';' starting a
+    // line, are skipped, not warned about.
+    {
+        std::vector<std::string> warnings;
+        const Settings s = parse_settings("; written by hand\n[sound]\n; volume = 3\nvolume = 7 # quieter\n[controls]\na = ;, Z\n", warnings);
+        CHECK(warnings.empty() && s.volume == 7 && s.keys[kCtlA] == std::vector<std::string>({";", "Z"}));
+    }
+    // A warning says what was wrong, so a hand edit can be put right: the
+    // values a setting takes, a name no section has, a section no file has,
+    // a setting before any section.
+    {
+        std::vector<std::string> warnings;
+        (void)parse_settings("volume = 3\n[sound]\nvolume = 150\nchannels = 4\n[display]\nvsink = on\nvsync = maybe\n[audio]\nvolume = 5\n",
+                             warnings);
+        CHECK(warnings.size() == 6);
+        if (warnings.size() == 6) {
+            CHECK(has(warnings[0], "line 1: ") && has(warnings[0], "before any [section]"));
+            CHECK(has(warnings[1], "line 3: ") && has(warnings[1], "0-100 expected"));
+            CHECK(has(warnings[2], "0, 2 or 6 expected"));
+            CHECK(has(warnings[3], "\"vsink\" isn't a setting in [display]"));
+            CHECK(has(warnings[4], "on or off expected"));
+            CHECK(has(warnings[5], "[audio] isn't a section"));
+        }
+        for (const std::string& w : warnings) CHECK(w.ends_with("(ignored)"));
+    }
+    // Lines this version doesn't know (a newer version's setting, a section of
+    // its own) are written back as they were, each in its section, so a save
+    // here doesn't drop them; a known setting's value that can't be read
+    // isn't (the setting's value in effect is written in its place).
+    {
+        std::vector<std::string> warnings;
+        const Settings s = parse_settings("[display]\nvsync = off\nfuture_mode = Bright # a comment\n[controls]\nturbo = on\n"
+                                          "pad_turbo = a\n[Network]\nPort = 1234\n[sound]\nvolume = loud\n",
+                                          warnings);
+        CHECK(warnings.size() == 5 && !s.vsync);
+        const std::string text = settings_text(s);
+        CHECK(has(text, "\nfuture_mode = Bright\n") && has(text, "\nturbo = on\n") && has(text, "\npad_turbo = a\n"));
+        CHECK(has(text, "\n[network]\nPort = 1234\n") && !has(text, "loud"));
+        CHECK(text.find("future_mode") < text.find("[controls]") && text.find("turbo = on") > text.find("[controls]"));
+        CHECK(text.find("turbo = on") < text.find("[sound]") && text.find("pad_turbo = a") < text.find("[sound]"));
+        // Read again and written again: the same text, nothing doubled.
+        warnings.clear();
+        const Settings again = parse_settings(text, warnings);
+        CHECK(warnings.size() == 4 && settings_text(again) == text);
+        // The defaults keep nothing extra.
+        CHECK(default_settings().unknown.empty());
+    }
+    // A key on more than one control (a hand edit) is named, once, with the
+    // controls it presses; the defaults have none.
+    {
+        Settings s = default_settings();
+        CHECK(shared_keys(s).empty());
+        s.keys[kCtlA] = {"Return", "Space"};
+        s.keys[kCtlX] = {"return"};
+        const std::vector<std::string> notes = shared_keys(s);
+        CHECK(notes.size() == 1);
+        if (notes.size() == 1) CHECK(notes[0] == "Return presses all of A, X and Start");
+        s.keys[kCtlX] = {"J"};
+        const std::vector<std::string> two = shared_keys(s);
+        CHECK(two.size() == 1 && two[0] == "Return presses both A and Start");
+    }
+    // A settings file that is a link to a copy elsewhere (a synced folder):
+    // saved through the link, which stays a link. (Where links can't be made
+    // without rights, as on Windows outside developer mode, not checked.)
+    {
+        namespace fs = std::filesystem;
+        const fs::path base = fs::temp_directory_path() / ("qilin-roadrage-settings-link-" + std::to_string(std::random_device{}()));
+        std::error_code ec;
+        fs::remove_all(base, ec);
+        fs::create_directories(base / "synced", ec);
+        fs::create_directories(base / "data", ec);
+        const fs::path copy = base / "synced" / "roadrage.ini";
+        Settings s = default_settings();
+        CHECK(atomic_write(copy, settings_text(s)));
+        fs::create_symlink(copy, settings_file(base / "data"), ec);
+        if (!ec) {
+            s.volume = 12;
+            CHECK(save_settings(base / "data", s));
+            CHECK(fs::is_symlink(fs::symlink_status(settings_file(base / "data"))));
+            std::string text;
+            CHECK(read_file(copy, text));
+            std::vector<std::string> warnings;
+            CHECK(parse_settings(text, warnings).volume == 12 && load_settings(base / "data").volume == 12);
+        }
+        fs::remove_all(base, ec);
+    }
+
+    // A settings file that's there but can't be read (here a folder in its
+    // place; for a player, a cloud copy not downloaded): the defaults, which
+    // are never saved over it, by the menu or anything else.
+    {
+        namespace fs = std::filesystem;
+        const fs::path base = fs::temp_directory_path() / ("qilin-roadrage-settings-unread-" + std::to_string(std::random_device{}()));
+        std::error_code ec;
+        const fs::path fresh = base / "fresh";
+        CHECK(load_settings(fresh).volume == default_settings().volume && fs::is_regular_file(settings_file(fresh), ec));
+        CHECK(!load_settings(fresh).unread);
+        const fs::path blocked = base / "blocked";
+        fs::create_directories(settings_file(blocked), ec);
+        Settings unread = load_settings(blocked);
+        CHECK(unread.unread && unread.volume == default_settings().volume);
+        unread.volume = 9;
+        CHECK(!save_settings(blocked, unread) && fs::is_directory(settings_file(blocked)));
+        Settings kept = load_settings(fresh);
+        kept.unread = true;  // (as if this one, readable now, hadn't been at the start)
+        kept.volume = 9;
+        CHECK(!save_settings(fresh, kept) && load_settings(fresh).volume == default_settings().volume);
+        fs::remove_all(base, ec);
     }
 
     // A data folder outside the code page (on Windows, a Japanese or accented

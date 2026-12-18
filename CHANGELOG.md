@@ -4,6 +4,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- A rumble the game sets once no longer stops after SDL's 65-second limit; the game's rumble resumes when the window gets the focus back, after the settings menu and after the app returns from the background (it stayed off until the game set it again)
+- The press that closes the settings menu (Start, A on Close, Enter) no longer also reaches the game, which could pause it again or choose in its menus
+- roadrage.ini saved as UTF-16 (Notepad's "Unicode") or with old Mac CR line ends is read instead of every setting falling back to its default; whole-line `;` comments are skipped; warnings say what the setting takes ("0-100 expected"), a name not in that section, or a section the file doesn't have
+- Settings this version doesn't know (a newer version's, or your own sections) are kept and written back when the menu saves, instead of dropped
+- A settings file that exists but can't be read (a cloud copy not downloaded, no permission) is no longer overwritten with the defaults when the menu closes or F3/F11 are pressed; a roadrage.ini that is a link (to a synced copy) is saved through the link
+- A keyboard key bound to several controls by hand is named in the log once; the `[controls]` comments sit above their own lines
+- The log says "no key is called" and "a fifth controller isn't used" once, not on every settings change or reconnection
+- qilin_menu_preview applies the controller layout, rumble strength and stick dead zone as the game does, and saves the menu's changes when its window is closed with the menu open
+- DirectSound: a stream paused to start in step with others keeps its envelope's delay and attack instead of starting at full level
 - The window's swapchain is no longer rebuilt (with a wait for the GPU) every frame when the system gives it a size other than the window's own (a compositor's clamp, a HiDPI display); screenshots and read-backs of a window in RGBA order no longer swap red and blue, and a 10-bit or HDR window format is read back as 8-bit instead of past the buffer
 - A texture pack's picture larger than the GPU's largest image (8192 on many phones) is drawn shrunk to fit instead of ending the run; read-backs larger than the GPU allows are refused instead of failing
 - PNG files (screenshots, texture dumps) are written to a `.part` file and renamed, so a full disk leaves no cut-short picture and keeps the one there before

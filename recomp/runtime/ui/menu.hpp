@@ -70,6 +70,8 @@ private:
     qilin::MenuPreviewInput preview_input_;
     void toggle();
     void close();
+    void save();  // the settings to the file, or why not in the log
+    bool told_unread_ = false;
     void draw_menu();
     void draw_hint();
     void draw_frame_times();

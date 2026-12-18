@@ -296,8 +296,7 @@ bool Menu::handle(const SDL_Event& e) {
             }
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame rate counter, kept in the settings
                 s_.performance_overlay = !s_.performance_overlay;
-                if (!platform::save_settings(folder_, s_))
-                    std::printf("qilin_run: the settings can't be saved to %s\n", qilin::utf8_path(platform::settings_file(folder_)).c_str());
+                save();
                 return true;
             }
             break;
@@ -343,12 +342,25 @@ void Menu::toggle() {
     ImGui::GetIO().ClearInputMouse();
 }
 
+void Menu::save() {
+    if (platform::save_settings(folder_, s_)) return;
+    // A file that couldn't be read at the start is left as it is (the
+    // defaults in its place would have replaced the player's settings): said
+    // once, not as a failure each time.
+    if (s_.unread) {
+        if (!std::exchange(told_unread_, true))
+            std::printf("qilin_run: %s couldn't be read at the start, so this run's changes aren't saved to it\n",
+                        qilin::utf8_path(platform::settings_file(folder_)).c_str());
+        return;
+    }
+    std::printf("qilin_run: the settings can't be saved to %s\n", qilin::utf8_path(platform::settings_file(folder_)).c_str());
+}
+
 void Menu::close() {
     // (Saved from the window as it was, a one-off --fullscreen became
     // fullscreen = on for every start after.)
     if (const bool full = window_.fullscreen(); full != window_full_) window_full_ = full, s_.fullscreen = full;
-    if (!platform::save_settings(folder_, s_))
-        std::printf("qilin_run: the settings can't be saved to %s\n", qilin::utf8_path(platform::settings_file(folder_)).c_str());
+    save();
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = peek_ = false;
     preview_input_.clear();
@@ -361,8 +373,7 @@ void Menu::tick() {
     // start (it was saved only when this menu was closed afterwards).
     if (bool full = false; window_.take_fullscreen_switch(&full) && full != s_.fullscreen) {
         s_.fullscreen = full;
-        if (!open_ && !platform::save_settings(folder_, s_))
-            std::printf("qilin_run: the settings can't be saved to %s\n", qilin::utf8_path(platform::settings_file(folder_)).c_str());
+        if (!open_) save();
     }
     if (!ok_) return;
     const uint64_t now = SDL_GetTicks();

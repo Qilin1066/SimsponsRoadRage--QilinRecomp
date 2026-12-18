@@ -253,6 +253,40 @@ int main() {
             focus.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
             input.on_event(focus);
             CHECK(input.state(0).analog[kPadA] == 255);
+            // The game's rumble, kept while the motors rested, is taken up
+            // again with the focus (it stayed off until the game set it
+            // again); so too after the settings menu's pause, with what the
+            // game asked for meanwhile.
+            CHECK(motors.left == 100 && motors.right == 200);
+            input.pause_rumble(true);
+            CHECK(!motors.left && !motors.right);
+            input.rumble(0, 300, 400);
+            CHECK(!motors.left && !motors.right);
+            input.pause_rumble(false);
+            CHECK(motors.left == 300 && motors.right == 400);
+            input.set_rumble(false);
+            CHECK(!motors.left && !motors.right);
+            input.set_rumble(true);
+            CHECK(motors.left == 300 && motors.right == 400);
+            input.rumble(0, 0, 0);
+            CHECK(!motors.left && !motors.right);
+            // The settings menu closed with A still down (on its Close
+            // button): the game doesn't see it until it's let go and
+            // pressed again; the sticks read as they are meanwhile.
+            CHECK(SDL_SetJoystickVirtualAxis(fifth, SDL_GAMEPAD_AXIS_LEFTX, 32767));
+            SDL_UpdateJoysticks();
+            pump();
+            input.hold_until_released();
+            CHECK(input.state(0).connected && input.state(0).analog[kPadA] == 0 && input.state(0).thumbs[0] == 32767);
+            CHECK(SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_SOUTH, false));
+            CHECK(SDL_SetJoystickVirtualAxis(fifth, SDL_GAMEPAD_AXIS_LEFTX, 0));
+            SDL_UpdateJoysticks();
+            pump();
+            CHECK(input.state(0).analog[kPadA] == 0);
+            CHECK(SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_SOUTH, true));
+            SDL_UpdateJoysticks();
+            pump();
+            CHECK(input.state(0).analog[kPadA] == 255);
             SDL_CloseJoystick(fifth);
         }
         for (SDL_JoystickID joystick : extra) CHECK(SDL_DetachVirtualJoystick(joystick));

@@ -127,6 +127,53 @@ bool same_key(std::string_view a, std::string_view b) {
     return std::ranges::equal(a, b, [&](char x, char y) { return lower(x) == lower(y); });
 }
 
+// The file's text as UTF-8 with one '\n' a line: a file saved as UTF-16
+// (Windows Notepad's "Unicode" and "Unicode big endian", told by their
+// byte-order mark) converted, a UTF-8 byte-order mark dropped, and lines
+// ended by "\r\n" or a lone '\r' (an old Mac editor's) taken as lines.
+// Without this a UTF-16 file read as one warning a line and every setting
+// at its default, and a '\r'-only one as a single line.
+std::string normalized_text(const std::string& text) {
+    std::string utf8;
+    const bool le = text.starts_with("\xff\xfe"), be = text.starts_with("\xfe\xff");
+    if (le || be) {
+        const auto unit = [&](size_t at) {
+            const uint32_t first = uint8_t(text[at]), second = uint8_t(text[at + 1]);
+            return be ? (first << 8 | second) : (second << 8 | first);
+        };
+        utf8.reserve(text.size());
+        for (size_t i = 2; i + 1 < text.size(); i += 2) {
+            uint32_t cp = unit(i);
+            if (cp >= 0xD800 && cp < 0xDC00 && i + 3 < text.size()) {
+                const uint32_t low = unit(i + 2);
+                if (low >= 0xDC00 && low < 0xE000) cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00), i += 2;
+            }
+            if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;  // an unpaired surrogate
+            if (cp < 0x80) {
+                utf8.push_back(char(cp));
+            } else if (cp < 0x800) {
+                utf8.push_back(char(0xC0 | cp >> 6)), utf8.push_back(char(0x80 | (cp & 0x3F)));
+            } else if (cp < 0x10000) {
+                utf8.push_back(char(0xE0 | cp >> 12)), utf8.push_back(char(0x80 | (cp >> 6 & 0x3F)));
+                utf8.push_back(char(0x80 | (cp & 0x3F)));
+            } else {
+                utf8.push_back(char(0xF0 | cp >> 18)), utf8.push_back(char(0x80 | (cp >> 12 & 0x3F)));
+                utf8.push_back(char(0x80 | (cp >> 6 & 0x3F))), utf8.push_back(char(0x80 | (cp & 0x3F)));
+            }
+        }
+    } else {
+        utf8 = text.starts_with("\xef\xbb\xbf") ? text.substr(3) : text;
+    }
+    if (utf8.find('\r') == std::string::npos) return utf8;
+    std::string lines;
+    lines.reserve(utf8.size());
+    for (size_t i = 0; i < utf8.size(); ++i) {
+        if (utf8[i] != '\r') lines.push_back(utf8[i]);
+        else if (i + 1 == utf8.size() || utf8[i + 1] != '\n') lines.push_back('\n');
+    }
+    return lines;
+}
+
 // In any case ("On", "TRUE"): roadrage.ini is edited by hand too (the
 // players' READMEs say so), and "fullscreen = True" was ignored with a warning.
 bool read_bool(const std::string& v, bool* out) {
@@ -147,6 +194,9 @@ bool read_uint(std::string_view v, uint32_t lo, uint32_t hi, uint32_t* out) {
     return true;
 }
 const char* on(bool b) { return b ? "on" : "off"; }
+bool known_section(std::string_view section) {
+    return section == "display" || section == "controls" || section == "sound" || section == "console";
+}
 // "auto" (0:0), or W:H with both 1-10000.
 bool read_aspect(const std::string& v, uint32_t* w, uint32_t* h) {
     if (v == "auto") return *w = 0, *h = 0, true;
@@ -247,6 +297,11 @@ std::string settings_text(const Settings& s) {
         return settings_text(saved);
     }
     std::ostringstream o;
+    // The lines kept from the file read (Settings::unknown) at their section's end.
+    const auto kept = [&](std::string_view section) {
+        for (const auto& [where, line] : s.unknown)
+            if (where == section) o << line << "\n";
+    };
     o << "# The Simpsons: Road Rage QilinRecomp: settings. The settings menu (F1 or Esc in the\n"
          "# game, or Back and Start together on a controller) changes them and writes\n"
          "# them here; this file can be edited by hand too.\n\n";
@@ -320,16 +375,19 @@ std::string settings_text(const Settings& s) {
          "# its edges, 0 against them).\n"
          "hud_placement = " << (s.hud_placement == Settings::HudPlacement::Custom ? "custom" : "original") << "\n"
          "hud_inset_x = " << s.hud_inset_x << "\n"
-         "hud_inset_y = " << s.hud_inset_y << "\n\n";
-    o << "[controls]\n"
-         "# Controllers use the Xbox controller's layout. These are the keyboard's\n"
-         "# keys (SDL's names, several separated by commas; empty for none).\n"
+         "hud_inset_y = " << s.hud_inset_y << "\n";
+    kept("display");
+    o << "\n[controls]\n"
+         "# The controllers' rumble: on or off.\n"
          "rumble = " << on(s.rumble) << "\n"
          "# The rumble's strength: 0-100 percent of what the game asks for.\n"
          "rumble_strength = " << s.rumble_strength << "\n"
          "# How much of each stick's travel from the centre reads as the centre,\n"
          "# 0-50 percent (the rest stretched over the whole range); 0: the game's own only.\n"
-         "stick_deadzone = " << s.stick_deadzone << "\n";
+         "stick_deadzone = " << s.stick_deadzone << "\n"
+         "# The keyboard's keys for each of the Xbox controller's controls (SDL's\n"
+         "# names, several separated by commas; empty for none). A key on two\n"
+         "# controls presses both.\n";
     for (uint32_t c = 0; c < kControlCount; ++c) {
         o << control_name(Control(c)) << " = ";
         for (size_t k = 0; k < s.keys[c].size(); ++k) o << (k ? ", " : "") << write_string(s.keys[c][k]);
@@ -339,6 +397,7 @@ std::string settings_text(const Settings& s) {
          "# one of the names above (the controller's own, in the Xbox layout), or none.\n";
     for (uint32_t c = 0; c < kControlCount; ++c)
         o << "pad_" << control_name(Control(c)) << " = " << (s.pad[c] < kControlCount ? control_name(s.pad[c]) : "none") << "\n";
+    kept("controls");
     o << "\n[sound]\n"
          "# 0-100.\n"
          "volume = " << s.volume << "\n"
@@ -348,23 +407,57 @@ std::string settings_text(const Settings& s) {
          "channels = " << s.channels << "\n"
          "# The playback device, by its name as the settings menu lists it; empty: the\n"
          "# system's default, followed when that changes. From the next start.\n"
-         "device = " << write_string(s.sound_device) << "\n\n";
-    o << "[console]\n"
+         "device = " << write_string(s.sound_device) << "\n";
+    kept("sound");
+    o << "\n[console]\n"
          "# The game's language: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian (on this\n"
          "# disc only the loading screen's caption; menus and voices stay English). From the next start.\n"
          "language = " << s.language << "\n";
+    kept("console");
+    // Sections this version doesn't have, in the order the file had them.
+    std::vector<std::string_view> others;
+    for (const auto& [where, line] : s.unknown)
+        if (!known_section(where) && std::ranges::find(others, std::string_view(where)) == others.end()) others.push_back(where);
+    for (const std::string_view section : others) {
+        o << "\n[" << section << "]\n";
+        kept(section);
+    }
     return o.str();
+}
+
+std::vector<std::string> shared_keys(const Settings& s) {
+    std::vector<std::string> notes;
+    for (uint32_t c = 0; c < kControlCount; ++c) {
+        for (const std::string& key : s.keys[c]) {
+            // Said once, at the key's first control: the others it's also on.
+            bool earlier = false;
+            for (uint32_t e = 0; e < c && !earlier; ++e)
+                earlier = std::ranges::any_of(s.keys[e], [&](const std::string& k) { return same_key(k, key); });
+            if (earlier) continue;
+            std::vector<const char*> controls = {control_label(Control(c))};
+            for (uint32_t other = c + 1; other < kControlCount; ++other)
+                if (std::ranges::any_of(s.keys[other], [&](const std::string& k) { return same_key(k, key); }))
+                    controls.push_back(control_label(Control(other)));
+            if (controls.size() < 2) continue;
+            std::string note = key + " presses " + (controls.size() == 2 ? "both " : "all of ") + controls[0];
+            for (size_t k = 1; k < controls.size(); ++k) note += std::string(k + 1 == controls.size() ? " and " : ", ") + controls[k];
+            notes.push_back(std::move(note));
+        }
+    }
+    return notes;
 }
 
 Settings parse_settings(const std::string& text, std::vector<std::string>& warnings) {
     Settings s = default_settings();
-    std::istringstream in(text.starts_with("\xef\xbb\xbf") ? text.substr(3) : text);  // a byte-order mark from an editor
+    std::istringstream in(normalized_text(text));  // UTF-16, a byte-order mark, CR line ends
     std::string line, section;
     bool fsr3_on = false;  // antialiasing = fsr3, in fsr3_mode
     Settings::Fsr3 fsr3_mode = Settings::Fsr3::Native;
     for (int n = 1; std::getline(in, line); ++n) {
         line = trim(line.substr(0, separator(line, '#')));
-        if (line.empty()) continue;
+        // Empty, or a whole-line comment in the other INI convention (';'),
+        // which a hand edit may use: neither is a setting.
+        if (line.empty() || line.front() == ';') continue;
         if (line.front() == '[' && line.back() == ']') {
             section = lower(trim(line.substr(1, line.size() - 2)));
             continue;
@@ -378,23 +471,36 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         // Names and words are read whatever their case ("Scaling = Fit", as a
         // hand edit may have it); the keyboard keys and the sound device keep theirs.
         const std::string key = lower(trim(line.substr(0, eq))), v = trim(line.substr(eq + 1)), lv = lower(v);
-        bool ok = true;
+        bool ok = true, known = true;
+        // What a refused value should have been, for the warning ("0-100", "on or off").
+        std::string expect;
+        const auto flag = [&](bool* out) {
+            expect = "on or off";
+            return read_bool(v, out);
+        };
+        const auto number = [&](uint32_t lo, uint32_t hi, uint32_t* out) {
+            expect = std::to_string(lo) + "-" + std::to_string(hi);
+            return read_uint(v, lo, hi, out);
+        };
         if (section == "display") {
-            if (key == "fullscreen") ok = read_bool(v, &s.fullscreen);
+            if (key == "fullscreen") ok = flag(&s.fullscreen);
             else if (key == "scaling") {
+                expect = "integer, fit or stretch";
                 if (lv == "integer") s.scaling = Settings::Scaling::Integer;
                 else if (lv == "fit") s.scaling = Settings::Scaling::Fit;
                 else if (lv == "stretch") s.scaling = Settings::Scaling::Stretch;
                 else ok = false;
-            } else if (key == "smooth") ok = read_bool(v, &s.smooth);
-            else if (key == "fsr") ok = read_bool(v, &s.fsr);
-            else if (key == "sharpness") ok = read_uint(v, 0, 100, &s.sharpness);
+            } else if (key == "smooth") ok = flag(&s.smooth);
+            else if (key == "fsr") ok = flag(&s.fsr);
+            else if (key == "sharpness") ok = number(0, 100, &s.sharpness);
             else if (key == "antialiasing") {
+                expect = "off, smaa or fsr3";
                 ok = lv == "smaa" || lv == "off" || lv == "fsr3";
                 if (ok) s.smaa = lv == "smaa", fsr3_on = lv == "fsr3";
             } else if (key == "fsr3_frame_generation") {
-                ok = read_bool(v, &s.fsr3_fg);
+                ok = flag(&s.fsr3_fg);
             } else if (key == "fsr3_mode") {
+                expect = "native, quality, balanced or performance";
                 ok = true;
                 if (lv == "native") fsr3_mode = Settings::Fsr3::Native;
                 else if (lv == "quality") fsr3_mode = Settings::Fsr3::Quality;
@@ -403,44 +509,53 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             }
             else if (key == "look") {
+                expect = "plain or crt";
                 if (lv == "plain") s.look = Settings::Look::Plain;
                 else if (lv == "crt") s.look = Settings::Look::Crt;
                 else ok = false;
-            } else if (key == "scanlines") ok = read_uint(v, 0, 100, &s.scanlines);
-            else if (key == "mask") ok = read_uint(v, 0, 100, &s.mask);
-            else if (key == "vsync") ok = read_bool(v, &s.vsync);
+            } else if (key == "scanlines") ok = number(0, 100, &s.scanlines);
+            else if (key == "mask") ok = number(0, 100, &s.mask);
+            else if (key == "vsync") ok = flag(&s.vsync);
             else if (key == "frame_rate") {
+                expect = "original, 60, display or unlimited";
                 if (lv == "original") s.frame_rate = Settings::FrameRate::Original;
                 else if (lv == "60") s.frame_rate = Settings::FrameRate::Sixty;
                 else if (lv == "display") s.frame_rate = Settings::FrameRate::Display;
                 else if (lv == "unlimited") s.frame_rate = Settings::FrameRate::Unlimited;
                 else ok = false;
-            } else if (key == "low_latency") ok = read_bool(v, &s.low_latency);
-            else if (key == "performance_overlay") ok = read_bool(v, &s.performance_overlay);
-            else if (key == "anisotropy") ok = read_uint(v, 1, 16, &s.anisotropy);
-            else if (key == "texture_packs") ok = read_bool(v, &s.texture_packs);
-            else if (key == "dump_textures") ok = read_bool(v, &s.dump_textures);
-            else if (key == "aspect") ok = read_aspect(lv, &s.aspect_w, &s.aspect_h);
+            } else if (key == "low_latency") ok = flag(&s.low_latency);
+            else if (key == "performance_overlay") ok = flag(&s.performance_overlay);
+            else if (key == "anisotropy") ok = number(1, 16, &s.anisotropy);
+            else if (key == "texture_packs") ok = flag(&s.texture_packs);
+            else if (key == "dump_textures") ok = flag(&s.dump_textures);
+            else if (key == "aspect") {
+                expect = "auto or width:height";
+                ok = read_aspect(lv, &s.aspect_w, &s.aspect_h);
+            }
             else if (key == "hud") {
+                expect = "edges, middle or stretched";
                 if (lv == "edges") s.hud = Settings::Hud::Edges;
                 else if (lv == "middle") s.hud = Settings::Hud::Middle;
                 else if (lv == "stretched") s.hud = Settings::Hud::Stretched;
                 else ok = false;
             } else if (key == "hud_placement") {
+                expect = "original or custom";
                 if (lv == "original") s.hud_placement = Settings::HudPlacement::Original;
                 else if (lv == "custom") s.hud_placement = Settings::HudPlacement::Custom;
                 else ok = false;
-            } else if (key == "hud_inset_x") ok = read_uint(v, 0, 25, &s.hud_inset_x);
-            else if (key == "hud_inset_y") ok = read_uint(v, 0, 25, &s.hud_inset_y);
-            else if (key == "resolution") ok = lv == "auto" ? (s.resolution = 0, true) : read_uint(v, 1, 4, &s.resolution);
-            else ok = false;
+            } else if (key == "hud_inset_x") ok = number(0, 25, &s.hud_inset_x);
+            else if (key == "hud_inset_y") ok = number(0, 25, &s.hud_inset_y);
+            else if (key == "resolution") {
+                ok = lv == "auto" ? (s.resolution = 0, true) : number(1, 4, &s.resolution);
+                expect = "auto or 1-4";
+            } else ok = known = false;
         } else if (section == "controls") {
             if (key == "rumble") {
-                ok = read_bool(v, &s.rumble);
+                ok = flag(&s.rumble);
             } else if (key == "rumble_strength") {
-                ok = read_uint(v, 0, 100, &s.rumble_strength);
+                ok = number(0, 100, &s.rumble_strength);
             } else if (key == "stick_deadzone") {
-                ok = read_uint(v, 0, 50, &s.stick_deadzone);
+                ok = number(0, 50, &s.stick_deadzone);
             } else if (key.starts_with("pad_")) {
                 const auto control_named = [](std::string_view name) {
                     uint32_t c = 0;
@@ -448,14 +563,17 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                     return c;
                 };
                 const uint32_t c = control_named(std::string_view(key).substr(4)), from = lv == "none" ? uint32_t(kControlCount) : control_named(lv);
-                ok = c < kControlCount && (from < kControlCount || lv == "none");
+                known = c < kControlCount;
+                expect = "a control's name (as in the key lines) or none";
+                ok = known && (from < kControlCount || lv == "none");
                 if (ok) s.pad[c] = Control(from);
             } else {
                 uint32_t c = 0;
                 while (c < kControlCount && key != control_name(Control(c))) ++c;
                 if (c == kControlCount) {
-                    ok = false;
+                    ok = known = false;
                 } else {
+                    expect = "key names separated by commas, any quotes closed";
                     std::vector<std::string> keys;
                     for (size_t start = 0; start < v.size();) {
                         const size_t size = separator(std::string_view(v).substr(start), ',');
@@ -474,27 +592,42 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 }
             }
         } else if (section == "sound") {
-            if (key == "volume") ok = read_uint(v, 0, 100, &s.volume);
-            else if (key == "mute_unfocused") ok = read_bool(v, &s.mute_unfocused);
+            if (key == "volume") ok = number(0, 100, &s.volume);
+            else if (key == "mute_unfocused") ok = flag(&s.mute_unfocused);
             else if (key == "channels") {
                 uint32_t asked = 0;
                 ok = read_uint(v, 0, 6, &asked) && (asked == 0 || asked == 2 || asked == 6);
                 if (ok) s.channels = asked;
+                expect = "0, 2 or 6";
             } else if (key == "device") {
                 ok = read_string(v, s.sound_device);
+                expect = "a device's name, any quotes closed";
             }
-            else ok = false;
+            else ok = known = false;
         } else if (section == "console") {
             if (key == "language") {
                 uint32_t asked = 0;
                 ok = read_uint(v, 1, 6, &asked) && asked != 2;  // 2 Japanese: not on this disc
                 if (ok) s.language = asked;
+                expect = "1, 3, 4, 5 or 6";
             }
-            else ok = false;
+            else ok = known = false;
         } else {
-            ok = false;
+            ok = known = false;
         }
-        if (!ok) warn("can't read \"" + line + "\"");
+        if (ok) continue;
+        // A name this version doesn't know, in a section: kept to be written
+        // back as it is (a newer version's setting lost nothing by a save
+        // here). A value that can't be read is a known setting's: written
+        // back with the setting's value in effect.
+        if (!known && !section.empty()) s.unknown.emplace_back(section, line);
+        // Said so a hand edit can be put right: a name no section has, or a
+        // section no file has, or the values the setting takes.
+        if (!known && section.empty()) warn("\"" + line + "\" is before any [section]");
+        else if (!known && !known_section(section))
+            warn("[" + section + "] isn't a section of this file, so \"" + line + "\" isn't read");
+        else if (!known) warn("\"" + key + "\" isn't a setting in [" + section + "]");
+        else warn("can't read \"" + line + "\"" + (expect.empty() ? std::string() : ": " + expect + " expected"));
     }
     s.fsr3 = fsr3_on ? fsr3_mode : Settings::Fsr3::Off;
     return s;
@@ -547,24 +680,39 @@ Settings load_settings(const std::filesystem::path& folder) {
         }
         // Another process may have published its settings while this one started.
         if (!read_file(path, text)) {
-            std::printf("qilin_run: can't read or initialize the settings at %s; using defaults\n",
-                        qilin::utf8_path(path).c_str());
-            return defaults;
+            Settings unread = defaults;
+            unread.unread = std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
+            std::printf("qilin_run: can't read or initialize the settings at %s; using defaults%s\n", qilin::utf8_path(path).c_str(),
+                        unread.unread ? " (the file is left as it is: changes made in this run aren't saved to it)" : "");
+            return unread;
         }
     }
     std::vector<std::string> warnings;
     Settings s = parse_settings(text, warnings);
     for (const std::string& w : warnings) std::printf("qilin_run: %s, %s\n", qilin::utf8_path(path).c_str(), w.c_str());
+    for (const std::string& k : shared_keys(s)) std::printf("qilin_run: %s: the keyboard's %s\n", qilin::utf8_path(path).c_str(), k.c_str());
     return s;
 }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {
+    // The defaults in place of a file that couldn't be read: written, they
+    // replaced the player's settings (the menu saves as it closes, F3 and
+    // F11 at once).
+    if (s.unread) return false;
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
     if (ec) return false;
+    // A settings file that is a link (to a copy kept in a synced or shared
+    // folder) is written where it points: replacing the link itself with a
+    // file cut the player's copy off without a word.
+    std::filesystem::path path = settings_file(folder);
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(path, ec)) && !ec) {
+        const std::filesystem::path target = std::filesystem::canonical(path, ec);
+        if (!ec) path = target;
+    }
     // Replaced whole through a checked, synced temporary (file_store.hpp): a
     // full disk or a crash leaves the settings that were there.
-    return atomic_write(settings_file(folder), settings_text(s));
+    return atomic_write(path, settings_text(s));
 }
 
 }  // namespace qilin::platform

@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace qilin::platform {
@@ -102,6 +103,14 @@ struct Settings {
     std::string sound_device;          // the playback device by its name; empty: the system's default, followed when it changes
     // [console]: what the game reads as the Xbox's own settings
     uint32_t language = 1;             // XC_LANGUAGE: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian
+    // Lines this version doesn't know (a setting a newer version wrote, or a
+    // section of its own), by their section's name: written back as they
+    // were, in their section, so saving here doesn't drop them.
+    std::vector<std::pair<std::string, std::string>> unknown;
+    // The file is there but couldn't be read (a cloud copy not downloaded,
+    // held by another program, no permission): these are the defaults, and
+    // save_settings won't write them over the player's own.
+    bool unread = false;
 };
 
 // How many times smaller FSR 3 draws the scene in each mode (1 off and native).
@@ -131,5 +140,9 @@ std::filesystem::path default_data_folder();
 void set_original_display(Settings& s, bool original);
 std::string settings_text(const Settings& s);
 Settings parse_settings(const std::string& text, std::vector<std::string>& warnings);
+// A key given to more than one control (a hand edit: the menu moves a key
+// it's given), which presses them all: one line for each, for the log and
+// the menu ("Return presses both A and Start"). Empty when there's none.
+std::vector<std::string> shared_keys(const Settings& s);
 
 }  // namespace qilin::platform
