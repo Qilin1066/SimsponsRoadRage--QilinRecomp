@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- A controller only Windows' XInput sees (SDL lists none) now opens the settings menu with Back and Start, moves about it, comes back from looking at the picture, can have its buttons set on the Controls page, and is listed there instead of "None connected"
 - `Analyse game.bat` also finds Visual Studio 2026 and passes over one without the C++ tools, needs Git only with `-Pull`, and opens its file picker on top of the console
 - `Play Road Rage.bat`, `Update Road Rage.bat` and `Analyse game.bat` work when the project folder is on a network share (`\\server\...`), where `cd` can't go and the script wasn't found
 - The build script finds Visual Studio 2026 and uses its generator (an older CMake on the PATH that doesn't know it is passed over for Visual Studio's own), and passes over a Visual Studio without the C++ tools, saying what to add

@@ -63,6 +63,11 @@ public:
     void on_event(const SDL_Event& e);  // connections, removals and the window's focus; the window forwards relevant events
 
     PadState state(uint32_t port) const;  // as of the last events handled
+    // A controller SDL doesn't list, read through Windows' XInput directly:
+    // its state as it is (the Xbox layout, before the settings' layout and
+    // dead zone), for the settings menu, which otherwise sees only SDL's
+    // events. False when there is none (always, off Windows).
+    bool direct_pad(uint32_t port, PadState* out) const;
     uint32_t connected_ports() const;     // bit n: port n has a controller (or the keyboard)
     // A stable identity until the device leaves the port, or zero when absent.
     // Port 1 is always the virtual keyboard and controller combination.
@@ -134,6 +139,10 @@ bool hold_key(const std::string& name, bool down);
 // by a stick direction or trigger needs it pushed a quarter of the way; a
 // stick direction or trigger pressed by a button is pushed fully.
 PadState remap_pad(const PadState& raw, const PadMap& map);
+// A controller's state as the controls it presses (bit c: Control c): a
+// button, a stick pushed most of the way one way, an analog button or
+// trigger pressed most of the way. What the settings menu binds.
+uint32_t pressed_controls(const PadState& s);
 
 // A stick's dead zone, round: within `percent` (0-50) of its travel from
 // the centre it reads as the centre; beyond, the rest of its travel is

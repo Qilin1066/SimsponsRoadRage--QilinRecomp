@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <cstdio>
 #include <memory>
@@ -118,8 +119,9 @@ void apply_menu_size(SDL_Window* window) {
 }  // namespace
 
 Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings& settings, std::filesystem::path folder,
-           std::function<void(const platform::Settings&)> apply, std::string game_title, bool fixed_game_aspect, bool custom_hud)
-    : window_(window), renderer_(renderer), s_(settings), folder_(std::move(folder)), apply_(std::move(apply)),
+           std::function<void(const platform::Settings&)> apply, std::string game_title, bool fixed_game_aspect, bool custom_hud,
+           platform::Input* input)
+    : input_(input), window_(window), renderer_(renderer), s_(settings), folder_(std::move(folder)), apply_(std::move(apply)),
       game_title_(std::move(game_title)), fixed_game_aspect_(fixed_game_aspect), custom_hud_(custom_hud) {
     window_full_ = window_.fullscreen();
     gfx::Overlay o;
@@ -227,19 +229,7 @@ bool Menu::handle(const SDL_Event& e) {
         else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) from = axis_pushed;
         else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE) capture_ = -1, note_ = "Unchanged.";
         if (capture_ >= 0 && SDL_GetTicks() >= capture_until_) capture_ = -1, from = -1, note_ = "Nothing was pressed: unchanged.";
-        if (from >= 0) {
-            const auto bound = platform::Control(from);
-            note_.clear();
-            for (uint32_t c = 0; c < platform::kControlCount; ++c)  // a button presses one control: the two swap
-                if (int(c) != capture_ && s_.pad[c] == bound) {
-                    s_.pad[c] = s_.pad[size_t(capture_)];
-                    note_ = std::string(platform::control_label(platform::Control(c))) + " now has " + pad_label(s_.pad[c]) + ".";
-                }
-            s_.pad[size_t(capture_)] = bound;
-            capture_ = -1;
-            pad_quiet_ = true;
-            changed();
-        }
+        if (from >= 0) bind_pad(platform::Control(from));
         switch (e.type) {
             case SDL_EVENT_KEY_DOWN:
             case SDL_EVENT_KEY_UP:
@@ -368,6 +358,112 @@ void Menu::close() {
     note_.clear();
 }
 
+void Menu::bind_pad(platform::Control bound) {
+    if (capture_ < 0) return;
+    note_.clear();
+    for (uint32_t c = 0; c < platform::kControlCount; ++c)  // a button presses one control: the two swap
+        if (int(c) != capture_ && s_.pad[c] == bound) {
+            s_.pad[c] = s_.pad[size_t(capture_)];
+            note_ = std::string(platform::control_label(platform::Control(c))) + " now has " + pad_label(s_.pad[c]) + ".";
+        }
+    s_.pad[size_t(capture_)] = bound;
+    capture_ = -1;
+    pad_quiet_ = true;
+    changed();
+}
+
+// A controller SDL doesn't list, read through Windows' XInput (seen in the
+// field: Windows had it, SDL none for the whole run), plays the game through
+// Input; the menu, which saw only SDL's events, couldn't be opened with Back
+// and Start or worked with it. Here its state is looked at once a frame
+// (each few milliseconds while the menu is up) for what SDL's events give.
+void Menu::direct_pads() {
+    if (!input_) return;
+    using namespace platform;
+    const bool focused = (SDL_GetWindowFlags(window_.sdl()) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    bool toggle_wanted = false;
+    for (uint32_t port = 0; port < direct_.size(); ++port) {
+        PadState now{};
+        direct_there_[port] = input_->direct_pad(port, &now);
+        if (!direct_there_[port] || !focused) now = PadState{};  // (without the focus, as let go)
+        const PadState was = std::exchange(direct_[port], now);
+        const uint32_t id = 0xFFFFFFF0u + port;  // apart from SDL's joystick ids (counted up from 1)
+        if (!direct_there_[port]) {
+            menu_shortcut_.remove(id);
+            continue;
+        }
+        const bool allowed = !peek_ && !preview_input_.waiting() && capture_ < 0;
+        for (const bool start : {false, true}) {  // Back first: both in one look are the pair
+            const uint16_t bit = start ? kPadStart : kPadBack;
+            const bool down = (now.buttons & bit) != 0;
+            if (down != ((was.buttons & bit) != 0) && menu_shortcut_.button(id, start, down, open_, allowed)) toggle_wanted = true;
+        }
+        const uint32_t pressed = platform::pressed_controls(now) & ~platform::pressed_controls(was);
+        if (peek_ && pressed) {  // any button comes back from looking at the picture, and isn't also the menu's
+            peek_ = false;
+            pad_quiet_ = true;
+            auto& io = ImGui::GetIO();
+            io.ClearEventsQueue();
+            io.ClearInputKeys();
+            io.ClearInputMouse();
+        } else if (capture_ >= 0 && capture_pad_ && pressed) {
+            bind_pad(Control(std::countr_zero(pressed)));
+        }
+    }
+    if (toggle_wanted) toggle();
+}
+
+bool Menu::direct_held() const {
+    return std::ranges::any_of(direct_, [](const platform::PadState& s) {
+        return s.buttons || std::ranges::any_of(s.analog, [](uint8_t v) { return v > 24; }) ||
+               std::ranges::any_of(s.thumbs, [](int16_t v) { return v > 8000 || v < -8000; });
+    });
+}
+
+// The direct controllers' buttons and sticks to ImGui (the strongest of
+// them, as SDL's backend merges its controllers), after its own frame.
+void Menu::direct_nav() {
+    if (!input_ || std::ranges::none_of(direct_there_, [](bool b) { return b; })) return;
+    using namespace platform;
+    ImGuiIO& io = ImGui::GetIO();
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    const auto strongest = [&](auto value) {
+        float v = 0.0f;
+        for (uint32_t port = 0; port < direct_.size(); ++port)
+            if (direct_there_[port]) v = std::max(v, std::clamp(value(direct_[port]), 0.0f, 1.0f));
+        return v;
+    };
+    static constexpr std::pair<ImGuiKey, uint16_t> kButtons[] = {
+        {ImGuiKey_GamepadStart, kPadStart},       {ImGuiKey_GamepadBack, kPadBack},       {ImGuiKey_GamepadDpadLeft, kPadLeft},
+        {ImGuiKey_GamepadDpadRight, kPadRight},   {ImGuiKey_GamepadDpadUp, kPadUp},       {ImGuiKey_GamepadDpadDown, kPadDown},
+        {ImGuiKey_GamepadL3, kPadLeftThumb},      {ImGuiKey_GamepadR3, kPadRightThumb}};
+    for (const auto& [key, bit] : kButtons)
+        io.AddKeyEvent(key, strongest([bit](const PadState& s) { return (s.buttons & bit) ? 1.0f : 0.0f; }) >= 0.5f);
+    static constexpr std::pair<ImGuiKey, PadAnalog> kAnalogButtons[] = {
+        {ImGuiKey_GamepadFaceDown, kPadA}, {ImGuiKey_GamepadFaceRight, kPadB}, {ImGuiKey_GamepadFaceLeft, kPadX},
+        {ImGuiKey_GamepadFaceUp, kPadY},   {ImGuiKey_GamepadL1, kPadWhite},    {ImGuiKey_GamepadR1, kPadBlack}};
+    for (const auto& [key, a] : kAnalogButtons)
+        io.AddKeyEvent(key, strongest([a](const PadState& s) { return float(s.analog[a]) / 255.0f; }) >= 0.5f);
+    // Triggers from rest, the sticks past SDL's suggested dead zone (8000), as the backend reads SDL's.
+    for (const auto& [key, a] : {std::pair{ImGuiKey_GamepadL2, kPadLeftTrigger}, std::pair{ImGuiKey_GamepadR2, kPadRightTrigger}}) {
+        const float v = strongest([a](const PadState& s) { return float(s.analog[a]) / 255.0f; });
+        io.AddKeyAnalogEvent(key, v > 0.1f, v);
+    }
+    struct Stick {
+        ImGuiKey key;
+        int axis;
+        float sign;
+    };
+    static constexpr Stick kSticks[] = {
+        {ImGuiKey_GamepadLStickLeft, 0, -1.0f}, {ImGuiKey_GamepadLStickRight, 0, 1.0f}, {ImGuiKey_GamepadLStickUp, 1, 1.0f},
+        {ImGuiKey_GamepadLStickDown, 1, -1.0f}, {ImGuiKey_GamepadRStickLeft, 2, -1.0f}, {ImGuiKey_GamepadRStickRight, 2, 1.0f},
+        {ImGuiKey_GamepadRStickUp, 3, 1.0f},    {ImGuiKey_GamepadRStickDown, 3, -1.0f}};
+    for (const Stick& stick : kSticks) {
+        const float v = strongest([&stick](const PadState& s) { return (stick.sign * float(s.thumbs[stick.axis]) - 8000.0f) / (32767.0f - 8000.0f); });
+        io.AddKeyAnalogEvent(stick.key, v > 0.1f, v);
+    }
+}
+
 void Menu::tick() {
     // Full screen as last left with F11 or Alt+Enter, kept for the next
     // start (it was saved only when this menu was closed afterwards).
@@ -378,6 +474,7 @@ void Menu::tick() {
     if (!ok_) return;
     const uint64_t now = SDL_GetTicks();
     if (capture_ >= 0 && now >= capture_until_) capture_ = -1, note_ = "Nothing was pressed: unchanged.";
+    direct_pads();
     const bool hint = !open_ && (now < hint_until_ || now < banner_until_);
     const bool counter = !open_ && s_.performance_overlay;
     if (!open_ && !hint && !counter) {
@@ -391,9 +488,10 @@ void Menu::tick() {
     ImGui_ImplVulkan_NewFrame();
     apply_menu_size(window_.sdl());
     ImGui_ImplSDL3_NewFrame();
+    direct_nav();
     // While a controller's button is being set, and after until it's let go, the menu doesn't move with it
     // (ImGui would see the held button as pressed afresh once it's back).
-    if (pad_quiet_ && !pad_held()) pad_quiet_ = false;
+    if (pad_quiet_ && !pad_held() && !direct_held()) pad_quiet_ = false;
     const bool pad_quiet = pad_quiet_ || (capture_ >= 0 && capture_pad_);
     if (!((SDL_GetWindowFlags(window_.sdl()) & SDL_WINDOW_INPUT_FOCUS)) || peek_ || preview_input_.waiting() || pad_quiet)
         ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
@@ -704,12 +802,16 @@ void Menu::controls_page() {
     ImGui::SeparatorText("Controllers");
     int n = 0;
     SDL_JoystickID* ids = SDL_GetGamepads(&n);
-    if (n == 0) ImGui::TextDisabled("None connected: the keyboard plays controller 1.");
     for (int i = 0; i < n; ++i) {
         const char* name = SDL_GetGamepadNameForID(ids[i]);
         ImGui::BulletText("%s", name ? name : "A controller");
     }
     SDL_free(ids);
+    // (One read through Windows' XInput, which SDL didn't list, was left out:
+    // "None connected" with a controller in the hand.)
+    for (uint32_t port = 0; port < direct_there_.size(); ++port)
+        if (direct_there_[port]) ImGui::BulletText("Controller %u (read through Windows' XInput)", port + 1), ++n;
+    if (n == 0) ImGui::TextDisabled("None connected: the keyboard plays controller 1.");
     if (ImGui::Checkbox("Rumble", &s_.rumble)) changed();
     if (s_.rumble) {
         int strength = int(s_.rumble_strength);

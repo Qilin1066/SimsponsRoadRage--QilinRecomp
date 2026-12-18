@@ -2409,7 +2409,7 @@ void swap(rt::Context& c) {
                                                 apply_settings(d, s);
                                                 d.settings_changed = true;
                                             }, d.config.game_title, d.config.boot_aspect != 0,
-                                            g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kRoadRageD3d);
+                                            g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kRoadRageD3d, d.config.input);
         if (m->ok()) d.menu = std::move(m);
     }
     // The menu open: the game stands still under it. Its frame is shown again

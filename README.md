@@ -76,7 +76,7 @@ In F1, tick **Original** to compare the original picture with your current displ
 
 ### Play
 
-- **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble (its strength set in the menu) and a stick dead zone of your choice; Windows' XInput is read directly when SDL sees none.
+- **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble (its strength set in the menu) and a stick dead zone of your choice; Windows' XInput is read directly when SDL sees none, for the game and the settings menu alike.
 - **Keyboard** — plays controller 1, with keys rebound in the menu.
 - **Rebinding** — the menu's Controls page sets each control's keys and controller button (or stick direction or trigger): click it, then press the new one; Esc cancels and **Back to the defaults** resets them all.
 - **Sound** — 5.1 surround or stereo, on the sound device you choose; muted while another window is in front, if you like.

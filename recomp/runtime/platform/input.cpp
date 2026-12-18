@@ -99,6 +99,29 @@ XInputApi& xinput() {
     static XInputApi api;
     return api;
 }
+
+// Windows' XInput slot `port` as the Xbox controller reads it, or false with
+// nothing there. Its buttons' low byte and its sticks are the Xbox
+// controller's own layout (y positive up); the shoulders are White and
+// Black, as SDL's are read.
+bool xinput_pad(uint32_t port, PadState& s) {
+    XiState xi{};
+    if (!xinput().read(port, &xi)) return false;
+    s = PadState{};
+    s.connected = true;
+    s.buttons = uint16_t(xi.pad.buttons & 0xFF);
+    auto digital = [&](PadAnalog a, uint32_t bit) { s.analog[a] = (xi.pad.buttons & bit) ? 255 : 0; };
+    digital(kPadA, 0x1000);
+    digital(kPadB, 0x2000);
+    digital(kPadX, 0x4000);
+    digital(kPadY, 0x8000);
+    digital(kPadWhite, 0x0100);
+    digital(kPadBlack, 0x0200);
+    s.analog[kPadLeftTrigger] = xi.pad.left_trigger;
+    s.analog[kPadRightTrigger] = xi.pad.right_trigger;
+    s.thumbs[0] = xi.pad.lx, s.thumbs[1] = xi.pad.ly, s.thumbs[2] = xi.pad.rx, s.thumbs[3] = xi.pad.ry;
+    return true;
+}
 #endif
 
 // SDL's trigger axes run 0 to 32767; the Xbox's analog buttons 0 to 255.
@@ -271,6 +294,37 @@ bool Input::any_sdl_pad() const {
     return false;
 }
 
+// A controller's state as the controls it presses: a button, a stick pushed
+// most of the way one way, a trigger pressed most of the way. Bit c: control c.
+uint32_t pressed_controls(const platform::PadState& s) {
+    uint32_t pressed = 0;
+    const auto set = [&](Control c, bool down) { pressed |= down ? 1u << c : 0u; };
+    static constexpr std::pair<Control, uint16_t> kButtons[] = {
+        {kCtlUp, kPadUp},     {kCtlDown, kPadDown},           {kCtlLeft, kPadLeft},           {kCtlRight, kPadRight},
+        {kCtlStart, kPadStart}, {kCtlBack, kPadBack}, {kCtlLeftThumb, kPadLeftThumb}, {kCtlRightThumb, kPadRightThumb}};
+    for (const auto& [c, bit] : kButtons) set(c, (s.buttons & bit) != 0);
+    static constexpr std::pair<Control, PadAnalog> kAnalog[] = {
+        {kCtlA, kPadA},         {kCtlB, kPadB},         {kCtlX, kPadX},
+        {kCtlY, kPadY},         {kCtlBlack, kPadBlack}, {kCtlWhite, kPadWhite},
+        {kCtlLeftTrigger, kPadLeftTrigger}, {kCtlRightTrigger, kPadRightTrigger}};
+    for (const auto& [c, a] : kAnalog) set(c, s.analog[a] >= 192);
+    constexpr int kFar = 24000;  // (y positive up, as the Xbox's)
+    set(kCtlLeftStickLeft, s.thumbs[0] <= -kFar), set(kCtlLeftStickRight, s.thumbs[0] >= kFar);
+    set(kCtlLeftStickDown, s.thumbs[1] <= -kFar), set(kCtlLeftStickUp, s.thumbs[1] >= kFar);
+    set(kCtlRightStickLeft, s.thumbs[2] <= -kFar), set(kCtlRightStickRight, s.thumbs[2] >= kFar);
+    set(kCtlRightStickDown, s.thumbs[3] <= -kFar), set(kCtlRightStickUp, s.thumbs[3] >= kFar);
+    return pressed;
+}
+
+bool Input::direct_pad(uint32_t port, PadState* out) const {
+#ifdef _WIN32
+    return port < kPorts && out && !any_sdl_pad() && xinput_pad(port, *out);
+#else
+    (void)port, (void)out;
+    return false;
+#endif
+}
+
 uint32_t Input::connected_ports() const {
     uint32_t mask = 0;
     for (uint32_t n = 0; n < kPorts; ++n)
@@ -327,22 +381,7 @@ PadState Input::state(uint32_t port) const {
     }
 #ifdef _WIN32
     // No controller through SDL: Windows' XInput slot of the same number.
-    // Its buttons' low byte and its sticks are the Xbox controller's own
-    // layout (y positive up); the shoulders are White and Black, as above.
-    if (XiState xi{}; !any_sdl_pad() && xinput().read(port, &xi)) {
-        s.connected = true;
-        s.buttons = uint16_t(xi.pad.buttons & 0xFF);
-        auto digital = [&](PadAnalog a, uint32_t bit) { s.analog[a] = (xi.pad.buttons & bit) ? 255 : 0; };
-        digital(kPadA, 0x1000);
-        digital(kPadB, 0x2000);
-        digital(kPadX, 0x4000);
-        digital(kPadY, 0x8000);
-        digital(kPadWhite, 0x0100);
-        digital(kPadBlack, 0x0200);
-        s.analog[kPadLeftTrigger] = xi.pad.left_trigger;
-        s.analog[kPadRightTrigger] = xi.pad.right_trigger;
-        s.thumbs[0] = xi.pad.lx, s.thumbs[1] = xi.pad.ly, s.thumbs[2] = xi.pad.rx, s.thumbs[3] = xi.pad.ry;
-    }
+    if (PadState xi; !any_sdl_pad() && xinput_pad(port, xi)) s = xi;
 #endif
     if (stick_deadzone_) {  // the controller's sticks (not the keyboard's, added below)
         stick_dead_zone(&s.thumbs[0], &s.thumbs[1], stick_deadzone_);

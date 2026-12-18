@@ -334,6 +334,38 @@ int main() {
         CHECK(output.pushed() - pushed == 3360);
     }
     CHECK(!SDL_WasInit(SDL_INIT_AUDIO));
+    // What the settings menu binds from a controller read through Windows'
+    // XInput directly: each button, analog button, trigger and stick
+    // direction as its own control, the stick's y positive up; a light
+    // touch, a stick barely pushed, nothing.
+    {
+        CHECK(pressed_controls(PadState{}) == 0);
+        PadState pad;
+        pad.analog[kPadA] = 255;
+        CHECK(pressed_controls(pad) == 1u << kCtlA);
+        pad = PadState{};
+        pad.analog[kPadRightTrigger] = 255;
+        pad.buttons = kPadBack;
+        CHECK(pressed_controls(pad) == ((1u << kCtlRightTrigger) | (1u << kCtlBack)));
+        pad = PadState{};
+        pad.analog[kPadWhite] = 100;  // a light touch
+        pad.thumbs[0] = 12000;        // barely pushed
+        CHECK(pressed_controls(pad) == 0);
+        pad.thumbs[1] = 32767;   // up
+        pad.thumbs[2] = -32768;  // left
+        pad.thumbs[3] = -30000;  // down
+        CHECK(pressed_controls(pad) == ((1u << kCtlLeftStickUp) | (1u << kCtlRightStickLeft) | (1u << kCtlRightStickDown)));
+        pad = PadState{};
+        pad.buttons = kPadUp | kPadRightThumb;
+        pad.analog[kPadBlack] = 255;
+        CHECK(pressed_controls(pad) == ((1u << kCtlUp) | (1u << kCtlRightThumb) | (1u << kCtlBlack)));
+        // Off Windows, or with no XInput controller: none read directly.
+        Input none;
+        PadState out;
+        out.connected = true;
+        CHECK(!none.direct_pad(7, &out) && !none.direct_pad(0, nullptr));
+    }
+
     if (failures) return 1;
     std::printf("all platform tests passed\n");
     return 0;
