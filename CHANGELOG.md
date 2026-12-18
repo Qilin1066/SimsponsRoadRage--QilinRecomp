@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- `Analyse game.bat` also finds Visual Studio 2026 and passes over one without the C++ tools, needs Git only with `-Pull`, and opens its file picker on top of the console
 - `Play Road Rage.bat`, `Update Road Rage.bat` and `Analyse game.bat` work when the project folder is on a network share (`\\server\...`), where `cd` can't go and the script wasn't found
 - The build script finds Visual Studio 2026 and uses its generator (an older CMake on the PATH that doesn't know it is passed over for Visual Studio's own), and passes over a Visual Studio without the C++ tools, saying what to add
 - The disc folder (and Analyse game's game path) remembered with an accented letter in its name is read back correctly in Windows PowerShell
