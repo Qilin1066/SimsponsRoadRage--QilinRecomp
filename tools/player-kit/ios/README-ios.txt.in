@@ -7,13 +7,13 @@ copy is read-only (sealed with the app): build in a folder of your own.
 
 What's here
 -----------
-lib/lib@GAME@_ios_kit.a  Everything but the lifted code, one static archive
-                         for arm64 devices (iphoneos SDK): the runtime (its
-                         start-up, kernel, Direct3D, DirectSound and
+lib/lib@GAME@_ios_kit.a  Shared static runtime archive for arm64 devices
+                         (iphoneos SDK): dispatch, kernel, Direct3D, DirectSound and
                          controller layers, renderer, sound, settings
                          menu, XBE loader), SDL3, Dear ImGui, volk and
                          MoltenVK (its release's static library, App Store
                          build: no private API).
+lib/lib<game>_ios.a       The entry point for each game's app.
 include/                 The runtime's headers, which the lifted code
                          includes (as the desktop kit's include/).
 build-flags.txt          `name = value` lines, $kit this folder:
@@ -31,8 +31,8 @@ Building and installing
 -----------------------
 1. Compile each lifted .cpp (qilin lift's output, as for the Mac):
      xcrun --sdk iphoneos clang++ <cxxflags, $kit replaced> -c <file>.cpp -o <file>.o
-2. Put them in one static library:
-     xcrun --sdk iphoneos libtool -static -o <work>/liblifted.a <the .o files>
+2. Put them in one static library with the selected game's entry point:
+     xcrun --sdk iphoneos libtool -static -o <work>/liblifted.a <the .o files> $kit/lib/lib<game>_ios.a
 3. Copy $kit/xcode to a folder you can write to, <work>/xcode, and build:
      xcodebuild -project <work>/xcode/QilinGame.xcodeproj -scheme QilinGame \
        -configuration Release -destination generic/platform=iOS \

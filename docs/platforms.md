@@ -4,7 +4,7 @@ The first were released with v0.2.0, the first version in which the game runs. T
 
 The game's code may never be distributed (it is made from the disc), so each download carries everything but that code, and the player's own computer recompiles their `default.xbe` and compiles the result. The launcher in `tools/player-kit/launcher` originates from Toy Commander's (ToyCommander--QilinRecomp's, the upstream master). This project maintains local changes for multiple game profiles, disc preparation and shader warm-up. The download's `kit/game.txt`, written by `tools/player-kit/games.sh`, supplies game configuration, and `qilin identify` validates the player's disc. `launcher/ADOPTING.md` documents the configuration and identify contracts.
 
-The local macOS launcher also checks `kit_.game == "roadrage"` before showing **Play on iPad** in `launcher/main.cpp`. The bundled iOS kit targets Road Rage, so that action is available only when its profile is selected. The local launcher also provides **Save crash report**, which writes logs, the runner fingerprint, and the latest available F9 capture to a local archive after a failed run. These are intentional project-specific divergences from Toy Commander's launcher. Future upstream synchronizations need to preserve or replace these local changes with equivalent shared functionality.
+The macOS launcher offers **Play on iPad** for Road Rage, Crash Tag Team Racing, Dark Summit, The Simpsons: Hit & Run, and Scarface: The World Is Yours. It uses the selected game's profile to choose the iOS runner and app name. The local launcher also provides **Save crash report**, which writes logs, the runner fingerprint, and the latest available F9 capture to a local archive after a failed run.
 
 | System | Download | Compiler | Notes |
 |---|---|---|---|
@@ -52,6 +52,8 @@ The Linux ARM64 download, built on the Pi itself. Vulkan 1.3 for the Pi 4 and 5 
 
 ## The iPad (and iPhone)
 
+On a Mac with Xcode, build your chosen game in the launcher, then choose **Play on iPad** on that game's card. Select your Apple development team and connected iPhone or iPad. Each game installs as its own app with its own saves and settings.
+
 Built on a Mac by the macOS download's app, as Toy Commander's is: the app carries an iOS kit (`Contents/Resources/ios-kit/`), and where it does the launcher shows "Play on iPad" (`launcher/ios_install.cpp`), which compiles the lifted code for iPadOS with Apple's Xcode, links it with the kit by the kit's Xcode project, signs it with the player's Apple ID, installs it with `devicectl` and copies the disc folder into the app's Documents. With a free Apple ID the app works for 7 days ("Reinstall on iPad" signs it again). Apple's rules leave no route without a Mac: nothing can compile on the device, and the built game can't be distributed. Toy Commander's `docs/platforms.md` has the launcher's side in full. CI builds the app and runs its self test in an iPad Simulator.
 
 ### The iOS kit: the contract with the Mac app
@@ -60,9 +62,10 @@ Built on a Mac by the macOS download's app, as Toy Commander's is: the app carri
 
 | Path | What |
 |---|---|
-| `lib/libroadrage_ios_kit.a` | One static archive, arm64 devices (`iphoneos` SDK), iOS 16 or newer: everything but the lifted code, the desktop kits' libraries (`roadrage_kit_main`, `qilin_host`, `qilin_ui`, Dear ImGui, `qilin_gfx`, `qilin_audio`, `qilin_platform`, `qilin_file_store`, `qilin_xbe`, volk, SDL3) and MoltenVK. Merged by Apple's `libtool` (`tools/player-kit/ios.cmake`, target `roadrage_ios_kit`). |
+| `lib/libroadrage_ios_kit.a` | Shared runtime and dispatch for ARM64 devices (iOS 16 or newer), with SDL3 and MoltenVK. |
+| `lib/lib<game>_ios.a` | The selected game's entry point. The launcher merges this archive into the lifted code's archive before Xcode links the app. |
 | `include/` | `guest.hpp` and `x87_math.hpp`, as the desktop kit's `include/`. |
-| `build-flags.txt` | `sdk = iphoneos` and `cxxflags = -target arm64-apple-ios16.0 -O2 -DNDEBUG -std=c++23 -ffp-contract=off -fno-fast-math -w -I$kit/include` (the desktop kits' lifted-code flags, `QILIN_KIT_CXXFLAGS`). No `native` line: the code runs on every arm64 iPad and iPhone the iOS version runs on. |
+| `build-flags.txt` | The ARM64 iOS 16 SDK and compiler flags, plus the shared runtime path (`kit_lib`) and the per-game entry archive path (`game_lib`). |
 | `xcode/` | Toy Commander's, unchanged: `QilinGame.xcodeproj`, `Info.plist`, `QilinGame.xcconfig`, `app.c`, `Assets.xcassets` (the launcher's icon, `tools/player-kit/ios/make_ios_icon.py`); and `Game.xcconfig`, written for this game: `QILIN_GAME = roadrage`, `QILIN_DISPLAY_NAME = Road Rage`, `PRODUCT_NAME = RoadRage`, `PRODUCT_BUNDLE_IDENTIFIER = io.github.qilin1066.roadrage-qilinrecomp`, the versions the release's X.Y.Z. |
 | `README-ios.txt`, `VERSION` | The settings; the release (the same as the Mac kit's: `check-macos.sh` compares them). |
 

@@ -5,7 +5,8 @@
 #   tools/player-kit/package-ios-kit.sh <version> <out folder> [device|simulator]
 #
 # On a Mac with Xcode 16 or newer (the iOS SDK), arm64, iOS 16 and later:
-#   <out>/lib/libroadrage_ios_kit.a  everything but the lifted code, MoltenVK too
+#   <out>/lib/libroadrage_ios_kit.a  shared runtime, MoltenVK too
+#        lib/lib<game>_ios.a        each game's entry point
 #        include/                   the runtime's headers (guest.hpp, x87_math.hpp)
 #        build-flags.txt            sdk, cxxflags ($kit: the ios-kit folder)
 #        xcode/                     QilinGame.xcodeproj, Info.plist, Game.xcconfig,
@@ -83,6 +84,9 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$out/lib" "$out/include" "$out/xcode"
 cp "$build/ios-kit/lib/lib${game}_ios_kit.a" "$out/lib/"
+for key in "$game" $extra_games; do
+    cp "$build/ios-kit/lib/lib${key}_ios.a" "$out/lib/"
+done
 cp "$build/ios-kit/build-flags.txt" "$out/"
 cp "$root/recomp/runtime/guest.hpp" "$root/recomp/runtime/x87_math.hpp" "$out/include/"
 cp -R "$here/ios/QilinGame.xcodeproj" "$here/ios/Assets.xcassets" "$here/ios/Info.plist" "$here/ios/QilinGame.xcconfig" \

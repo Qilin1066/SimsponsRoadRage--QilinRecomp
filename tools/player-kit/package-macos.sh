@@ -66,6 +66,9 @@ if [ -z "$ios_kit" ]; then
     "$here/package-ios-kit.sh" "$version" "$ios_kit" device
 fi
 [ -f "$ios_kit/lib/lib${game}_ios_kit.a" ] || { echo "no iOS kit in $ios_kit" >&2; exit 1; }
+for key in "$game" $extra_games; do
+    [ -f "$ios_kit/lib/lib${key}_ios.a" ] || { echo "no iOS runner for $key in $ios_kit" >&2; exit 1; }
+done
 cp -R "$ios_kit" "$contents/Resources/ios-kit"
 cp "$build/qilin_launcher" "$contents/MacOS/$launcher"
 cp "$moltenvk/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" "$contents/Frameworks/"
@@ -116,7 +119,7 @@ plutil -lint "$contents/Info.plist"
 # What the launcher needs to know about the game (games.sh), and the
 # compiler: Apple's, from the Command Line Tools.
 write_game_txt "$kit/game.txt" "$EXE" "/usr/bin/clang++"
-write_desktop_game_profiles "$kit"
+GAME_TXT_IOS=1 write_desktop_game_profiles "$kit"
 fill "$here/README-macos.txt.in" > "$image/README.txt"
 printf '%s\n' "$version" > "$kit/VERSION"
 

@@ -97,6 +97,13 @@ keep a separate copy of the current partition1, and copy the chosen
 snapshot back to partition1/<relative file>.
 
 
+Install on iPhone or iPad
+-------------------------
+Build your chosen game on the Mac, select Play on iPad on its card, then
+choose your Apple development team and connected device. Xcode builds
+and signs a separate app for each game and the launcher copies your game
+files to that app. This is available for all five games in the launcher.
+
 What's in the app
 -----------------
 Right-click @TITLE@.app, Show Package Contents:
