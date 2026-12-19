@@ -120,6 +120,7 @@ int main() {
         const Settings d = default_settings();
         Settings s = parse_settings("[display]\nfullscreen = True\nvsync = OFF\nsmooth = Yes\n[sound]\nmute_unfocused = nO\n", warnings);
         CHECK(warnings.empty() && s.fullscreen && !s.vsync && s.smooth && !s.mute_unfocused);
+        CHECK(s.show_startup_hint);  // existing files without this key
         s = parse_settings("[display]\nfullscreen = truee\nvsync = 2\n", warnings);
         CHECK(warnings.size() == 2 && s.fullscreen == d.fullscreen && s.vsync == d.vsync);
     }
@@ -172,6 +173,7 @@ int main() {
         s.frame_rate = Settings::FrameRate::Unlimited;
         s.low_latency = false;
         s.performance_overlay = true;
+        s.show_startup_hint = false;
         s.anisotropy = 16;
         s.texture_packs = false, s.dump_textures = true;
         s.aspect_w = 21, s.aspect_h = 9;
@@ -202,6 +204,7 @@ int main() {
         CHECK(parse_settings("[display]\nfsr3_mode = performance\n", warnings).fsr3 == Settings::Fsr3::Off);
         CHECK(warnings.empty());
         CHECK(b.frame_rate == Settings::FrameRate::Unlimited && !b.low_latency && b.performance_overlay && b.anisotropy == 16);
+        CHECK(!b.show_startup_hint);
         CHECK(!b.texture_packs && b.dump_textures);
         CHECK(b.aspect_w == 21 && b.aspect_h == 9 && b.resolution == 3 && b.hud == Settings::Hud::Middle);
         CHECK(b.hud_placement == Settings::HudPlacement::Custom && b.hud_inset_x == 5 && b.hud_inset_y == 25);

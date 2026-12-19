@@ -69,6 +69,7 @@ struct Settings {
     // The frame rate counter, top left (F3 switches it): frames a second, the
     // 1% and 0.1% lows, the worst frame and a graph of the last four seconds.
     bool performance_overlay = false;
+    bool show_startup_hint = true;     // how to open the settings menu at launch
     uint32_t anisotropy = 1;           // texture filtering: 1 (the console's), 2, 4, 8 or 16
     // Texture packs (host/texture_packs.hpp): PNG files in textures/load in the
     // data folder drawn in their textures' place; every texture drawn saved to

@@ -348,6 +348,8 @@ std::string settings_text(const Settings& s) {
          "low_latency = " << on(s.low_latency) << "\n"
          "# on: the frame rate counter, top left (F3 switches it).\n"
          "performance_overlay = " << on(s.performance_overlay) << "\n"
+         "# Show how to open the settings menu at launch.\n"
+         "show_startup_hint = " << on(s.show_startup_hint) << "\n"
          "# Texture filtering: 1 (the console's), 2, 4, 8 or 16.\n"
          "anisotropy = " << s.anisotropy << "\n"
          "# texture_packs: PNG files named <width>x<height>_<hash>.png in\n"
@@ -529,6 +531,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             } else if (key == "low_latency") ok = flag(&s.low_latency);
             else if (key == "performance_overlay") ok = flag(&s.performance_overlay);
+            else if (key == "show_startup_hint") ok = flag(&s.show_startup_hint);
             else if (key == "anisotropy") ok = number(1, 16, &s.anisotropy);
             else if (key == "texture_packs") ok = flag(&s.texture_packs);
             else if (key == "dump_textures") ok = flag(&s.dump_textures);
