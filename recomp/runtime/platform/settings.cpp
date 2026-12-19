@@ -348,8 +348,6 @@ std::string settings_text(const Settings& s) {
          "low_latency = " << on(s.low_latency) << "\n"
          "# on: the frame rate counter, top left (F3 switches it).\n"
          "performance_overlay = " << on(s.performance_overlay) << "\n"
-         "# Show how to open the settings menu at launch.\n"
-         "show_startup_hint = " << on(s.show_startup_hint) << "\n"
          "# Texture filtering: 1 (the console's), 2, 4, 8 or 16.\n"
          "anisotropy = " << s.anisotropy << "\n"
          "# texture_packs: PNG files named <width>x<height>_<hash>.png in\n"
@@ -531,7 +529,6 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             } else if (key == "low_latency") ok = flag(&s.low_latency);
             else if (key == "performance_overlay") ok = flag(&s.performance_overlay);
-            else if (key == "show_startup_hint") ok = flag(&s.show_startup_hint);
             else if (key == "anisotropy") ok = number(1, 16, &s.anisotropy);
             else if (key == "texture_packs") ok = flag(&s.texture_packs);
             else if (key == "dump_textures") ok = flag(&s.dump_textures);
@@ -678,13 +675,16 @@ Settings load_settings(const std::filesystem::path& folder) {
     const std::filesystem::path path = settings_file(folder);
     std::string text;
     if (!read_file(path, text)) {
-        const Settings defaults = default_settings();
+        Settings defaults = default_settings();
         std::error_code ec;
         // Check the entry itself, including dangling links.
         const auto status = std::filesystem::symlink_status(path, ec);
         if (status.type() == std::filesystem::file_type::not_found) {
             std::filesystem::create_directories(folder, ec);
-            if (!ec && atomic_create(path, settings_text(defaults))) return defaults;
+            if (!ec && atomic_create(path, settings_text(defaults))) {
+                defaults.first_start = true;
+                return defaults;
+            }
         }
         // Another process may have published its settings while this one started.
         if (!read_file(path, text)) {
