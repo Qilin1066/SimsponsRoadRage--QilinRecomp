@@ -42,6 +42,7 @@ bool key_reserved(const std::string& sdl_key_name);
 
 struct Settings {
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
+    bool first_start = false;          // this run created roadrage.ini
     // [display]
     bool fullscreen = false;           // borderless, at the desktop's mode (F11 or Alt+Enter switch it)
     enum class Scaling : uint8_t { Integer, Fit, Stretch } scaling = Scaling::Fit;

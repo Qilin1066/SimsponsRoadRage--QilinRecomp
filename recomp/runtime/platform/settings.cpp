@@ -675,13 +675,16 @@ Settings load_settings(const std::filesystem::path& folder) {
     const std::filesystem::path path = settings_file(folder);
     std::string text;
     if (!read_file(path, text)) {
-        const Settings defaults = default_settings();
+        Settings defaults = default_settings();
         std::error_code ec;
         // Check the entry itself, including dangling links.
         const auto status = std::filesystem::symlink_status(path, ec);
         if (status.type() == std::filesystem::file_type::not_found) {
             std::filesystem::create_directories(folder, ec);
-            if (!ec && atomic_create(path, settings_text(defaults))) return defaults;
+            if (!ec && atomic_create(path, settings_text(defaults))) {
+                defaults.first_start = true;
+                return defaults;
+            }
         }
         // Another process may have published its settings while this one started.
         if (!read_file(path, text)) {

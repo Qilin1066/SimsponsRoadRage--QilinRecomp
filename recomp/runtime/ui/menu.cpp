@@ -168,7 +168,7 @@ Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings
     if (!ImGui_ImplVulkan_Init(&info)) return;
     vulkan_backend_ = true;
     ok_ = true;
-    hint_until_ = SDL_GetTicks() + 10000;
+    if (std::exchange(s_.first_start, false)) hint_until_ = SDL_GetTicks() + 10000;
 }
 
 Menu::~Menu() {
