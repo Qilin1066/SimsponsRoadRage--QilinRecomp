@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-19
+
+- The Mac launcher's **Play on iPad** action now builds and installs Crash Tag Team Racing, Dark Summit, The Simpsons: Hit & Run, and Scarface: The World Is Yours alongside The Simpsons: Road Rage. Each game installs as its own iPhone or iPad app with separate saves.
+
 ## [0.7.3] - 2026-12-19
 
 - Show the settings shortcut hint only on the first launch.
