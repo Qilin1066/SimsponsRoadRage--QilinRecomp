@@ -764,7 +764,7 @@ namespace {
 // The game's data: on iPadOS there's no command line, so it's the one
 // extracted disc folder (holding default.xbe) in the app's Documents, where
 // the Mac app's "Play on iPad" copies it (Documents/<the folder's name>) and
-// the Files app shows it (On My iPad, Road Rage). None, or more than
+// the Files app shows it under the game's app. None, or more than
 // one: a message saying what to do, and "Check again". Empty in the self test.
 std::string disc_folder_in_documents() {
     for (;;) {
@@ -772,14 +772,13 @@ std::string disc_folder_in_documents() {
         if (found.size() == 1) return qilin::utf8_path(found[0]);
         std::string text;
         if (found.empty()) {
-            text = "No game data here yet. Road Rage is built from your own disc: put the folder you extracted it into "
-                   "(the one holding default.xbe, the .rcf files and the art, movies and sound folders) in this app's folder. "
-                   "The Mac app's \"Play on iPad\" copies it there; or use the Files app (On My iPad, Road Rage). Then press Check again.";
+            text = "No game data here yet. Put the folder from your own disc (the one holding default.xbe and the game files) "
+                   "in this app's folder. The Mac app's \"Play on iPad\" copies it there. You can also use the Files app. Then press Check again.";
         } else {
             text = "There's more than one game folder in this app's folder:";
             for (const auto& f : found) text += " " + qilin::utf8_path(f.filename()) + ",";
             text.back() = '.';
-            text += " Leave only one there (the Files app: On My iPad, Road Rage), then press Check again.";
+            text += " Leave only one in the app's folder in Files, then press Check again.";
         }
         if (platform::ios::self_test()) {
             std::fprintf(stderr, "QILIN_IOS_SELFTEST: no game data: %s\n", text.c_str());
@@ -875,9 +874,10 @@ char* g_args[3];
 
 int main(int argc, char** argv) {
     host::announce_build(std::string(kRunnerBuild.game).c_str());  // log.txt's first line once start has made it the output
-    platform::ios::start();
-    std::printf("qilin_run: %s for iPadOS; data folder %s\n", std::string(game::kTitle).c_str(),
-                qilin::utf8_path(platform::default_data_folder()).c_str());
+    const auto data = runner_data_folder();
+    platform::ios::start(kRunnerBuild.game, data);
+    std::printf("qilin_run: %s for iOS and iPadOS; data folder %s\n", std::string(kRunnerBuild.game).c_str(),
+                qilin::utf8_path(data).c_str());
     g_folder = disc_folder_in_documents();
     if (platform::ios::self_test()) {
         // On a stack of the game's size, switched to as the game's start-up is (below).

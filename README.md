@@ -1,6 +1,6 @@
 # SimsponsRoadRage--QilinRecomp
 
-**Road Rage plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac download installs it on your iPad or iPhone.
+**Road Rage plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac launcher's **Play on iPad** action can build and install each of the five games on an iPhone or iPad from your own copy. See [the iOS setup](docs/platforms.md#the-ipad-and-iphone).
 
 One original Xbox static recompilation project for five Radical Entertainment games. The Windows player kit can build and launch **The Simpsons: Road Rage** and the four experimental titles from a game selector. The project targets portable C++23 with a Vulkan 1.3 renderer for x86-64 and ARM64. Macs run Road Rage through MoltenVK. The reference for low-end hardware is a Raspberry Pi 4–class board.
 

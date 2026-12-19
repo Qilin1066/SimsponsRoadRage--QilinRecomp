@@ -54,6 +54,14 @@ done
 [ "$(lipo -archs "$ios_kit/lib/lib${game}_ios_kit.a")" = arm64 ] || fail "the iOS kit's archive isn't arm64 only"
 grep -qx 'sdk = iphoneos' "$ios_kit/build-flags.txt" || fail "the iOS kit isn't the device's"
 cmp -s "$ios_kit/VERSION" "$kit/VERSION" || fail "the iOS kit is from another version"
+for key in "$game" $extra_games; do
+    runner="$ios_kit/lib/lib${key}_ios.a"
+    [ -f "$runner" ] && [ "$(lipo -archs "$runner")" = arm64 ] || fail "no arm64 iOS runner for $key"
+    if [ "$key" != "$game" ]; then
+        grep -qx 'ios=1' "$kit/games/$key.txt" || fail "iOS installation disabled for $key"
+        grep -q "^ios_settings=QILIN_GAME=$key " "$kit/games/$key.txt" || fail "wrong app settings for $key"
+    fi
+done
 [ -L "$mnt/Applications" ] && [ "$(readlink "$mnt/Applications")" = /Applications ] || fail "no link to /Applications"
 [ -x "$contents/MacOS/Play $TITLE" ] && [ -x "$kit/qilin" ] || fail "the launcher or qilin isn't executable"
 plutil -lint "$contents/Info.plist" >/dev/null

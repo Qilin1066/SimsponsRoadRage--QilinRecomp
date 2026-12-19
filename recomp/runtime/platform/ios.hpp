@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace qilin::platform::ios {
@@ -18,7 +19,7 @@ namespace qilin::platform::ios {
 // video (for messages before the window opens), the data folder made, and
 // the log (stdout and stderr) moved into it as log.txt, unless
 // QILIN_LOG=console; then the message a stop left last time, if any.
-void start();
+void start(std::string_view title, const std::filesystem::path& data);
 
 // QILIN_IOS_SELFTEST=1 (CI, in the Simulator): the start-up runs as far as
 // it can without the game, logging instead of showing messages, then opens

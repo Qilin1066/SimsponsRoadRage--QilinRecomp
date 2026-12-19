@@ -4,6 +4,7 @@
 # templates' @NAME@ places (fill) and kit/game.txt (write_game_txt), which
 # is all the launcher knows about the game (tools/player-kit/launcher/ADOPTING.md).
 game=roadrage   # the data folder (qilin/roadrage, the runtime's own)
+extra_games="crash-tag-team-racing dark-summit hit-and-run scarface"
 REPO="Qilin1066/SimsponsRoadRage--QilinRecomp"
 # TITLE names files (Play <TITLE>.exe, <TITLE>.app), so it has no colon;
 # FULL_TITLE is the game's whole name, for the READMEs' prose.
@@ -76,14 +77,17 @@ write_windows_game_profile() (
         write_xbox_disc_input
         printf 'step.1={qilin} lift {input} --any-build --out {gen}\n'
         printf 'compile_memory_mb=1200\n'
-        printf 'ios=0\n'  # the iOS kit is Road Rage's alone
+        printf 'ios=%s\n' "${GAME_TXT_IOS:-0}"
+        if [ "${GAME_TXT_IOS:-0}" = 1 ]; then
+            printf 'ios_settings=QILIN_GAME=%s "QILIN_DISPLAY_NAME=%s" PRODUCT_NAME=%s\n' "$key" "$title" "${exe%.exe}"
+        fi
     } | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$profile_dir/$key.txt"
 )
 
 write_windows_game_profiles() (
     profiles_dir=$1/games
     mkdir -p "$profiles_dir"
-    printf 'games=%s; crash-tag-team-racing; dark-summit; hit-and-run; scarface\n' "$game" \
+    printf 'games=%s\n' "$game; $(printf '%s' "$extra_games" | sed 's/ /; /g')" \
         | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi >> "$1/game.txt"
     printf 'title=%s\n' "$TITLE" | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$profiles_dir/$game.txt"
     write_windows_game_profile "$profiles_dir" crash-tag-team-racing 'Crash Tag Team Racing' \
