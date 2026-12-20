@@ -89,6 +89,7 @@ struct Settings {
     // their size) to the insets below from the screen's edges (0: against them).
     enum class HudPlacement : uint8_t { Original, Custom } hud_placement = HudPlacement::Original;
     uint32_t hud_inset_x = 0, hud_inset_y = 0;  // percentages of the framebuffer, 0-25
+    uint32_t draw_distance = 1;  // Hit & Run world visibility multiplier, 1-4
     // [controls]
     bool rumble = true;
     uint32_t rumble_strength = 100;    // the motors at this percentage of what the game asks for, 0-100

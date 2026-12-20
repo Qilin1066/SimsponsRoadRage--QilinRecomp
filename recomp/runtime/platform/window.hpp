@@ -7,6 +7,7 @@
 // thread, and the runtime runs the game there.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -52,10 +53,9 @@ public:
     // On desktop, F11 and Alt+Enter toggle fullscreen.
     void pump(Input* input = nullptr, const std::function<bool(const SDL_Event&)>& hook = {});
     bool fullscreen() const;
-    bool set_fullscreen(bool on);  // false if the system refused (logged)
-    // F11 or Alt+Enter switched full screen since the last call: true once,
-    // with *on what was asked for (the window may still be on its way), so
-    // the setting can follow it.
+    void request_fullscreen(bool on);  // applied by pump() on the window's thread
+    // A menu or shortcut switch was accepted since the last call. The
+    // window may still be animating toward *on.
     bool take_fullscreen_switch(bool* on);
     ::SDL_Window* sdl() const { return window_; }
     bool quit_requested() const { return quit_; }
@@ -76,10 +76,14 @@ public:
 #endif
 
 private:
+    enum class FullscreenChange { None, Windowed, Fullscreen };
     Window() = default;
+    void apply_fullscreen(bool on);  // window thread only
     ::SDL_Window* window_ = nullptr;
     bool quit_ = false;
-    bool fullscreen_switched_ = false, fullscreen_asked_ = false;  // (take_fullscreen_switch)
+    std::atomic<bool> fullscreen_{false};
+    std::atomic<FullscreenChange> fullscreen_requested_{FullscreenChange::None};
+    std::atomic<FullscreenChange> fullscreen_accepted_{FullscreenChange::None};
 };
 
 }  // namespace qilin::platform

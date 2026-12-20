@@ -373,6 +373,7 @@ void Menu::close() {
     // (Saved from the window as it was, a one-off --fullscreen became
     // fullscreen = on for every start after.)
     if (const bool full = window_.fullscreen(); full != window_full_) window_full_ = full, s_.fullscreen = full;
+    if (bool full = false; window_.take_fullscreen_switch(&full)) s_.fullscreen = full;
     save();
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = peek_ = false;
@@ -488,8 +489,8 @@ void Menu::direct_nav() {
 }
 
 void Menu::tick() {
-    // Full screen as last left with F11 or Alt+Enter, kept for the next
-    // start (it was saved only when this menu was closed afterwards).
+    // Remember a switch accepted by the window thread, including shortcuts
+    // used outside the menu.
     if (bool full = false; window_.take_fullscreen_switch(&full) && full != s_.fullscreen) {
         s_.fullscreen = full;
         if (!open_) save();
@@ -713,11 +714,7 @@ void Menu::display_page() {
 #if !defined(QILIN_IOS)  // iPadOS: the whole screen, always
     ImGui::SeparatorText("Window");
     bool full = window_.fullscreen();
-    if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) {
-        // Saved only as the window is: a switch the system refused isn't
-        // kept as full screen for the next start.
-        if (window_.set_fullscreen(full)) s_.fullscreen = full;
-    }
+    if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) window_.request_fullscreen(full);
 #endif
     ImGui::SeparatorText("Picture");
     aspect_combo();
@@ -919,6 +916,14 @@ void Menu::controls_page() {
 }
 
 void Menu::game_page() {
+    if (game_title_ == "The Simpsons: Hit & Run") {
+        ImGui::SeparatorText("World detail");
+        int distance = int(s_.draw_distance);
+        if (ImGui::SliderInt("Draw distance", &distance, 1, 4, "%dx", ImGuiSliderFlags_AlwaysClamp)) {
+            s_.draw_distance = uint32_t(distance);
+            changed();
+        }
+    }
     ImGui::SeparatorText("Sound and language");
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = uint32_t(volume), changed();

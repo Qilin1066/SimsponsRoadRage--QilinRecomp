@@ -378,7 +378,9 @@ std::string settings_text(const Settings& s) {
          "# its edges, 0 against them).\n"
          "hud_placement = " << (s.hud_placement == Settings::HudPlacement::Custom ? "custom" : "original") << "\n"
          "hud_inset_x = " << s.hud_inset_x << "\n"
-         "hud_inset_y = " << s.hud_inset_y << "\n";
+         "hud_inset_y = " << s.hud_inset_y << "\n"
+         "# Hit & Run world draw distance multiplier, 1-4 (1 is original).\n"
+         "draw_distance = " << s.draw_distance << "\n";
     kept("display");
     o << "\n[controls]\n"
          "# The controllers' rumble: on or off.\n"
@@ -549,6 +551,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             } else if (key == "hud_inset_x") ok = number(0, 25, &s.hud_inset_x);
             else if (key == "hud_inset_y") ok = number(0, 25, &s.hud_inset_y);
+            else if (key == "draw_distance") ok = number(1, 4, &s.draw_distance);
             else if (key == "resolution") {
                 ok = lv == "auto" ? (s.resolution = 0, true) : number(1, 4, &s.resolution);
                 expect = "auto or 1-4";

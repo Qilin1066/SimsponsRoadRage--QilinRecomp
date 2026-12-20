@@ -7,6 +7,9 @@ namespace qilin::hit_and_run {
 inline constexpr uint32_t kXapiVerifyMedia = 0x12673E;
 inline constexpr uint32_t kCameraSetFov = 0x153520;
 inline constexpr uint32_t kCameraApply = 0x153AB0;
+inline constexpr uint32_t kViewBegin = 0x130DE0;
+inline constexpr uint32_t kViewEnd = 0x131000;
+inline constexpr uint32_t kWorldSceneVisibility = 0x0AC130;
 inline constexpr uint32_t kDisplayIsWidescreen = 0x16E040;
 // Optional PDDI frame throttle immediately before Swap, not a game wait.
 inline constexpr uint32_t kPddiVblankReturn = 0x16E45F;

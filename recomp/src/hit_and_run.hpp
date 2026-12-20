@@ -118,8 +118,8 @@ inline const std::vector<game::Replaced> kNative = {
 
 inline Conventions conventions() {
     Conventions c;
-    c.before_entry = {kCameraSetFov, kCameraApply};
-    c.after_return = {kCameraSetFov, kCameraApply};
+    c.before_entry = {kCameraSetFov, kCameraApply, kViewBegin, kViewEnd, kWorldSceneVisibility};
+    c.after_return = {kCameraSetFov, kCameraApply, kWorldSceneVisibility};
     constexpr uint8_t ZF = 8;
     // The x87 argument readers return non-finite status in ZF. The
     // enclosing CRT functions call shared bodies which consume it.

@@ -1999,6 +1999,43 @@ int main() {
         }
     }
 
+    // World render distance is scoped to the world view and visibility query.
+    {
+        Guest g;
+        platform::Settings settings;
+        host::D3dConfig cfg;
+        cfg.settings = &settings;
+        host::register_hit_and_run_d3d(cfg);
+        constexpr uint32_t view = 0x4000, camera = 0x5000, scene = 0x6000;
+        constexpr uint32_t far = camera + 0x1C, radius = scene + 0x6C;
+        g.put32(view + 0x18, camera);
+        g.put32(far, std::bit_cast<uint32_t>(350.0f));
+        g.put32(radius, std::bit_cast<uint32_t>(200.0f));
+        g.c.esp = 0xE0000;
+        g.c.ecx = view;
+        g.put32(g.c.esp, 0x0B7917);
+        host::hit_and_run_view_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
+        settings.draw_distance = 4;
+        g.put32(g.c.esp, 0x0B4EED);  // another tView caller
+        host::hit_and_run_view_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
+        g.put32(g.c.esp, 0x0B7917);
+        host::hit_and_run_view_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far)) == 1400.0f);
+        g.c.ecx = scene;
+        g.put32(g.c.esp, 0x0B7970);
+        host::hit_and_run_visibility_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(radius)) == 800.0f);
+        g.c.ret_to = 0x0B7970;
+        host::hit_and_run_visibility_end(g.c);
+        CHECK(std::bit_cast<float>(g.u32(radius)) == 200.0f);
+        g.c.ecx = view;
+        g.put32(g.c.esp, 0x0B79F9);
+        host::hit_and_run_view_end(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
+    }
+
     // A real native 4:3 -> 16:9 switch can equal an earlier widened aspect.
     // It must be treated as a new native input, not a cached host value.
     {
@@ -2149,6 +2186,26 @@ int main() {
         CHECK(placed.about == 640 && 625 + placed.offset.x == 576 && 72 + placed.offset.y == 48);
         CHECK(twin.offset.x == placed.offset.x && twin.offset.y == placed.offset.y);
         CHECK(!host::hud::corner_placement(prompts[2], prompts, 640, 480, 1, 10, 10, &placed));
+    }
+
+    // Hit & Run retains the original side margins and recognises the
+    // animated letterbox, including the strip left at its resting position.
+    {
+        using host::hud::Rect;
+        for (const float scale : {0.5f, 0.75f, 1.0f, 1.1f}) {
+            const Rect left = {40, 155, 30, 95}, right = {490, 585, 320, 435};
+            const auto l = host::hud::native_margin_offset(left, 720, 480, scale);
+            const auto r = host::hud::native_margin_offset(right, 720, 480, scale);
+            CHECK(std::fabs(360 + (left[0] - 360) * scale + l.x - left[0]) < 1e-4f);
+            CHECK(std::fabs(360 + (right[1] - 360) * scale + r.x - right[1]) < 1e-4f);
+            CHECK(l.y == 0 && r.y == 0);
+        }
+        CHECK(host::hud::native_margin_offset({200, 520, 340, 460}, 720, 480, 0.75f).x == 0);
+        CHECK(host::hud::cinematic_bar_extent({0, 731, -179, 71}, 720, 480));
+        CHECK(host::hud::cinematic_bar_extent({0, 731, 411, 651}, 720, 480));
+        CHECK(host::hud::cinematic_bar_extent({0, 731, -249, 1}, 720, 480));
+        CHECK(!host::hud::cinematic_bar_extent({0, 720, 0, 480}, 720, 480));
+        CHECK(!host::hud::cinematic_bar_extent({95, 625, 0, 75}, 720, 480));
     }
 
     // Real-time input routes must not depend on the number of frames.

@@ -1878,17 +1878,30 @@ bool hit_and_run_hud_viewport(rt::Context& c, const Device& d, uint32_t target_w
     return true;
 }
 
+void note_hit_and_run_minimap(rt::Context& c, Device& d, uint32_t width, uint32_t height) {
+    hud::Rect viewport;
+    if (!d.race_now && hit_and_run_hud_viewport(c, d, width, height, &viewport)) {
+        d.hud_minimap = viewport;
+        d.flat_now.push_back(viewport);
+        d.race_now = true;
+    }
+}
+
 hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t width, uint32_t height) {
     const auto* s = d.config.settings;
-    if (!s || s->hud_placement != platform::Settings::HudPlacement::Custom || !d.race_before) return {};
+    if ((!d.race_before && !d.race_now) || !hud::usable(r, float(width), float(height))) return {};
+    hud::Rect group = r;
     if (d.hud_minimap) {
         const auto& map = *d.hud_minimap;
-        if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4)
-            return hud::corner_inset(map, {}, float(width), float(height), d.config.native_aspect / d.aspect,
-                                     s->hud_inset_x, s->hud_inset_y);
+        // The viewport and the overlapping frame sprites must use the
+        // same bounds, regardless of which piece is drawn first.
+        if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4) group = map;
     }
-    return hud::corner_inset(r, d.flat_before, float(width), float(height), d.config.native_aspect / d.aspect,
-                            s->hud_inset_x, s->hud_inset_y);
+    group = hud::grown(group, d.flat_before, float(width), float(height));
+    const float squeeze = d.config.native_aspect / d.aspect;
+    if (s && s->hud_placement == platform::Settings::HudPlacement::Custom)
+        return hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
+    return hud::native_margin_offset(group, float(width), float(height), squeeze);
 }
 
 // The HUD placement "custom" (the settings menu's HUD section): Road Rage's
@@ -2007,6 +2020,7 @@ void clear_target(rt::Context& c, Device& d, uint32_t count, uint32_t rects, uin
     const float rgba[4] = {float((color >> 16) & 0xFF) / 255.0f, float((color >> 8) & 0xFF) / 255.0f, float(color & 0xFF) / 255.0f,
                            float(color >> 24) / 255.0f};
     const auto [target_w, target_h] = apply_target(c, d, fn);
+    note_hit_and_run_minimap(c, d, target_w, target_h);
     if (Squeeze sq; inset_squeeze(c, d, target_w, target_h, &sq))
         for (gfx::Rect& r : list) {
             const int32_t x1 = sq.x(r.x, false), x2 = sq.x(r.x + int32_t(r.w), true);
@@ -5859,12 +5873,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const auto [target_w, target_h] = apply_target(c, d, fn);
     const uint32_t drawn_into = ld(c, dev + boot_fields().render_target);
     const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
-    hud::Rect hud_viewport;
-    if (hit_and_run_hud_viewport(c, d, target_w, target_h, &hud_viewport) && !d.race_now) {
-        d.hud_minimap = hud_viewport;
-        d.flat_now.push_back(hud_viewport);
-        d.race_now = true;
-    }
+    note_hit_and_run_minimap(c, d, target_w, target_h);
 
     // The draw's state, translated (translate_state): the draw before's
     // translation when all it is made from is as it was then (StateInputs;
@@ -5967,6 +5976,17 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool in_inset = (!g_d3d_addresses->newer_device || g_d3d_addresses == &kHitAndRunD3d) &&
                           inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
+    if (in_inset && fixed_function && g_d3d_addresses == &kHitAndRunD3d && std::fabs(inset.k - 1) > 1e-3f) {
+        const auto& projection = d.composite.projection;
+        const float x = projection[0], y = projection[5];
+        // The map's square camera was widened like the main camera. Restore
+        // its square projection before transforming the whole inset. This
+        // also keeps the map's depth mask against its frame and viewport.
+        if (projection[11] == 1 && projection[15] == 0 && y > 0 &&
+            std::fabs(x - inset.k * y) <= 1e-3f * y &&
+            hit_and_run_camera_projection(x, y / x))
+            for (size_t i = 0; i < 4; ++i) vsu[i] /= inset.k;
+    }
     if (in_inset && road_rage_custom_hud(d) && d.inset_noted != d.swaps) {
         // The map's viewport in the layout custom placement groups by, once a frame.
         const uint32_t vp = dev + kDevViewport;
@@ -6054,10 +6074,20 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         bool visible = cmd.textures[0] != 0;
         if (!ff.lit.on && (v.mask & (1u << 3)) && v.arena[3] == gfx::DrawCmd::kNoArena && !v.attr[3].empty()) {
             bool alpha = false;
-            for (size_t i = 3; i < v.attr[3].size(); i += 4) alpha |= v.attr[3][i] > 0;
+            const auto& rgba = v.attr[3];
+            bool cinematic_bar = hit_and_run_wide && fixed_function && prim == 5 && v.count == 6 &&
+                                 !cs.texture_modes && !cmd.depth_test &&
+                                 hud::cinematic_bar_extent(bounds, float(target_w), float(target_h));
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+                alpha |= rgba[i + 3] > 0;
+                cinematic_bar &= rgba[i] == 0 && rgba[i + 1] == 0 && rgba[i + 2] == 0 && rgba[i + 3] == 1;
+            }
+            // Hide the black speech bars when rendering a non-native
+            // shape. Keep full-screen fades and the separate skip prompts.
+            if (cinematic_bar) return;
             visible &= alpha;
         }
-        if (visible) d.flat_now.push_back(bounds);
+        if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
     }
     // Custom placement (road_rage_custom_hud): in the race, a line in a

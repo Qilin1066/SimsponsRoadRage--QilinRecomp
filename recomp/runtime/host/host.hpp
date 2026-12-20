@@ -213,6 +213,10 @@ void hit_and_run_projection_finished(rt::Context& c);
 void hit_and_run_camera_apply(rt::Context& c);
 void hit_and_run_camera_applied(rt::Context& c);
 bool hit_and_run_camera_projection(float horizontal_cotangent, float aspect);
+void hit_and_run_view_begin(rt::Context& c);
+void hit_and_run_view_end(rt::Context& c);
+void hit_and_run_visibility_begin(rt::Context& c);
+void hit_and_run_visibility_end(rt::Context& c);
 // The game's cameras set again for a new shape (aspect.cpp).
 void rewiden_cameras(rt::Context& c);
 // Whether a camera was given this aspect (aspect.cpp): a projection built

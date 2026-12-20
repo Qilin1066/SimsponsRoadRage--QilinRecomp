@@ -164,6 +164,7 @@ std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width,
         return nullptr;
     }
     SDL_SetWindowMinimumSize(w->window_, 160, 120);
+    w->fullscreen_ = (SDL_GetWindowFlags(w->window_) & SDL_WINDOW_FULLSCREEN) != 0;
     return w;
 #endif
 }
@@ -256,33 +257,47 @@ void Window::pixel_size(uint32_t* width, uint32_t* height) const {
 #if !defined(QILIN_IOS)
 bool Window::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
-bool Window::fullscreen() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0; }
-bool Window::set_fullscreen(bool on) {
-    if (on == fullscreen()) return true;
-    if (SDL_SetWindowFullscreen(window_, on)) return true;
-    std::printf("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());
-    std::fflush(stdout);
-    return false;
+bool Window::fullscreen() const { return fullscreen_; }
+void Window::apply_fullscreen(bool on) {
+    if (on != fullscreen() && !SDL_SetWindowFullscreen(window_, on)) {
+        std::printf("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());
+        std::fflush(stdout);
+        return;
+    }
+    fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    fullscreen_accepted_ = on ? FullscreenChange::Fullscreen : FullscreenChange::Windowed;
 }
 #else
 // In the background the window shows nothing: the renderer presents nothing.
 bool Window::minimized() const { return g_background.load(); }
 bool Window::fullscreen() const { return true; }  // the whole screen, always
-bool Window::set_fullscreen(bool) { return true; }
 #endif
 
+void Window::request_fullscreen(bool on) {
+    fullscreen_requested_ = on ? FullscreenChange::Fullscreen : FullscreenChange::Windowed;
+}
+
 bool Window::take_fullscreen_switch(bool* on) {
-    if (!fullscreen_switched_) return false;
-    fullscreen_switched_ = false;
-    *on = fullscreen_asked_;
+    const auto accepted = fullscreen_accepted_.exchange(FullscreenChange::None);
+    if (accepted == FullscreenChange::None) return false;
+    *on = accepted == FullscreenChange::Fullscreen;
     return true;
 }
 
 void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hook) {
+#if !defined(QILIN_IOS)
+    fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (const auto request = fullscreen_requested_.exchange(FullscreenChange::None); request != FullscreenChange::None)
+        apply_fullscreen(request == FullscreenChange::Fullscreen);
+#endif
     const SDL_WindowID window_id = SDL_GetWindowID(window_);
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (!for_window(e, window_id)) continue;
+#if !defined(QILIN_IOS)
+        if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN)
+            fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+#endif
         if (input) input->on_event(e);  // controller changes and our window's focus
         const bool handled = hook && hook(e);
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
@@ -308,13 +323,8 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
             break;
 #if !defined(QILIN_IOS)
         case SDL_EVENT_KEY_DOWN:
-            if (!e.key.repeat && (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
-                const bool requested = !fullscreen();
-                if (SDL_SetWindowFullscreen(window_, requested)) {
-                    fullscreen_asked_ = requested;
-                    fullscreen_switched_ = true;
-                }
-            }
+            if (!e.key.repeat && (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))))
+                apply_fullscreen(!fullscreen());
             break;
 #endif
         default: break;
