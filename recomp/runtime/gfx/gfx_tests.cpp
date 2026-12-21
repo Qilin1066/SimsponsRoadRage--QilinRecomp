@@ -723,7 +723,14 @@ int main(int argc, char** argv) {
         std::error_code ec;
         std::filesystem::remove_all(base, ec);
         CHECK(!gfx::capture::active());
-        CHECK(gfx::capture::begin(base, 100, "header"));
+        std::string header = "header";
+#if defined(_WIN32)
+        if (const wchar_t* profile = _wgetenv(L"USERPROFILE"); profile && std::filesystem::path(profile).is_absolute()) {
+            const auto path = (std::filesystem::path(profile) / "settings.toml").generic_u8string();
+            header += " " + std::string(path.begin(), path.end());
+        }
+#endif
+        CHECK(gfx::capture::begin(base, 100, header));
         CHECK(gfx::capture::active() && gfx::capture::until() == 100 + gfx::capture::kFrames);
         CHECK(gfx::capture::line("draw 100 x rt=00ABC000 zs=0\n"));
         CHECK(gfx::capture::want_target(0xABC000) && !gfx::capture::want_target(0xABC000));
@@ -740,6 +747,12 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < 512; ++i) sum += (i >= 148 && i < 156) ? unsigned(' ') : static_cast<unsigned char>(tar[i]);
             CHECK(std::strtoul(tar.c_str() + 148, nullptr, 8) == sum);
             CHECK(tar.compare(512, 6, "header") == 0);
+#if defined(_WIN32)
+            if (header.size() > 6) {
+                CHECK(tar.find("%USERPROFILE%/settings.toml", 512) != std::string::npos);
+                CHECK(tar.find(header, 512) == std::string::npos);
+            }
+#endif
         }
         CHECK(!gfx::capture::line("not captured\n"));
         in.close();

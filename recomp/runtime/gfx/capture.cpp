@@ -25,6 +25,7 @@
 
 #include "gfx.hpp"
 #include "path.hpp"
+#include "profile_redaction.hpp"
 
 namespace qilin::gfx::capture {
 namespace {
@@ -60,6 +61,7 @@ std::filesystem::path output_file([[maybe_unused]] int which) {
 // go to, copied into `dir` under their own names (run.log, run-errors.log),
 // the last kMaxOutput bytes of a longer one. Nothing for a console or a pipe.
 void copy_output(const std::filesystem::path& dir) {
+    const ProfileRedaction privacy;
     std::fflush(stdout);
     std::fflush(stderr);
     std::filesystem::path done;
@@ -75,10 +77,12 @@ void copy_output(const std::filesystem::path& dir) {
         if (!in) continue;
         in.seekg(0, std::ios::end);
         const std::streamoff size = in.tellg();
-        const auto length = std::min(size, kMaxOutput);
+        const auto length = std::min(size, kMaxOutput + static_cast<std::streamoff>(privacy.lookbehind()));
         if (size < 0 || !in.seekg(size - length)) continue;
         std::string data(static_cast<size_t>(length), '\0');
         if (!in.read(data.data(), static_cast<std::streamsize>(length))) continue;
+        privacy.redact(data);
+        if (data.size() > kMaxOutput) data.erase(0, data.size() - kMaxOutput);
         std::FILE* out = qilin::open_file(to, "wbx");
         if (!out) continue;
         const bool written = std::fwrite(data.data(), 1, data.size(), out) == data.size();
@@ -88,6 +92,7 @@ void copy_output(const std::filesystem::path& dir) {
 
 struct State {
     std::filesystem::path dir;
+    ProfileRedaction privacy;
     std::FILE* log = nullptr;  // open while capturing
     uint32_t until = 0;        // the last swap captured
     bool output = false;       // the program's output is copied in at the end
@@ -126,7 +131,9 @@ bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::
     s.until = first + kFrames;
     s.output = with_output;
     s.version.clear(), s.dumped.clear(), s.files = 0;
-    std::fputs(header.c_str(), s.log);
+    std::string safe_header = header;
+    s.privacy.redact(safe_header);
+    std::fputs(safe_header.c_str(), s.log);
     if (header.empty() || header.back() != '\n') std::fputc('\n', s.log);
     return true;
 }
@@ -134,7 +141,7 @@ bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::
 bool line(const std::string& text) {
     State& s = state();
     if (!s.log) return false;
-    std::fputs(text.c_str(), s.log);
+    write(text);
     // What a render target holds changes with each draw and clear into it.
     if (text.starts_with("draw ") || text.starts_with("clear "))
         if (const size_t at = text.find(" rt="); at != std::string::npos) ++s.version[uint32_t(std::strtoul(text.c_str() + at + 4, nullptr, 16))];
@@ -142,7 +149,15 @@ bool line(const std::string& text) {
 }
 
 void write(const std::string& text) {
-    if (State& s = state(); s.log) std::fputs(text.c_str(), s.log);
+    State& s = state();
+    if (!s.log) return;
+    if (!s.privacy.active()) {
+        std::fputs(text.c_str(), s.log);
+        return;
+    }
+    std::string safe_text = text;
+    s.privacy.redact(safe_text);
+    std::fputs(safe_text.c_str(), s.log);
 }
 
 bool want_target(uint32_t address) {
