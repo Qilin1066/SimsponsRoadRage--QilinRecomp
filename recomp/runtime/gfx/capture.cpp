@@ -3,13 +3,14 @@
 // The program's output copied in at the end (copy_output) is from
 // BarbieWildHorseRescue--QilinRecomp.
 #include "capture.hpp"
+#include "capture_archive.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <fstream>
-#include <iterator>
 #include <system_error>
 #include <unordered_map>
 
@@ -24,6 +25,7 @@
 
 #include "gfx.hpp"
 #include "path.hpp"
+#include "profile_redaction.hpp"
 
 namespace qilin::gfx::capture {
 namespace {
@@ -59,6 +61,7 @@ std::filesystem::path output_file([[maybe_unused]] int which) {
 // go to, copied into `dir` under their own names (run.log, run-errors.log),
 // the last kMaxOutput bytes of a longer one. Nothing for a console or a pipe.
 void copy_output(const std::filesystem::path& dir) {
+    const ProfileRedaction privacy;
     std::fflush(stdout);
     std::fflush(stderr);
     std::filesystem::path done;
@@ -74,15 +77,22 @@ void copy_output(const std::filesystem::path& dir) {
         if (!in) continue;
         in.seekg(0, std::ios::end);
         const std::streamoff size = in.tellg();
-        in.seekg(size > kMaxOutput ? size - kMaxOutput : 0);
-        const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        std::ofstream out(to, std::ios::binary);
-        out.write(data.data(), std::streamsize(data.size()));
+        const auto length = std::min(size, kMaxOutput + static_cast<std::streamoff>(privacy.lookbehind()));
+        if (size < 0 || !in.seekg(size - length)) continue;
+        std::string data(static_cast<size_t>(length), '\0');
+        if (!in.read(data.data(), static_cast<std::streamsize>(length))) continue;
+        privacy.redact(data);
+        if (data.size() > kMaxOutput) data.erase(0, data.size() - kMaxOutput);
+        std::FILE* out = qilin::open_file(to, "wbx");
+        if (!out) continue;
+        const bool written = std::fwrite(data.data(), 1, data.size(), out) == data.size();
+        if (std::fclose(out) != 0 || !written) std::filesystem::remove(to, ec);
     }
 }
 
 struct State {
     std::filesystem::path dir;
+    ProfileRedaction privacy;
     std::FILE* log = nullptr;  // open while capturing
     uint32_t until = 0;        // the last swap captured
     bool output = false;       // the program's output is copied in at the end
@@ -110,22 +120,20 @@ uint32_t until() { return state().until; }
 bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::string& header, bool with_output) {
     State& s = state();
     if (s.log) return false;
-    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    char stamp[32] = "capture";
-    if (const std::tm* tm = std::localtime(&now)) std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", tm);
-    s.dir = data_folder / "captures" / stamp;
-    std::error_code ec;
-    std::filesystem::create_directories(s.dir, ec);
-    s.log = qilin::open_file(s.dir / "trace.txt", "w");
+    const auto parent = data_folder / "captures";
+    s.dir = reserve_folder(parent);
+    if (!s.dir.empty()) s.log = qilin::open_file(s.dir / "trace.txt", "w");
     if (!s.log) {
-        std::printf("qilin_run: can't write a capture to %s\n", qilin::utf8_path(s.dir).c_str());
+        std::printf("qilin_run: can't write a capture to %s\n", qilin::utf8_path(s.dir.empty() ? parent : s.dir).c_str());
         std::fflush(stdout);
         return false;
     }
     s.until = first + kFrames;
     s.output = with_output;
     s.version.clear(), s.dumped.clear(), s.files = 0;
-    std::fputs(header.c_str(), s.log);
+    std::string safe_header = header;
+    s.privacy.redact(safe_header);
+    std::fputs(safe_header.c_str(), s.log);
     if (header.empty() || header.back() != '\n') std::fputc('\n', s.log);
     return true;
 }
@@ -133,7 +141,7 @@ bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::
 bool line(const std::string& text) {
     State& s = state();
     if (!s.log) return false;
-    std::fputs(text.c_str(), s.log);
+    write(text);
     // What a render target holds changes with each draw and clear into it.
     if (text.starts_with("draw ") || text.starts_with("clear "))
         if (const size_t at = text.find(" rt="); at != std::string::npos) ++s.version[uint32_t(std::strtoul(text.c_str() + at + 4, nullptr, 16))];
@@ -141,7 +149,15 @@ bool line(const std::string& text) {
 }
 
 void write(const std::string& text) {
-    if (State& s = state(); s.log) std::fputs(text.c_str(), s.log);
+    State& s = state();
+    if (!s.log) return;
+    if (!s.privacy.active()) {
+        std::fputs(text.c_str(), s.log);
+        return;
+    }
+    std::string safe_text = text;
+    s.privacy.redact(safe_text);
+    std::fputs(safe_text.c_str(), s.log);
 }
 
 bool want_target(uint32_t address) {
@@ -161,7 +177,7 @@ std::optional<std::string> end_if_done(uint32_t swap) {
     s.log = nullptr;
     finish_png_writes();  // its frames, still being compressed
     if (s.output) copy_output(s.dir);
-    const std::string where = qilin::utf8_path(std::filesystem::path(s.dir).concat(".tar"));
+    const std::string where = qilin::utf8_path(archive_for(s.dir));
     std::string message = pack(s.dir) ? "Captured " + std::to_string(kFrames) + " frames to " + where
                                       : "Captured " + std::to_string(kFrames) + " frames to " + qilin::utf8_path(s.dir) + " (they couldn't be packed)";
     std::printf("qilin_run: %s\n", message.c_str());
@@ -178,37 +194,7 @@ void abandon() {
 }
 
 bool pack(const std::filesystem::path& folder) {
-    const std::filesystem::path tar = std::filesystem::path(folder).concat(".tar");
-    std::ofstream out(tar, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
-        std::ifstream in(entry.path(), std::ios::binary);
-        const std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        char h[512] = {};
-        std::snprintf(h, 100, "%s", qilin::utf8_path(entry.path().filename()).c_str());
-        std::snprintf(h + 100, 8, "%07o", 0644u);
-        std::snprintf(h + 108, 8, "%07o", 0u);
-        std::snprintf(h + 116, 8, "%07o", 0u);
-        std::snprintf(h + 124, 12, "%011llo", static_cast<unsigned long long>(data.size()));
-        std::snprintf(h + 136, 12, "%011o", 0u);
-        std::memset(h + 148, ' ', 8);
-        h[156] = '0';
-        std::memcpy(h + 257, "ustar", 6);
-        std::memcpy(h + 263, "00", 2);
-        unsigned sum = 0;
-        for (const char ch : h) sum += static_cast<unsigned char>(ch);
-        std::snprintf(h + 148, 8, "%06o", sum);
-        out.write(h, 512).write(data.data(), std::streamsize(data.size()));
-        static const char zeros[512] = {};
-        if (data.size() % 512) out.write(zeros, std::streamsize(512 - data.size() % 512));
-    }
-    static const char end[1024] = {};
-    out.write(end, sizeof end);
-    out.close();
-    if (ec || !out) return false;
-    std::filesystem::remove_all(folder, ec);
-    return true;
+    return pack_flat_capture(folder);
 }
 
 }  // namespace qilin::gfx::capture

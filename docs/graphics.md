@@ -168,6 +168,10 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 - After a change of shape in the settings menu, the cameras it widened are set again from the game's values (`rewiden_cameras`, from Swap). This happens only for cameras that still hold what they were given and still have a camera vtable.
 - Until 0.2.0 only the code's three one- and two-player aspects were widened: the art's cameras (the front end's road and car, the loading screen's Bart), the side-by-side 16/15 and the start-up camera stayed 4:3, stretched with the frame. Checked headless on the race script (`docs/runtime.md`): at 4:3 every dumped frame (every 300th to 4200) is byte-identical to before; at 16:9 only the front end's road and car and the loading screen's Bart change (frames 1800–2700), the driver-select car's right edge moving from x 343 to 337 of 640 (320 + 23·¾) with its top kept at y 296. At 32:9 the wider view reaches past the front end's set at the bottom corners (the clear colour shows there), as Hor+ does.
 
+### Draw distance
+
+**F1 → Game → Draw distance** scales Road Rage’s camera far plane from 1× to 16×. The perspective setup and the point and bounds visibility tests use the same distance.
+
 ### The projections
 SetFOV's cameras are the only 3D views. The Pure3D context's projection builder (`0x139F50`) has three kinds (`SetProjectionType`, `0x13DD20`, context vtable `0x1D46A0` slot `0x4C`; near, far, fov and aspect by slot `0x5C`, `0x13DDC0`):
 - **type 0**, perspective: the cameras', and a 90° 4:3 perspective (`0x102390`, set on the context directly) through which the GUI's text and signs are drawn (below);
@@ -207,6 +211,8 @@ This replaced a test of the composite's rows being still 4:3 long at a wider pic
 The movie player (around `0x1282A0`) has Bink decode each frame (`BinkCopyToBuffer`, `0x196C70`, flags `0xB0080003`: 32-bit, the whole frame, `BINKCOPY2XW`) into a linear A8R8G8B8 image surface of twice the movie's width (1280×480 for the disc's 640×480 movies), made by the display object's `0x1387A0` and locked for the copy. The display object's blit (`0x138660`, slot 15 of the vtable at `0x1D4628`) then copies it with `CopyRects` from (0, 0) into the back buffer at the rectangle's corner.
 
 The width is the game's multisample type's: with `0x1121` (two samples across) the console's back buffer holds 1280×480 samples, and the game addresses it so. Here the frame buffers are 640×480 (Multisampling, above), so a copy into one takes the mean of each pixel's samples, as the console's filter does at Swap; the movies' doubled pixels come out exact. A rectangle that splits a pixel's samples, or a copy out of a multisampled frame buffer, stops the runtime.
+
+A movie keeps its 4:3 shape on a wider picture (`show_movie_shape`): a frame whose back buffer got a whole picture from the CPU's memory this way and no draws is shown at 4:3, with bars at the sides, and the next frame with draws at the game's shape again. Only the 3D is widened for a wide picture (the cameras, above); the movies were stretched across the window before.
 
 ### The frame clock
 **The clock:** the game times its frames in whole milliseconds of `GetTickCount` (`0x15310`, a jump to XAPI's `0x960B2`, which reads `KeTickCount`).

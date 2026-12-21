@@ -61,6 +61,7 @@
 #include "vsh.hpp"
 #include "clock.hpp"
 #include "host.hpp"
+#include "build_line.hpp"
 #include "profiler.hpp"
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
@@ -104,7 +105,11 @@ struct D3dAddresses {
     std::array<uint32_t, 3> resource_calls;  // returns from destroy, Lock2D, Lock3D
 };
 
-constexpr D3dAddresses kRoadRageD3d{
+// Road Rage's. D3D's pointer to its device, its dirty flags and its stream,
+// texture-stage and render-state tables are what register_d3d finds in the
+// build's XDK symbols (find_road_rage_d3d_globals); the values here are the
+// USA build's (the rest still pinned: game.hpp's kRuntimePinned).
+D3dAddresses kRoadRageD3d{
     0x175A50, 0x1786B0, 0x1786B4,
     0x1786BC, 0x1786B8, 0x176004, 0x1788B8, 0x178780,
     0x159110, 0x1593D0, 0x1591F0, 0x15D780, 0x15B7B0,
@@ -316,6 +321,10 @@ struct Device {
     std::unique_ptr<ui::Menu> menu;  // the settings menu, once the window has shown a frame
     gfx::Picture picture;            // how frames are shown (the settings)
     bool settings_changed = false;   // by the menu, since the last frame
+    // A movie's frame (show_movie_shape): this frame's draws, and a copy of
+    // a whole picture from the CPU's memory into the back buffer.
+    bool frame_drew = false, frame_copied_whole = false;
+    bool movie_shape = false;        // the frame shown is a movie's, at 4:3
     float aspect = 0;                // the shape the game draws for and frames are shown at (0: not yet set)
     D3dConfig config;
     uint32_t width = 0, height = 0, interval = 1;
@@ -334,6 +343,16 @@ struct Device {
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
     std::vector<std::array<float, 4>> flat_now, flat_before;
+    // The last frame's flat draws joined where they touch or overlap, any
+    // height (x0, x1, y0, y1): a page laid out as one (the pause menu's
+    // board with its arrows, bars and text) moves as one.
+    std::vector<std::array<float, 4>> flat_panels;
+    std::vector<uint32_t> flat_panel_of;  // flat_before's pieces' panels (UINT32_MAX: none)
+    // Flat draws as wide as the frame (0.9 of it) that don't reach both its
+    // edges, this frame's and the last's: a picture drawn in one (the race's
+    // GAME OVER bar with its sign and plug), left as drawn, as the pieces
+    // drawn on it are.
+    std::vector<std::array<float, 4>> wide_now, wide_before;
     // A flat draw in a viewport of its own (the race's map) this frame, and
     // the last: without one, the frame is the front end's (flat placement).
     bool race_now = false, race_before = false;
@@ -579,6 +598,26 @@ struct Device {
 };
 Device* g_device = nullptr;
 void apply_settings(Device& d, const platform::Settings& s);
+
+// A movie keeps its own shape. The game plays its movies (Bink) by copying
+// each decoded picture whole into the back buffer (CopyRects, 0x138660) and
+// drawing nothing: a 4:3 picture, which a wider window's shape stretched
+// (only the 3D is widened for it: aspect.cpp). Such a frame is shown at
+// 4:3, bars at the sides; the next frame with draws goes back to the
+// game's shape. Stretch scaling still stretches. show_picture: the
+// settings' picture to the renderer, at the movie's shape while one shows.
+void show_picture(Device& d) {
+    gfx::Picture p = d.picture;
+    if (d.movie_shape) p.aspect = 4.0f / 3.0f;
+    d.renderer->set_picture(p);
+}
+void show_movie_shape(Device& d) {
+    const bool movie = d.frame_copied_whole && !d.frame_drew;
+    d.frame_copied_whole = d.frame_drew = false;
+    if (movie == d.movie_shape) return;
+    d.movie_shape = movie;
+    if (std::fabs(d.picture.aspect - 4.0f / 3.0f) > 1e-4f) show_picture(d);  // (a 4:3 game's shape is the movie's already)
+}
 // A trace of what the game draws, for finding rendering bugs (docs/graphics.md):
 // QILIN_TRACE_DRAWS=N[,M] logs every clear, draw and copy of frames N to M
 // (default N) on stderr, with the state that matters; QILIN_TRACE_MATCH=a|b
@@ -1136,6 +1175,7 @@ void create_device(rt::Context& c) {
     d->renderer = gfx::Renderer::create(gc, &error);
     if (!d->renderer) {
         std::fflush(stdout);
+        qilin::say_build_line(stderr);
         std::fprintf(stderr, "qilin: can't start the renderer: %s\n", error.c_str());
         host::shutdown_player();  // the sound and controllers, which are up already
 #if defined(QILIN_IOS)
@@ -1276,6 +1316,10 @@ void reset(rt::Context& c) {
     d.last_refresh = {};
     d.flat_now.clear();
     d.flat_before.clear();
+    d.flat_panels.clear();
+    d.flat_panel_of.clear();
+    d.wide_now.clear();
+    d.wide_before.clear();
     d.race_now = d.race_before = false;
     d.hud_minimap.reset();
     host::call_guest(c, g_d3d_addresses->set_render_target, {d.frame_buffers[d.renderer->back_index()], d.depth});
@@ -1834,17 +1878,30 @@ bool hit_and_run_hud_viewport(rt::Context& c, const Device& d, uint32_t target_w
     return true;
 }
 
+void note_hit_and_run_minimap(rt::Context& c, Device& d, uint32_t width, uint32_t height) {
+    hud::Rect viewport;
+    if (!d.race_now && hit_and_run_hud_viewport(c, d, width, height, &viewport)) {
+        d.hud_minimap = viewport;
+        d.flat_now.push_back(viewport);
+        d.race_now = true;
+    }
+}
+
 hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t width, uint32_t height) {
     const auto* s = d.config.settings;
-    if (!s || s->hud_placement != platform::Settings::HudPlacement::Custom || !d.race_before) return {};
+    if ((!d.race_before && !d.race_now) || !hud::usable(r, float(width), float(height))) return {};
+    hud::Rect group = r;
     if (d.hud_minimap) {
         const auto& map = *d.hud_minimap;
-        if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4)
-            return hud::corner_inset(map, {}, float(width), float(height), d.config.native_aspect / d.aspect,
-                                     s->hud_inset_x, s->hud_inset_y);
+        // The viewport and the overlapping frame sprites must use the
+        // same bounds, regardless of which piece is drawn first.
+        if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4) group = map;
     }
-    return hud::corner_inset(r, d.flat_before, float(width), float(height), d.config.native_aspect / d.aspect,
-                            s->hud_inset_x, s->hud_inset_y);
+    group = hud::grown(group, d.flat_before, float(width), float(height));
+    const float squeeze = d.config.native_aspect / d.aspect;
+    if (s && s->hud_placement == platform::Settings::HudPlacement::Custom)
+        return hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
+    return hud::native_margin_offset(group, float(width), float(height), squeeze);
 }
 
 // The HUD placement "custom" (the settings menu's HUD section): Road Rage's
@@ -1963,6 +2020,7 @@ void clear_target(rt::Context& c, Device& d, uint32_t count, uint32_t rects, uin
     const float rgba[4] = {float((color >> 16) & 0xFF) / 255.0f, float((color >> 8) & 0xFF) / 255.0f, float(color & 0xFF) / 255.0f,
                            float(color >> 24) / 255.0f};
     const auto [target_w, target_h] = apply_target(c, d, fn);
+    note_hit_and_run_minimap(c, d, target_w, target_h);
     if (Squeeze sq; inset_squeeze(c, d, target_w, target_h, &sq))
         for (gfx::Rect& r : list) {
             const int32_t x1 = sq.x(r.x, false), x2 = sq.x(r.x + int32_t(r.w), true);
@@ -2002,7 +2060,7 @@ void mute_follows_focus(Device& d) {
 }
 
 // The settings in effect: the picture and texture filtering, the volume,
-// the keyboard's keys and rumble (the settings menu calls it as they change).
+// the keyboard's keys, the controllers' buttons and rumble (the settings menu calls it as they change).
 void apply_settings(Device& d, const platform::Settings& s) {
     gfx::Picture& p = d.picture;
     p.scaling = gfx::Picture::Scaling(uint8_t(s.scaling));
@@ -2021,7 +2079,7 @@ void apply_settings(Device& d, const platform::Settings& s) {
     // Virtual time paces frames by the console's vblanks only.
     d.frame_rate = host::clock::is_virtual() ? platform::Settings::FrameRate::Original : s.frame_rate;
     p.aspect = d.aspect ? d.aspect : 16.0f / 9.0f;  // a new shape comes with the game's next frame (update_aspect)
-    d.renderer->set_picture(p);
+    show_picture(d);
     d.renderer->set_anisotropy(s.anisotropy);
     // Texture packs: textures/load and textures/dump in the data folder (none
     // without one: a test program), taken up at the next frame's end.
@@ -2032,6 +2090,7 @@ void apply_settings(Device& d, const platform::Settings& s) {
     apply_volume(d, s);
     if (platform::Input* in = d.config.input) {
         in->set_keys(s.keys);
+        in->set_pad(s.pad);
         in->set_rumble(s.rumble);
         in->set_rumble_strength(s.rumble_strength);
         in->set_stick_deadzone(s.stick_deadzone);
@@ -2057,7 +2116,7 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
         }
         d.aspect = aspect;
         d.picture.aspect = aspect;
-        d.renderer->set_picture(d.picture);
+        show_picture(d);
     }
     uint32_t shown = 480;
     if (d.config.window) {
@@ -2080,12 +2139,45 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
 
 // The window's events (the settings menu's first); closing the window, or
 // the menu's Quit, stops the runtime.
+// Joins the last frame's flat draws that touch or overlap (within a pixel)
+// into panels, kept where there are several pieces (see the HUD placement).
+void join_flat_panels(Device& d) {
+    const auto& f = d.flat_before;
+    d.flat_panels.clear();
+    d.flat_panel_of.assign(f.size(), UINT32_MAX);
+    if (f.size() < 2 || f.size() > 4096) return;
+    std::vector<uint32_t> up(f.size());
+    for (uint32_t i = 0; i < up.size(); ++i) up[i] = i;
+    auto root = [&](uint32_t i) {
+        while (up[i] != i) i = up[i] = up[up[i]];
+        return i;
+    };
+    for (uint32_t i = 0; i < f.size(); ++i)
+        for (uint32_t j = i + 1; j < f.size(); ++j)
+            if (f[i][0] <= f[j][1] + 1 && f[j][0] <= f[i][1] + 1 && f[i][2] <= f[j][3] + 1 && f[j][2] <= f[i][3] + 1)
+                up[root(i)] = root(j);
+    std::vector<std::array<float, 4>> box(f.size(), {INFINITY, -INFINITY, INFINITY, -INFINITY});
+    std::vector<uint32_t> count(f.size());
+    for (uint32_t i = 0; i < f.size(); ++i) {
+        auto& b = box[root(i)];
+        b = {std::min(b[0], f[i][0]), std::max(b[1], f[i][1]), std::min(b[2], f[i][2]), std::max(b[3], f[i][3])};
+        ++count[root(i)];
+    }
+    std::vector<uint32_t> panel(f.size(), UINT32_MAX);
+    for (uint32_t i = 0; i < f.size(); ++i)
+        if (count[i] >= 4) panel[i] = uint32_t(d.flat_panels.size()), d.flat_panels.push_back(box[i]);
+    for (uint32_t i = 0; i < f.size(); ++i) d.flat_panel_of[i] = panel[root(i)];
+}
+
 void pump_window(const Device& d) {
     platform::Window* w = d.config.window;
     if (!w || !host::sched::on_main_thread()) return;  // SDL's events belong to the first thread (macOS)
     if (ui::Menu* m = d.menu.get()) w->pump(d.config.input, [m](const SDL_Event& e) { return m->handle(e); });
     else w->pump(d.config.input);
     if (g_stop_asked || w->quit_requested() || (d.menu && d.menu->quit_requested())) {
+        // The window closed with the menu open: its changes are saved as
+        // its own close saves them (they were lost).
+        if (d.menu && d.menu->open()) d.menu->close_and_save();
         std::fflush(stderr);
         if (!g_stop_asked) std::printf("qilin_run: the window was closed after %u frames\n", d.swaps);
         std::fflush(stdout);
@@ -2150,7 +2242,7 @@ bool parked_now(Device& d) {
 // again at the next present (the renderer's park).
 void park_in_background(Device& d) {
     if (!parked_now(d)) return;
-    if (d.config.input) d.config.input->stop_rumble();
+    if (d.config.input) d.config.input->pause_rumble(true);  // (taken up again on return, as after the menu)
     const auto paused = host::clock::now();
     host::game_clock_pause(true);
     pause_audio(true);
@@ -2158,6 +2250,7 @@ void park_in_background(Device& d) {
         pump_window(d);
         guest_pause(std::chrono::milliseconds(20));
     }
+    if (d.config.input) d.config.input->pause_rumble(false);
     pause_audio(false);
     d.epoch += host::clock::now() - paused;
     host::game_clock_pause(false);
@@ -2269,6 +2362,7 @@ void swap(rt::Context& c) {
     if (d.menu) d.menu->tick();  // what's drawn over this frame (the hint, the frame rate counter)
     const auto present_from = std::chrono::steady_clock::now();
     next_fsr3_frame(d);
+    show_movie_shape(d);
     d.renderer->present(!copy_swap);
     d.back_buffer_snapshot_valid = false;
     // The flip as this build's Swap does it (0x1651A0): the surface objects
@@ -2321,6 +2415,7 @@ void swap(rt::Context& c) {
     if (d.menu && d.menu->take_reload_textures()) d.packs.reload();
     d.packs.update();  // (texture packs: the settings' changes, and the replacements read since)
     mute_follows_focus(d);
+    if (d.config.input) d.config.input->keep_rumbling();  // (SDL ends a rumble after 65 s; the game's lasts until changed)
     // The settings menu, once the window has shown a frame (it draws with the window's images).
     if (!d.menu && d.config.window && d.config.settings) {
         auto m = std::make_unique<ui::Menu>(*d.config.window, *d.renderer, *d.config.settings, qilin::native_path(d.config.settings_folder),
@@ -2328,14 +2423,16 @@ void swap(rt::Context& c) {
                                                 apply_settings(d, s);
                                                 d.settings_changed = true;
                                             }, d.config.game_title, d.config.boot_aspect != 0,
-                                            g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kRoadRageD3d);
+                                            g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kRoadRageD3d, d.config.input);
         if (m->ok()) d.menu = std::move(m);
     }
     // The menu open: the game stands still under it. Its frame is shown again
     // with the menu over it until it closes; the time it was open is taken off
     // the game's clock (its vblanks) and the sound's, so nothing jumps.
     if (d.menu && d.menu->open()) {
-        if (d.config.input) d.config.input->stop_rumble();  // the game paused: its motors stop with it
+        // The motors rest under the menu and take up the game's rumble after
+        // (stopped, it stayed off until the game set it again).
+        if (d.config.input) d.config.input->pause_rumble(true);
         const auto paused = host::clock::now();
         host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
@@ -2351,6 +2448,10 @@ void swap(rt::Context& c) {
             d.renderer->present_again();
             guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)
         }
+        if (d.config.input) {
+            d.config.input->pause_rumble(false);
+            d.config.input->hold_until_released();  // the press that closed the menu isn't also the game's
+        }
         pause_audio(false);
         d.epoch += host::clock::now() - paused;  // (in virtual time, the pauses' time)
         host::game_clock_pause(false);
@@ -2361,6 +2462,9 @@ void swap(rt::Context& c) {
     update_aspect(c, d, std::exchange(d.settings_changed, false));
     d.flat_before.swap(d.flat_now);
     d.flat_now.clear();
+    d.wide_before.swap(d.wide_now);
+    d.wide_now.clear();
+    join_flat_panels(d);
     d.race_before = std::exchange(d.race_now, false);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
     if (d.swaps % 16 == 0)  // a run not drawn again within 16 frames starts over as new
@@ -2484,6 +2588,9 @@ void copy_rects(rt::Context& c) {
         trace_line(strf("copy %u from=%08X %ux%u fb=%d to=%08X %ux%u count=%u\n", d.swaps, from.data, from.width, from.height, from.frame_buffer, to.data,
                         to.width, to.height, count));
     if (count == 0 && rects) unmodelled(fn, "a rectangle list with no rectangles");
+    // (Before the list is sized by it: more rectangles than guest memory
+    // holds were a bad_alloc, not a guest fault naming the call.)
+    if (rects && uint64_t(count) * 16 > c.mem_size) unmodelled(fn, strf("%u rectangles", count));
     // A frame buffer's memory on the console holds the game's multisample
     // type's samples (twice as wide for its 0x1121), and that is how the game
     // addresses it: its movies are copied out twice as wide (Bink's
@@ -2686,6 +2793,7 @@ void copy_rects(rt::Context& c) {
             }
         }
         if (i == d.renderer->back_index()) d.back_buffer_snapshot_valid = false;
+        if (i == d.renderer->back_index() && whole && from.frame_buffer < 0) d.frame_copied_whole = true;  // a movie's picture (show_movie_shape)
         if (i == d.renderer->front_index()) d.renderer->show_front();
         ret(c, 0, 20);
         return;
@@ -3294,12 +3402,17 @@ Vertices& vertex_arrays(rt::Context& c, const char* fn, uint32_t base, uint32_t 
         }
         const uint64_t at = uint64_t(stream_at) + slot.offset;
         v.mask |= 1u << n;
-        v.attr[n].resize(size_t(count) * 4);
-        if (!count) continue;
-        // The whole run, checked once (as the byte loads it replaces were), then read in place.
+        if (!count) {
+            v.attr[n].clear();
+            continue;
+        }
+        // The whole run, checked once (as the byte loads it replaces were),
+        // then read in place; checked before the floats are sized by the
+        // count (a count past guest memory was a bad_alloc, not a guest fault).
         const uint64_t span = uint64_t(stride) * (count - 1) + slot.bytes;
         if (at + span > 0x100000000ull) unmodelled(fn, strf("vertex attribute %u runs past 4 GB", n));
         rt::check(mem(c), uint32_t(at), span, 0);
+        v.attr[n].resize(size_t(count) * 4);
         convert_attribute_run(mem(c).base + at, stride, count, slot.format, v.attr[n].data());
     }
     return v;
@@ -3758,7 +3871,15 @@ FrameMemory frame_memory(const rt::Context& c, const Device& d, uint32_t index) 
     const bool linear = d.supplied_frames ? size != 0 : format != kFmtR5G6B5;
     const auto [width, height] = d.supplied_frames ? surface_size(c, surf) : std::pair{d.width, d.height};
     const uint32_t pitch = linear ? ((size >> 24) + 1) * 64 : width * (rgb565 ? 2 : 4);
-    return {ld(c, surf + 4), width, height, pitch, rgb565 ? 2u : 4u, linear};
+    const uint32_t data = ld(c, surf + 4), bytes = rgb565 ? 2u : 4u;
+    // Checked as the other surface paths check theirs: rows past the end of
+    // guest memory stop, named, instead of the CPU copies (hash, read, write
+    // back) reaching host memory past it.
+    const uint64_t extent = linear ? std::max(uint64_t(pitch) * height, uint64_t(pitch) * (height ? height - 1 : 0) + uint64_t(width) * bytes)
+                                   : uint64_t(std::bit_ceil(width)) * std::bit_ceil(height) * bytes;
+    if (uint64_t(data) + extent > c.mem_size)
+        unmodelled("the frame buffer", strf("%ux%u at %08X, pitch %u, outside guest memory", width, height, data, pitch));
+    return {data, width, height, pitch, bytes, linear};
 }
 
 FrameMemory supplied_depth_memory(const rt::Context& c, const Device& d) {
@@ -3823,8 +3944,9 @@ void cpu_frame_to_guest(rt::Context& c, Device& d, uint32_t index) {
     const bool raw = supplied_sample_back(d) && index == d.renderer->back_index();
     const gfx::Image im = raw ? d.renderer->read_back_buffer_samples() : d.renderer->read_frame_buffer(index);
     const FrameMemory frame = frame_memory(c, d, index);
-    for (uint32_t y = 0; y < im.height; ++y)
-        for (uint32_t x = 0; x < im.width; ++x) {
+    // Within the frame's memory: the picture read back is no larger.
+    for (uint32_t y = 0; y < std::min(im.height, frame.height); ++y)
+        for (uint32_t x = 0; x < std::min(im.width, frame.width); ++x) {
             const uint8_t* p = &im.rgba[(size_t(y) * im.width + x) * 4];
             const uint32_t at = frame.pixel(x, y);
             if (frame.pixel_bytes == 2) {
@@ -5719,6 +5841,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 uint32_t first, const RawIndices& raw = {}, bool immediate = false) {
     st(c, device_storage() + 8, ld(c, device_storage() + 8) | 0x800u);
     if (!v.count) return;
+    d.frame_drew = true;
     // An attribute the vertices don't have reads the GPU's register for it.
     // SetVertexShader with an FVF sets the colour ones its vertices lack: the diffuse and
     // back diffuse (v3, v7) white, the specular and back specular (v4, v8)
@@ -5750,12 +5873,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const auto [target_w, target_h] = apply_target(c, d, fn);
     const uint32_t drawn_into = ld(c, dev + boot_fields().render_target);
     const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
-    hud::Rect hud_viewport;
-    if (hit_and_run_hud_viewport(c, d, target_w, target_h, &hud_viewport) && !d.race_now) {
-        d.hud_minimap = hud_viewport;
-        d.flat_now.push_back(hud_viewport);
-        d.race_now = true;
-    }
+    note_hit_and_run_minimap(c, d, target_w, target_h);
 
     // The draw's state, translated (translate_state): the draw before's
     // translation when all it is made from is as it was then (StateInputs;
@@ -5858,6 +5976,17 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool in_inset = (!g_d3d_addresses->newer_device || g_d3d_addresses == &kHitAndRunD3d) &&
                           inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
+    if (in_inset && fixed_function && g_d3d_addresses == &kHitAndRunD3d && std::fabs(inset.k - 1) > 1e-3f) {
+        const auto& projection = d.composite.projection;
+        const float x = projection[0], y = projection[5];
+        // The map's square camera was widened like the main camera. Restore
+        // its square projection before transforming the whole inset. This
+        // also keeps the map's depth mask against its frame and viewport.
+        if (projection[11] == 1 && projection[15] == 0 && y > 0 &&
+            std::fabs(x - inset.k * y) <= 1e-3f * y &&
+            hit_and_run_camera_projection(x, y / x))
+            for (size_t i = 0; i < 4; ++i) vsu[i] /= inset.k;
+    }
     if (in_inset && road_rage_custom_hud(d) && d.inset_noted != d.swaps) {
         // The map's viewport in the layout custom placement groups by, once a frame.
         const uint32_t vp = dev + kDevViewport;
@@ -5945,10 +6074,20 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         bool visible = cmd.textures[0] != 0;
         if (!ff.lit.on && (v.mask & (1u << 3)) && v.arena[3] == gfx::DrawCmd::kNoArena && !v.attr[3].empty()) {
             bool alpha = false;
-            for (size_t i = 3; i < v.attr[3].size(); i += 4) alpha |= v.attr[3][i] > 0;
+            const auto& rgba = v.attr[3];
+            bool cinematic_bar = hit_and_run_wide && fixed_function && prim == 5 && v.count == 6 &&
+                                 !cs.texture_modes && !cmd.depth_test &&
+                                 hud::cinematic_bar_extent(bounds, float(target_w), float(target_h));
+            for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+                alpha |= rgba[i + 3] > 0;
+                cinematic_bar &= rgba[i] == 0 && rgba[i + 1] == 0 && rgba[i + 2] == 0 && rgba[i + 3] == 1;
+            }
+            // Hide the black speech bars when rendering a non-native
+            // shape. Keep full-screen fades and the separate skip prompts.
+            if (cinematic_bar) return;
             visible &= alpha;
         }
-        if (visible) d.flat_now.push_back(bounds);
+        if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
     }
     // Custom placement (road_rage_custom_hud): in the race, a line in a
@@ -5961,7 +6100,16 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         const float w = float(target_w);
         if (frame_buffer) flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         if (frame_buffer && (ld(c, dev + boot_fields().viewport) != 0 || ld(c, dev + boot_fields().viewport + 8) != target_w)) d.race_now = true;
-        if (frame_buffer && ld(c, dev + boot_fields().viewport) == 0 && ld(c, dev + boot_fields().viewport + 8) == target_w && flat_x1 - flat_x0 < 0.9f * w) {
+        const bool whole_width = frame_buffer && ld(c, dev + boot_fields().viewport) == 0 && ld(c, dev + boot_fields().viewport + 8) == target_w;
+        if (whole_width && flat_x1 - flat_x0 >= 0.9f * w && std::isfinite(flat_x0) && std::isfinite(flat_x1) && (flat_x0 > 0.02f * w || flat_x1 < 0.98f * w))
+            d.wide_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
+        // A piece drawn on one of those stays with it: GAME OVER's light, on
+        // its own, was squeezed to the middle off the stretched bar.
+        bool on_wide = false;
+        for (const auto* list : {&d.wide_before, &d.wide_now})
+            for (const auto& b : *list)
+                on_wide |= flat_x0 >= b[0] - 1 && flat_x1 <= b[1] + 1 && flat_y0 >= b[2] - 1 && flat_y1 <= b[3] + 1;
+        if (whole_width && !on_wide && flat_x1 - flat_x0 < 0.9f * w) {
             d.flat_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
             const bool front_end = !d.race_now && !d.race_before;
             float lo = flat_x0, hi = flat_x1;
@@ -5974,13 +6122,33 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                         if (shared <= 0.5f * std::min(h, r[3] - r[2]) || std::fabs(r[3] - r[2] - h) > 0.25f * std::max(h, r[3] - r[2]) ||
                             r[0] > hi + gap || r[1] < lo - gap)
                             continue;  // not on its line: another height, or apart
+                        // Two wide boxes side by side with a gap between are
+                        // two parts of the HUD, not one line of text.
+                        if (r[1] - r[0] > 0.1f * w && hi - lo > 0.1f * w && (r[0] > hi || r[1] < lo)) continue;
                         if (r[0] < lo || r[1] > hi) lo = std::min(lo, r[0]), hi = std::max(hi, r[1]), grew = true;
                     }
             }
+            // Within a panel that doesn't reach the frame's edges (the pause
+            // menu's board: Sound Settings' volume bar with an arrow either
+            // side), the panel's place is its pieces': the right arrow, a
+            // line on its own, went to the right edge, out of the board. Only
+            // a piece touching one of the panel's, its line within the panel:
+            // the race's HUD under the board's corner keeps its own place.
+            bool page = false;
+            if (!front_end)
+                for (size_t i = 0; i < d.flat_before.size() && i < d.flat_panel_of.size() && !page; ++i) {
+                    const auto& r = d.flat_before[i];
+                    if (d.flat_panel_of[i] == UINT32_MAX || r[0] > flat_x1 + 1 || flat_x0 > r[1] + 1 || r[2] > flat_y1 + 1 || flat_y0 > r[3] + 1)
+                        continue;
+                    const auto& b = d.flat_panels[d.flat_panel_of[i]];
+                    if (lo >= b[0] - 1 && hi <= b[1] + 1 && flat_y0 >= b[2] - 1 && flat_y1 <= b[3] + 1 && b[0] > 0.02f * w &&
+                        b[1] < 0.98f * w)
+                        lo = b[0], hi = b[1], page = true;
+                }
             // In the race, a row of pieces across the whole frame is a
             // backdrop drawn in tiles: it stays across the whole picture. (In
             // the front end a sign's pieces line up with the overhead wire's.)
-            if (hi - lo < 0.9f * w) {
+            if (page || hi - lo < 0.9f * w) {
                 const float centre = (lo + hi) * 0.5f;
                 const float k = squeeze_hud ? (4.0f / 3.0f) / d.aspect : 1.0f;
                 float about = front_end || hs->hud == platform::Settings::Hud::Middle ? w * 0.5f
@@ -6826,7 +6994,37 @@ void register_hit_and_run_d3d(const D3dConfig& config) {
     register_hle(hit_and_run::kD3dGetVisibilityTestResult, "D3DDevice_GetVisibilityTestResult", get_visibility_test_result);
 }
 
+namespace {
+
+// D3D's globals in this build, by name (XbSymbolDatabase's): the device
+// pointer, the stream, texture-stage and render-state tables, and the dirty
+// flags just before the texture-stage table, as XDK 4034's D3D8 lays them
+// out. A stop names one that is missing or laid out otherwise.
+void find_road_rage_d3d_globals() {
+    const auto fail = [](const std::string& why) {
+        std::fprintf(stderr, "qilin: %s\n", why.c_str());
+        std::abort();
+    };
+    const auto symbol = [&](const char* name) {
+        const XdkSymbol* s = xdk_symbol(name);
+        if (!s) fail(strf("D3D's %s isn't among this build's XDK symbols", name));
+        return s ? s->address : 0u;
+    };
+    D3dAddresses& a = kRoadRageD3d;
+    a.global_device = symbol("D3D_g_pDevice");
+    a.streams = symbol("D3D_g_Stream");
+    a.texture_states = symbol("D3D_g_DeferredTextureState");
+    a.render_states = symbol("D3D_g_RenderState");
+    a.dirty_flags = a.texture_states - 8;
+    // The complex render states follow the simple ones: D3DRS_PSTEXTUREMODES, 117 in XDK 4034's numbering.
+    if (const uint32_t complex = symbol("D3D_g_ComplexRenderState"); complex != a.render_states + 4 * 117)
+        fail(strf("D3D's D3D_g_ComplexRenderState is at %08X, not at %08X where XDK 4034's layout puts it", complex, a.render_states + 4 * 117));
+}
+
+}  // namespace
+
 void register_d3d(const D3dConfig& config) {
+    find_road_rage_d3d_globals();
     g_d3d_addresses = &kRoadRageD3d;
     config_storage() = config;
     add_idle_hook([](rt::Context& c) {

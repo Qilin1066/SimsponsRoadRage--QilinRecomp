@@ -6,11 +6,10 @@
 game's own program translated into C++ and compiled for your Mac, drawn with Vulkan
 (through MoltenVK, which comes with the app).
 
-No game data is included. You need your own copy of the game: @RELEASE@,
-its disc image extracted to a folder (for example with extract-xiso or
-xdvdfs). That gives a folder holding default.xbe, the .rcf files and the
-folders art, movies and sound. If you have the disc image (an .iso file), extract it first:
-the game reads its files from that folder while it runs.
+No game data is included. Use your own copy of @RELEASE@. Choose an
+Xbox disc image (.iso or .xiso) or an extracted folder with default.xbe
+and the .rcf files and the art, movies and sound folders. The launcher extracts images
+locally on first use.
 
 This is an unofficial fan project. It is not affiliated with, authorised or
 endorsed by Electronic Arts, Fox Interactive, Radical Entertainment, 20th
@@ -34,10 +33,9 @@ Playing
    licence doesn't let it come with this download). If your Mac doesn't have
    it yet, the app says so: click "Install Apple's command line tools",
    follow Apple's installer (a few minutes), then click "Check again".
-4. Click "Choose your disc folder" and pick the folder you extracted the
-   disc into (the one holding default.xbe), or drag the folder onto the
-   window. It tells you straight away if it's the wrong game or another
-   release.
+4. Click "Choose your disc" and select the Xbox image or the extracted
+   disc folder. You can also drag either onto the window. The launcher
+   checks which game and release you selected.
 5. Wait for the first build: a few minutes. Your game files never leave your
    Mac.
 6. Click Play. The window hides while the game runs.
@@ -79,7 +77,7 @@ Xbox controller, or the keyboard as controller 1:
 F1 or Esc, or Back and Start together on a controller: the settings menu
 (the game pauses): the display, the controls and the game's sound and
 language. On a Mac keyboard F1 may need the fn key. Option+Return, F11, or
-the window's green button: full screen.
+the window's green button: full screen. F3: a frame rate counter.
 F9: a capture of the next few frames (the captures folder beside your
 saves, below), to send with a report of something drawn wrong.
 
@@ -89,11 +87,20 @@ you chose, the build (work) and its cache of compiled files (build-cache).
 
 Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history/partition1/<relative file>/1.bin through
-5.bin (1 is the newest). If a copy can't be made, the write is refused. To
-restore one: quit the game, keep a separate copy of the current
-partition1, and copy the chosen snapshot back to partition1/<relative
-file>.
+5.bin (1 is the newest). If the save can't be read for its copy, the
+game's save fails (as on a full disk) and the old one is left as it was;
+if writing the copy fails afterwards, run-errors.log says so, and each
+later save makes its copy first or fails. To restore one: quit the game,
+keep a separate copy of the current partition1, and copy the chosen
+snapshot back to partition1/<relative file>.
 
+
+Install on iPhone or iPad
+-------------------------
+Build your chosen game on the Mac, select Play on iPad on its card, then
+choose your Apple development team and connected device. Xcode builds
+and signs a separate app for each game and the launcher copies your game
+files to that app. This is available for all five games in the launcher.
 
 What's in the app
 -----------------

@@ -19,8 +19,8 @@
 #include <string>
 #include <system_error>
 
+#include "build_line.hpp"
 #include "path.hpp"
-#include "settings.hpp"
 
 // Calls fn(arg) with the stack pointer at `top` (rounded down to 16 bytes),
 // and puts the caller's back after it. The frame pointer chain runs on into
@@ -48,8 +48,8 @@ _qilin_call_on_stack:
 namespace qilin::platform::ios {
 
 namespace {
-constexpr const char* kTitle = "Road Rage";
-constexpr const char* kWhereTheLogIs = "The log is in the Files app: On My iPad, Road Rage, qilin, roadrage, log.txt.";
+std::string g_title;
+std::string g_log_location;
 // In the data folder: what stopped the game on a thread that couldn't show
 // it (show_fatal), shown at the next start.
 constexpr const char* kLastStop = "last-stop.txt";
@@ -103,7 +103,10 @@ std::vector<std::filesystem::path> disc_folders() {
     return found;
 }
 
-void start() {
+void start(std::string_view title, const std::filesystem::path& data) {
+    g_title = title;
+    const auto log_path = (data / "log.txt").lexically_relative(documents());
+    g_log_location = "The log is in the game's folder in the Files app: " + qilin::utf8_path(log_path) + ".";
     // The home indicator hidden, and a swipe from any edge kept for the game
     // first (a second swipe goes to the system): SDL's "2". Landscape only.
     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
@@ -119,9 +122,6 @@ void start() {
         std::fprintf(stderr, "qilin_run: SDL can't start: %s\n", SDL_GetError());
         std::_Exit(70);
     }
-    // Documents/qilin/roadrage (settings.cpp's default_data_folder),
-    // made through std::filesystem::path as the desktops' data folders are.
-    const std::filesystem::path data = default_data_folder();
     std::error_code ec;
     std::filesystem::create_directories(data, ec);
     // What stopped the game last time, where it couldn't be shown then
@@ -137,12 +137,15 @@ void start() {
         std::memcpy(g_last_stop_file, file.c_str(), file.size() + 1);
     const auto say_last_stop = [&] {
         if (last_stop.empty()) return;
-        const std::string title = std::string(kTitle) + " stopped last time";
+        const std::string stop_title = g_title + " stopped last time";
         // (This start's log has replaced that run's: the message is what's left of it.)
-        tell(title.c_str(), (last_stop + "\n\nIf it happens again, look at the log before starting the game once more. " + kWhereTheLogIs).c_str());
+        tell(stop_title.c_str(), (last_stop + "\n\nIf it happens again, look at the log before starting the game once more. " + g_log_location).c_str());
     };
     const char* log = std::getenv("QILIN_LOG");
-    if (log && std::strcmp(log, "console") == 0) return say_last_stop();
+    if (log && std::strcmp(log, "console") == 0) {
+        say_build_line(stdout);  // the console's first line, made before start (build_line.hpp)
+        return say_last_stop();
+    }
     // Nobody sees an app's output: it goes to the data folder, which the
     // Files app shows, for a report. (The self test's too: CI reads it from
     // the Simulator's app container.) The runtime writes to both streams.
@@ -154,6 +157,7 @@ void start() {
         std::setvbuf(stdout, nullptr, _IOLBF, 0);
         std::setvbuf(stderr, nullptr, _IONBF, 0);
     }
+    say_build_line(stdout);  // the log's first line, made before start (build_line.hpp)
     say_last_stop();
 }
 
@@ -190,6 +194,10 @@ void keep_stop(const char* message, size_t length) {
     const int fd = open(g_last_stop_file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     [[maybe_unused]] const ssize_t written = write(fd, message, length);
+    if (g_build_line_size) {  // which build stopped (build_line.hpp)
+        [[maybe_unused]] const ssize_t gap = write(fd, "\n\n", 2);
+        [[maybe_unused]] const ssize_t build = write(fd, g_build_line, g_build_line_size);
+    }
     close(fd);
 }
 
@@ -205,8 +213,9 @@ void show_fatal(const char* message) {
         keep_stop(message, std::strlen(message));
         return;
     }
-    const std::string text = std::string(message) + "\n\n" + kWhereTheLogIs;
-    const std::string title = std::string(kTitle) + " stopped";
+    std::string text = std::string(message) + "\n\n" + g_log_location;
+    if (g_build_line_size) text += std::string("\n\n") + g_build_line;  // which build (build_line.hpp)
+    const std::string title = g_title + " stopped";
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr))
         std::fprintf(stderr, "qilin_run: can't show the message: %s\n", SDL_GetError());
 }

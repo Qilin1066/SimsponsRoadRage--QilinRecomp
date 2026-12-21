@@ -24,5 +24,5 @@ What is taken from those projects is code and method, never facts about their ga
 ## References
 - **xemu** (run, never read into this code) for behaviour and pictures.
 - **nxdk**'s kernel export list (CC0), vendored.
-- **XbSymbolDatabase** (MIT) at commit `20eced5`, run to name the XDK functions (`recomp/runtime/host/xdk_symbols.inc`); none of its code is included.
+- **XbSymbolDatabase** (its library MIT, its signature database ODbL-1.0) at commit `20eced5`, its library and signature database vendored in `third_party/xbsymboldatabase` and run by `qilin lift` to name the XDK functions of the build it lifts (`recomp/src/xdk_scan.cpp`).
 - The Xbox DVD file system as publicly described (the volume descriptor, the directory tree); `recomp/src/xiso.cpp` is written from that description, with no code taken from an extraction tool.

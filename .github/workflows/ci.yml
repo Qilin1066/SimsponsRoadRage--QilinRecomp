@@ -7,13 +7,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch replaces the run under way. Runs on main
-# and on a release tag each get a group of their own (the run's id): in a
-# shared group a waiting run is dropped when a newer one arrives, even
-# with cancel-in-progress off.
+# A newer run replaces older work for the same branch or pull request.
+# Release tags and manually dispatched runs each keep their own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch' }}
 
 jobs:
   build:
@@ -84,4 +82,4 @@ jobs:
           cmake -S . -B build-checked -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DQILIN_CHECKED_MEMORY=ON
           cmake --build build-checked --target qilin_program_files --parallel
-          ctest --test-dir build-checked -R '^qilin_program_files$' --output-on-failure
+          ctest --test-dir build-checked -R '^qilin_program_files$' --no-tests=error --output-on-failure

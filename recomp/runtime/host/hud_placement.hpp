@@ -76,6 +76,24 @@ inline Rect grown(Rect group, std::span<const Rect> layout, float width, float h
     return group;
 }
 
+// Keep the original outer edge of each HUD group at its native screen
+// coordinate while preserving the artwork's aspect ratio.
+inline Offset native_margin_offset(const Rect& group, float width, float height, float squeeze) {
+    if (!usable(group, width, height)) return {};
+    const float centre = (group[0] + group[1]) * 0.5f;
+    if (centre >= width / 3 && centre <= width * 2 / 3) return {};
+    const float edge = group[centre < width / 3 ? 0 : 1];
+    return {(edge - width * 0.5f) * (1.0f - squeeze), 0};
+}
+
+// The two Scrooby letterbox polygons span the native screen and slide in
+// from outside it. Include the sliver left by their off-screen position.
+inline bool cinematic_bar_extent(const Rect& r, float width, float height) {
+    if (!(std::fabs(r[0]) < 0.03f * width && std::fabs(r[1] - width) < 0.03f * width)) return false;
+    return (r[2] <= 1.0f && r[3] < height * 0.25f) ||
+           (r[2] > height * 0.75f && r[3] >= height - 1.0f);
+}
+
 // Nearby pieces form one rigid group. Native inset viewports are included in
 // the layout so the minimap, its frame, icons and clipping share an anchor.
 inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width, float height,

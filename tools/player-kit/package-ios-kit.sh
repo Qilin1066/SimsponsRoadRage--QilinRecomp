@@ -5,7 +5,8 @@
 #   tools/player-kit/package-ios-kit.sh <version> <out folder> [device|simulator]
 #
 # On a Mac with Xcode 16 or newer (the iOS SDK), arm64, iOS 16 and later:
-#   <out>/lib/libroadrage_ios_kit.a  everything but the lifted code, MoltenVK too
+#   <out>/lib/libroadrage_ios_kit.a  shared runtime, MoltenVK too
+#        lib/lib<game>_ios.a        each game's entry point
 #        include/                   the runtime's headers (guest.hpp, x87_math.hpp)
 #        build-flags.txt            sdk, cxxflags ($kit: the ios-kit folder)
 #        xcode/                     QilinGame.xcodeproj, Info.plist, Game.xcconfig,
@@ -22,12 +23,29 @@
 #   BUILD_DIR               where to build (default build-ios-kit-<device|simulator>)
 #   CMAKE_EXTRA             more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_SDL3=...)
 set -eu
+[ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: $0 <version> <out folder> [device|simulator]" >&2; exit 2; }
 version=$1
-mkdir -p "$2"
-out=$(cd "$2" && pwd)
+destination_arg=$2
+destination_parent=$(dirname "$destination_arg")
+destination_name=$(basename "$destination_arg")
+case "$destination_name" in .|..|/) echo "Choose a named output directory" >&2; exit 2 ;; esac
+mkdir -p "$destination_parent"
+destination=$(CDPATH= cd "$destination_parent" && pwd -P)/$destination_name
+if [ -L "$destination" ] || { [ -e "$destination" ] && [ ! -d "$destination" ]; }; then
+    echo "Kit output must be a directory: $destination" >&2
+    exit 2
+fi
+if [ -d "$destination" ] && { [ ! -f "$destination/README-ios.txt" ] || [ ! -f "$destination/build-flags.txt" ] || [ ! -f "$destination/VERSION" ]; }; then
+    for entry in "$destination"/* "$destination"/.[!.]* "$destination"/..?*; do
+        if [ -e "$entry" ] || [ -L "$entry" ]; then
+            echo "Kit output already contains other files: $destination" >&2
+            exit 2
+        fi
+    done
+fi
 sdk=${3:-device}
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd "$here/../.." && pwd)
 . "$here/games.sh"
 EXE=${EXE%.exe}
 case "$sdk" in
@@ -50,9 +68,25 @@ cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS 
       -DQILIN_PLAYER_KIT=ON -DQILIN_SYSTEM_SDL=OFF -DQILIN_WERROR=ON ${CMAKE_EXTRA:-}
 cmake --build "$build" --target roadrage_ios_kit --parallel
 
-rm -rf "$out"
+# Put the kit together beside its destination before touching the previous copy.
+stage=$(mktemp -d "$(dirname "$destination")/.qilin-ios-kit.XXXXXXXX")
+out="$stage/kit"
+published=no
+cleanup() {
+    if [ "$published" = no ] && [ -d "$stage/previous" ]; then
+        if [ -e "$destination" ] || [ -L "$destination" ] || ! mv "$stage/previous" "$destination"; then
+            echo "Previous kit preserved at $stage/previous" >&2
+            return
+        fi
+    fi
+    rm -rf "$stage"
+}
+trap cleanup EXIT
 mkdir -p "$out/lib" "$out/include" "$out/xcode"
 cp "$build/ios-kit/lib/lib${game}_ios_kit.a" "$out/lib/"
+for key in "$game" $extra_games; do
+    cp "$build/ios-kit/lib/lib${key}_ios.a" "$out/lib/"
+done
 cp "$build/ios-kit/build-flags.txt" "$out/"
 cp "$root/recomp/runtime/guest.hpp" "$root/recomp/runtime/x87_math.hpp" "$out/include/"
 cp -R "$here/ios/QilinGame.xcodeproj" "$here/ios/Assets.xcassets" "$here/ios/Info.plist" "$here/ios/QilinGame.xcconfig" \
@@ -79,4 +113,7 @@ CURRENT_PROJECT_VERSION = $short
 EOF
 fill "$here/ios/README-ios.txt.in" > "$out/README-ios.txt"
 printf '%s\n' "$version" > "$out/VERSION"
-echo "Packaged the $sdk iOS kit in $out ($(du -sh "$out" | cut -f1))"
+if [ -d "$destination" ]; then mv "$destination" "$stage/previous"; fi
+mv "$out" "$destination"
+published=yes
+echo "Packaged the $sdk iOS kit in $destination ($(du -sh "$destination" | cut -f1))"

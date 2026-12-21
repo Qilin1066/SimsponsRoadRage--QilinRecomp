@@ -75,8 +75,9 @@ F1 or Esc, or Back and Start together on a controller: the settings menu
 (the game pauses): the display (full screen, the aspect ratio, the HUD on
 wide screens, the render resolution, SMAA, AMD FSR 1, a CRT look, vsync,
 the frame rate, a frame rate counter on F3, texture filtering), the
-controls (rumble, the keyboard's keys, set by pressing them) and the game
-(volume, stereo or 5.1, and the console's language).
+controls (rumble and its strength, the stick dead zone, and each control's
+keys and controller button, set by pressing them) and the game (volume,
+stereo or 5.1, the sound device, and the console's language).
 F11 or Alt+Enter: full screen. The window can be resized: the picture keeps
 its shape.
 F9: a capture of the next few frames (the captures folder beside your
@@ -89,11 +90,14 @@ chose and the build's cache of compiled files (build-cache).
 Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history\partition1\<relative file>\1.bin through
 5.bin (1 is the newest). Cache partitions are left out, and the game
-doesn't see these copies. If a copy can't be made, the write is refused.
-To restore one: quit the game, keep a separate copy of the current
-partition1, and copy the chosen snapshot back to partition1\<relative
-file>. Restore related files together if the game saved them as a group.
-This is file-level history, not a whole-disk transaction.
+doesn't see these copies. If the save can't be read for its copy, the
+game's save fails (as on a full disk) and the old one is left as it was;
+if writing the copy fails afterwards, run-errors.log says so, and each
+later save makes its copy first or fails. To restore one: quit the game,
+keep a separate copy of the current partition1, and copy the chosen
+snapshot back to partition1\<relative file>. Restore related files
+together if the game saved them as a group. This is file-level history,
+not a whole-disk transaction.
 
 
 What's in here

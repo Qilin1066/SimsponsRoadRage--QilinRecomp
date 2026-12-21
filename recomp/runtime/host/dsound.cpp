@@ -390,6 +390,7 @@ audio::Format read_format(rt::Context& c, uint32_t wfx, const char* fn) {
     f.rate = ld(c, wfx + 4);
     f.channels = channels;
     if (channels < 1 || channels > 2) unmodelled(fn, strf("%u channels", channels));
+    if (!f.rate) unmodelled(fn, "a format of 0 samples a second");
     if (tag == 1 && (bits == 8 || bits == 16)) {
         f.codec = audio::Format::Codec::Pcm;
         f.bits = bits;
@@ -399,7 +400,10 @@ audio::Format read_format(rt::Context& c, uint32_t wfx, const char* fn) {
     } else {
         unmodelled(fn, strf("wave format tag %#x with %u bits", tag, bits));
     }
-    if (ld16(c, wfx + 12) != f.block_bytes()) unmodelled(fn, strf("a block alignment of %u bytes", ld16(c, wfx + 12)));
+    // nBlockAlign 0 leaves the block to the format, as before.
+    const uint32_t declared_alignment = ld16(c, wfx + 12);
+    if (declared_alignment && declared_alignment != f.block_bytes())
+        unmodelled(fn, strf("a block alignment of %u bytes", declared_alignment));
     return f;
 }
 
@@ -774,6 +778,10 @@ void direct_sound_create(rt::Context& c) {
         std::memset(c.mem + d.apu, 0, kApuBytes);
         make_listener(c, d.apu);
         d.epoch = host::clock::now();
+        // The device opened seconds ago and its queue has run dry: the
+        // cushion put back, so the first blocks don't arrive at an empty
+        // queue and crackle while the slow trim rebuilds it.
+        if (d.out) d.out->prime();
         d.mixed = 0;
         d.limiter = audio::Limiter{};
         d.paused = false;
@@ -1425,6 +1433,7 @@ void pause_audio(bool paused) {
     } else {
         d.epoch += host::clock::now() - d.paused_at;
         d.paused = false;
+        if (d.out) d.out->prime();
     }
 }
 

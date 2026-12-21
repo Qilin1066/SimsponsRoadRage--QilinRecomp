@@ -17,7 +17,7 @@
 set -euo pipefail
 XBE=${1:?usage: check_xbe.sh /path/to/default.xbe [build-dir]}
 BUILD=${2:-build}
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(CDPATH= cd "$(dirname "$0")" && pwd)
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 PYTHON=${PYTHON:-python3}

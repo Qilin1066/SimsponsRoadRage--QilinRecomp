@@ -1,0 +1,148 @@
+// The settings menu's logic that needs no window: the controller's Back and
+// Start shortcut (menu_shortcut.hpp) and the frame-time overlay's figures
+// (frame_times.hpp). Neither had a test; the shortcut's last fix (a release
+// with no press tracked must not rearm it) is checked here.
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <vector>
+
+#include "frame_times.hpp"
+#include "menu_shortcut.hpp"
+
+namespace {
+
+int failures = 0;
+#define CHECK(cond)                                                                       \
+    do {                                                                                  \
+        if (!(cond)) {                                                                    \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+            ++failures;                                                                   \
+        }                                                                                 \
+    } while (0)
+
+bool close_to(double a, double b) { return std::fabs(a - b) < 1e-3; }
+
+constexpr bool kStart = true, kBack = false, kDown = true, kUp = false;
+
+void menu_shortcut() {
+    using qilin::MenuShortcut;
+    // Back then Start on one controller: once, however long they're held
+    // (SDL repeats no button presses, but a second press event must not count).
+    {
+        MenuShortcut m;
+        CHECK(!m.button(1, kBack, kDown, false, true));
+        CHECK(m.button(1, kStart, kDown, false, true));
+        CHECK(!m.button(1, kStart, kDown, false, true));
+        // Start let go and pressed again with Back still held: again.
+        CHECK(!m.button(1, kStart, kUp, false, true));
+        CHECK(m.button(1, kStart, kDown, false, true));
+    }
+    // Start then Back works the same.
+    {
+        MenuShortcut m;
+        CHECK(!m.button(1, kStart, kDown, false, true));
+        CHECK(m.button(1, kBack, kDown, false, true));
+    }
+    // Back on one controller and Start on another: no chord.
+    {
+        MenuShortcut m;
+        CHECK(!m.button(1, kBack, kDown, false, true));
+        CHECK(!m.button(2, kStart, kDown, false, true));
+    }
+    // With the menu open, Start alone closes it; Back alone doesn't.
+    {
+        MenuShortcut m;
+        CHECK(m.button(1, kStart, kDown, true, true));
+        CHECK(!m.button(2, kBack, kDown, true, true));
+        CHECK(!m.button(3, kStart, kDown, false, true));  // closed: Start alone is the game's
+    }
+    // A press while the shortcut isn't allowed is used up: the chord it
+    // starts doesn't fire until that button is let go and pressed again.
+    {
+        MenuShortcut m;
+        CHECK(!m.button(1, kBack, kDown, false, false));
+        CHECK(!m.button(1, kStart, kDown, false, true));
+        CHECK(!m.button(1, kBack, kUp, false, true));
+        CHECK(m.button(1, kBack, kDown, false, true));
+    }
+    // A release with no press tracked (its press came before a focus loss
+    // cleared the state) doesn't rearm a used-up chord.
+    {
+        MenuShortcut m;
+        CHECK(!m.button(1, kBack, kDown, false, false));
+        CHECK(!m.button(1, kStart, kUp, false, true));  // unmatched
+        CHECK(!m.button(1, kStart, kDown, false, true));
+    }
+    // clear() (focus lost) and remove() (controller gone) forget the presses.
+    {
+        MenuShortcut m;
+        CHECK(!m.button(1, kBack, kDown, false, true));
+        m.clear();
+        CHECK(!m.button(1, kStart, kDown, false, true));
+        CHECK(!m.button(2, kBack, kDown, false, true));
+        m.remove(2);
+        CHECK(!m.button(2, kStart, kDown, false, true));
+    }
+}
+
+void frame_times() {
+    using qilin::ui::FrameTimes;
+    {
+        FrameTimes t;
+        CHECK(t.summary().frames == 0 && t.summary().fps == 0);
+        // Nothing that isn't a positive, finite time is counted.
+        t.add(0);
+        t.add(-5);
+        t.add(std::numeric_limits<double>::quiet_NaN());
+        t.add(std::numeric_limits<double>::infinity());
+        t.add(1e300);   // beyond a float
+        t.add(1e-300);  // a float's zero
+        CHECK(t.size() == 0);
+    }
+    // 1000 frames: 990 of 10 ms, 9 of 20 ms and one of 40 ms. The 1% low is
+    // the mean of the slowest ten (22 ms), the 0.1% low the slowest one.
+    {
+        FrameTimes t;
+        for (int i = 0; i < 1000; ++i) t.add(i == 500 ? 40.0 : (i % 100 == 7 && i < 900) ? 20.0 : 10.0);
+        const auto s = t.summary();
+        CHECK(s.frames == 1000);
+        CHECK(close_to(s.average_ms, (990 * 10.0 + 9 * 20.0 + 40.0) / 1000));
+        CHECK(close_to(s.fps, 1000 / s.average_ms));
+        CHECK(close_to(s.worst_ms, 40));
+        CHECK(close_to(s.low1_fps, 1000 / 22.0));
+        CHECK(close_to(s.low01_fps, 1000 / 40.0));
+    }
+    // Fewer than 100 frames: the lows are the slowest frame.
+    {
+        FrameTimes t;
+        for (double ms : {16.0, 17.0, 33.0, 16.0}) t.add(ms);
+        const auto s = t.summary();
+        CHECK(s.frames == 4 && close_to(s.worst_ms, 33) && close_to(s.low1_fps, 1000 / 33.0) && close_to(s.low01_fps, 1000 / 33.0));
+    }
+    // The window keeps the newest kWindow; recent() gives them oldest first.
+    {
+        FrameTimes t;
+        for (size_t i = 1; i <= FrameTimes::kWindow + 100; ++i) t.add(double(i));
+        CHECK(t.size() == FrameTimes::kWindow);
+        const std::vector<float> last = t.recent(3);
+        CHECK(last.size() == 3 && last[0] == float(FrameTimes::kWindow + 98) && last[2] == float(FrameTimes::kWindow + 100));
+        CHECK(close_to(t.summary().worst_ms, double(FrameTimes::kWindow + 100)));
+        CHECK(t.recent(FrameTimes::kWindow * 2).size() == FrameTimes::kWindow);
+        t.clear();
+        CHECK(t.size() == 0 && t.recent(5).empty());
+    }
+}
+
+}  // namespace
+
+int main() {
+    menu_shortcut();
+    frame_times();
+    if (failures) {
+        std::fprintf(stderr, "qilin_ui_logic_tests: %d failure(s)\n", failures);
+        return 1;
+    }
+    std::printf("qilin_ui_logic_tests: all passed\n");
+    return 0;
+}

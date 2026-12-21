@@ -4,7 +4,7 @@ The first were released with v0.2.0, the first version in which the game runs. T
 
 The game's code may never be distributed (it is made from the disc), so each download carries everything but that code, and the player's own computer recompiles their `default.xbe` and compiles the result. The launcher in `tools/player-kit/launcher` originates from Toy Commander's (ToyCommander--QilinRecomp's, the upstream master). This project maintains local changes for multiple game profiles, disc preparation and shader warm-up. The download's `kit/game.txt`, written by `tools/player-kit/games.sh`, supplies game configuration, and `qilin identify` validates the player's disc. `launcher/ADOPTING.md` documents the configuration and identify contracts.
 
-The local macOS launcher also checks `kit_.game == "roadrage"` before showing **Play on iPad** in `launcher/main.cpp`. The bundled iOS kit targets Road Rage, so that action is available only when its profile is selected. The local launcher also provides **Save crash report**, which writes logs, the runner fingerprint, and the latest available F9 capture to a local archive after a failed run. These are intentional project-specific divergences from Toy Commander's launcher. Future upstream synchronizations need to preserve or replace these local changes with equivalent shared functionality.
+The macOS launcher offers **Play on iPad** for Road Rage, Crash Tag Team Racing, Dark Summit, The Simpsons: Hit & Run, and Scarface: The World Is Yours. It uses the selected game's profile to choose the iOS runner and app name. The local launcher also provides **Save crash report**, which writes logs, the runner fingerprint, and the latest available F9 capture to a local archive after a failed run.
 
 | System | Download | Compiler | Notes |
 |---|---|---|---|
@@ -17,23 +17,21 @@ The files are named `Road Rage` (as the clone's `Play Road Rage.bat` is) because
 
 ## What the player gives it
 
-An extracted disc: the folder holding `default.xbe`, the game's `.rcf` archives and its `art`, `movies` and `sound` folders (`input=folder` in `game.txt`; about 310 MB), made with extract-xiso or xdvdfs.
+The desktop launcher takes an Xbox disc image (`.iso` or `.xiso`) or an extracted disc folder with `default.xbe` and the `.rcf` archives and the `art`, `movies` and `sound` folders. For an image, the launcher uses `qilin extract` to unpack it into the data folder's `discs/` directory on first use. The game reads its files from the extracted folder.
 
-A folder rather than the disc image because the runtime reads the game's files from that folder while it runs (`qilin_run <folder>`; `kernel_io.cpp` maps the disc onto it). Taking the image would mean a first step extracting all of it into `work/` (a second copy on the player's disk), and a player who already has an extracted folder couldn't use it. `qilin identify` makes the image case plain instead: a folder holding an Xbox disc image, or the image itself, is told to be extracted first, and a folder one level above the extracted disc is told which folder to choose.
-
-The launcher runs `qilin identify <folder> --json --build "The Simpsons: Road Rage (USA)"` (`recomp/src/identify.cpp`) when the folder is chosen and at every start:
+The launcher uses `qilin identify --allow-disc-image` to check the selected disc. The source command `qilin identify <folder> --json` also checks an extracted folder.
 
 | Exit | When |
 |---|---|
-| 0 | the certificate's title ID is 45410013 (EA-019) and the XBE's timestamp 1004156422 (27 October 2001): the USA release |
-| 3 | another title ID (the message names the game the certificate names, its regions and ID, and what this download is for), or the same title ID with another timestamp (another release: its regions and build date, and the one needed) |
+| 0 | `default.xbe`'s SHA-256 is the USA release's (`recomp/src/build.hpp`, `kBuilds`): title ID 45410013 (EA-019), built 27 October 2001 |
+| 3 | another title ID (the message names the game the certificate names, its regions and ID, and what this download is for); the USA release's certificate with another SHA-256 (a changed or damaged `default.xbe`: extract it again); another release known by its certificate (the PAL one), which can't be built while the runtime still holds addresses of the USA release's alone (`game.hpp`, `kRuntimePinned`); or a release of the game this port doesn't know (report it with its SHA-256) |
 | 2 | no such folder; a disc image, chosen itself or lying in the folder; another file; no `default.xbe` (any case), with the folder inside that has one if there is; an XBE that doesn't parse; one of the disc's folders missing (any case) |
 
 `title`, `id` (the certificate's title ID, as "EA-019") and `version` (the certificate's version: 1 on the USA disc) describe what was chosen. Nothing is written; only `default.xbe` is read, or a candidate image's file system.
 
 ## The build on the player's computer
 
-`game.txt`'s one step is `{qilin} lift {input} --out {gen}` (`qilin` finds the folder's `default.xbe` whatever its case): 12,319 functions into 66 files (58 MB; the largest 2.9 MB) in about ten seconds. The launcher compiles every `.cpp` there with `build-flags.txt`'s flags (`-O2 -std=c++23 -ffp-contract=off -fno-fast-math`, the same floating-point rules as `qilin_run`, plus this processor's `-march=native` or `-mcpu=native`; on x86-64, `-mllvm -fixup-byte-word-insts=false` too, which keeps Clang's byte-load pass from a miscompile, docs/recompiler-core.md) and links them with `kit/lib/libroadrage_kit.a`: the runtime's start-up and dispatch (`roadrage_kit_main`) and every library they need, SDL3 and volk included. `compile_memory_mb=800`, measured (v0.2.0) on the largest lifted file, `lifted_060.cpp`, compiled alone at the kit's flags on a desktop PC (x86-64, Windows): 573 MB and 16 s with zig 0.17.1's Clang (the Linux downloads' compiler; it adds debug information), 169 MB and 8 s with LLVM-MinGW 20261104's (the Windows download's); the whole lift, one file after another, takes under three minutes with LLVM-MinGW. The margin allows for ARM64's code generator: a 2 GB Raspberry Pi compiles one or two files at a time. Barbie's figure, 1300, was for files twice the size. The game is started as `work/RoadRage[.exe] <folder>`, in the download's folder; its output goes to `work/run.log` and `work/run-errors.log`. Saves and settings stay in the runtime's own folder, `qilin/roadrage` in the system's per-user data folder, which is the launcher's too (the chosen folder in `launcher-disc.txt`, the object cache in `build-cache`).
+`game.txt`'s one step is `{qilin} lift {input} --out {gen}` (`qilin` finds the folder's `default.xbe` whatever its case): 12,319 functions into 66 files (58 MB; the largest 2.9 MB) in about ten seconds. The launcher compiles every `.cpp` there with `build-flags.txt`'s flags (`-O2 -std=c++23 -ffp-contract=off -fno-fast-math`, the same floating-point rules as `qilin_run`, plus this processor's `-march=native` or `-mcpu=native`; on x86-64, `-mllvm -fixup-byte-word-insts=false` too, which keeps Clang's byte-load pass from a miscompile, docs/recompiler-core.md) and links them with `kit/lib/libroadrage_kit.a`: the runtime's start-up and dispatch (`roadrage_kit_main`) and every library they need, SDL3 and volk included. `compile_memory_mb=800`, measured (v0.2.0) on the largest lifted file, `lifted_060.cpp`, compiled alone at the kit's flags on a desktop PC (x86-64, Windows): 573 MB and 16 s with zig 0.17.1's Clang (the Linux downloads' compiler; it adds debug information), 169 MB and 8 s with LLVM-MinGW 20261104's (the Windows download's); the whole lift, one file after another, takes under three minutes with LLVM-MinGW. The margin allows for ARM64's code generator: a 2 GB Raspberry Pi compiles one or two files at a time. Barbie's figure, 1300, was for files twice the size. The game is started as `work/RoadRage[.exe] <folder>`, in the download's folder; its output goes to `work/run.log` and `work/run-errors.log`, each starting with the build's line, `The Simpsons: Road Rage QilinRecomp <version> (<system> <processor>)` (`recomp/runtime/build_line.hpp`), which comes again before every stop or crash report. Saves and settings stay in the runtime's own folder, `qilin/roadrage` in the system's per-user data folder, which is the launcher's too (the chosen folder in `launcher-disc.txt`, the object cache in `build-cache`).
 
 There were no downloads before the launcher, so `game.txt` has no `old_files` or `old_input_file`.
 
@@ -52,6 +50,8 @@ The Linux ARM64 download, built on the Pi itself. Vulkan 1.3 for the Pi 4 and 5 
 
 ## The iPad (and iPhone)
 
+On a Mac with Xcode, build your chosen game in the launcher, then choose **Play on iPad** on that game's card. Select your Apple development team and connected iPhone or iPad. Each game installs as its own app with its own saves and settings.
+
 Built on a Mac by the macOS download's app, as Toy Commander's is: the app carries an iOS kit (`Contents/Resources/ios-kit/`), and where it does the launcher shows "Play on iPad" (`launcher/ios_install.cpp`), which compiles the lifted code for iPadOS with Apple's Xcode, links it with the kit by the kit's Xcode project, signs it with the player's Apple ID, installs it with `devicectl` and copies the disc folder into the app's Documents. With a free Apple ID the app works for 7 days ("Reinstall on iPad" signs it again). Apple's rules leave no route without a Mac: nothing can compile on the device, and the built game can't be distributed. Toy Commander's `docs/platforms.md` has the launcher's side in full. CI builds the app and runs its self test in an iPad Simulator.
 
 ### The iOS kit: the contract with the Mac app
@@ -60,9 +60,10 @@ Built on a Mac by the macOS download's app, as Toy Commander's is: the app carri
 
 | Path | What |
 |---|---|
-| `lib/libroadrage_ios_kit.a` | One static archive, arm64 devices (`iphoneos` SDK), iOS 16 or newer: everything but the lifted code, the desktop kits' libraries (`roadrage_kit_main`, `qilin_host`, `qilin_ui`, Dear ImGui, `qilin_gfx`, `qilin_audio`, `qilin_platform`, `qilin_file_store`, `qilin_xbe`, volk, SDL3) and MoltenVK. Merged by Apple's `libtool` (`tools/player-kit/ios.cmake`, target `roadrage_ios_kit`). |
+| `lib/libroadrage_ios_kit.a` | Shared runtime and dispatch for ARM64 devices (iOS 16 or newer), with SDL3 and MoltenVK. |
+| `lib/lib<game>_ios.a` | The selected game's entry point. The launcher merges this archive into the lifted code's archive before Xcode links the app. |
 | `include/` | `guest.hpp` and `x87_math.hpp`, as the desktop kit's `include/`. |
-| `build-flags.txt` | `sdk = iphoneos` and `cxxflags = -target arm64-apple-ios16.0 -O2 -DNDEBUG -std=c++23 -ffp-contract=off -fno-fast-math -w -I$kit/include` (the desktop kits' lifted-code flags, `QILIN_KIT_CXXFLAGS`). No `native` line: the code runs on every arm64 iPad and iPhone the iOS version runs on. |
+| `build-flags.txt` | The ARM64 iOS 16 SDK and compiler flags, plus the shared runtime path (`kit_lib`) and the per-game entry archive path (`game_lib`). |
 | `xcode/` | Toy Commander's, unchanged: `QilinGame.xcodeproj`, `Info.plist`, `QilinGame.xcconfig`, `app.c`, `Assets.xcassets` (the launcher's icon, `tools/player-kit/ios/make_ios_icon.py`); and `Game.xcconfig`, written for this game: `QILIN_GAME = roadrage`, `QILIN_DISPLAY_NAME = Road Rage`, `PRODUCT_NAME = RoadRage`, `PRODUCT_BUNDLE_IDENTIFIER = io.github.qilin1066.roadrage-qilinrecomp`, the versions the release's X.Y.Z. |
 | `README-ios.txt`, `VERSION` | The settings; the release (the same as the Mac kit's: `check-macos.sh` compares them). |
 

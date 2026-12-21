@@ -1,0 +1,28 @@
+{
+  "routes": [
+    {
+      "name": "roadrage-mission-retry",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 9000,
+      "timeout": 120,
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1850:down,1900:down,1950:start,2250:a,2550:a,2850:a,3150:a,3450:a,3600:a/900,6600:a,7000:a,7400:a,7800:a/600"
+    },
+    {
+      "name": "roadrage-pause-quit-race-again",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 6600,
+      "timeout": 120,
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2050:right,2100:right,2150:start,2400:a,2700:a,3000:a,3300:a,3400:a/400,3900:start,4000:up,4100:a,4400:left,4500:a,5400:down,5500:start,5800:a,6100:a"
+    },
+    {
+      "name": "roadrage-options-pages",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 4200,
+      "timeout": 60,
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1850:x,2150:a,2450:b,2550:down,2600:down,2650:down,2700:a,2850:right,2900:right,2950:down,3000:left,3150:b,3250:down,3300:a,3600:b,3700:b,3800:b"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # default.xbe: first analysis
 
-Source: the owner's extracted disc of *The Simpsons: Road Rage* (USA). `default.xbe` is 2,158,592 bytes. Everything here was read from it with `qilin info`, `imports`, `cfg`, `align`, `coverage`, `suspects` and `lift`, and with XbSymbolDatabase (`tools/gen/xdk_symbols.py`). The regions of `.text`, what is lifted and what is native are in `code-analysis.md`.
+Source: the owner's extracted disc of *The Simpsons: Road Rage* (USA). `default.xbe` is 2,158,592 bytes. Everything here was read from it with `qilin info`, `imports`, `cfg`, `align`, `coverage`, `suspects` and `lift`, and with XbSymbolDatabase (`qilin xdk-symbols`, compiled into `qilin`). The regions of `.text`, what is lifted and what is native are in `code-analysis.md`.
 
 ## Identity
 - **Type:** retail XBE (the entry point and the kernel thunk table decode with the retail keys).
@@ -39,7 +39,7 @@ Every section but the two images is marked executable and preloaded, data includ
 
 This is a much older XDK than the sister games' (Barbie 5558, Ghoulies 5659): Direct3D 8's device layout, render-state tables and push-buffer code and DirectSound's internals differ from theirs, and nothing at a library address in their code applies here. The C runtime is the older split one (`LIBC`, `LIBCPMT` for the C++ library, `LIBCI` for the old iostreams), not `LIBCMT`; its hand-written assembly is the same code as the sisters' at other addresses (`code-analysis.md`).
 
-XbSymbolDatabase names **315 symbols** (`recomp/runtime/host/xdk_symbols.inc`): Direct3D 155, DirectSound 106, XAPI 52 (with `OutputDebugStringA` in the C runtime's stretch), XGraphics 2. None in Bink.
+XbSymbolDatabase names **315 symbols** (vendored in `third_party/xbsymboldatabase`; `qilin lift` runs the scan and writes it into `gen/build.cpp`, `qilin xdk-symbols <game>` prints it): Direct3D 155, DirectSound 106, XAPI 52 (with `OutputDebugStringA` in the C runtime's stretch), XGraphics 2. None in Bink.
 
 ## Kernel imports
 120 imports (`qilin imports`), the kernel thunk table at `0x1B76A0`. Which the runtime provides, and which only the replaced hardware libraries call, is `docs/runtime.md`'s (bring-up).
@@ -79,3 +79,16 @@ An extracted disc holds `default.xbe`, Radical's `.rcf` archives beside it, and 
 - `saveimg.xbx`, the saved game's image.
 
 `qilin identify` asks for `art`, `movies` and `sound` beside `default.xbe`. Models are Pure3D files (`.p3d`), named in the executable's strings (`homer.p3d`, `hud.p3d`, `gui\frontend.p3d`, the levels' `*rr.p3d` and `*h2h.p3d`).
+
+## Other releases
+A PAL release of Road Rage exists; only the USA disc has been read. `recomp/src/build.hpp` describes Road Rage's releases (`kBuilds`): the USA build is pinned (its SHA-256, and every address in `game.hpp` is its own), PAL is unchecked, known by the certificate's title ID and game region (4, the rest of the world) and, once recorded, the header's timestamp. Its title ID is assumed to be the USA's, `45410013`. A build is picked by its SHA-256 first, then by its certificate (`select_build`). The other games `game_builds.hpp` lists keep their own pinned facts.
+
+How the USA facts are found in another build (`game.hpp`, "Other builds"):
+- the XDK symbols: XbSymbolDatabase runs when `qilin lift` does (`recomp/src/xdk_scan.cpp`, the library vendored in `third_party/xbsymboldatabase`); on the USA disc it gives the 315 rows the committed `xdk_symbols.inc` had, exactly (`qilin xdk-symbols <game>` prints them);
+- every code address `game.hpp` records (195: the lifted library functions, start-up roots, native replacements, the C runtime's conventions, the hooks before and after the game's functions, the region boundaries, the runtime's own) has an anchor in `recomp/src/anchors.inc`, made by `qilin anchors` from the USA build: the XDK symbol named there (99) or a byte pattern (96) that matches only there, with calls' displacements and in-image addresses masked (`recomp/src/shape.cpp`). A pattern may start before its address (`|` marks the address): the static initializers' first is found by the padding before it. Lifting the USA build checks every anchor finds exactly its address;
+- .text's regions are derived from the anchors at their boundaries, the replaced libraries' ranges from their sections (BINK…, XGRPH); on the USA build both must equal what `build.hpp` and `game.hpp` record;
+- D3D's globals the runtime reads by name (`D3D_g_pDevice`, `D3D_g_Stream`, `D3D_g_DeferredTextureState`, `D3D_g_RenderState`; the dirty flags 8 bytes before the texture-stage table) come from the symbols, checked against `D3D_g_ComplexRenderState` in XDK 4034's numbering.
+
+Lifting an unchecked build stops (exit 3), naming what wasn't found, else what the runtime still has only the USA addresses of (`kRuntimePinned`: D3D's device object and internals, DirectSound's tables, the cameras, the language index and frame clock's globals), and the SHA-256, timestamp, title ID and regions to pin it with.
+
+**Saves.** XAPI names a title's saves by the title ID in the running XBE's certificate (`partition1/UDATA/45410013/` in the data folder) and signs them with a key derived from the certificate's signature key. With the same title ID, a PAL build would use the same save folder; whether it accepts the USA build's saves depends on its certificate's signature key being the USA's, which can only be checked with its disc.

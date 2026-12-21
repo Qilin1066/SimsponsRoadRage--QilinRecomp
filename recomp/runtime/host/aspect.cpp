@@ -53,6 +53,7 @@
 #include <vector>
 
 #include "host.hpp"
+#include "settings.hpp"
 #include "strf.hpp"
 
 namespace qilin::host {
@@ -88,6 +89,31 @@ struct SavedCamera {
 };
 thread_local std::vector<SavedCamera> g_setting_cameras, g_applied_cameras;
 
+struct SavedDistance {
+    uint32_t address, original, scaled;
+};
+thread_local std::vector<SavedDistance> g_view_distances, g_visibility_distances, g_road_rage_distances;
+
+void extend_distance(const rt::Mem& m, uint32_t address, uint32_t multiplier,
+                     std::vector<SavedDistance>& pending) {
+    const uint32_t original = rt::ld32(m, address, 0);
+    const float distance = std::bit_cast<float>(original);
+    const float scaled = distance * float(multiplier);
+    pending.push_back({address, original, original});
+    if (distance > 0 && std::isfinite(scaled) && scaled != distance) {
+        pending.back().scaled = std::bit_cast<uint32_t>(scaled);
+        rt::st32(m, address, pending.back().scaled, 0);
+    }
+}
+
+void restore_distance(const rt::Mem& m, std::vector<SavedDistance>& pending) {
+    if (pending.empty()) return;
+    const SavedDistance saved = pending.back();
+    pending.pop_back();
+    if (saved.original != saved.scaled && rt::ld32(m, saved.address, 0) == saved.scaled)
+        rt::st32(m, saved.address, saved.original, 0);
+}
+
 void restore_camera(rt::Context& c, std::vector<SavedCamera>& pending) {
     if (pending.empty()) return;
     const SavedCamera saved = pending.back();
@@ -114,6 +140,37 @@ std::pair<uint32_t, uint32_t> widened(uint32_t fov, uint32_t aspect) {
 }
 
 }  // namespace
+
+bool is_road_rage_distance_hook(uint32_t address) {
+    static const uint32_t point = find_build_address("camera point visibility");
+    static const uint32_t bounds = find_build_address("camera bounds visibility");
+    static const uint32_t apply = find_build_address("camera apply projection");
+    return address && (address == point || address == bounds || address == apply);
+}
+
+void road_rage_distance_begin(rt::Context& c) {
+    const auto* settings = d3d_config().settings;
+    if (!settings || settings->draw_distance == 1) {
+        if (!g_road_rage_distances.empty()) g_road_rage_distances.push_back({0, 0, 0});
+        return;
+    }
+
+    // The point and bounds tests compare at +0x5C. Apply reads the same
+    // field as the far plane passed to the context's projection builder.
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t address = c.ecx + 0x5C;
+    for (const auto& pending : g_road_rage_distances) {
+        if (pending.address == address && rt::ld32(m, address, 0) == pending.scaled) {
+            g_road_rage_distances.push_back({address, pending.scaled, pending.scaled});
+            return;
+        }
+    }
+    extend_distance(m, address, settings->draw_distance, g_road_rage_distances);
+}
+
+void road_rage_distance_end(rt::Context& c) {
+    restore_distance(rt::Mem{c.mem, c.mem_size}, g_road_rage_distances);
+}
 
 float game_aspect_ratio(float requested) {
     if (!(requested > 0)) return 16.0f / 9.0f;
@@ -186,6 +243,45 @@ void hit_and_run_camera_apply(rt::Context& c) {
 
 void hit_and_run_camera_applied(rt::Context& c) {
     restore_camera(c, g_applied_cameras);
+}
+
+// The world layer opens one tView per player, renders the world, then
+// closes it. Keep the far plane extended for that pass so the projection
+// and frustum tests agree. Other tView callers keep their stock planes.
+void hit_and_run_view_begin(rt::Context& c) {
+    constexpr uint32_t kWorldViewBeginReturn = 0x0B7917;
+    constexpr uint32_t kViewCamera = 0x18, kCameraFar = 0x1C;
+    const auto* settings = d3d_config().settings;
+    if (!settings || settings->draw_distance == 1) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.esp, 0) != kWorldViewBeginReturn) return;
+    const uint32_t camera = rt::ld32(m, c.ecx + kViewCamera, 0);
+    extend_distance(m, camera + kCameraFar, settings->draw_distance, g_view_distances);
+}
+
+void hit_and_run_view_end(rt::Context& c) {
+    constexpr uint32_t kWorldViewEndReturn = 0x0B79F9;
+    if (g_view_distances.empty()) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.esp, 0) == kWorldViewEndReturn) restore_distance(m, g_view_distances);
+}
+
+// WorldScene also builds a spatial search from a separate draw radius.
+// Extend that query only while the world layer gathers its visible objects.
+void hit_and_run_visibility_begin(rt::Context& c) {
+    constexpr uint32_t kWorldVisibilityReturn = 0x0B7970;
+    constexpr uint32_t kWorldSceneDrawRadius = 0x6C;
+    const auto* settings = d3d_config().settings;
+    if (!settings || settings->draw_distance == 1) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.esp, 0) == kWorldVisibilityReturn)
+        extend_distance(m, c.ecx + kWorldSceneDrawRadius, settings->draw_distance, g_visibility_distances);
+}
+
+void hit_and_run_visibility_end(rt::Context& c) {
+    constexpr uint32_t kWorldVisibilityReturn = 0x0B7970;
+    if (c.ret_to == kWorldVisibilityReturn)
+        restore_distance(rt::Mem{c.mem, c.mem_size}, g_visibility_distances);
 }
 
 // GUI perspectives can have the same aspect as a map or startup camera.

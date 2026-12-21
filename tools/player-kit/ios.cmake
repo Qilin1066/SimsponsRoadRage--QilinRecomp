@@ -10,10 +10,9 @@
 set(QILIN_MOLTENVK_STATIC "" CACHE FILEPATH "MoltenVK's libMoltenVK.a for this SDK (its release's static MoltenVK.xcframework)")
 
 # The iOS kit (called from CMakeLists.txt's player kit, with kit_libraries
-# set there): everything but the lifted code in one static archive,
-# libroadrage_ios_kit.a (the start-up and dispatch, the host layer, the
+# set there): a shared static archive, libroadrage_ios_kit.a (dispatch, the host layer, the
 # renderer, audio, platform layer, settings menu, XBE loader, SDL3, volk and
-# MoltenVK), and build-flags.txt, which the Mac launcher compiles the
+# MoltenVK), a separate start-up archive per game, and build-flags.txt, which the Mac launcher compiles the
 # player's lifted code with (xcrun --sdk iphoneos clang++). The app around
 # them is the kit's Xcode project (tools/player-kit/ios).
 function(qilin_player_kit_ios)
@@ -48,7 +47,17 @@ function(qilin_player_kit_ios)
         COMMAND "${QILIN_APPLE_LIBTOOL}" -static -no_warning_for_no_symbols -o "${ios_kit_archive}" ${inputs} "${QILIN_MOLTENVK_STATIC}"
         DEPENDS ${kit_libraries} "${QILIN_MOLTENVK_STATIC}"
         COMMENT "Merging the iOS kit (${sdk})" VERBATIM)
-    add_custom_target(roadrage_ios_kit ALL DEPENDS "${ios_kit_archive}")
+    set(runners)
+    foreach(game IN LISTS ios_games)
+        string(REPLACE "_" "-" game_key "${game}")
+        set(runner_archive "${ios_kit_dir}/lib/lib${game_key}_ios.a")
+        add_custom_command(OUTPUT "${runner_archive}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${ios_kit_dir}/lib"
+            COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${game}_runner>" "${runner_archive}"
+            DEPENDS ${game}_runner VERBATIM)
+        list(APPEND runners "${runner_archive}")
+    endforeach()
+    add_custom_target(roadrage_ios_kit ALL DEPENDS "${ios_kit_archive}" ${runners})
     # Read by the Mac launcher: `name = value` lines, $kit the ios-kit folder.
     # The player's lifted code is compiled with these (xcrun --sdk <sdk>
     # clang++), the same flags as the desktop kits' but for the target, and
@@ -58,5 +67,7 @@ function(qilin_player_kit_ios)
     file(WRITE "${ios_kit_dir}/build-flags.txt"
         "# Written by CMake for the iOS kit (QILIN_PLAYER_KIT, CMAKE_SYSTEM_NAME=iOS): ${sdk}, arm64.\n"
         "sdk = ${sdk}\n"
-        "cxxflags = -target ${target} ${QILIN_KIT_CXXFLAGS} -I$kit/include\n")
+        "cxxflags = -target ${target} ${QILIN_KIT_CXXFLAGS} -I$kit/include\n"
+        "kit_lib = lib/libroadrage_ios_kit.a\n"
+        "game_lib = lib/lib$game_ios.a\n")
 endfunction()

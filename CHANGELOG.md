@@ -4,6 +4,172 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-19
+
+- The Mac launcher's **Play on iPad** action now builds and installs Crash Tag Team Racing, Dark Summit, The Simpsons: Hit & Run, and Scarface: The World Is Yours alongside The Simpsons: Road Rage. Each game installs as its own iPhone or iPad app with separate saves.
+
+## [0.7.3] - 2026-12-19
+
+- Show the settings shortcut hint only on the first launch.
+
+## [0.7.2] - 2026-12-18
+
+- Run the Android packaging scripts' syntax checks with Bash and continue checking POSIX scripts with both shells.
+
+## [0.7.1] - 2026-12-18
+
+- Tests: `qilin_menu_preview`'s ctest run draws and presents in a hidden window (`--hidden`), so running the tests never puts a window on the desktop or takes the focus; `qilin_menu_preview` reads its arguments as UTF-8 on Windows (a data folder outside the code page)
+- macOS, Linux and Android: the game's threads get a 16 MB stack, as on Windows (512 KB on macOS, about 1 MB on Android, which the game's deepest calls can outgrow); Linux and macOS: a crash from a stack overflow is said in run-errors.log (the crash handler runs on a stack of its own)
+- A stop the port reports (a part of the game it doesn't do yet) first finishes writing the files the game wrote and the save history's copies, so a save the game had just begun rewriting isn't lost with its backup
+- A save that can't be written because the disk is full is reported to the game as a full disk, not as "access denied"
+- XcSHAUpdate and XcHMAC (the save signatures) hash the game's memory where it is, and a length past the end of the address space stops with a message naming it instead of an out-of-memory exception
+- Kernel: NtYieldExecution gives way to a ready thread of lower priority too, as the console's does; an alertable wait on an object that is already signalled returns it, leaving a queued APC for the next alertable wait; a thread suspended while waiting takes nothing it waits on until it's resumed
+- Kernel: NtQueryDirectoryFile refuses a buffer too small for an entry before resetting its event, and on a short buffer gives the name's length as written; RtlTimeToTimeFields reads a time before 1601 (an unset FILETIME) as 1601-01-01 instead of stopping the game; NtQuerySymbolicLinkObject's buffer too small is STATUS_BUFFER_TOO_SMALL, an error, as the kernel's; NtOpenSymbolicLinkObject finds `D:` under ObDosDevicesDirectory() as `\??\D:`
+- Sound: the 60 ms cushion ahead of the sound device is put back when the game's sound starts and after the settings menu closes, so the first sounds after them don't crackle; two sound devices of one name (two of the same headset) are listed apart, "Name" and "Name (2)", so the second can be chosen
+- `qilin_run` refuses options that would be ignored or replaced without a word: `--press ""`, an option given twice, two scripts for one controller port, `--frames 0`, and `--dump-every` without `--dump-frames`
+- `aspect` in roadrage.ini outside 4:3 to 4:1 is named in the log and left at its default, as the file's comment says (1:1 was read, shown in the menu and drawn at 4:3)
+- A roadrage.ini with a line that can't be read (a hand edit such as `vsync = of`) is kept as `roadrage.ini.bak` before the menu writes it again without that line
+- Settings menu: F11 and Alt+Enter switch full screen with the menu open, as its Full screen entry says; a switch the system refuses is said in the log and not saved as full screen; keys on the Controls page are named by the keyboard's own layout (an AZERTY keyboard's A key showed as "Q"), the file still keeping the key's place
+- Unfinished temporary files a crash or power cut left in the data folder are removed at the next start
+- Renderer: FSR 3's shared setup that failed part-way (out of memory) is taken up where it stopped instead of going on with an unmapped buffer; combiner output mappings and alpha-test functions the shader builder can't make stop with their name instead of an exception out of the game's code; the CPU's copies of the frame buffer stop, named, where the frame runs past guest memory instead of reading or writing past it
+- `qilin identify --allow-disc-image` (the launcher's) on a folder holding the right disc image says to choose that image, instead of sending the player off to extract it with another tool; `qilin identify` finds the disc's folders where a file of the same name in other capitals is beside them (a case-sensitive folder)
+- `qilin anchors`: a pattern whose address is past its last byte keeps its `|`
+- `tools/build-roadrage.sh` finds default.xbe and the art, movies and sound folders whatever their case (an extraction may write DEFAULT.XBE), no longer fails to parse when run with `bash` (a quote inside `${...}`), and works with `CDPATH` set (cd printed the folder into the path); the packaging scripts clear `CDPATH` too
+- `Analyse game.bat`: `-AnyBuild` analyses another release (it stopped at the first step with exit code 4, now said plainly); cancelling the file picker ends quietly
+- The macOS app asks for macOS 14.5 or later, as the README says and Apple's compiler needs (it opened on 13.3 and failed at the build)
+- Android build: `build-android-apk.sh` takes SDL from a local checkout when CMake was given one, as the licence step already did; `tools/fsr3_sdk.py` downloads DXC again when its extraction was cut short instead of using it broken; `difftest.py` shows qilin's own error when the lift fails
+- CI: the Android workflow's token is read-only except in the release job, a release tag must match CMakeLists.txt's version, and the Gradle cache follows the Gradle version; ctest runs of one named test fail when no test matches; new tests parse every shell script with sh and bash, and run the game's own `qilin_run` option checks
+- Route checks (`tools/regression/roadrage-menu-routes.json`): Mission Mode's first mission run out, retried and reloaded; a race paused, quit and a second race loaded in the same process; the options pages
+- Docs: how `qilin identify` picks the release (by the SHA-256 of default.xbe, not its timestamp) and what the launcher's disc images get; four test programs, the x87 one among them; `qilin --help` lists the exit codes
+- The launcher's Fullscreen choice for each game is written as `on`/`off`, as the game writes it, so after the game saves its settings the launcher still shows which is chosen
+- Setting a key in the menu: a key kept for the menu (F1, F3, F9, F11, Esc) or one with no name says so instead of the press doing nothing; a key on two controls from a hand edit is named on the Controls page
+- A controller only Windows' XInput sees (SDL lists none) now opens the settings menu with Back and Start, moves about it, comes back from looking at the picture, can have its buttons set on the Controls page, and is listed there instead of "None connected"
+- `Analyse game.bat` also finds Visual Studio 2026 and passes over one without the C++ tools, needs Git only with `-Pull`, and opens its file picker on top of the console
+- `Play Road Rage.bat`, `Update Road Rage.bat` and `Analyse game.bat` work when the project folder is on a network share (`\\server\...`), where `cd` can't go and the script wasn't found
+- The build script finds Visual Studio 2026 and uses its generator (an older CMake on the PATH that doesn't know it is passed over for Visual Studio's own), and passes over a Visual Studio without the C++ tools, saying what to add
+- The disc folder (and Analyse game's game path) remembered with an accented letter in its name is read back correctly in Windows PowerShell
+- Starting the game while it's already running says so instead of starting a second copy; a rebuild while it runs stops with "close it" instead of a link error
+- `Update Road Rage.bat` says why it can't update (a downloaded .zip, a branch that follows nothing), runs the updated build script after pulling, and needs Git only when updating
+- Choosing a disc image instead of the extracted folder says to extract it; the folder picker opens on top of the console window
+- Kernel: events, mutants and semaphores the game creates are freed when their last handle closes (only timers were, so each one leaked); creating one makes its handle under the same lock, so a close on another thread can't free it first; alertable waits look only at the wait-mode byte, so queued completions are delivered whatever the caller left above it
+- Kernel: `NtQueryFullAttributesFile` answers a missing folder on the way as "path not found" (a file on the way: "not a directory"), as opening the file does; file reads, writes and directory queries refuse an Event handle that isn't an event instead of signalling a semaphore or timer
+- A save-history copy left half-published by a run that was stopped is recovered on the next save; a hard-disk folder that can't be made is named once in the log with the reason
+- qilin_run names an unusable data folder at the start (a file in the way, no permission; `--data-dir` stops with exit 2), and warns when the disc folder has no default.xbe at its top
+- Crash reports name divide-by-zero, illegal-instruction and page-read errors (Windows) and SIGSEGV/SIGBUS/SIGILL/SIGFPE (Linux, macOS); a stop in the game names the guest thread that was running; a failed guest-memory mapping on Windows names its address in hex
+- D3D: CopyRects with more rectangles than guest memory holds, and vertex counts past guest memory, stop with the call named instead of running out of memory
+- A rumble the game sets once no longer stops after SDL's 65-second limit; the game's rumble resumes when the window gets the focus back, after the settings menu and after the app returns from the background (it stayed off until the game set it again)
+- The press that closes the settings menu (Start, A on Close, Enter) no longer also reaches the game, which could pause it again or choose in its menus
+- roadrage.ini saved as UTF-16 (Notepad's "Unicode") or with old Mac CR line ends is read instead of every setting falling back to its default; whole-line `;` comments are skipped; warnings say what the setting takes ("0-100 expected"), a name not in that section, or a section the file doesn't have
+- Settings this version doesn't know (a newer version's, or your own sections) are kept and written back when the menu saves, instead of dropped
+- A settings file that exists but can't be read (a cloud copy not downloaded, no permission) is no longer overwritten with the defaults when the menu closes or F3/F11 are pressed; a roadrage.ini that is a link (to a synced copy) is saved through the link
+- A keyboard key bound to several controls by hand is named in the log once; the `[controls]` comments sit above their own lines
+- The log says "no key is called" and "a fifth controller isn't used" once, not on every settings change or reconnection
+- qilin_menu_preview applies the controller layout, rumble strength and stick dead zone as the game does, and saves the menu's changes when its window is closed with the menu open
+- DirectSound: a stream paused to start in step with others keeps its envelope's delay and attack instead of starting at full level
+- The window's swapchain is no longer rebuilt (with a wait for the GPU) every frame when the system gives it a size other than the window's own (a compositor's clamp, a HiDPI display); screenshots and read-backs of a window in RGBA order no longer swap red and blue, and a 10-bit or HDR window format is read back as 8-bit instead of past the buffer
+- A texture pack's picture larger than the GPU's largest image (8192 on many phones) is drawn shrunk to fit instead of ending the run; read-backs larger than the GPU allows are refused instead of failing
+- PNG files (screenshots, texture dumps) are written to a `.part` file and renamed, so a full disk leaves no cut-short picture and keeps the one there before
+- Texture-pack load errors say what's wrong with the file (too short, not a PNG, its size, can't be decoded)
+- F9 capture archives carry the time they were made, not 1 January 1970, once extracted
+- `qilin`: JSON output (`info`, `cfg --json`, `identify`, read by the launcher) stays valid when a name isn't UTF-8 (a debug path, a section's name, a Linux file name); `info`'s `title_id_str` no longer prints a NUL for a title ID whose top bytes aren't letters
+- `qilin`: a command with no game, an unknown command, an option before the game, `lift --out` naming a file and `identify --build` without a title each say what's wrong; `lift --only` at an address where no function starts fails (exit 3) instead of lifting nothing; `--json`, `image` and `insns -o` refuse to write over the game's own file; a closed output pipe or full disk is reported instead of an internal error; `qilin help` prints the usage
+- `qilin`: a folder holding several disc images names the right one (then another release, then any readable one) whichever is listed first, and several extracted discs one folder down are all named; a disc image whose `default.xbe` is damaged is said to need a new copy, not re-extracting; a folder holding only a disc image names it and says to extract it; a missing path says it doesn't exist
+- `qilin extract --only /default.xbe` (with the leading slash `qilin disc` lists) matches
+- `qilin cfg`: implicit register writes (cbw, cwd, xlat, rdtsc, cmpxchg, leave, push/pop) end the value ranges used for switch bounds, and the coverage summary no longer counts 0x90/0xCC bytes inside instructions as padding (it could read over 100%)
+- Developer tools: the shader generators (`tools/gen/*_spirv.sh`) no longer empty the committed `.inc` and hide glslangValidator's error when a shader fails, and run from any folder; `kernel_exports.py` and `xdk_ret_bytes.py` write LF line ends on Windows (they rewrote every line of the committed file) and `kernel_exports.py -h` no longer regenerates; `verify_decoder.py` picks the newest LLVM by number (llvm-9 beat llvm-18 as text); the x87 checks remove their temporary driver folders and the transcendental check fails if the driver answers fewer cases
+- Packaging scripts print their usage on missing arguments instead of failing on an unset variable; `android-selftest.sh` says when no `.device` package was installed; `package-android.py` names a wrong NDK or several host toolchains instead of a traceback
+## [0.7.0] - 2026-12-17
+
+- `qilin identify` names the release with `build.hpp`'s `select_build` (Road Rage's; the other games are still known by their SHA-256 alone): the USA build by its `default.xbe`'s SHA-256 (it went by the title ID and timestamp, leaving a changed `default.xbe` to `qilin_run`); a PAL disc as an unchecked release, with its SHA-256, timestamp, title ID and regions, and that it can't be built yet (exit 3); the USA certificate on another SHA-256 as changed or damaged. Its JSON adds `"build"` and `"checked"`. `qilin_run` runs the `default.xbe` the game was lifted from (the lift records its SHA-256 in `gen/build.cpp`, `kBuildSha256`), not only the USA one.
+- Licences: XbSymbolDatabase is compiled into the download's `qilin` now. Its library is MIT, but its signature database files are marked ODbL-1.0, whose text upstream doesn't ship: `third_party/xbsymboldatabase/ODbL-1.0.txt` is added, and every download carries `LICENSES/XbSymbolDatabase` with `LICENSE.txt`, `ODbL-1.0.txt` and a README saying what is included (it said "None of its code is included"). The Windows, Linux and macOS checks and the Android packager look for them.
+- README, "Your disc": the releases (USA supported, PAL unchecked), what identify says about each, what to report, and the shared save folder (same title ID; whether another release takes USA saves depends on its signature key, untested).
+- Groundwork for the PAL release: `build.hpp` describes Road Rage's releases (the USA build pinned by its SHA-256, PAL unchecked, known by its certificate), picked by hash, then title ID, region and timestamp. `qilin lift` runs XbSymbolDatabase's scan itself (now vendored in `third_party/xbsymboldatabase`) instead of reading the committed `xdk_symbols.inc`, finds every code address `game.hpp` records by its XDK symbol or a byte pattern (`recomp/src/anchors.inc`, made by the new `qilin anchors`), derives `.text`'s regions and the libraries' ranges from them, and writes what it found into `gen/build.cpp`, from which the runtime takes its XDK symbols, D3D's device pointer and state tables, and the addresses it hooks. On the USA build every finding is checked against the recorded value (the lift output is byte-identical); an unchecked build stops with what wasn't found and what the runtime still knows only by the USA addresses. `qilin xdk-symbols <game>` prints the scan. The other games' lifts write their own scan into `gen/build.cpp` too.
+- Tests no longer fail only because other builds are loading the computer: qilin_gfx_tests_threaded waits up to 30 s for the render thread's visibility result instead of 100,000 yields.
+- The intro movies keep their own 4:3 shape on a wide window, with bars at the sides, instead of being stretched across it; races and menus are still widened as before.
+- The window opens at three quarters of the screen's usable area each way (it opened at 90%: about 2985x1289 on a 3440x1440 screen, nearly all of it).
+- `qilin identify` names what a wrong choice is: a disc image chosen where the folder is asked for (Road Rage on Linux and macOS), or lying in the folder chosen, is read for its default.xbe (another game or release named, the right one told to be extracted), and another game's message says whether it is an extracted disc or an image, with its version; another release's gives its ID. The README's new "Your disc" section lists the supported discs, what to choose and what the check says
+- Read roadrage.ini's section names, setting names and words in any case (`[Display]`, `Scaling = Fit`), as hand edits may write them
+- Stop Alt+Enter from also pressing Start (Enter) in the game when it switches full screen
+- Keep saves and settings in the folder `QILIN_SAVE_DIR` names, instead of one beside it named roadrage
+- Stop with a message when the game's window can't be opened, instead of running unseen with sound and no way to close it
+- Save the settings menu's changes when the window is closed while the menu is open
+- Stop a one-off `--fullscreen` start from being saved as the full-screen setting
+- "Back to the defaults" cancels a key or button binding still waiting for a press, and binding a key moves it from other controls whatever its case in roadrage.ini
+- Say when qilin_run is given two game paths (usually a path with spaces, unquoted), and list every option in its usage
+- Open the disc's root correctly when the disc folder or `--data-dir` is given as a relative path
+- Log a missing sound device once, not every second while it is retried
+- Stop the game's ordinary streaming reads from filling the error log as slow reads; only reads slower than the disk's usual speed are listed
+- From the source on Windows, check the disc folder with `qilin identify` before building (another game or release, or a copy missing its art, movies or sound folders, is named straight away instead of after the build), and ask for the folder again when the remembered one has moved; a relative `-Disc` folder or a drive's root now reaches the game whole
+- List the controller-button rebinding, rumble strength, stick dead zone and sound device in the Windows download's README, and say in README.md that the Windows launcher takes a disc image (.iso, .xiso) as well as an extracted folder
+- With FSR 3 upscaling (Quality, Balanced, Performance), decals and projected shadows sit on their surfaces as at native resolution: their depth offset no longer grows by the upscale factor
+- Keep the game's texture LOD bias within what the graphics device supports
+- The log lists every Vulkan device (its number for `--gpu`, kind and Vulkan version) and which one draws; a wrong `--gpu` number lists the ones there are, and a driver older than Vulkan 1.3 is named with a hint to update it
+- When the game asks for a disc file the folder lacks, the log says to extract the whole disc again (every file and folder, not only default.xbe)
+- Say in a sentence when default.xbe is another release than the supported one, and refuse a `--game-dir` that isn't a folder at once instead of showing the game's disc error
+- On wide screens, the pause menu's Sound Settings keep the volume bar's right arrow on the board beside the bar instead of out at the screen's right
+- On wide screens, the GAME OVER bar's red light stays on its stand instead of being drawn off to one side
+- A second copy of the game started on the same data folder (a second double-click, a shortcut while the launcher's copy runs) says the game is already running and stops, instead of running alongside and writing over the first one's saves and settings
+- Stop the launcher losing a step's result when a build it queued fails at once (its notice, such as "Looking for discs...", stayed on screen)
+- Linux and macOS launcher: stop reporting a dropped download as GitHub limiting requests because "403" or "429" appeared somewhere in the error text
+- macOS launcher: stop the Xcode, App Store and help buttons leaving a stopped process behind for each click
+- The launcher: a build that fails because the drive filled up says so, naming the drive and its free space (it said only "failed (exit code 1)", with "No space left on device" in build.log), and its text wraps only between words (a file type such as `.wbfs` was split as "(." and "wbfs").
+- Windows: the data folder's `.lock` file is no longer left behind after the game closes. It is deleted when it is let go, by the game or by Windows however the game ends, as in Billy Hatcher; a player took the one left there for a sign the game hadn't closed properly.
+- Android: every release now has an APK (`-android.apk`) that builds the game on the phone from your own disc, with no PC needed. It's signed with the same key every release, so updates install over it; the earlier preview APK must be uninstalled first. The game is now linked without OpenGL ES (it draws with Vulkan), which the phone's build was missing and couldn't finish without. CI builds the APK and runs its on-device toolchain (the recompiler, zig's compiler and the link with the runtime) in an Android emulator before each release.
+
+## [0.6.6] - 2026-12-16
+
+- Rebind each control's controller button, stick direction or trigger on the settings menu's Controls page, next to its keys (saved as `pad_` lines in roadrage.ini)
+- The build's version and platform are now the first line of every log and crash report
+- Take controller and keyboard input in the settings menu every time it is opened, not only the first time
+- Stop F3 from being bound to a game control, since it always toggles the frame-time overlay
+- Keep controller rumble running for as long as the game asks, instead of stopping after 250 ms
+- Find a disc or project folder whose name contains [ or ]; on Linux and macOS, keep a disc path with spaces in one piece, show the exact reason a disc is not accepted, reject mistyped build options, name a missing cmake, and fall back to the bundled SDL when the system's SDL3 is older than 3.4
+- Name fatal graphics errors and say what the player can do, instead of showing a bare number
+- Accept on/off values in roadrage.ini in any case (True, OFF, Yes)
+- Start Play sooner: the launcher remembers fingerprints of the game's files instead of reading them all again on every start
+- Keep Windows builds going when an antivirus or the search indexer briefly holds a file, and start correctly from frontends that pass `\\?\` paths or extra arguments of their own
+- Clear away folders left by an interrupted update at the next start, and replace the unpacked copy of a changed disc image instead of keeping both
+
+## [0.6.5] - 2026-12-15
+
+- Include the runtime and player-kit fixes integrated on main since the last release candidate.
+
+## [0.6.3] - 2026-12-14
+
+- Fix Windows launchers reporting a complete player kit as incomplete
+- Handle long Windows launcher input and tool paths
+- Fix Windows launcher reopening player kit files
+- Keep the active Android game intact until its replacement is ready
+- Recover Android on-device builds and serialize game imports
+- Keep settings navigation in focus and consume picture preview presses
+- Route Escape to active settings widgets and reset menu state between visits
+- Track settings shortcuts in event order and honor binding deadlines
+- Keep settings menus usable after resizing, reopening and controller changes
+- Allocate enough sampled-image descriptors for the Vulkan settings menu
+- Cancel queued texture dumps when their destination changes
+- Preserve PNGs through failed replacement and report blocked texture dumps
+- Bound texture dump memory while PNG writes are pending
+- Keep texture-pack workers running after load or mip allocation failures
+- Avoid a duplicate surface when loading RGBA textures
+- Protect existing texture dumps and validate replacement PNGs
+- Read saved disc paths consistently across launcher modes
+- Validate RecompLauncher options and route disc inputs
+- Preserve current launcher files during legacy cleanup
+- Verify object cache files and compiler inputs
+- Validate and preserve shared disc extraction caches
+- Validate installed games against the actual input bytes
+- Preserve installed games when launcher publication fails
+- Handle long save names, invalid paths and temporary Windows locks
+- Harden controller input and reduce frame timing overhead
+
+## [0.6.2] - 2026-12-14
+
+### Fixed
+
+- Fixed Windows launchers reporting a complete player kit as incomplete when opening the icon object or another file with an extended-length path. [Issue #4](https://github.com/Qilin1066/SimsponsRoadRage--QilinRecomp/issues/4)
+
+## [0.6.1] - 2026-12-13
+
 ### Added
 
 - **AMD FSR 3** (FidelityFX Super Resolution 3.1.6, from AMD's FidelityFX SDK v2.4.0, MIT): temporal anti-aliasing and upscaling of the 3D scene, the HUD drawn whole after it (`antialiasing = fsr3`, `fsr3_mode = native | quality | balanced | performance`, and the settings menu's Anti-aliasing list; off by default), and frame generation (`fsr3_frame_generation = on`, in a window: a frame made between each two). The scene is drawn with AMD's sub-pixel jitter, and smaller in the upscaling modes (1.5, 1.7 or 2 times). Motion vectors come from Direct3D's own transforms: the depth buffer is reprojected by the fixed-function pipeline's view and projection (which also give the lens), and each 3D draw whose position constants (its world × view × projection) differ from last frame's at the same draw is drawn again into the motion image with both frames' (`host/scene_motion.hpp`, `nv2a::motion_vertex_program`, `gfx/fsr3/`). The shaders are AMD's HLSL compiled once with DXC by `tools/fsr3_sdk.py` (pinned files and SHA-256s; the `.inc` files are committed). See `docs/graphics.md`, "FSR 3".

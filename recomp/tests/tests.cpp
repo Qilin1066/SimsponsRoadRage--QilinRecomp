@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <limits>
 #include <iterator>
@@ -17,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <future>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -34,8 +36,11 @@
 #include "path.hpp"
 #include "lifter.hpp"
 #include "sha256.hpp"
+#include "shape.hpp"
+#include "vrange.hpp"
 #include "xbe.hpp"
 #include "xiso.hpp"
+#include "xdk_scan.hpp"
 
 using namespace qilin;
 
@@ -403,6 +408,23 @@ Xiso::ReadFn reader(const std::vector<uint8_t>& img, uint64_t partition = 0) {
     };
 }
 
+// The image with `xbe` as its default.xbe (from sector 40) and `folders`
+// (directories) beside it, a chain to the right in the root's tree.
+std::vector<uint8_t> make_disc_with(const std::vector<uint8_t>& xbe, const std::vector<std::string>& folders) {
+    auto img = make_disc();
+    img.resize(40 * 2048 + (xbe.size() + 2047) / 2048 * 2048, 0);
+    std::vector<std::pair<uint32_t, DiscEntry>> root;
+    for (size_t k = 0; k <= folders.size(); ++k) {
+        const uint32_t off = uint32_t(k) * 32;
+        const uint16_t next = k == folders.size() ? 0 : uint16_t((off + 32) / 4);
+        if (k == 0) root.push_back({off, {"default.xbe", 0, next, 40, uint32_t(xbe.size()), 0x20}});
+        else root.push_back({off, {folders[k - 1], 0, next, 34, 2048, 0x10}});
+    }
+    put_dir(img, 0, 33, root);
+    std::memcpy(&img[40 * 2048], xbe.data(), xbe.size());
+    return img;
+}
+
 #include "input_cases.inc"
 
 // The launcher's contract (identify.hpp): the supported build, another
@@ -419,8 +441,20 @@ void test_identify() {
         return d;
     };
     const auto right = with(b.title_id, b.timestamp, 1);  // USA, as the disc's
-    Identity i = identify_xbe(right, "");
+    // Road Rage's releases as build.hpp describes them, with this test's
+    // executable as the pinned USA build.
+    const std::string right_sha = sha256_hex(right);
+    const game::BuildDescription releases[] = {
+        {"USA", "The Simpsons: Road Rage (USA)", b.title_id, 1, b.timestamp, right_sha},
+        {"PAL", "The Simpsons: Road Rage (PAL)", b.title_id, 4, 0, {}},
+    };
+    auto id_xbe = [&](std::span<const uint8_t> x, std::string_view missing, const SupportedBuild& build = kRoadRage) {
+        return identify_xbe(x, missing, build, {}, releases);
+    };
+    auto id = [&](const fs::path& input, std::string_view want = {}, bool image = false) { return identify(input, want, image, releases); };
+    Identity i = id_xbe(right, "");
     CHECK(i.code == 0 && i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.id == "EA-019" && i.version == "0");
+    CHECK(i.build == "USA" && i.checked);
     CHECK(i.message == "This is The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001): the right disc.");
 
     // An analysis profile matches the exact executable as well as its certificate.
@@ -429,18 +463,18 @@ void test_identify() {
     CHECK(find_game_build(kDarkSummit.title) == &kDarkSummit);
     CHECK(find_game_hash(kDarkSummit.sha256) == &kDarkSummit);
     CHECK(find_game_build("unknown") == nullptr);
-    CHECK(identify_xbe(dark_summit, "", kDarkSummit).code == 3);
+    CHECK(id_xbe(dark_summit, "", kDarkSummit).code == 3);
     auto profile = kDarkSummit;
     const auto fixture_hash = sha256_hex(dark_summit);
     profile.sha256 = fixture_hash;
-    i = identify_xbe(dark_summit, "", profile);
+    i = id_xbe(dark_summit, "", profile);
     CHECK(i.code == 0 && i.ok && i.id == "TQ-004" && i.message.ends_with("recognised for analysis."));
-    CHECK(identify_xbe(dark_summit, "movies", profile).code == 2);
+    CHECK(id_xbe(dark_summit, "movies", profile).code == 2);
 
     // VU-021 / 56550015 alone cannot establish the exact Hit & Run executable.
     auto hit_and_run = with(kHitAndRun.title_id, kHitAndRun.timestamp, 4);
     const auto hit_hash = sha256_hex(hit_and_run);
-    i = identify_xbe(hit_and_run, "", kHitAndRun);
+    i = id_xbe(hit_and_run, "", kHitAndRun);
     CHECK(i.code == 3 && !i.ok && i.id == "VU-021");
     CHECK(i.message.contains("VU-021 / title ID 56550015"));
     CHECK(i.message.contains(std::string("Expected SHA-256: ") + std::string(kHitAndRun.sha256)));
@@ -454,30 +488,50 @@ void test_identify() {
     CHECK(find_game_hash("") == nullptr);
     profile = kHitAndRun;
     profile.sha256 = hit_hash;
-    CHECK(identify_xbe(hit_and_run, "", profile).ok);
-    CHECK(identify_xbe(hit_and_run, "scripts", profile).code == 2);
+    CHECK(id_xbe(hit_and_run, "", profile).ok);
+    CHECK(id_xbe(hit_and_run, "scripts", profile).code == 2);
     profile.sha256 = kHitAndRun.sha256;
     profile.alternate_sha256 = hit_hash;
-    CHECK(identify_xbe(hit_and_run, "", profile).ok);
+    CHECK(id_xbe(hit_and_run, "", profile).ok);
     hit_and_run.back() ^= 1;
-    CHECK(identify_xbe(hit_and_run, "", profile).code == 3);
+    CHECK(id_xbe(hit_and_run, "", profile).code == 3);
 
     // Another game, named from its certificate.
-    i = identify_xbe(with(0x4D530053u, b.timestamp, 1), "");
+    i = id_xbe(with(0x4D530053u, b.timestamp, 1), "");
     CHECK(i.code == 3 && !i.ok && i.id == "MS-083" && i.title == "T\xF0\x9F\x98\x80 (USA)");
-    CHECK(i.message.starts_with("This is T\xF0\x9F\x98\x80 (USA, MS-083), not The Simpsons: Road Rage.") &&
+    CHECK(i.message.starts_with("This is T\xF0\x9F\x98\x80 (USA, MS-083, version 0), not The Simpsons: Road Rage.") &&
           i.message.ends_with("This download is for The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001)."));
-    // Another release of this one: another region, another build date.
-    i = identify_xbe(with(b.title_id, b.timestamp + 40 * 86400, 4), "");
-    CHECK(i.code == 3 && !i.ok && i.id == "EA-019" && i.title == "T\xF0\x9F\x98\x80 (Europe)");
-    CHECK(i.message.starts_with(
-        "This is The Simpsons: Road Rage (Europe), but another release of it: its default.xbe was built 6 December 2001"));
-    i = identify_xbe(with(0x12345678u, b.timestamp, 0), "");
-    CHECK(i.code == 3 && i.id == "12345678" && i.message.contains("(12345678), not "));
+    // Another release of this one, by its certificate: unchecked, named
+    // with its hash, timestamp, title ID and regions, and not built yet (the
+    // runtime still holds USA-only addresses: game.hpp's kRuntimePinned).
+    {
+        const auto pal = with(b.title_id, b.timestamp + 40 * 86400, 4);
+        i = id_xbe(pal, "");
+        CHECK(!game::kRuntimePinned.empty());
+        CHECK(i.code == 3 && !i.ok && i.id == "EA-019" && i.title == "The Simpsons: Road Rage (PAL)" && i.build == "PAL" && !i.checked);
+        CHECK(i.message.starts_with("This is The Simpsons: Road Rage (PAL), EA-019 version 0: a release this port knows by its certificate (SHA-256 " +
+                                    sha256_hex(pal) + ", timestamp 1007612422 (built 6 December 2001), title ID 45410013, regions 4 (Europe)), "
+                                    "but has only been checked against the USA release. It can't be built yet"));
+        CHECK(i.message.ends_with("This download is for The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001)."));
+        // The USA certificate on other bytes: changed or damaged, refused.
+        auto changed = right;
+        changed.push_back(0x90);
+        i = id_xbe(changed, "");
+        CHECK(i.code == 3 && !i.ok && i.build == "USA" && !i.checked &&
+              i.message.starts_with("This is The Simpsons: Road Rage (USA) by its certificate, but its default.xbe isn't the one this port was "
+                                    "checked against: its SHA-256 is " + sha256_hex(changed) + ", not " + right_sha + "."));
+        // The USA region with another timestamp: no release described.
+        i = id_xbe(with(b.title_id, b.timestamp + 86400, 1), "");
+        CHECK(i.code == 3 && i.build.empty() && i.message.contains("but a release this port doesn't know: its default.xbe was built 28 October 2001"));
+        // The real build.hpp: this test's executable isn't the pinned one.
+        CHECK(identify_xbe(right, "").message.contains("changed (patched) or damaged"));
+    }
+    i = id_xbe(with(0x12345678u, b.timestamp, 0), "");
+    CHECK(i.code == 3 && i.id == "12345678" && i.message.contains("(12345678, version 0), not "));
 
-    i = identify_xbe(right, "movies");
+    i = id_xbe(right, "movies");
     CHECK(i.code == 2 && !i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.message.contains("no movies folder"));
-    CHECK(identify_xbe(std::vector<uint8_t>{9, 0}, "").code == 2);
+    CHECK(id_xbe(std::vector<uint8_t>{9, 0}, "").code == 2);
     CHECK(xbe_date(0) == "1 January 1970" && xbe_date(951782400) == "29 February 2000" && xbe_date(b.timestamp) == "27 October 2001");
 
     // On folders, as the launcher runs it (a Unicode name, any case).
@@ -492,42 +546,133 @@ void test_identify() {
         output.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     };
     put(dir / "Default.XBE", right);
-    i = identify(dir);
+    i = id(dir);
     CHECK(i.code == 2 && i.message.contains("no movies folder"));
     fs::create_directories(dir / "Movies");
-    CHECK(identify(dir).code == 0);
-    CHECK(identify(dir, "The Simpsons: Road Rage (USA)").code == 0);
-    CHECK(identify(dir, "The Simpsons: Road Rage (Europe)").code == 2);
-    CHECK(identify(dir / "missing").code == 2);
-    i = identify(dir / "art");
+    CHECK(id(dir).code == 0);
+    {
+        // Where case counts (Linux, macOS's case-sensitive volumes), a file
+        // `movies` beside the folder `Movies` doesn't hide the folder.
+        const std::array<uint8_t, 1> one{0};
+        put(dir / "movies", one);
+        std::error_code type_error;
+        if (fs::is_regular_file(dir / "movies", type_error)) {
+            CHECK(id(dir).code == 0);
+            fs::remove(dir / "movies", type_error);
+        }
+    }
+    CHECK(id(dir, "The Simpsons: Road Rage (USA)").code == 0);
+    CHECK(id(dir, "The Simpsons: Road Rage (Europe)").code == 2);
+    CHECK(id(dir / "missing").code == 2);
+    i = id(dir / "art");
     CHECK(i.code == 2 && i.message.starts_with("There's no default.xbe in this folder.") && i.message.contains("extract-xiso"));
     // The folder above the extracted disc: told which folder to choose.
-    i = identify(top);
+    i = id(top);
     CHECK(i.code == 2 && i.message == "There's no default.xbe in this folder, but the folder disc inside it has one: choose that folder.");
     // A disc image, not yet extracted: chosen itself, or the folder it is in.
     const fs::path images = top / "images";
     fs::create_directories(images);
     put(images / "Road Rage.xiso.iso", make_disc());
-    i = identify(images);
+    i = id(images);
     CHECK(i.code == 2 && i.message.starts_with("This folder holds the disc image Road Rage.xiso.iso, not the extracted disc."));
-    i = identify(images / "Road Rage.xiso.iso");
+    i = id(images / "Road Rage.xiso.iso");
     CHECK(i.code == 2 && i.message.starts_with("This is the disc image, not a folder: extract it first"));
     const uint8_t two[] = {9, 0};
     put(images / "notes.txt", two);
-    i = identify(images / "notes.txt");
+    i = id(images / "notes.txt");
     CHECK(i.code == 2 && i.message.starts_with("This is a file, not a folder."));
+    // A disc image of another game, chosen itself or in the folder chosen:
+    // named from its default.xbe, as an image. The right one: told to be
+    // extracted, or with --allow-disc-image taken (its folders there).
+    const auto other_game = with(0x4D530053u, b.timestamp, 1);
+    const fs::path others = top / "others";
+    fs::create_directories(others);
+    put(others / "Other.iso", make_disc_with(other_game, {"art", "movies", "sound"}));
+    i = id(others / "Other.iso");
+    CHECK(i.code == 3 && !i.ok && i.id == "MS-083" &&
+          i.message.starts_with("This Xbox disc image is T\xF0\x9F\x98\x80 (USA, MS-083, version 0), not The Simpsons: Road Rage."));
+    i = id(others / "Other.iso", {}, true);
+    CHECK(i.code == 3 && i.message.starts_with("This Xbox disc image is T"));
+    i = id(others);
+    CHECK(i.code == 3 && i.message.starts_with("This folder holds the disc image Other.iso, not the extracted disc. This Xbox disc image is T"));
+    const fs::path mine = top / "mine";
+    fs::create_directories(mine);
+    put(mine / "Road Rage.iso", make_disc_with(right, {"art", "movies", "sound"}));
+    i = id(mine / "Road Rage.iso");
+    CHECK(i.code == 2 && i.id == "EA-019" && i.message.starts_with("This is the disc image of The Simpsons: Road Rage (USA), not a folder"));
+    i = id(mine);
+    CHECK(i.code == 2 && i.message.contains("It is The Simpsons: Road Rage (USA).") && i.message.contains("extract-xiso"));
+    // Where a disc image can be chosen (the launcher's identify), the image
+    // itself is what to choose, not another tool to extract it with.
+    i = id(mine, {}, true);
+    CHECK(i.code == 2 && i.message.ends_with("the right disc: choose the disc image Road Rage.iso itself.") &&
+          !i.message.contains("extract-xiso"));
+    // Several images: the right one is told of, whichever the folder lists
+    // first (another game's, an unreadable one).
+    {
+        const fs::path several = top / "several";
+        fs::create_directories(several);
+        put(several / "A Other.iso", make_disc_with(other_game, {"art", "movies", "sound"}));
+        put(several / "B Broken.iso", make_disc_with(std::vector<uint8_t>{9, 0}, {}));
+        put(several / "C Road Rage.iso", make_disc_with(right, {"art", "movies", "sound"}));
+        i = id(several);
+        CHECK(i.code == 2 && i.id == "EA-019" &&
+              i.message.starts_with("This folder holds the disc image C Road Rage.iso (and 2 other disc images), not the extracted disc. "
+                                    "It is The Simpsons: Road Rage (USA)."));
+        fs::remove(several / "C Road Rage.iso", ec);
+        i = id(several);  // none of them this game: the readable one is named
+        CHECK(i.code == 3 && i.message.starts_with("This folder holds the disc image A Other.iso (and 1 other disc image), not the "
+                                                   "extracted disc. This Xbox disc image is T"));
+        // Two extracted discs one folder down: both named.
+        fs::remove_all(several, ec);
+        fs::create_directories(several / "disc 2");
+        fs::create_directories(several / "disc 1");
+        put(several / "disc 1" / "default.xbe", right);
+        put(several / "disc 2" / "default.xbe", right);
+        i = id(several);
+        CHECK(i.code == 2 && i.message.contains("the folders disc 1 and disc 2 inside it each have one"));
+        fs::remove_all(several, ec);
+    }
+    i = id(mine / "Road Rage.iso", "The Simpsons: Road Rage (USA)", true);
+    CHECK(i.code == 0 && i.ok && i.message.ends_with(": the right disc."));
+    // An image whose default.xbe is damaged: said of the image (it wasn't
+    // extracted, so being told to extract it again misleads).
+    put(mine / "Broken.iso", make_disc_with(std::vector<uint8_t>{9, 0}, {"art", "movies", "sound"}));
+    i = id(mine / "Broken.iso", {}, true);
+    CHECK(i.code == 2 && !i.ok && i.message.starts_with("This Xbox disc image's default.xbe isn't a readable Xbox program"));
+    fs::remove(mine / "Broken.iso", ec);
+    // qilin's own reading of the game: a missing path, a folder holding only
+    // a disc image (named, with what to do), an empty folder.
+    {
+        auto loaded = load_game_executable(utf8_path(top / "nowhere"));
+        CHECK(!loaded && loaded.error().ends_with("doesn't exist"));
+        const fs::path only_image = top / "only-image";
+        fs::create_directories(only_image / "empty");
+        put(only_image / "game.iso", make_disc_with(right, {"art", "movies", "sound"}));
+        loaded = load_game_executable(utf8_path(only_image));
+        CHECK(!loaded && loaded.error().contains("holds no default.xbe, but the disc image game.iso: extract it"));
+        loaded = load_game_executable(utf8_path(only_image / "empty"));
+        CHECK(!loaded && loaded.error().contains("holds no default.xbe: give the folder the disc was extracted to"));
+        fs::remove_all(only_image, ec);
+    }
+    // Another game extracted: said to be the extracted disc.
+    const fs::path other_dir = top / "other-dir";
+    for (const char* sub : {"art", "movies", "sound"}) fs::create_directories(other_dir / sub);
+    put(other_dir / "default.xbe", other_game);
+    i = id(other_dir);
+    CHECK(i.code == 3 && i.message.starts_with("This extracted disc is T\xF0\x9F\x98\x80 (USA, MS-083, version 0), not "));
     // A damaged default.xbe; then default.xbe chosen itself (its folder is the disc's).
     put(dir / "Default.XBE", two);
-    CHECK(identify(dir).code == 2);
+    CHECK(id(dir).code == 2);
     fs::remove(dir / "Default.XBE", ec);
     put(dir / "default.xbe", right);
-    CHECK(identify(dir / "default.xbe").code == 0);
+    CHECK(id(dir / "default.xbe").code == 0);
     // A bare relative filename still has the current directory as its disc root.
     {
         const auto previous = fs::current_path();
         fs::current_path(dir);
-        CHECK(identify("default.xbe").code == 0);
-        CHECK(identify("./default.xbe").code == 0);
+        CHECK(id("default.xbe").code == 0);
+        CHECK(id("./default.xbe").code == 0);
         fs::current_path(previous);
     }
     fs::remove_all(top, ec);
@@ -559,9 +704,12 @@ void test_identify() {
             return std::pair{code, std::string(std::istreambuf_iterator<char>(in), {})};
         };
         auto [code, text] = run_identify(unicode);
-        CHECK(code == 0 && text.starts_with("{\"ok\": true, \"title\": \"The Simpsons: Road Rage (USA)\""));
+        // (This test's default.xbe has the USA certificate but not its
+        // bytes: refused as changed, which shows it was read.)
+        CHECK(code == 3 && text.starts_with("{\"ok\": false, \"title\": \"T") && text.contains("\"build\": \"USA\", \"checked\": false") &&
+              text.contains("changed (patched) or damaged"));
         std::tie(code, text) = run_identify(unicode / "default.xbe");
-        CHECK(code == 0 && text.starts_with("{\"ok\": true"));
+        CHECK(code == 3 && text.contains("changed (patched) or damaged"));
         // A name it can't find comes back in the message as it was given.
         const std::u8string missing = u8"\u00e9\u4fdd\u5b58-missing";
         std::tie(code, text) = run_identify(unicode / fs::path(missing));
@@ -572,7 +720,8 @@ void test_identify() {
 
     Identity quoted;
     quoted.message = "a \"b\"\n";
-    CHECK(to_json(quoted) == "{\"ok\": false, \"title\": \"\", \"id\": \"\", \"version\": \"\", \"message\": \"a \\\"b\\\"\\n\"}\n");
+    CHECK(to_json(quoted) ==
+          "{\"ok\": false, \"title\": \"\", \"id\": \"\", \"version\": \"\", \"build\": \"\", \"checked\": false, \"message\": \"a \\\"b\\\"\\n\"}\n");
 }
 
 // The MMX lane helpers the lifter emits (rt::mmx), against values worked by hand.
@@ -629,6 +778,48 @@ void test_xiso() {
     img[32 * 2048 + 2047] ^= 1;
     CHECK(!Xiso::open(reader(img), img.size()));
     img = good;
+    // A damaged probe at the standalone offset must not mask a full-disc partition.
+    {
+        constexpr uint64_t full_partition = 0x18300000;
+        const auto damaged = img;
+        const auto full = reader(good, full_partition);
+        auto probe = [&](uint64_t offset, std::span<uint8_t> output) {
+            if (offset == 32 * 2048) {
+                std::memcpy(output.data(), damaged.data() + offset, output.size());
+                output.back() ^= 1;
+                return true;
+            }
+            return full(offset, output);
+        };
+        const auto parsed = Xiso::open(probe, full_partition + good.size());
+        CHECK(parsed && parsed->partition_offset() == full_partition);
+        const auto unreadable = Xiso::open([&](uint64_t offset, std::span<uint8_t> output) {
+            return offset != 32 * 2048 && full(offset, output);
+        }, full_partition + good.size());
+        CHECK(unreadable && unreadable->partition_offset() == full_partition);
+    }
+    {
+        put32(img, 32 * 2048 + 24, 13);
+        const auto truncated = Xiso::open(reader(img), img.size());
+        CHECK(!truncated && truncated.error().contains("truncated directory"));
+        img = good;
+        put32(img, 33 * 2048 + 64 + 4, UINT32_MAX);
+        const auto parsed = Xiso::open(reader(img), img.size());
+        CHECK(parsed.has_value());
+        if (parsed) {
+            const auto* empty = parsed->find("media.dat");
+            CHECK(empty != nullptr);
+            if (empty) {
+                const auto data = parsed->read(*empty);
+                CHECK(data && data->empty());
+                std::ostringstream output;
+                CHECK(parsed->copy(*empty, output, {}));
+                CHECK(output.str().empty());
+            }
+        }
+        img = good;
+    }
+
     // A file running past the image's end.
     {
         const uint32_t too_big = 0x7FFFFFFF;
@@ -678,9 +869,11 @@ void trap(uint32_t, const char* why) { throw std::runtime_error(why); }
 
 int main(int argc, char** argv) {
     // `qilin_tests --write-xbe <file>`: the synthetic XBE as a file, for the
-    // tests that run the qilin tool itself (CMakeLists.txt).
-    if (argc == 3 && std::string_view(argv[1]) == "--write-xbe") {
-        const std::vector<uint8_t> d = make_xbe();
+    // tests that run the qilin tool itself (CMakeLists.txt); `--write-disc
+    // <file>`, a disc image holding it and the game's three folders.
+    if (argc == 3 && (std::string_view(argv[1]) == "--write-xbe" || std::string_view(argv[1]) == "--write-disc")) {
+        const std::vector<uint8_t> d =
+            std::string_view(argv[1]) == "--write-xbe" ? make_xbe() : make_disc_with(make_xbe(), {"art", "movies", "sound"});
         std::FILE* f = std::fopen(argv[2], "wb");
         if (!f || std::fwrite(d.data(), 1, d.size(), f) != d.size() || std::fclose(f) != 0) {
             std::println(stderr, "cannot write {}", argv[2]);
@@ -714,6 +907,51 @@ int main(int argc, char** argv) {
     CHECK(x.code_section_at(0x11400) == nullptr);
     CHECK(x.code_section_at(0x12000) == nullptr);  // .rdata is not code
 
+    // ------------------------------------------------- other builds (shape.hpp)
+    {
+        // The build description: by hash, then by certificate.
+        const auto& usa = game::kBuilds[0];
+        CHECK(usa.pinned() && usa.sha256 == game::kSha256);
+        auto pick = game::select_build(usa.sha256, 0, 0, 0);
+        CHECK(pick.build == &usa && pick.match == game::BuildMatch::Pinned);
+        pick = game::select_build("0", usa.title_id, 1, usa.timestamp);  // the USA's certificate, another hash
+        CHECK(pick.build == &usa && pick.match == game::BuildMatch::Unchecked);
+        pick = game::select_build("0", usa.title_id, 4, 12345);  // a PAL certificate
+        CHECK(pick.build && pick.build->name == "PAL" && pick.match == game::BuildMatch::Unchecked);
+        pick = game::select_build("0", usa.title_id, 1, 12345);  // a USA certificate of another build
+        CHECK(pick.match == game::BuildMatch::None);
+        CHECK(game::select_build("0", 0x12345678u, 7, 0).match == game::BuildMatch::None);
+
+        // Patterns: parsed, found only where they match, "??" any byte.
+        CHECK(!BytePattern::parse("8B4").has_value() && !BytePattern::parse("8BZZ").has_value());
+        const auto p = BytePattern::parse("??????");
+        CHECK(p && p->bytes.size() == 3 && !p->fixed[0]);
+        const auto led = BytePattern::parse("90|C3");  // the address after the bytes leading up to it
+        CHECK(led && led->offset == 1 && led->bytes.size() == 2 && !BytePattern::parse("9|0C3").has_value());
+        // Written back as read, a "|" after every byte included.
+        for (const char* text : {"90|C3", "8B??|C3", "90C3|", "??90"}) {
+            const auto read = BytePattern::parse(text);
+            CHECK(read && pattern_text(*read) == text);
+        }
+        const std::vector<uint32_t> found = find_pattern(x, *BytePattern::parse(std::format("{:02X}", x.u8(0x11000))), 1);
+        CHECK(found.size() == 1 && found[0] >= 0x11000 && found[0] < 0x11400);
+        const std::vector<uint32_t> none = find_pattern(x, *BytePattern::parse("0102030405060708090A0B0C0D0E0F"));
+        CHECK(none.empty());
+
+        // Every address game.hpp records as code has its anchor, once.
+        std::vector<uint32_t> anchored;
+        for (const Anchor& a : game::kAnchors) {
+            CHECK(a.symbol.empty() != a.pattern.empty());
+            if (!a.pattern.empty()) CHECK(BytePattern::parse(a.pattern).has_value());
+            anchored.push_back(a.pinned);
+        }
+        std::ranges::sort(anchored);
+        CHECK(anchored == game::anchored_addresses());
+
+        // The scan runs on any XBE (the synthetic one has no XDK libraries).
+        CHECK(scan_xdk_symbols(make_xbe()).empty());
+    }
+
     {
         auto bad = make_xbe();
         bad[0] = 'Y';
@@ -722,6 +960,13 @@ int main(int argc, char** argv) {
         auto truncated = make_xbe();
         truncated.resize(0x200);
         CHECK(!Xbe::parse(truncated).has_value());
+        // A kernel thunk table with no terminating zero before its section's
+        // file bytes end is refused here, before XbSymbolDatabase (which
+        // reads it up to a zero, unbounded) is given the file.
+        auto unterminated = make_xbe();
+        for (size_t at = 0x1400; at < 0x1600; at += 4) put32(unterminated, at, 0x80000001);
+        const auto thunks = Xbe::parse(unterminated);
+        CHECK(!thunks && thunks.error().contains("kernel thunk table"));
     }
 
     {
@@ -745,6 +990,39 @@ int main(int argc, char** argv) {
         put32(malformed, 0x104, 0xFFFFF000);
         const auto headers = Xbe::parse(malformed);
         CHECK(!headers && headers.error().contains("headers wrap"));
+    }
+
+    {
+        auto image = make_xbe();
+        put32(image, 0x104, 0xFFFFD000);
+        const auto wrapping_size = Xbe::parse(image);
+        CHECK(!wrapping_size && wrapping_size.error().contains("declared image wraps"));
+        image = make_xbe();
+        put32(image, 0x200 + 16, 0x100);
+        put32(image, 0x128, 0x11100 ^ 0xA8FC57AB);
+        const auto bss_entry = Xbe::parse(image);
+        CHECK(!bss_entry && bss_entry.error().contains("entry point"));
+        image = make_xbe();
+        put32(image, 0x200 + 56, 6);
+        put32(image, 0x128, 0x12000 ^ 0xA8FC57AB);
+        const auto noncode_entry = Xbe::parse(image);
+        CHECK(!noncode_entry && noncode_entry.error().contains("entry point"));
+        image = make_xbe();
+        put32(image, 0x158, 0x11400 ^ 0x5B6D40B6);
+        const auto gap = Xbe::parse(image);
+        CHECK(!gap && gap.error().contains("file-backed"));
+        image = make_xbe();
+        put32(image, 0x200 + 56 + 16, 4);
+        const auto missing_terminator = Xbe::parse(image);
+        CHECK(!missing_terminator && missing_terminator.error().contains("file-backed"));
+        image = make_xbe();
+        put32(image, 0x158, 0x12001 ^ 0x5B6D40B6);
+        const auto unaligned = Xbe::parse(image);
+        CHECK(!unaligned && unaligned.error().contains("misaligned"));
+        image = make_xbe();
+        put32(image, 0x1400, 0x80000000);
+        const auto ordinal_zero = Xbe::parse(image);
+        CHECK(!ordinal_zero && ordinal_zero.error().contains("ordinal zero"));
     }
 
     // ---------------------------------------------------------------- decoder
@@ -884,6 +1162,24 @@ int main(int argc, char** argv) {
         }
     }
 
+    {
+        // The summary's share of non-padding bytes decoded: an immediate
+        // made of 0x90 bytes is code, not padding (it read 300% here).
+        auto bytes = make_xbe();
+        std::fill(bytes.begin() + 0x1000, bytes.begin() + 0x1400, uint8_t(0xCC));
+        constexpr std::array<uint8_t, 6> code = {0xB8, 0x90, 0x90, 0x90, 0x90, 0xC3};  // mov eax, 0x90909090; ret
+        std::copy(code.begin(), code.end(), bytes.begin() + 0x1000);
+        auto x5 = Xbe::parse(bytes);
+        CHECK(x5.has_value());
+        if (x5) {
+            Decoder d5(*x5);
+            Cfg c5(*x5, d5, cc);
+            c5.run();
+            const std::string summary = c5.summary();
+            CHECK(summary.contains(" /     1024  (100.0% of non-pad)"));
+        }
+    }
+
     // ---------------------------------------------------------------- SSE NaN rules (x86, host-independent)
     {
         using namespace qilin::rt;
@@ -989,6 +1285,20 @@ int main(int argc, char** argv) {
             for (double& v : st) v = 0;
             rt::frstor(m, 0, st, top, tag, cw, sw, 0);
             CHECK(cw == 0x027F && sw == 0x4100 && tag == 0b00011000 && top == 3 && st[3] == 4.0 && st[4] == 5.0 && st[2] == 3.0);
+            rt::st16(m, 94, 0xBEEF, 0);
+            rt::fnsave<true>(m, 0, st, top, tag, cw, sw, 0);
+            CHECK(rt::ld16(m, 94, 0) == 0xBEEF && rt::ld16(m, 2, 0) == 0x5900 && rt::ld16(m, 4, 0) == 0xFC3F);
+            for (double& v : st) v = 0;
+            rt::frstor<true>(m, 0, st, top, tag, cw, sw, 0);
+            CHECK(cw == 0x027F && sw == 0x4100 && tag == 0b00011000 && top == 3 && st[3] == 4.0 && st[4] == 5.0);
+            cw = 0x0740;
+            rt::st16(m, 14, 0xCAFE, 0);
+            rt::fnstenv<true>(m, 0, st, top, tag, cw, sw, 0);
+            CHECK(cw == 0x077F && rt::ld16(m, 0, 0) == 0x0740 && rt::ld16(m, 14, 0) == 0xCAFE);
+            rt::fninit(top, tag, cw, sw);
+            CHECK(cw == 0x037F && sw == 0 && tag == 0 && top == 0);
+            rt::fldenv<true>(m, 0, top, tag, cw, sw, 0);
+            CHECK(cw == 0x0740 && sw == 0x4100 && tag == 0b00011000 && top == 3 && st[3] == 4.0);
         }
         CHECK(rt::dbits(rt::fyl2x(0.0, 0.0)) == rt::kX87Indefinite);                          // 0 log2(0): invalid
         CHECK(rt::dbits(rt::fyl2x(1.0, -2.0)) == rt::kX87Indefinite);                         // log2 of a negative
@@ -1022,6 +1332,13 @@ int main(int argc, char** argv) {
         CHECK(is_snan64(dbits(f32_raw(0x7F800001u))) && !is_snan64(dbits(fld32(0x7F800001u))));
         CHECK(fst32(1.0 + 0x1p-24) == 0x3F800000u);         // tie to even
         CHECK(fst32(1.0 + 0x1p-24 + 0x1p-50) == 0x3F800001u);
+        CHECK(fst32(0x077F, 1.0 + 0x1p-23 + 0x1p-25) == 0x3F800001u);
+        CHECK(fst32(0x0B7F, 1.0 + 0x1p-25) == 0x3F800001u);
+        CHECK(fst32(0x0F7F, -0x1p-150) == 0x80000000u);
+        CHECK(fst32(0x0F7F, -1e39) == 0xFF7FFFFFu);
+        CHECK(rt::dbits(rt::fld80(0x8000000000000801ull, 15360)) == 0x0008000000000001ull);
+        CHECK(rt::dbits(rt::fld80(0x8000000000000800ull, 15360)) == 0x0008000000000000ull);
+        CHECK(rt::dbits(rt::fld80(0x8000000000000001ull, 15308)) == 1ull);
         CHECK(fst32(1e39) == 0x7F800000u);                  // overflow to infinity
         CHECK(fst32(dfrom(0xFFF8000000000000ull)) == 0xFFC00000u);
         // The lifter's shortcuts give the same bits as the general forms:
@@ -1112,6 +1429,8 @@ int main(int argc, char** argv) {
         CHECK(fist32(0x037F, 2.5) == 2u && fist32(0x0F7F, 2.5) == 2u && fist32(0x077F, -2.5) == uint32_t(-3) &&
               fist32(0x0B7F, 2.1) == 3u);
         CHECK(fist32(0x037F, 3e9) == 0x80000000u);
+        CHECK(rt::fist16(0x037F, 2.5) == 2 && rt::fist16(0x077F, -2.5) == uint16_t(-3));
+        CHECK(rt::fist16(0x037F, 32768.0) == 0x8000u && rt::fist16(0x037F, -32769.0) == 0x8000u);
     }
 
     // ---------------------------------------------------------------- lifter
@@ -1165,7 +1484,7 @@ int main(int argc, char** argv) {
         if (r) {
             CHECK(r->contains("const uint32_t r = (a << n) | (b >> (32u - n));"));  // shld
             CHECK(r->contains("const uint32_t n = (ecx & 31u);") && r->contains("const uint32_t r = (a >> n) | (b << (32u - n));"));
-            CHECK(r->contains("const uint32_t c0 = cf ? 1u : 0u;"));               // rcr through carry
+            CHECK(r->contains("const uint64_t bits = (uint64_t(cf) << 32) |"));               // rcr through carry
             CHECK(r->contains("if (ecx == 0u) { goto L_000113CE; }"));              // jecxz
             CHECK(r->contains("rt::rep_scan8(m, edi, ecx, uint8_t(a), 0x113CBu)"));  // repne scasb stops on a match
             CHECK(r->contains("ST(0u) = rt::frndint(fpcw, ST(0u));") && r->contains("ST(0u) = rt::fscale(ST(0u), ST(1u));"));
@@ -1193,6 +1512,85 @@ int main(int argc, char** argv) {
             fn.insns = {0x11000, 0x11003, 0x11004};
             auto lifted = Lifter(cx_decoder).lift(fn);
             CHECK(lifted.has_value() && lifted->contains("if ((ecx & 0xFFFFu) == 0u) { goto L_00011004; }"));
+        }
+    }
+    // Registers written by implicit operands (writes_reg: the switch-bound
+    // walk and the value ranges stop at them), and F2 on movs and stos, which
+    // repeats them as F3 does (Zydis marks it repne there).
+    {
+        auto bytes = make_xbe();
+        constexpr std::array<uint8_t, 19> code = {
+            0x66, 0x98,        // 11000 cbw
+            0x66, 0x99,        // 11002 cwd
+            0xD7,              // 11004 xlat
+            0x0F, 0xB1, 0x11,  // 11005 cmpxchg [ecx], edx
+            0x0F, 0x31,        // 11008 rdtsc
+            0xC9,              // 1100A leave
+            0x50,              // 1100B push eax
+            0x5B,              // 1100C pop ebx
+            0xF2, 0xA5,        // 1100D repne movsd (rep)
+            0xF2, 0xAB,        // 1100F repne stosd (rep)
+            0xA5,              // 11011 movsd
+            0xC3,              // 11012 ret
+        };
+        std::copy(code.begin(), code.end(), bytes.begin() + 0x1000);
+        auto image = Xbe::parse(bytes);
+        CHECK(image.has_value());
+        if (image) {
+            Decoder d2(*image);
+            auto writes = [&](uint32_t a, ZydisRegister r) {
+                const Insn* in = d2.decode(a);
+                return in && writes_reg(*in, r);
+            };
+            CHECK(writes(0x11000, ZYDIS_REGISTER_EAX) && writes(0x11002, ZYDIS_REGISTER_EDX) && writes(0x11004, ZYDIS_REGISTER_EAX));
+            CHECK(writes(0x11005, ZYDIS_REGISTER_EAX) && !writes(0x11005, ZYDIS_REGISTER_EDX) && !writes(0x11005, ZYDIS_REGISTER_ECX));
+            CHECK(writes(0x11008, ZYDIS_REGISTER_EAX) && writes(0x11008, ZYDIS_REGISTER_EDX));
+            CHECK(writes(0x1100A, ZYDIS_REGISTER_EBP) && writes(0x1100A, ZYDIS_REGISTER_ESP));
+            CHECK(writes(0x1100B, ZYDIS_REGISTER_ESP) && !writes(0x1100B, ZYDIS_REGISTER_EAX));
+            CHECK(writes(0x1100C, ZYDIS_REGISTER_ESP) && writes(0x1100C, ZYDIS_REGISTER_EBX));
+            const Insn* rep_movs = d2.decode(0x1100D);
+            const Insn* rep_stos = d2.decode(0x1100F);
+            const Insn* movs = d2.decode(0x11011);
+            CHECK(rep_movs && rep_movs->has_rep() && writes(0x1100D, ZYDIS_REGISTER_ECX));
+            CHECK(rep_stos && rep_stos->has_rep() && movs && !movs->has_rep() && !writes(0x11011, ZYDIS_REGISTER_ECX));
+            Function fn;
+            fn.start = 0x1100D;
+            fn.insns = {0x1100D, 0x1100F, 0x11011, 0x11012};
+            auto lifted = Lifter(d2).lift(fn);
+            CHECK(lifted.has_value() && lifted->contains("rt::rep_movs(m, esi, edi, ecx, 4u, 0x1100Du);") &&
+                  lifted->contains("rt::rep_stos32(m, edi, ecx, eax, 0x1100Fu);"));
+        }
+    }
+    {
+        // The value ranges forget a register an implicit operand writes: eax
+        // is 0x80 before cbw (0xFF80 after it) and 2 before a cmpxchg that
+        // may load it from memory; a table jump indexed by it is unbounded.
+        auto bytes = make_xbe();
+        constexpr std::array<uint8_t, 29> code = {
+            0xB8, 0x80, 0x00, 0x00, 0x00,              // 11000 mov eax, 0x80
+            0x66, 0x98,                                // 11005 cbw
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x01, 0x00,  // 11007 jmp [4*eax + 0x12000]
+            0xB8, 0x02, 0x00, 0x00, 0x00,              // 1100E mov eax, 2
+            0x0F, 0xB1, 0x11,                          // 11013 cmpxchg [ecx], edx
+            0xFF, 0x24, 0x85, 0x00, 0x20, 0x01, 0x00,  // 11016 jmp [4*eax + 0x12000]
+        };
+        std::copy(code.begin(), code.end(), bytes.begin() + 0x1000);
+        auto image = Xbe::parse(bytes);
+        CHECK(image.has_value());
+        if (image) {
+            Decoder d3(*image);
+            for (const auto& [lo, jump] : {std::pair{0x11000u, 0x11007u}, std::pair{0x1100Eu, 0x11016u}}) {
+                std::map<uint32_t, const Insn*> insns;
+                for (uint32_t a = lo; a <= jump;) {
+                    const Insn* in = d3.decode(a);
+                    if (!in) break;
+                    insns[a] = in;
+                    a = in->end();
+                }
+                const uint32_t entry[] = {lo}, want[] = {jump};
+                const auto facts = index_ranges(*image, insns, entry, {}, want);
+                CHECK(facts.contains(jump) && facts.at(jump).index.is_top());
+            }
         }
     }
     // The displacement form of the memory helpers is the 32-bit sum's access.
@@ -1567,6 +1965,12 @@ int main(int argc, char** argv) {
     CHECK(rt::cvt_f32_i32(2.5f) == 2 && rt::cvt_f32_i32(3.5f) == 4);  // round half to even
     {
         const uint32_t one = rt::u32(1.0f), nan = 0x7FC00000u, pz = 0, nz = 0x80000000u;
+        CHECK(rt::cmpss<0>(pz, nz) == UINT32_MAX && rt::cmpss<1>(pz, one) == UINT32_MAX &&
+              rt::cmpss<2>(pz, nz) == UINT32_MAX && rt::cmpss<3>(nan, one) == UINT32_MAX);
+        CHECK(rt::cmpss<4>(one, nan) == UINT32_MAX && rt::cmpss<5>(nan, one) == UINT32_MAX &&
+              rt::cmpss<6>(one, nan) == UINT32_MAX && rt::cmpss<7>(nan, nan) == 0);
+        const rt::Xmm comparison = rt::cmpps<0>(rt::Xmm{{one, nan, pz, one}}, rt::Xmm{{one, nan, nz, pz}});
+        CHECK(rt::movmskps(comparison) == 5u);
         CHECK(rt::minss(nan, one) == one && rt::minss(one, nan) == nan);  // second operand on NaN
         CHECK(rt::minss(pz, nz) == nz && rt::maxss(nz, pz) == pz);        // second operand on ±0
     }
@@ -1603,6 +2007,17 @@ int main(int argc, char** argv) {
         uint32_t esi = 0, edi = 1, ecx = 6;
         rt::rep_movs(m, esi, edi, ecx, 1, 0);
         CHECK(mem[1] == 1 && mem[6] == 1 && mem[7] == 8 && esi == 6 && edi == 7 && ecx == 0);
+        // A dword can overlap its own source when advancing by one byte.
+        for (int k = 0; k < 9; ++k) mem[size_t(k)] = uint8_t(k + 1);
+        esi = 0, edi = 1, ecx = 2;
+        rt::rep_movs(m, esi, edi, ecx, 4, 0);
+        constexpr uint8_t forward[] = {1, 1, 2, 3, 4, 4, 6, 7, 8};
+        CHECK(std::equal(std::begin(forward), std::end(forward), mem.begin()));
+        for (int k = 0; k < 9; ++k) mem[size_t(k)] = uint8_t(k + 1);
+        esi = 5, edi = 4, ecx = 2;
+        rt::rep_movs_back(m, esi, edi, ecx, 4, 0);
+        constexpr uint8_t backward[] = {2, 3, 4, 6, 6, 7, 8, 9, 9};
+        CHECK(std::equal(std::begin(backward), std::end(backward), mem.begin()));
         // Non-overlapping dword copy.
         esi = 0, edi = 32, ecx = 2;
         rt::rep_movs(m, esi, edi, ecx, 4, 0);
@@ -1613,6 +2028,9 @@ int main(int argc, char** argv) {
         uint32_t v;
         std::memcpy(&v, &mem[24], 4);
         CHECK(v == 0x11223344u && edi == 28 && ecx == 0);
+        edi = 24, ecx = 3;
+        rt::rep_stos_back(m, edi, ecx, 0xA1B2C3D4u, 4, 0);
+        CHECK(rt::ld32(m, 16, 0) == 0xA1B2C3D4u && rt::ld32(m, 24, 0) == 0xA1B2C3D4u && edi == 12 && ecx == 0);
     }
     // Forward repne scasb and repe cmpsb in page-bounded native batches:
     // the guest's cursor, count and last operands as the byte loop leaves them.
@@ -1669,6 +2087,30 @@ int main(int argc, char** argv) {
         // (kept out of CHECK: MSVC's preprocessor mangles raw strings when stringizing)
         const std::string expected = R"({"a":7,"b":true,"s":"x\"y","n":null})";
         CHECK(j.str() == expected);
+    }
+    {
+        // Bytes that aren't UTF-8 (a debug path, a section's name, a file
+        // name on Linux) come out as U+FFFD, each: the JSON still parses.
+        JsonWriter j;
+        j.value(std::string_view("a\xFF" "b\xC3\xA9" "\xC0\xAF" "\xF0\x9F\x98\x80" "\xED\xA0\x80" "\xE2\x82"));
+        const std::string r = "\xEF\xBF\xBD";
+        CHECK(j.str() == "\"a" + r + "b\xC3\xA9" + r + r + "\xF0\x9F\x98\x80" + r + r + r + r + r + "\"");
+        Identity named;
+        named.message = "Can't find /tmp/\xFF.";
+        CHECK(to_json(named).contains("\"message\": \"Can't find /tmp/" + r + ".\"}"));
+        // qilin info's JSON: a debug path in another code page, and a title
+        // ID whose top bytes aren't letters (a NUL there once cut the string).
+        auto bytes = make_xbe();
+        put32(bytes, 0x408, 0x00000001);
+        put32(bytes, 0x14C, kBase + 0x310);
+        std::memcpy(&bytes[0x310], "D:\\\xFF.exe", 8);
+        const auto other = Xbe::parse(bytes);
+        CHECK(other.has_value());
+        if (other) {
+            const std::string json = other->to_json();
+            CHECK(json.contains("\"title_id_str\": \"00000001\""));
+            CHECK(json.contains("\"debug_path\": \"D:\\\\" + r + ".exe\""));
+        }
     }
 
     // ---------------------------------------------------------------- game.hpp

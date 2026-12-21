@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "audio.hpp"
@@ -31,6 +32,8 @@
 #include "build.hpp"
 #include "clock.hpp"
 #include "command_line.hpp"
+#include "file_store.hpp"
+#include <SDL3/SDL_messagebox.h>
 #include "game_file.hpp"
 #include "gfx.hpp"
 #include "host.hpp"
@@ -42,6 +45,10 @@
 #include "sha256.hpp"
 #include "window.hpp"
 #include "xbe.hpp"
+
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h>
+#endif
 
 #if defined(QILIN_IOS)
 // iPadOS and iOS: SDL's own main starts UIKit and calls this file's main
@@ -133,7 +140,13 @@ constexpr ShaderWarmup shader_warmup(std::string_view sha256) {
     return {kRunnerBuild, 120, "", false};
 }
 
+// The data folder: QILIN_SAVE_DIR as it is (the launcher passes the game's
+// own folder there, its name already added; a player's D:\Saves\RR was
+// made D:\Saves\roadrage, the launcher's crash report and the game then
+// looking in different folders), else qilin/<the build's key>.
 std::filesystem::path runner_data_folder() {
+    const char* save_dir = std::getenv("QILIN_SAVE_DIR");
+    if (save_dir && *save_dir) return platform::default_data_folder();
     return platform::default_data_folder().parent_path() / native_path(kRunnerBuild.key);
 }
 
@@ -161,6 +174,7 @@ int qilin_run_main(int argc, char** argv) {
 #else
 int main(int argc, char** argv) {
 #endif
+    host::announce_build(std::string(kRunnerBuild.game).c_str());  // the log's first line (iPadOS: made already)
 #if !defined(QILIN_IOS)
     host::report_crashes();  // (the iPad has its own: platform/ios.cpp)
 #endif
@@ -178,6 +192,8 @@ int main(int argc, char** argv) {
     uint32_t audio_channels = 0;  // the device's own
     uint32_t ram_mb = host::kRetailRamMb;
     bool options = true;
+    std::vector<std::string_view> given;  // the options seen, each allowed once
+    std::array<bool, 4> pressed{};        // the ports a --press script was given for
     const auto number = [](const char* text, auto& value) {
         const std::string_view input(text);
         const auto [end, error] = std::from_chars(input.data(), input.data() + input.size(), value);
@@ -197,9 +213,19 @@ int main(int argc, char** argv) {
         if (a.starts_with('-') && !std::ranges::contains(valued, a) && !std::ranges::contains(switches, a)) {
             std::fprintf(stderr, "qilin_run: unknown option %s\n", argv[k]); return 2;
         }
-        if (std::ranges::contains(valued, a) && (k + 1 >= argc || std::string_view(argv[k + 1]).starts_with("--") ||
-            (a != "--press" && std::string_view(argv[k + 1]).empty()))) {
+        // (--press "" too: an empty variable in a script ran with no presses, unsaid.)
+        if (std::ranges::contains(valued, a) &&
+            (k + 1 >= argc || std::string_view(argv[k + 1]).starts_with("--") || std::string_view(argv[k + 1]).empty())) {
             std::fprintf(stderr, "qilin_run: missing value for %s\n", argv[k]); return 2;
+        }
+        // An option given twice: the second replaced the first, unsaid
+        // (--frames twice, --data-dir twice).
+        if (a.starts_with("--") && a != "--press" && a != "--press-port") {
+            if (std::ranges::contains(given, a)) {
+                std::fprintf(stderr, "qilin_run: %s given twice\n", argv[k]);
+                return 2;
+            }
+            given.push_back(a);
         }
         if (a.empty()) { std::fprintf(stderr, "qilin_run: empty game path\n"); return 2; }
         if (a == "--ram-mb" && k + 1 < argc) {
@@ -232,8 +258,13 @@ int main(int argc, char** argv) {
                 }
                 port = uint32_t(value.front() - '1');
             }
-            if (k + 1 >= argc) {
+            if (k + 1 >= argc || !*argv[k + 1]) {
                 std::fprintf(stderr, "qilin_run: controller presses require a script\n");
+                return 2;
+            }
+            if (std::exchange(pressed[port], true)) {
+                // The second replaced the first, unsaid.
+                std::fprintf(stderr, "qilin_run: two scripts for controller port %u: give one\n", port + 1);
                 return 2;
             }
             std::string why;
@@ -255,8 +286,8 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "qilin_run: --dump-every requires a positive integer\n"); return 2;
             }
         } else if (a == "--frames" && k + 1 < argc) {
-            if (!number(argv[++k], d3d.max_frames)) {
-                std::fprintf(stderr, "qilin_run: --frames requires a nonnegative integer\n"); return 2;
+            if (!number(argv[++k], d3d.max_frames) || !d3d.max_frames) {  // (0 meant never stopping)
+                std::fprintf(stderr, "qilin_run: --frames requires a positive integer\n"); return 2;
             }
         } else if (a == "--gpu" && k + 1 < argc) {
             if (!number(argv[++k], d3d.gpu) || d3d.gpu < 0) {
@@ -267,14 +298,21 @@ int main(int argc, char** argv) {
         } else if (!path) {
             path = argv[k];
         } else {
+            // Said, not only the usage: most often a path with a space in it, unquoted.
+            std::fprintf(stderr, "qilin_run: one game path only: \"%s\" and \"%s\" (a path with spaces needs quotes)\n", path, argv[k]);
             path = nullptr;
             break;
         }
     }
+    if (d3d.dump_every > 1 && d3d.dump_dir.empty()) {
+        std::fprintf(stderr, "qilin_run: --dump-every goes with --dump-frames DIR\n");
+        return 2;
+    }
     if (!path) {
         std::fprintf(stderr,
                      "usage: qilin_run [--ram-mb N] [--game-dir DIR] [--data-dir DIR] [--dump-audio FILE.wav] [--mute] [--audio-channels 2|6]\n"
-                     "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT] [--virtual-time] [--gpu N] [--any-build] <game>\n"
+                     "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT]\n"
+                     "                 [--press-port N SCRIPT] [--prepare-shaders DIR] [--virtual-time] [--gpu N] [--any-build] [--] <game>\n"
                      "  <game>           an extracted disc's folder, or its default.xbe\n"
                      "  --ram-mb N       guest RAM in MB (%u by default, as the retail Xbox)\n"
                      "  --game-dir DIR   the extracted disc (default: default.xbe's directory)\n"
@@ -308,15 +346,70 @@ int main(int argc, char** argv) {
         return 2;
     }
     const std::string sha256 = sha256_hex(*file);
-    const bool matches = kRunnerBuild.matches_hash(sha256);
+    // Road Rage's lift records the SHA-256 of what it lifted (gen/build.cpp):
+    // the pinned USA build, or a release lifted unchecked (build.hpp's
+    // kBuilds, named in kBuildName); that one runs too. The other games'
+    // lifts name no release: their pinned SHA-256 alone.
+    const bool road_rage_lift = kRunnerBuild.key == kRoadRage.key && gen::kBuildName[0];
+    const bool lifted_release = road_rage_lift && sha256 == gen::kBuildSha256;
+    const std::string lifted_name =
+        road_rage_lift ? std::string(kRoadRage.game) + " (" + gen::kBuildName + ")" : std::string(kRunnerBuild.title);
+    const bool matches = kRunnerBuild.matches_hash(sha256) || lifted_release;
     const bool supported = matches && kRunnerBuild.key == kRoadRage.key;
     if (!matches && (shader_disk || !any_build || kRunnerBuild.key != kRoadRage.key)) {
-        std::fprintf(stderr, "qilin_run: expected %s (%s), found XBE SHA-256 %s\n",
-                     std::string(kRunnerBuild.title).c_str(), std::string(kRunnerBuild.sha256).c_str(), sha256.c_str());
+        std::fprintf(stderr,
+                     "qilin_run: this is not the build the game was made from, %s: its SHA-256 is %s, not %s.\n"
+                     "  Give that release's extracted disc folder%s.\n",
+                     lifted_name.c_str(), sha256.c_str(), road_rage_lift ? gen::kBuildSha256 : std::string(kRunnerBuild.sha256).c_str(),
+                     !shader_disk && kRunnerBuild.key == kRoadRage.key ? ", or --any-build to try this one all the same" : "");
         return 4;
     }
+    // A --game-dir that isn't a folder would only show when the game first
+    // opens a file from it, as that file missing (the game's disc-error
+    // screen): said here instead, before the window and the sound device open.
+    if (std::error_code ec; game_dir && !std::filesystem::is_directory(native_path(game_dir), ec)) {
+        std::fprintf(stderr, "qilin_run: the disc folder %s isn't a folder%s%s\n", game_dir, ec ? ": " : "", ec ? ec.message().c_str() : "");
+        return 2;
+    }
+    // A folder that isn't the extracted disc (its parent, or another game's)
+    // shows only as the game's disc-error screen: every extracted disc has
+    // its default.xbe at the top.
+    if (std::error_code ec; game_dir && !std::filesystem::exists(qilin::existing_any_case(native_path(game_dir) / "default.xbe"), ec))
+        std::fprintf(stderr, "qilin_run: the disc folder %s has no default.xbe: is it the extracted disc's own folder?\n", game_dir);
     namespace fs = std::filesystem;
     const fs::path player_data = data_dir ? native_path(data_dir) : runner_data_folder();
+    // The data folder holds the saves, the settings and the game's caches.
+    // One that can't be made (a file by that name, no permission) only showed
+    // as the game failing to save: said here. A --data-dir given stops the
+    // run, as a --game-dir that isn't a folder does; the default goes on,
+    // the game as it would be with a damaged hard disk.
+    if (std::error_code made_ec, folder_ec;
+        !shader_disk && !fs::create_directories(player_data, made_ec) && !fs::is_directory(player_data, folder_ec)) {
+        std::error_code absolute_ec;
+        const fs::path shown = fs::absolute(player_data, absolute_ec);
+        // A file where the folder (or one it's in) would be: said as that,
+        // not as the system's "a file already exists".
+        fs::path in_the_way;
+        for (fs::path p = player_data; !p.empty(); p = p.parent_path()) {
+            std::error_code exists_ec;
+            if (fs::exists(p, exists_ec)) {
+                if (!fs::is_directory(p, exists_ec)) in_the_way = p;
+                break;
+            }
+            if (p == p.parent_path()) break;
+        }
+        const std::string why = !in_the_way.empty() ? "a file, " + utf8_path(in_the_way) + ", is where a folder should be"
+                                : made_ec          ? made_ec.message()
+                                : folder_ec        ? folder_ec.message()
+                                                   : "it isn't a folder";
+        const std::string text = "The data folder " + utf8_path(absolute_ec ? player_data : shown) + " can't be used (" + why +
+                                 "): the game's saves, settings and caches are kept there.";
+        if (data_dir) {
+            std::fprintf(stderr, "qilin_run: %s Give --data-dir a folder that can be written to.\n", text.c_str());
+            return 2;
+        }
+        std::fprintf(stderr, "qilin_run: %s The game runs without them.\n", text.c_str());
+    }
     fs::path data = player_data;
     if (matches) d3d.pipeline_cache = utf8_path(player_data / "vulkan_pipelines.cache");
     if (shader_disk) {
@@ -373,6 +466,17 @@ int main(int argc, char** argv) {
         return 2;
     }
     const Xbe& xbe = *loaded;
+    // What the lift found in this build: its XDK symbols and the addresses
+    // the runtime hooks or calls by name (gen/build.cpp), before anything
+    // registers by them.
+    {
+        std::vector<host::XdkSymbol> symbols;
+        for (size_t k = 0; k < gen::kXdkSymbolCount; ++k)
+            symbols.push_back({gen::kXdkSymbols[k].address, gen::kXdkSymbols[k].library, gen::kXdkSymbols[k].name});
+        std::vector<host::BuildAddress> addresses;
+        for (size_t k = 0; k < gen::kBuildAddressCount; ++k) addresses.push_back({gen::kBuildAddresses[k].name, gen::kBuildAddresses[k].address});
+        host::set_build_tables(std::move(symbols), std::move(addresses));
+    }
     host::set_memory_map(host::MemoryMap{ram_mb << 20});
     const host::MemoryMap& mm = host::memory_map();
     if (xbe.image_end() > mm.stack_bottom()) {
@@ -449,12 +553,14 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Code regions, for naming what the game calls.
+    // Code regions, for naming what the game calls: .text's as the lift found
+    // them (Road Rage's; another game's lift records none).
     std::vector<host::Region> regions;
     if (supported)
-        for (const auto& r : game::kTextRegions) regions.push_back({r.lo, r.hi, r.name});
+        for (size_t k = 0; k < gen::kBuildRegionCount; ++k)
+            regions.push_back({gen::kBuildRegions[k].lo, gen::kBuildRegions[k].hi, gen::kBuildRegions[k].name});
     for (const auto& s : xbe.sections)
-        if (s.code && (s.name != ".text" || !supported || game::kTextRegions.empty())) regions.push_back({s.va, s.va + s.vsize, s.name});
+        if (s.code && (s.name != ".text" || !supported || gen::kBuildRegionCount == 0)) regions.push_back({s.va, s.va + s.vsize, s.name});
     host::set_regions(std::move(regions), supported);
 
     // RAM between the image and the main stack, for contiguous memory.
@@ -501,6 +607,7 @@ int main(int argc, char** argv) {
             runner_input = std::make_unique<platform::Input>();
             runner_input->start();
             runner_input->set_keys(settings.keys);
+            runner_input->set_pad(settings.pad);
             runner_input->set_rumble(settings.rumble);
             d3d.window = runner_window.get();
             d3d.input = runner_input.get();
@@ -523,6 +630,26 @@ int main(int argc, char** argv) {
         host::register_game_natives();
         // The settings (roadrage.ini in the data folder): written with the defaults the first time.
         static platform::Settings settings = shader_disk ? platform::default_settings() : platform::load_settings(player_data);
+        // One copy of the game at a time on the data folder (a second
+        // double-click, a shortcut while the launcher's copy runs): two would
+        // write over each other's saves and settings.
+        if (std::string note; !shader_disk && !platform::lock_folder(player_data, "qilin_run.lock", 3000, &note)) {
+            std::error_code note_ec;
+            const std::string text = std::string(game::kTitle) + " is already running with the data folder " +
+                                     utf8_path(std::filesystem::absolute(player_data, note_ec)) +
+                                     ". Close it first: two copies would write over each other's saves and settings.";
+            std::fprintf(stderr, "qilin_run: %s\n", text.c_str());
+            if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(game::kTitle).c_str(), text.c_str(), nullptr);
+            return 5;
+        } else if (!note.empty()) {
+            std::printf("qilin_run: %s\n", note.c_str());
+        } else if (!shader_disk) {
+            // What a crash or a power cut in the middle of a write left (the
+            // settings, the pipeline cache): the folder is this run's alone now.
+            if (const size_t stale = platform::remove_stale_temporaries(player_data))
+                std::printf("qilin_run: removed %zu unfinished temporary file%s left in the data folder by an earlier run\n", stale,
+                            stale == 1 ? "" : "s");
+        }
         fullscreen = fullscreen || settings.fullscreen;
         if (!audio_channels) audio_channels = settings.channels;
         // The game's text language (game_hooks.cpp), and the console's.
@@ -537,7 +664,14 @@ int main(int argc, char** argv) {
         if (!headless) {
             std::string why;
             window = platform::Window::create(std::string(game::kTitle).c_str(), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why);
-            if (!window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str());
+            // Without one there's no input, menu or way to close it: the game
+            // ran on unseen, with sound, until ended in the task manager. A
+            // run that stops by itself (--frames) goes on as --headless does.
+            if (!window && !d3d.max_frames) {
+                std::fprintf(stderr, "qilin_run: can't open the game's window (%s); check the graphics driver supports Vulkan 1.3\n", why.c_str());
+                return 3;
+            }
+            if (!window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
         }
         // Controllers, read through the window's events; without a window, none.
         static std::unique_ptr<platform::Input> input;
@@ -545,6 +679,7 @@ int main(int argc, char** argv) {
             input = std::make_unique<platform::Input>();
             input->start();
             input->set_keys(settings.keys);
+            input->set_pad(settings.pad);
             input->set_rumble(settings.rumble);
         }
         d3d.window = window.get();
@@ -566,6 +701,15 @@ int main(int argc, char** argv) {
                                  : std::filesystem::is_directory(qilin::native_path(path)) ? qilin::native_path(path)
                                                                                        : qilin::native_path(path).parent_path();
     if (disc.empty()) disc = ".";
+    // Whole paths: a relative one ("disc", from a script's folder) made the
+    // drive's root a path with no parent, and the game's open of the disc's
+    // root (\Device\CdRom0\) failed as if the folder weren't there.
+    if (std::error_code ec; disc.is_relative()) {
+        if (auto whole = std::filesystem::absolute(disc, ec); !ec) disc = whole;
+    }
+    if (std::error_code ec; data.is_relative()) {
+        if (auto whole = std::filesystem::absolute(data, ec); !ec) data = whole;
+    }
     // A test run (selftest.txt, which the Direct3D side plays) gets a hard
     // disk of its own, empty each time: the player's saves aren't touched,
     // and the run starts the same way every time.
@@ -620,7 +764,7 @@ namespace {
 // The game's data: on iPadOS there's no command line, so it's the one
 // extracted disc folder (holding default.xbe) in the app's Documents, where
 // the Mac app's "Play on iPad" copies it (Documents/<the folder's name>) and
-// the Files app shows it (On My iPad, Road Rage). None, or more than
+// the Files app shows it under the game's app. None, or more than
 // one: a message saying what to do, and "Check again". Empty in the self test.
 std::string disc_folder_in_documents() {
     for (;;) {
@@ -628,14 +772,13 @@ std::string disc_folder_in_documents() {
         if (found.size() == 1) return qilin::utf8_path(found[0]);
         std::string text;
         if (found.empty()) {
-            text = "No game data here yet. Road Rage is built from your own disc: put the folder you extracted it into "
-                   "(the one holding default.xbe, the .rcf files and the art, movies and sound folders) in this app's folder. "
-                   "The Mac app's \"Play on iPad\" copies it there; or use the Files app (On My iPad, Road Rage). Then press Check again.";
+            text = "No game data here yet. Put the folder from your own disc (the one holding default.xbe and the game files) "
+                   "in this app's folder. The Mac app's \"Play on iPad\" copies it there. You can also use the Files app. Then press Check again.";
         } else {
             text = "There's more than one game folder in this app's folder:";
             for (const auto& f : found) text += " " + qilin::utf8_path(f.filename()) + ",";
             text.back() = '.';
-            text += " Leave only one there (the Files app: On My iPad, Road Rage), then press Check again.";
+            text += " Leave only one in the app's folder in Files, then press Check again.";
         }
         if (platform::ios::self_test()) {
             std::fprintf(stderr, "QILIN_IOS_SELFTEST: no game data: %s\n", text.c_str());
@@ -730,9 +873,11 @@ char* g_args[3];
 }  // namespace
 
 int main(int argc, char** argv) {
-    platform::ios::start();
-    std::printf("qilin_run: %s for iPadOS; data folder %s\n", std::string(game::kTitle).c_str(),
-                qilin::utf8_path(platform::default_data_folder()).c_str());
+    host::announce_build(std::string(kRunnerBuild.game).c_str());  // log.txt's first line once start has made it the output
+    const auto data = runner_data_folder();
+    platform::ios::start(kRunnerBuild.game, data);
+    std::printf("qilin_run: %s for iOS and iPadOS; data folder %s\n", std::string(kRunnerBuild.game).c_str(),
+                qilin::utf8_path(data).c_str());
     g_folder = disc_folder_in_documents();
     if (platform::ios::self_test()) {
         // On a stack of the game's size, switched to as the game's start-up is (below).

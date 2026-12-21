@@ -96,10 +96,18 @@ void wait_object(uint32_t object);
 
 // The kernel object a handle names (an event's KEVENT), or 0: what
 // ObReferenceObjectByHandle would give a library that keeps the object.
-uint32_t handle_object(uint32_t handle);
+// `keep`: the caller holds on to it, so it is never freed (created objects
+// are freed when their last handle closes); false for a use within the call.
+uint32_t handle_object(uint32_t handle, bool keep = true);
+// The same for an event's handle only (0 for another kind of object).
+uint32_t event_object(uint32_t handle, bool keep = true);
 
 // NtClose on a kernel object's handle: true if it was one.
 bool close_handle(uint32_t handle);
+
+// Allocating RTL conversions use the same kernel pool as ExAllocatePoolWithTag.
+uint32_t allocate_pool(uint32_t bytes);
+void free_pool(uint32_t address);
 
 void register_kernel_sched();
 

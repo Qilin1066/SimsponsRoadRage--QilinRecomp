@@ -20,13 +20,15 @@
 #   BUILD_DIR           where to build (default build-player-kit)
 #   CMAKE_EXTRA         more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_SDL3=...)
 set -eu
+[ $# -eq 2 ] || { echo "usage: $0 <version> <out.zip>" >&2; exit 2; }
 version=$1
-out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+out=$(CDPATH= cd "$(dirname "$2")" && pwd)/$(basename "$2")
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd "$here/../.." && pwd)
 . "$here/games.sh"
 build=${BUILD_DIR:-$root/build-player-kit}
 stage=$(mktemp -d)
+trap 'rm -rf "$stage"; if [ -n "${archive_stage:-}" ]; then rm -rf "$archive_stage"; fi' EXIT
 pkg="$stage/$PACKAGE"
 
 # shellcheck disable=SC2086
@@ -37,9 +39,10 @@ cmake --install "$build" --component player --prefix "$pkg"
 
 "$here/trim-toolchain.sh" "$LLVM_MINGW_WINDOWS" "$pkg/kit/toolchain"
 cp "$build/qilin_launcher.exe" "$pkg/Play $TITLE.exe"
+cp "$root/recomplauncher.json" "$pkg/recomplauncher.json"
 # What the launcher needs for Road Rage and the selectable Windows profiles.
 compiler="toolchain/bin/x86_64-w64-mingw32-clang++.exe"
-GAME_TXT_CRLF=1 GAME_TXT_XBOX_IMAGES=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "$compiler"
+GAME_TXT_CRLF=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "$compiler"
 GAME_TXT_CRLF=1 write_windows_game_profiles "$pkg/kit"
 fill "$here/README.txt.in" | sed 's/$/\r/' > "$pkg/README.txt"
 printf '%s\n' "$version" > "$pkg/kit/VERSION"
@@ -54,9 +57,14 @@ rmdir "$pkg/kit/toolchain/licenses"
 # Every file the release holds (itself too): the launcher removes anything
 # else from kit\ and LICENSES\, which an older version unpacked over this
 # one left behind (tools/player-kit/launcher/tidy.hpp).
-(cd "$pkg" && { find . -type f | sed 's|^\./||'; echo kit/files.txt; } | LC_ALL=C sort -u | sed 's/$/\r/' > kit/files.txt)
+# Build the manifest only after a complete file scan.
+(cd "$pkg" && find . -type f) > "$stage/files.raw"
+printf '%s\n' './kit/files.txt' >> "$stage/files.raw"
+LC_ALL=C sort -u "$stage/files.raw" > "$stage/files.sorted"
+sed -e 's|^\./||' -e 's/$/\r/' "$stage/files.sorted" > "$pkg/kit/files.txt"
 
-rm -f "$out"
-(cd "$stage" && zip -q -r -9 "$out" "$PACKAGE")
-rm -rf "$stage"
+# Create beside the destination so a failed pack leaves its previous archive intact.
+archive_stage=$(mktemp -d "$(dirname "$out")/.qilin-package.XXXXXXXX")
+(cd "$stage" && zip -q -r -9 "$archive_stage/package.zip" "$PACKAGE")
+mv -fT "$archive_stage/package.zip" "$out"
 echo "Packaged $out ($(du -h "$out" | cut -f1))"

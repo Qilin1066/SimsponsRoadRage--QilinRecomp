@@ -17,6 +17,9 @@
 //                                             lift to C++ (generated code: never commit it)
 //   qilin image    <game> <out.bin>           flat guest image (for the differential tests)
 //   qilin coverage <game> [--list]            byte accounting: code / tables / padding / unknown
+//   qilin xdk-symbols <game>                  the XDK symbols XbSymbolDatabase finds (any build)
+//   qilin anchors  <game>                     anchors.inc for the pinned build: how each recorded
+//                                             address is found in another (game.hpp, shape.hpp)
 //   qilin identify <disc folder> --json [--build <title>]
 //                                             what the player's extracted disc is, as one JSON
 //                                             object (identify.hpp): exit 0 the supported build,
@@ -24,7 +27,10 @@
 //
 // Every command that reads the executable refuses a build other than the
 // supported one (game.hpp) unless given --any-build; until the supported
-// build's hash is recorded, any build is read and `info` says so.
+// build's hash is recorded, any build is read and `info` says so. `lift` of
+// another release of Road Rage build.hpp describes (unchecked: known by its
+// certificate) finds what it can of it by shape and stops naming what it
+// couldn't (build_facts.hpp).
 // Paths are UTF-8 (on Windows the command line is read as UTF-16:
 // command_line.hpp), so a folder with any name works.
 // Exit status is non-zero on any error; nothing fails silently.
@@ -47,6 +53,7 @@
 #include <string_view>
 #include <vector>
 
+#include "build_facts.hpp"
 #include "cfg.hpp"
 #include "command_line.hpp"
 #include "decoder.hpp"
@@ -61,6 +68,7 @@
 #include "lifter.hpp"
 #include "sha256.hpp"
 #include "xbe.hpp"
+#include "xdk_scan.hpp"
 #include "xiso.hpp"
 
 #ifndef QILIN_VERSION
@@ -200,11 +208,15 @@ int usage() {
                "  qilin lift     <game> --out <dir> [--range lo-hi] [--only addr] [--inline n]\n"
                "  qilin image    <game> <out.bin>\n"
                "  qilin coverage <game> [--list]   (exit 3 while any lifted byte is unaccounted for)\n"
+               "  qilin xdk-symbols <game>\n"
+               "  qilin anchors  <game>\n"
                "  qilin identify <disc> --json [--build <title or key>] [--allow-disc-image]\n"
                "  qilin library  <folder> --json\n"
                "  qilin games\n"
                "  qilin --version\n"
-               "  --any-build: inspect an unrecognised executable or attempt an experimental lift\n");
+               "  --any-build: inspect an unrecognised executable or attempt an experimental lift\n"
+               "exit status: 0 done, 1 an error (a game that can't be read, output that can't be written), 2 a usage error,\n"
+               "  3 a check that failed, 4 not the supported build; identify: 0 this game, 2 can't be used, 3 another build\n");
     return 2;
 }
 
@@ -230,9 +242,11 @@ std::optional<uint32_t> parse_dec(std::string_view s) {
     return v;
 }
 
+constexpr std::array<std::string_view, 13> kCommands = {"info",  "imports", "disc",     "extract",     "cfg",    "align", "suspects",
+                                                       "insns", "lift",    "image",    "coverage",    "xdk-symbols", "anchors"};
+
 std::optional<std::string> validate_command(std::string_view command, std::span<const std::string_view> args) {
-    constexpr std::array commands = {"info", "imports", "disc", "extract", "cfg", "align", "suspects", "insns", "lift", "image", "coverage"};
-    if (!std::ranges::contains(commands, command)) return "unknown command: " + std::string(command);
+    if (!std::ranges::contains(kCommands, command)) return "unknown command: " + std::string(command);
     std::set<std::string_view> seen;
     size_t positional = 0;
     for (size_t i = 0; i < args.size(); ++i) {
@@ -277,9 +291,22 @@ bool generated_shard_name(std::string_view name) {
     return name.size() >= 3 && parse_dec(name).has_value();
 }
 
+// The game's own files, as given (the path, and an extracted disc's
+// default.xbe): an output path naming one of them (`qilin info default.xbe
+// --json default.xbe`) is refused rather than written over.
+std::vector<std::filesystem::path> g_inputs;
+void refuse_input(const std::filesystem::path& out) {
+    for (const std::filesystem::path& in : g_inputs) {
+        std::error_code ec;
+        if (std::filesystem::equivalent(out, in, ec))
+            throw Failure{"refusing to write over the game's own file " + qilin::utf8_path(out) + ": choose another output path"};
+    }
+}
+
 // A file whose text is unchanged is left alone, so a build after an update
 // recompiles only what the update changed.
 void write_file(const std::filesystem::path& path, std::string_view s) {
+    refuse_input(path);
     {
         std::ifstream old(path, std::ios::binary | std::ios::ate);
         if (old && old.tellg() == std::streamoff(s.size())) {
@@ -303,6 +330,7 @@ void write_file(const std::filesystem::path& path, std::string_view s) {
 using File = std::unique_ptr<FILE, int (*)(FILE*)>;
 File open_out(std::optional<std::string_view> path) {
     if (!path) return File(stdout, [](FILE*) { return 0; });
+    refuse_input(qilin::native_path(*path));  // (before "wb" empties it)
 #ifdef _WIN32
     FILE* f = _wfopen(native_path(*path).c_str(), L"wb");
 #else
@@ -476,9 +504,24 @@ std::vector<uint32_t> library_closure(const Xbe& xbe, Decoder& dec, const Cfg& c
     return {seen.begin(), seen.end()};
 }
 
-int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> args) {
+int cmd_lift(const Xbe& xbe, std::span<const uint8_t> file, const game::SelectedBuild& selected, Decoder& dec, std::span<const std::string_view> args) {
     auto outdir = opt(args, "--out");
     if (!outdir) return usage();
+    // What the build has where (build_facts.hpp): for Road Rage's pinned
+    // build, the anchors and what is derived from them checked against
+    // game.hpp; for another (another game, --any-build), its XDK symbols
+    // only. The runtime takes them from gen/build.cpp.
+    FoundBuild found;
+    if (is_road_rage()) {
+        auto facts = find_build_facts(xbe, file, selected);
+        if (!facts) {
+            std::println(stderr, "qilin: error: {}", facts.error());
+            return 3;
+        }
+        found = std::move(*facts);
+    } else {
+        found.symbols = scan_xdk_symbols(file);
+    }
     // What is lifted whole: the regions the analysis has drawn, or until it has, all of .text.
     std::vector<Range> ranges = lifted_regions();
     if (ranges.empty())
@@ -503,16 +546,29 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
         return !replaced(a) && !is_native(a) && std::ranges::any_of(ranges, [&](const Range& r) { return a >= r.lo && a < r.hi; });
     };
 
+    // The output folder first: a path that can't be one is said before the analysis.
+    const std::filesystem::path dir = native_path(*outdir);
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(dir, ec) && !std::filesystem::is_directory(dir, ec))
+            throw Failure{std::format("--out {} is a file, not a folder", *outdir)};
+        std::filesystem::create_directories(dir, ec);
+        if (ec) throw Failure{std::format("cannot make the output folder {}: {}", *outdir, ec.message())};
+    }
     Cfg cfg(xbe, dec, cfg_config(xbe));
     cfg.run();
     if (auto bad = check_declared_entries(cfg); !bad.empty()) {
         for (auto& b : bad) std::println(stderr, "qilin: error: {}", b);
         return 3;
     }
+    // --only names a function's entry, or nothing would be lifted (and the
+    // output would hold none of it without a word).
+    if (only && !cfg.functions().contains(*only)) {
+        std::println(stderr, "qilin: error: --only {:08X}: no function starts there (`qilin cfg --json` lists them)", *only);
+        return 3;
+    }
     const Conventions conv = conventions();
     Lifter lifter(dec, &conv);
-    const std::filesystem::path dir = native_path(*outdir);
-    std::filesystem::create_directories(dir);
     const auto build_marker = dir / "lift-game.txt";
     std::filesystem::remove(build_marker);
 
@@ -682,12 +738,16 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     // Chunks a bigger lift wrote before (into the same folder) go, or they'd be built too.
     {
         std::vector<std::filesystem::path> stale;
-        for (const auto& e : std::filesystem::directory_iterator(dir)) {
-            const std::string name = e.path().filename().string();
-            if (generated_shard_name(name) && !written_shards.contains(name) && e.is_regular_file())
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+            // (utf8_path: a file named outside the code page doesn't stop the lift)
+            const std::string name = qilin::utf8_path(e.path().filename());
+            if (generated_shard_name(name) && !written_shards.contains(name) && e.is_regular_file(ec))
                 stale.push_back(e.path());
         }
-        for (const auto& path : stale) std::filesystem::remove(path);
+        for (const auto& path : stale)
+            if (std::error_code rm; !std::filesystem::remove(path, rm) && rm)
+                throw Failure{std::format("cannot remove the stale chunk {}: {}", qilin::utf8_path(path), rm.message())};
     }
 
     // Targets without a lifted body (library code, game code that doesn't
@@ -720,6 +780,7 @@ int cmd_lift(const Xbe& xbe, Decoder& dec, std::span<const std::string_view> arg
     table += dispatch_table(done);
     table += "}  // namespace qilin::gen\n";
     write_file(dir / "table.cpp", table);
+    write_file(dir / "build.cpp", build_tables_source(found, is_road_rage() ? selected.build->name : std::string_view{}, sha256_hex(file)));
     write_file(dir / "failures.txt", failures);
     write_file(dir / "secondary.txt", secondary);
     std::string tail_only;
@@ -823,11 +884,16 @@ int cmd_identify(int argc, char** argv) {
         if (a == "--json") json = true;
         else if (a == "--allow-disc-image") allow_disc_image = true;
         else if (a == "--build" && i + 1 < argc) build = argv[++i];
+        else if (a == "--build") {
+            if (problem.empty()) problem = "identify: --build needs a build's title";
+        }
         else if (!a.starts_with("-") && !path) path = std::string(a);
-        else problem = std::format("identify: unexpected argument {}", a);
+        else if (problem.empty()) problem = std::format("identify: unexpected argument {}", a);
     }
-    if (!path) problem = allow_disc_image ? "identify takes one disc image or folder" : "identify takes one folder";
-    if (!json) problem = "identify needs --json";
+    // The first problem is the one told (an empty name is no folder).
+    if (problem.empty() && (!path || path->empty()))
+        problem = allow_disc_image ? "identify takes one disc image or folder" : "identify takes one folder";
+    if (problem.empty() && !json) problem = "identify needs --json";
     Identity id;
     if (!problem.empty()) {
         id.message = problem;
@@ -865,6 +931,13 @@ int cmd_library(int argc, char** argv) {
 int run(std::string_view cmd, const std::string& path, std::span<const std::string_view> args) {
     if (cmd == "disc") return cmd_disc(path);
     if (cmd == "extract") return cmd_extract(path, args);
+    {
+        const std::filesystem::path given = existing_any_case(native_path(path));
+        g_inputs.push_back(given);
+        std::error_code ec;
+        if (std::filesystem::is_directory(given, ec))
+            if (const auto executable = find_extracted_xbe(given); executable && !executable->empty()) g_inputs.push_back(*executable);
+    }
     auto bytes = load_game_executable(path);
     if (!bytes) throw Failure{bytes.error()};
     const std::vector<uint8_t>& file = *bytes;
@@ -877,14 +950,44 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
     const std::string hash = sha256_hex(file);
     const SupportedBuild* build = find_game_hash(hash);
     g_build = build;
+    // Road Rage's build description (build.hpp): by hash, then by certificate.
+    const game::SelectedBuild selected = game::select_build(hash, xbe.cert.title_id, xbe.cert.region, xbe.timestamp);
+    if (cmd == "xdk-symbols") {
+        std::print("{}", xdk_symbol_lines(scan_xdk_symbols(file)));
+        return 0;
+    }
     const bool any_build = flag(args, "--any-build");
+    if (cmd == "lift" && !build && selected.match == game::BuildMatch::Unchecked && !any_build) {
+        // Found by shape as far as it goes, then stopped, naming the rest.
+        auto facts = find_build_facts(xbe, file, selected);
+        std::println(stderr, "qilin: error: {}", facts ? std::string("an unchecked build lifted") : facts.error());
+        std::println(stderr, "  To pin it (build.hpp's kBuilds): SHA-256 {}, timestamp {}, title ID {:08X}, regions {}.", hash, xbe.timestamp,
+                     xbe.cert.title_id, xbe.cert.region);
+        return 3;
+    }
     if (!build && !any_build) {
         std::println(stderr,
                      "qilin: error: this is not the supported build of {} (USA).\n"
                      "  its SHA-256:  {}\n  supported:    {}\n"
                      "  Run qilin games to see the recognised builds, or use --any-build to inspect this executable.",
                      game::kTitle, hash, game::kSha256);
+        if (selected.match == game::BuildMatch::Unchecked)
+            std::println(stderr, "  By its certificate it is {}, which this port doesn't pin yet: `qilin lift` reports what it finds of it.",
+                         selected.build->title);
         return 4;
+    }
+    if (cmd == "anchors") {
+        if (!is_road_rage()) {
+            std::println(stderr, "qilin: error: anchors are made from Road Rage's pinned build only");
+            return 4;
+        }
+        auto text = make_anchors(xbe, file);
+        if (!text) {
+            std::println(stderr, "qilin: error: {}", text.error());
+            return 3;
+        }
+        std::print("{}", *text);
+        return 0;
     }
     if (build && !build->playable && cmd == "lift" && !any_build) {
         std::println(stderr, "qilin: error: {} is registered for analysis. Use --any-build to attempt a research lift.", build->title);
@@ -898,6 +1001,8 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
         std::println("sha256: {}", hash);
         std::println("build: {}", is_road_rage() ? "the supported build" : build ? build->title : "NOT the supported build");
         if (build) std::println("game key: {}", build->key);
+        if (selected.build)
+            std::println("build description: {} ({})", selected.build->title, is_road_rage() ? "pinned" : "unchecked: known by its certificate");
         return 0;
     }
     if (cmd == "imports") {
@@ -991,6 +1096,8 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
             cfg.run();
             for (uint32_t a : cfg.all_instructions()) emit(out.get(), dec, *dec.decode(a));
         }
+        // A full disk or a closed pipe: said, not a listing cut short in silence.
+        if (std::fflush(out.get()) != 0 || std::ferror(out.get())) throw Failure{std::format("cannot write {}", opt(args, "-o").value_or("the listing"))};
         return 0;
     }
     if (cmd == "coverage") {
@@ -1010,7 +1117,7 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
         std::println("unknown bytes in lifted regions: {}", lifted_unknown);
         return lifted_unknown ? 3 : 0;
     }
-    if (cmd == "lift") return cmd_lift(xbe, dec, args);
+    if (cmd == "lift") return cmd_lift(xbe, file, selected, dec, args);
     return usage();
 }
 
@@ -1020,7 +1127,10 @@ int main(int argc, char** argv) {
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
-    if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) { usage(); return 0; }
+    if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h" || std::string_view(argv[1]) == "help")) {
+        usage();
+        return 0;
+    }
     if (argc == 2 && (std::string_view(argv[1]) == "--version" || std::string_view(argv[1]) == "version")) {
         std::println("qilin {}", QILIN_VERSION);
         return 0;
@@ -1032,18 +1142,39 @@ int main(int argc, char** argv) {
             std::println("{}\t{}\t{}\t{}", build->key, build->title, build->product, build->playable ? "playable" : "analysis");
         return 0;
     }
+    if (argc == 2) {
+        // What's wrong, then how it's used.
+        const std::string_view command = argv[1];
+        if (!std::ranges::contains(kCommands, command)) std::println(stderr, "qilin: unknown command: {}", command);
+        else if (command == "disc" || command == "extract") std::println(stderr, "qilin: {} needs a disc image", command);
+        else std::println(stderr, "qilin: {} needs the game: a disc image, an extracted disc's folder, or its default.xbe", command);
+    }
     if (argc < 3) return usage();
     const std::vector<std::string_view> args(argv + 3, argv + argc);
+    if (std::ranges::contains(kCommands, std::string_view(argv[1])) && std::string_view(argv[2]).starts_with('-')) {
+        std::println(stderr, "qilin: the game comes right after the command, before {}: qilin {} <game> [options]", argv[2], argv[1]);
+        return 2;
+    }
     if (const auto error = validate_command(argv[1], args)) {
         std::println(stderr, "qilin: {}", *error);
         return 2;
     }
     try {
-        return run(argv[1], argv[2], args);
+        const int code = run(argv[1], argv[2], args);
+        // Standard output that couldn't be written (a full disk, a closed
+        // pipe) is a failure, not a success with half the output.
+        if (std::fflush(stdout) != 0 || std::ferror(stdout)) {
+            std::println(stderr, "qilin: error: cannot write the output");
+            return 1;
+        }
+        return code;
     } catch (const Failure& f) {
         std::println(stderr, "qilin: error: {}", f.message);
     } catch (const std::exception& e) {
-        std::println(stderr, "qilin: internal error: {}", e.what());
+        // std::print throws when standard output fails (a pipe its reader
+        // closed, `| head`): that's the output, not qilin, going wrong.
+        if (std::ferror(stdout)) std::println(stderr, "qilin: error: cannot write the output ({})", e.what());
+        else std::println(stderr, "qilin: internal error: {}", e.what());
     }
     return 1;
 }

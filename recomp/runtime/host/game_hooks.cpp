@@ -69,13 +69,18 @@ void after_return(Context& c, uint32_t fn) {
     switch (fn) {
         case hit_and_run::kCameraSetFov: return host::hit_and_run_projection_finished(c);
         case hit_and_run::kCameraApply: return host::hit_and_run_camera_applied(c);
+        case hit_and_run::kWorldSceneVisibility: return host::hit_and_run_visibility_end(c);
         case crash_tag_team_racing::kSwitchToFiber:
         case scarface::kSwitchToFiber: return host::guest_fibers::after_switch(c, fn);
-        case 0x14C40:  // the game's settings reset
-        case 0x15170:  // the game's settings loaded from a save
-            return host::language_set(c);
-        default: trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");
+        default: break;
     }
+    // Road Rage's, at this build's addresses as the lift found them
+    // (game.hpp's kRuntimeAddresses; 0x14C40 and 0x15170 in the USA build).
+    static const uint32_t settings_reset = host::find_build_address("settings reset");
+    static const uint32_t settings_loaded = host::find_build_address("settings loaded");
+    if (fn == settings_reset || fn == settings_loaded) return host::language_set(c);
+    if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_end(c);
+    trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");
 }
 
 void before_entry(Context& c, uint32_t fn) {
@@ -86,11 +91,18 @@ void before_entry(Context& c, uint32_t fn) {
         case scarface::kDeleteFiber: return host::guest_fibers::before_delete(c, fn);
         case hit_and_run::kCameraSetFov: return host::hit_and_run_projection_built(c);
         case hit_and_run::kCameraApply: return host::hit_and_run_camera_apply(c);
-        case 0xD39D0: return host::projection_built(c);  // the cameras' SetFOV
-        case 0x960B2: return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock
+        case hit_and_run::kViewBegin: return host::hit_and_run_view_begin(c);
+        case hit_and_run::kViewEnd: return host::hit_and_run_view_end(c);
+        case hit_and_run::kWorldSceneVisibility: return host::hit_and_run_visibility_begin(c);
         case dark_summit::kOpeningScreenUpdate: return host::yield_for_dark_summit_opening(c);
         default: break;
     }
+    // Road Rage's (0xD39D0 and 0x960B2 in the USA build).
+    static const uint32_t set_fov = host::find_build_address("cameras SetFOV");
+    static const uint32_t tick_count = host::find_build_address("GetTickCount");
+    if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
+    if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
+    if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock
     trap(fn, "a function marked before_entry that has no hook (host/game_hooks.cpp)");
 }
 

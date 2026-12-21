@@ -35,16 +35,18 @@
 #   BUILD_DIR         where to build (default build-player-kit-macos)
 #   CMAKE_EXTRA       more cmake arguments (e.g. -DFETCHCONTENT_SOURCE_DIR_SDL3=...)
 set -eu
+[ $# -eq 2 ] || { echo "usage: $0 <version> <out.dmg>" >&2; exit 2; }
 version=$1
-out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
+out=$(CDPATH= cd "$(dirname "$2")" && pwd)/$(basename "$2")
+here=$(CDPATH= cd "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd "$here/../.." && pwd)
 . "$here/games.sh"
 EXE=${EXE%.exe}  # no .exe on macOS
 build=${BUILD_DIR:-$root/build-player-kit-macos}
 moltenvk="${MOLTENVK:?set MOLTENVK to the unpacked MoltenVK-macos.tar}/MoltenVK"
 notices=${MOLTENVK_NOTICES:?set MOLTENVK_NOTICES to the folder of MoltenVK contents licences}
 stage=$(mktemp -d)
+trap 'rm -rf "$stage"; if [ -n "${archive_stage:-}" ]; then rm -rf "$archive_stage"; fi' EXIT
 image="$stage/image"
 app="$image/$TITLE.app"
 contents="$app/Contents"
@@ -64,6 +66,9 @@ if [ -z "$ios_kit" ]; then
     "$here/package-ios-kit.sh" "$version" "$ios_kit" device
 fi
 [ -f "$ios_kit/lib/lib${game}_ios_kit.a" ] || { echo "no iOS kit in $ios_kit" >&2; exit 1; }
+for key in "$game" $extra_games; do
+    [ -f "$ios_kit/lib/lib${key}_ios.a" ] || { echo "no iOS runner for $key in $ios_kit" >&2; exit 1; }
+done
 cp -R "$ios_kit" "$contents/Resources/ios-kit"
 cp "$build/qilin_launcher" "$contents/MacOS/$launcher"
 cp "$moltenvk/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" "$contents/Frameworks/"
@@ -101,7 +106,7 @@ cat > "$contents/Info.plist" <<EOF
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.games</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>13.3</string>
+	<string>14.5</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
@@ -114,7 +119,7 @@ plutil -lint "$contents/Info.plist"
 # What the launcher needs to know about the game (games.sh), and the
 # compiler: Apple's, from the Command Line Tools.
 write_game_txt "$kit/game.txt" "$EXE" "/usr/bin/clang++"
-write_desktop_game_profiles "$kit"
+GAME_TXT_IOS=1 write_desktop_game_profiles "$kit"
 fill "$here/README-macos.txt.in" > "$image/README.txt"
 printf '%s\n' "$version" > "$kit/VERSION"
 
@@ -151,7 +156,11 @@ EOF
 # Every file the release holds (itself too), relative to the app: the
 # launcher removes anything else from Resources/kit and Resources/LICENSES
 # (tools/player-kit/launcher/tidy.hpp).
-(cd "$app" && { find . -type f | sed 's|^\./||'; echo Contents/Resources/kit/files.txt; } | LC_ALL=C sort -u > Contents/Resources/kit/files.txt)
+# Build the manifest only after a complete file scan.
+(cd "$app" && find . -type f) > "$stage/files.raw"
+printf '%s\n' './Contents/Resources/kit/files.txt' >> "$stage/files.raw"
+LC_ALL=C sort -u "$stage/files.raw" > "$stage/files.sorted"
+sed -e 's|^\./||' "$stage/files.sorted" > "$app/Contents/Resources/kit/files.txt"
 
 # Signed ad hoc, the parts inside first, then the whole app (which seals
 # every file in it). Not notarised: that needs a paid Apple developer account.
@@ -161,15 +170,26 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
 # The disk image: the app, a link to /Applications to drag it onto, the readme.
+cp "$root/recomplauncher.json" "$image/recomplauncher.json"
 ln -s /Applications "$image/Applications"
-rm -f "$out"
+if [ -d "$out" ]; then
+    echo "Archive output path must be a file: $out" >&2
+    exit 1
+fi
+# Create beside the destination so a failed build leaves its previous image intact.
+archive_stage=$(mktemp -d "$(dirname "$out")/.qilin-package.XXXXXXXX")
 made=no
 for attempt in 1 2 3; do
     # hdiutil is known to fail now and then on a busy machine ("Resource busy").
-    if hdiutil create -volname "$TITLE" -srcfolder "$image" -fs HFS+ -format UDZO -ov "$out"; then made=yes; break; fi
+    if hdiutil create -volname "$TITLE" -srcfolder "$image" -fs HFS+ -format UDZO -ov "$archive_stage/package.dmg"; then made=yes; break; fi
     echo "hdiutil create failed (attempt $attempt)" >&2
     sleep 5
 done
 [ "$made" = yes ] || { echo "can't make the disk image" >&2; exit 1; }
-rm -rf "$stage"
+# Package both files before replacing the previous downloads.
+zip_out="${out%.dmg}-universal.zip"
+rm "$image/Applications"
+ditto -c -k "$image" "$archive_stage/package.zip"
+mv -f "$archive_stage/package.zip" "$zip_out"
+mv -f "$archive_stage/package.dmg" "$out"
 echo "Packaged $out ($(du -h "$out" | cut -f1))"
