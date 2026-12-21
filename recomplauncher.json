@@ -7,21 +7,7 @@
     {
       "id": "roadrage",
       "label": "The Simpsons: Road Rage (EA-019) — USA",
-      "help": "Select the extracted Xbox disc folder containing default.xbe and the game's files.",
-      "role": "disc",
-      "formats": [
-        {
-          "type": "folder"
-        }
-      ],
-      "check": {
-        "file": "default.xbe"
-      }
-    },
-    {
-      "id": "crash-tag-team-racing",
-      "label": "Crash Tag Team Racing (VU-065) — USA",
-      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "help": "Select an Xbox ISO/XISO, an extracted disc folder, or its default.xbe with the game files beside it.",
       "role": "disc",
       "formats": [
         {
@@ -31,7 +17,27 @@
           "type": "file",
           "extensions": [
             "iso",
-            "xiso"
+            "xiso",
+            "xbe"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "crash-tag-team-racing",
+      "label": "Crash Tag Team Racing (VU-065) — USA",
+      "help": "Select an Xbox ISO/XISO, an extracted disc folder, or its default.xbe with the game files beside it.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso",
+            "xbe"
           ]
         }
       ]
@@ -39,7 +45,7 @@
     {
       "id": "dark-summit",
       "label": "Dark Summit (TQ-004) — USA",
-      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "help": "Select an Xbox ISO/XISO, an extracted disc folder, or its default.xbe with the game files beside it.",
       "role": "disc",
       "formats": [
         {
@@ -49,7 +55,8 @@
           "type": "file",
           "extensions": [
             "iso",
-            "xiso"
+            "xiso",
+            "xbe"
           ]
         }
       ]
@@ -57,7 +64,7 @@
     {
       "id": "hit-and-run",
       "label": "The Simpsons: Hit & Run (VU-021, revision 2) — Europe",
-      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "help": "Select an Xbox ISO/XISO, an extracted disc folder, or its default.xbe with the game files beside it.",
       "role": "disc",
       "formats": [
         {
@@ -67,7 +74,8 @@
           "type": "file",
           "extensions": [
             "iso",
-            "xiso"
+            "xiso",
+            "xbe"
           ]
         }
       ]
@@ -75,7 +83,7 @@
     {
       "id": "scarface",
       "label": "Scarface: The World Is Yours (VU-063) — USA/Europe",
-      "help": "Select an Xbox ISO/XISO or an extracted disc folder containing default.xbe.",
+      "help": "Select an Xbox ISO/XISO, an extracted disc folder, or its default.xbe with the game files beside it.",
       "role": "disc",
       "formats": [
         {
@@ -85,7 +93,8 @@
           "type": "file",
           "extensions": [
             "iso",
-            "xiso"
+            "xiso",
+            "xbe"
           ]
         }
       ]

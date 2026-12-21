@@ -180,7 +180,7 @@ int main() {
         s.hud_placement = Settings::HudPlacement::Custom;
         s.hud_inset_x = 5;
         s.hud_inset_y = 25;
-        s.draw_distance = 4;
+        s.draw_distance = 16;
         s.rumble = false;
         s.keys[kCtlA] = {"Z", "Return"};
         s.keys[kCtlBlack].clear();
@@ -206,7 +206,7 @@ int main() {
         CHECK(!b.texture_packs && b.dump_textures);
         CHECK(b.aspect_w == 21 && b.aspect_h == 9 && b.resolution == 3 && b.hud == Settings::Hud::Middle);
         CHECK(b.hud_placement == Settings::HudPlacement::Custom && b.hud_inset_x == 5 && b.hud_inset_y == 25);
-        CHECK(b.draw_distance == 4);
+        CHECK(b.draw_distance == 16);
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
         CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);
         CHECK(settings_text(b) == settings_text(s));

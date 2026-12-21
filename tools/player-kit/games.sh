@@ -39,13 +39,7 @@ write_game_txt() {
         printf 'game=%s\ntitle=%s\nexe=%s\nboot=%s\n' "$game" "$TITLE" "$2" "$BOOT"
         printf 'build=%s\nproduct=%s\nrelease=%s\n' "$BUILD_TITLE" "$PRODUCT" "$RELEASE"
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
-        if [ "${GAME_TXT_XBOX_IMAGES:-0}" = 1 ]; then
-            write_xbox_disc_input
-        else
-            printf 'input=folder\ninput_noun=disc folder\n'
-            printf 'input_hint=Choose the folder you extracted your disc into (with extract-xiso or xdvdfs, for example): the one holding default.xbe, the .rcf files and the art, movies and sound folders.\n'
-            printf 'identify={qilin} identify {input} --json --build {game:build}\n'
-        fi
+        write_xbox_disc_input
         printf 'step.1={qilin} lift {input} --out {gen}\n'
         printf 'compile_memory_mb=800\nbuild_space_mb=2048\ncache_mb=2048\n'
         printf 'run_args={input}\n'
@@ -59,8 +53,8 @@ write_game_txt() {
 }
 
 write_xbox_disc_input() {
-    printf 'input=either\ninput_extensions=iso,xiso\ninput_noun=disc\nextract_disc_images=1\n'
-    printf 'input_hint=Choose your Xbox ISO or XISO, or the extracted folder containing default.xbe and the disc files. Disc images are extracted locally on first use.\n'
+    printf 'input=either\ninput_extensions=iso,xiso\ninput_inside=default.xbe\ninput_noun=disc\nextract_disc_images=1\n'
+    printf 'input_hint=Choose your Xbox ISO or XISO, the extracted default.xbe, or the folder containing default.xbe and the disc files. Disc images are extracted locally on first use.\n'
     printf 'identify={qilin} identify {input} --json --build {game:build} --allow-disc-image\n'
 }
 

@@ -79,6 +79,7 @@ void after_return(Context& c, uint32_t fn) {
     static const uint32_t settings_reset = host::find_build_address("settings reset");
     static const uint32_t settings_loaded = host::find_build_address("settings loaded");
     if (fn == settings_reset || fn == settings_loaded) return host::language_set(c);
+    if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_end(c);
     trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");
 }
 
@@ -99,6 +100,7 @@ void before_entry(Context& c, uint32_t fn) {
     // Road Rage's (0xD39D0 and 0x960B2 in the USA build).
     static const uint32_t set_fov = host::find_build_address("cameras SetFOV");
     static const uint32_t tick_count = host::find_build_address("GetTickCount");
+    if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
     if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
     if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock
     trap(fn, "a function marked before_entry that has no hook (host/game_hooks.cpp)");

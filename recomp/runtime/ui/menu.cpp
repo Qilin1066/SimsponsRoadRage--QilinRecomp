@@ -916,10 +916,10 @@ void Menu::controls_page() {
 }
 
 void Menu::game_page() {
-    if (game_title_ == "The Simpsons: Hit & Run") {
+    if (game_title_ == "The Simpsons: Hit & Run" || game_title_ == "The Simpsons: Road Rage") {
         ImGui::SeparatorText("World detail");
         int distance = int(s_.draw_distance);
-        if (ImGui::SliderInt("Draw distance", &distance, 1, 4, "%dx", ImGuiSliderFlags_AlwaysClamp)) {
+        if (ImGui::SliderInt("Draw distance", &distance, 1, platform::Settings::kMaxDrawDistance, "%dx", ImGuiSliderFlags_AlwaysClamp)) {
             s_.draw_distance = uint32_t(distance);
             changed();
         }

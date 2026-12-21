@@ -17,11 +17,9 @@ The files are named `Road Rage` (as the clone's `Play Road Rage.bat` is) because
 
 ## What the player gives it
 
-An extracted disc: the folder holding `default.xbe`, the game's `.rcf` archives and its `art`, `movies` and `sound` folders (`input=folder` in `game.txt`; about 310 MB), made with extract-xiso or xdvdfs.
+The desktop launcher takes an Xbox disc image (`.iso` or `.xiso`) or an extracted disc folder with `default.xbe` and the `.rcf` archives and the `art`, `movies` and `sound` folders. For an image, the launcher uses `qilin extract` to unpack it into the data folder's `discs/` directory on first use. The game reads its files from the extracted folder.
 
-A folder rather than the disc image because the runtime reads the game's files from that folder while it runs (`qilin_run <folder>`; `kernel_io.cpp` maps the disc onto it). Taking the image would mean a first step extracting all of it into `work/` (a second copy on the player's disk), and a player who already has an extracted folder couldn't use it. `qilin identify` makes the image case plain instead: a folder holding an Xbox disc image, or the image itself, is told to be extracted first (where the launcher extracts images itself, `--allow-disc-image`, the image is accepted, and a folder holding the right one is told to choose it), and a folder one level above the extracted disc is told which folder to choose.
-
-The launcher runs `qilin identify <folder> --json --build "The Simpsons: Road Rage (USA)"` (`recomp/src/identify.cpp`) when the folder is chosen and at every start:
+The launcher uses `qilin identify --allow-disc-image` to check the selected disc. The source command `qilin identify <folder> --json` also checks an extracted folder.
 
 | Exit | When |
 |---|---|

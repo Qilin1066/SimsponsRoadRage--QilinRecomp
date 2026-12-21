@@ -42,7 +42,7 @@ cp "$build/qilin_launcher.exe" "$pkg/Play $TITLE.exe"
 cp "$root/recomplauncher.json" "$pkg/recomplauncher.json"
 # What the launcher needs for Road Rage and the selectable Windows profiles.
 compiler="toolchain/bin/x86_64-w64-mingw32-clang++.exe"
-GAME_TXT_CRLF=1 GAME_TXT_XBOX_IMAGES=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "$compiler"
+GAME_TXT_CRLF=1 write_game_txt "$pkg/kit/game.txt" "$EXE" "$compiler"
 GAME_TXT_CRLF=1 write_windows_game_profiles "$pkg/kit"
 fill "$here/README.txt.in" | sed 's/$/\r/' > "$pkg/README.txt"
 printf '%s\n' "$version" > "$pkg/kit/VERSION"

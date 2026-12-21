@@ -2016,17 +2016,17 @@ int main() {
         g.put32(g.c.esp, 0x0B7917);
         host::hit_and_run_view_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
-        settings.draw_distance = 4;
+        settings.draw_distance = 16;
         g.put32(g.c.esp, 0x0B4EED);  // another tView caller
         host::hit_and_run_view_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
         g.put32(g.c.esp, 0x0B7917);
         host::hit_and_run_view_begin(g.c);
-        CHECK(std::bit_cast<float>(g.u32(far)) == 1400.0f);
+        CHECK(std::bit_cast<float>(g.u32(far)) == 5600.0f);
         g.c.ecx = scene;
         g.put32(g.c.esp, 0x0B7970);
         host::hit_and_run_visibility_begin(g.c);
-        CHECK(std::bit_cast<float>(g.u32(radius)) == 800.0f);
+        CHECK(std::bit_cast<float>(g.u32(radius)) == 3200.0f);
         g.c.ret_to = 0x0B7970;
         host::hit_and_run_visibility_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(radius)) == 200.0f);
@@ -2034,6 +2034,26 @@ int main() {
         g.put32(g.c.esp, 0x0B79F9);
         host::hit_and_run_view_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
+    }
+
+    {
+        Guest g;
+        platform::Settings settings;
+        host::D3dConfig cfg;
+        cfg.settings = &settings;
+        host::register_hit_and_run_d3d(cfg);
+        constexpr uint32_t camera = 0x5000, far_clip = camera + 0x5C;
+        g.c.ecx = camera;
+        g.put32(far_clip, std::bit_cast<uint32_t>(1000.0f));
+        settings.draw_distance = 16;
+        host::road_rage_distance_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
+        host::road_rage_distance_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
+        host::road_rage_distance_end(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
+        host::road_rage_distance_end(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
     }
 
     // A real native 4:3 -> 16:9 switch can equal an earlier widened aspect.

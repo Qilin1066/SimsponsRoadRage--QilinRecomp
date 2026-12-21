@@ -169,14 +169,14 @@ inline Conventions conventions() {
     // Native code after these (host/game_hooks.cpp; bringup's request): the
     // game's settings reset (0x14C40, language 0 among them) and its settings
     // loaded from a save (0x15170): the settings menu's language goes in.
-    c.after_return = {0x14C40, 0x15170};
+    c.after_return = {0x14C40, 0x15170, 0xD3C10, 0xD3D10, 0xD3DD0};
     // Native code before the cameras' SetFOV (0xD39D0, thiscall, ret 8; the
     // D3D work's finding, docs/graphics.md): its field of view and aspect
     // are widened there for pictures wider than 4:3 (host/aspect.cpp).
     // polish: and before XAPI's GetTickCount (0x960B2: the game's frame
     // clock, through its jump at 0x15310, and Bink's), which reads
     // KeTickCount: brought up to the millisecond first (host/sched.cpp).
-    c.before_entry = {0xD39D0, 0x960B2};
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0};
     return c;
 }
 
@@ -239,6 +239,9 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"XInitDevices jump", 0x1B0F7C},    // xinput.cpp: the library's jump to it, which the game calls
     {"settings reset", 0x14C40},        // game_hooks.cpp: after_return
     {"settings loaded", 0x15170},       // game_hooks.cpp: after_return
+    {"camera point visibility", 0xD3C10},
+    {"camera bounds visibility", 0xD3D10},
+    {"camera apply projection", 0xD3DD0},
     {"cameras SetFOV", 0xD39D0},        // game_hooks.cpp: before_entry
     {"GetTickCount", 0x960B2},          // game_hooks.cpp: before_entry, XAPI's, the game's frame clock
 };
