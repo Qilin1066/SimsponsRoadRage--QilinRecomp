@@ -60,6 +60,7 @@
 #include "texture.hpp"
 #include "vsh.hpp"
 #include "clock.hpp"
+#include "time.hpp"
 #include "host.hpp"
 #include "build_line.hpp"
 #include "profiler.hpp"
@@ -416,7 +417,7 @@ struct Device {
     uint32_t memory_epoch = 0;
     std::chrono::steady_clock::time_point frame_began{};  // for the long-frame log
     std::chrono::steady_clock::duration frame_capture{};
-    std::chrono::steady_clock::time_point epoch;  // vblank 0
+    mutable std::chrono::steady_clock::time_point epoch, clock_read;  // vblank 0; the last look at the clock (vblanks_elapsed)
     uint8_t gamma[3][256];
     uint32_t push_sink = 0;  // where D3D's own code (the lifted setters) writes GPU methods; never read
     // The GPU's vertex attribute registers, which a draw reads for an
@@ -644,8 +645,19 @@ Device& device(const char* fn) {
 // use the same clock to deliver its refresh count.
 constexpr double kVblankHz = 60000.0 / 1001.0;
 
+// The time since `paused` passed without vblanks, as far as the game goes.
+void vblanks_held(const Device& d, host::clock::Clock::time_point paused) {
+    d.clock_read = host::clock::now();
+    d.epoch += d.clock_read - paused;
+}
+
 uint32_t vblanks_elapsed(const Device& d) {
-    const double s = std::chrono::duration<double>(host::clock::now() - d.epoch).count();
+    const auto now = host::clock::now();
+    // The PC slept: its hours held no refreshes. (A game that counts them
+    // through a callback was given every one on waking, 216,000 an hour.)
+    if (!host::clock::is_virtual() && host::time::slept(now - d.clock_read)) vblanks_held(d, d.clock_read);
+    else d.clock_read = now;
+    const double s = std::chrono::duration<double>(d.clock_read - d.epoch).count();
     return uint32_t(s * kVblankHz);
 }
 
@@ -1209,7 +1221,7 @@ void create_device(rt::Context& c) {
         for (int i = 0; i < 256; ++i) d->gamma[k][i] = uint8_t(i);
     if (d->config.settings) apply_settings(*d, *d->config.settings);
     update_aspect(c, *d, true);
-    d->epoch = host::clock::now();
+    d->epoch = d->clock_read = host::clock::now();
     g_device = d.release();
     Device& dv = *g_device;
     dv.track.page_gen.assign(size_t(c.mem_size >> kTrackPageBits), 0);
@@ -2251,7 +2263,7 @@ void park_in_background(Device& d) {
     }
     if (d.config.input) d.config.input->pause_rumble(false);
     pause_audio(false);
-    d.epoch += host::clock::now() - paused;
+    vblanks_held(d, paused);
     host::game_clock_pause(false);
     d.last_shown = {};
     d.frame_began = {};
@@ -2452,7 +2464,7 @@ void swap(rt::Context& c) {
             d.config.input->hold_until_released();  // the press that closed the menu isn't also the game's
         }
         pause_audio(false);
-        d.epoch += host::clock::now() - paused;  // (in virtual time, the pauses' time)
+        vblanks_held(d, paused);  // (in virtual time, the pauses' time)
         host::game_clock_pause(false);
         d.last_shown = {};
         d.menu->restart_frame_times();
