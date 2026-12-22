@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -21,8 +22,8 @@ import java.io.OutputStream;
 
 // Import the player's extracted Xbox disc and build the game on the device.
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2;
-    private Button play, choose, log;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, IMPORT_IMAGE = 3;
+    private Button play, choose, chooseImage, log;
     private boolean copying, building;
     private TextView status;
     static File gameFolder(Context context) {
@@ -58,10 +59,14 @@ public final class LauncherActivity extends Activity {
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
         TextView instruction = new TextView(this);
         instruction.setText("Choose the folder containing default.xbe and the files from your own USA Xbox disc. "
+            + "Or choose its disc image (.iso), which is copied and extracted here: that needs free space for both. "
             + "The game builds on this Android device.");
         instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
         choose = new Button(this); choose.setAllCaps(false); view.addView(choose);
         choose.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT));
+        chooseImage = new Button(this); chooseImage.setText("Choose disc image"); chooseImage.setAllCaps(false); view.addView(chooseImage);
+        chooseImage.setOnClickListener(v -> startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT_IMAGE));
         play = new Button(this); play.setText("Play"); play.setAllCaps(false); view.addView(play);
         play.setOnClickListener(v -> {
             if (DeviceBuild.ready(this)) startActivity(new Intent(this, GameActivity.class));
@@ -71,7 +76,7 @@ public final class LauncherActivity extends Activity {
         help.setText("Setup help");
         view.addView(help);
         help.setOnClickListener(v -> message(getString(R.string.app_name),
-            "Import the extracted files from your own USA Xbox disc. Connect a game controller to play."));
+            "Import the extracted files or the disc image of your own USA Xbox disc. Keep the app open while it copies and builds. Connect a game controller to play."));
         log = new Button(this); log.setText("Save troubleshooting log"); log.setAllCaps(false); view.addView(log);
         log.setOnClickListener(v -> {
             if (!logFile().isFile()) { message("No log yet", "Start the game first."); return; }
@@ -111,6 +116,10 @@ public final class LauncherActivity extends Activity {
     }
     private void update() {
         choose.setEnabled(!copying && !building);
+        chooseImage.setEnabled(!copying && !building);
+        // The screen stays on meanwhile: once it is off, Android slows or stops the app and its compilers.
+        if (copying || building) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         log.setEnabled(!copying && !building);
         if (copying || building) { play.setEnabled(false); return; }
         boolean supported = hasVulkan13();
@@ -134,7 +143,7 @@ public final class LauncherActivity extends Activity {
                 runOnUiThread(() -> {
                     building = false;
                     update();
-                    message("Could not build the game", e.getMessage());
+                    message("Could not build the game", reason(e));
                 });
             }
         }, "game-build").start();
@@ -142,6 +151,29 @@ public final class LauncherActivity extends Activity {
 
     private void message(String title, String text) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+    }
+    // What went wrong, for the player: a full device said as that.
+    private static String reason(Exception e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            String text = String.valueOf(t.getMessage());
+            if (text.contains("ENOSPC") || text.contains("No space left"))
+                return "There isn't enough free space on this device. Free some, then try again.";
+        }
+        String text = e.getMessage();
+        return text == null || text.isEmpty() ? e.toString() : text;
+    }
+    // The image copied beside the folder it is extracted to (the extractor needs a file it can open by name), then removed.
+    private void importDiscImage(Uri uri, File folder) throws IOException, InterruptedException {
+        File image = new File(folder.getParentFile(), "disc.importing.iso");
+        java.nio.file.Files.deleteIfExists(image.toPath());  // one a stopped import left
+        try {
+            DocumentTree.copyFile(getContentResolver(), uri, image, 64L << 20,
+                total -> runOnUiThread(() -> status.setText("Copying the disc image… " + (total >> 20) + " MB copied")));
+            runOnUiThread(() -> status.setText("Extracting the disc image…"));
+            DeviceBuild.extractDisc(this, image, folder);
+        } finally {
+            java.nio.file.Files.deleteIfExists(image.toPath());
+        }
     }
     private long copyTree(Uri tree, String id, File into, long copied) throws IOException {
         return DocumentTree.copy(getContentResolver(), tree, id, into, copied, true, 64L << 20,
@@ -153,12 +185,13 @@ public final class LauncherActivity extends Activity {
         if (copying) return;
         Uri uri = data.getData();
         copying = true; update();
-        status.setText(request == IMPORT ? "Copying the game…" : "Exporting log…");
+        status.setText(request == EXPORT_LOG ? "Exporting log…" : "Copying the game…");
         new Thread(() -> {
             try {
-                if (request == IMPORT) {
+                if (request == IMPORT || request == IMPORT_IMAGE) {
                     DeviceBuild.importImage(this, importDestination(this), "disc.importing", temporary -> {
-                        copyTree(uri, DocumentsContract.getTreeDocumentId(uri), temporary, 0);
+                        if (request == IMPORT_IMAGE) importDiscImage(uri, temporary);
+                        else copyTree(uri, DocumentTree.discFolder(getContentResolver(), uri, DocumentsContract.getTreeDocumentId(uri)), temporary, 0);
                         if (!complete(temporary))
                             throw new IOException("Choose the extracted Xbox disc folder containing default.xbe.");
                         DeviceBuild.checkDisc(this, temporary);
@@ -173,7 +206,7 @@ public final class LauncherActivity extends Activity {
                 }
                 runOnUiThread(() -> { copying = false; update(); });
             } catch (Exception e) {
-                runOnUiThread(() -> { copying = false; update(); message("Could not complete the copy", e.toString()); });
+                runOnUiThread(() -> { copying = false; update(); message("Could not complete the copy", reason(e)); });
             }
         }, "disc-copy").start();
     }

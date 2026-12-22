@@ -52,6 +52,52 @@ final class DocumentTree {
         return entries;
     }
 
+    private static boolean hasExecutable(List<Entry> entries) {
+        for (Entry entry : entries)
+            if (!entry.folder && entry.name.equalsIgnoreCase("default.xbe")) return true;
+        return false;
+    }
+
+    // The extracted disc in the chosen folder, before anything is copied: the folder itself or the one folder in it
+    // that holds default.xbe. (Any folder, all the downloads say, was copied whole and only then refused.)
+    static String discFolder(ContentResolver resolver, Uri tree, String chosen) throws IOException {
+        List<Entry> entries = children(resolver, tree, chosen, true);
+        if (hasExecutable(entries)) return chosen;
+        String found = null;
+        for (Entry entry : entries) {
+            if (!entry.folder) continue;
+            boolean disc;
+            try {
+                disc = hasExecutable(children(resolver, tree, entry.id, true));
+            } catch (IOException | RuntimeException e) {
+                continue;  // one this app can't list isn't the disc
+            }
+            if (disc && found != null)
+                throw new IOException("Several folders in this one hold a default.xbe. Choose the one that is this game's disc.");
+            if (disc) found = entry.id;
+        }
+        if (found == null)
+            throw new IOException("There's no default.xbe in this folder. Choose the folder your Xbox disc was extracted to, "
+                + "or use \"Choose disc image\" for an .iso file.");
+        return found;
+    }
+
+    static void copyFile(ContentResolver resolver, Uri document, File target, long interval, LongConsumer progress) throws IOException {
+        byte[] buffer = new byte[1024 * 1024];
+        long copied = 0;
+        try (InputStream input = resolver.openInputStream(document)) {
+            if (input == null) throw new IOException("Cannot open the chosen file.");
+            try (OutputStream stream = Files.newOutputStream(target.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                for (int size; (size = input.read(buffer)) != -1;) {
+                    stream.write(buffer, 0, size);
+                    long before = copied / interval;
+                    copied += size;
+                    if (copied / interval != before) progress.accept(copied);
+                }
+            }
+        }
+    }
+
     static long copy(ContentResolver resolver, Uri tree, String parent, File target, long copied, boolean ignoreHidden,
                      long interval, LongConsumer progress) throws IOException {
         return copy(resolver, tree, parent, target, copied, ignoreHidden, interval, progress, new HashSet<>(), new byte[1024 * 1024]);
