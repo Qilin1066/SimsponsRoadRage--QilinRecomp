@@ -605,7 +605,20 @@ void Menu::tick() {
             for (const ImTextureData* t : *live->Textures) uploads |= t->Status != ImTextureStatus_OK;
         if (!uploads) snap->data.Textures = nullptr;
         textures_waiting_ = uploads;
-        renderer_.set_overlay([snap](void* cmd) { ImGui_ImplVulkan_RenderDrawData(&snap->data, static_cast<VkCommandBuffer>(cmd)); });
+        renderer_.set_overlay([snap, &renderer = renderer_](void* cmd) {
+            // The window's format changed (another screen, HDR switched on):
+            // ImGui's pipeline made for it. The GPU is done with the old one,
+            // as the swapchain was made again before this frame.
+            if (const VkFormat now_shown = VkFormat(renderer.window_format()); now_shown != VK_FORMAT_UNDEFINED && now_shown != g_format) {
+                g_format = now_shown;
+                ImGui_ImplVulkan_PipelineInfo pipeline{};
+                pipeline.PipelineRenderingCreateInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+                pipeline.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
+                pipeline.PipelineRenderingCreateInfo.pColorAttachmentFormats = &g_format;
+                ImGui_ImplVulkan_CreateMainPipeline(&pipeline);
+            }
+            ImGui_ImplVulkan_RenderDrawData(&snap->data, static_cast<VkCommandBuffer>(cmd));
+        });
     }
     if (close_asked_) close_asked_ = false, close();
 }

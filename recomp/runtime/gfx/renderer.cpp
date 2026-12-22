@@ -41,6 +41,7 @@
 #include "gfx.hpp"
 #include "nv2a_shaders.hpp"
 #include "build_line.hpp"
+#include "device_rules.hpp"
 #include "file_store.hpp"
 #include "path.hpp"
 #include "shader_cache.hpp"
@@ -48,6 +49,7 @@
 #include "texture.hpp"
 #include "vsh.hpp"
 #include "volk.h"
+#include <vulkan/vulkan_beta.h>  // VkPhysicalDevicePortabilitySubsetFeaturesKHR (MoltenVK)
 
 // Vulkan structures are zero-initialised by naming only their sType
 // (VkFoo f{VK_STRUCTURE_TYPE_FOO}), which -Wextra would flag in GCC and Clang.
@@ -104,6 +106,9 @@ int red_byte(VkFormat f) {
 
 // How long an acquire waits for a window image before the frame goes unshown.
 constexpr uint64_t kAcquireWaitNs = 250'000'000;
+// And once one has timed out, until an image comes: waited for in full each
+// time, a covered window's game ran at four frames a second.
+constexpr uint64_t kStarvedWaitNs = 2'000'000;
 
 using runtime_spirv::kDepthUnpackGroupSize;
 
@@ -161,6 +166,13 @@ std::string vk_result_text(VkResult r) {
     std::fflush(stderr);
     // At once, without exit's destructors: they wait on the render thread
     // and the GPU, which after a lost device never answer (the window hung).
+    std::_Exit(3);
+}
+// After the caller's own message: ends the run at once, for fatal's reasons
+// (std::exit here, on the render thread, waited for that same thread).
+[[noreturn]] void give_up() {
+    std::fflush(stdout);
+    std::fflush(stderr);
     std::_Exit(3);
 }
 void check(VkResult r, const char* what) {
@@ -327,6 +339,8 @@ public:
         out.min_images = std::max<uint32_t>(2, out.images - 1);
         return true;
     }
+    uint32_t window_format() const override { return window_format_; }
+    std::atomic<uint32_t> window_format_{0};  // swap_format_, for other threads
     void set_overlay(std::function<void(void*)> draw) override { overlay_ = std::move(draw); }
     const Picture& picture() const override { return picture_; }
     Picture picture_;
@@ -368,7 +382,7 @@ private:
                          uint32_t samples_x = 1);
     Target create_image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
                         bool allow_allocation_failure = false);
-    uint32_t present_scale_[2] = {0, 0};  // the render resolution the present pass's shaders were made for
+    uint32_t present_size_[3] = {0, 0, 0};  // the frame image's size and the frame's lines the present pass's shaders were made for
     // FSR 1 (fsr/): EASU scales the frame to the size it's shown at, RCAS
     // sharpens that, both compute passes into images of that size, which
     // the present pass then samples one to one.
@@ -527,6 +541,7 @@ private:
     VkPhysicalDevice gpu_ = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory_{};
     bool portability_subset_ = false;
+    bool swizzles_views_ = true;  // image views can swizzle (else no texture is packed)
     uint32_t queue_family_ = 0;
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;
@@ -564,6 +579,13 @@ private:
     // that always says so.
     bool surface_lost_ = false;
     uint32_t surface_losses_ = 0;        // in a row
+    bool acquire_starved_ = false;       // the last acquire timed out
+    bool swapchain_refused_ = false;     // since refused_since_, the driver has made none
+    std::chrono::steady_clock::time_point refused_since_;
+    VkColorSpaceKHR swap_space_ = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    // Memory for `req` of a type with `wanted`. Out of it: the spare targets
+    // go and it's asked for again, then of any other type that will do.
+    VkResult allocate(const VkMemoryRequirements& req, VkMemoryPropertyFlags wanted, VkDeviceMemory* memory);
     uint32_t suboptimal_remakes_ = 0;    // in a row
     bool acquired_suboptimal_ = false;   // the image to present came with VK_SUBOPTIMAL_KHR
 
@@ -1357,6 +1379,19 @@ void VulkanRenderer::create_device() {
     f2.features.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
     storage_without_format_ = have.shaderStorageImageReadWithoutFormat && have.shaderStorageImageWriteWithoutFormat;
     f2.features.shaderStorageImageExtendedFormats = have.shaderStorageImageExtendedFormats;
+    // What a portability implementation (MoltenVK) leaves out of Vulkan: all
+    // it does have asked for, as using what wasn't is undefined, and the
+    // renderer goes without the rest it would use.
+    VkPhysicalDevicePortabilitySubsetFeaturesKHR subset{VkStructureType(1000163000)};  // ..._PORTABILITY_SUBSET_FEATURES_KHR, a beta name
+    if (portability_subset_) {
+        VkPhysicalDeviceFeatures2 asked{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        asked.pNext = &subset;
+        vkGetPhysicalDeviceFeatures2(gpu_, &asked);
+        subset.pNext = nullptr;
+        f13.pNext = &subset;
+        swizzles_views_ = subset.imageViewFormatSwizzle;
+        if (!subset.samplerMipLodBias) lod_bias_max_ = 0;
+    }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     info.pNext = &f2;
     info.queueCreateInfoCount = 1;
@@ -1391,6 +1426,31 @@ uint32_t VulkanRenderer::memory_type(uint32_t allowed, VkMemoryPropertyFlags wan
     for (uint32_t i = 0; i < memory_.memoryTypeCount; ++i)
         if ((allowed & (1u << i)) && (memory_.memoryTypes[i].propertyFlags & wanted) == wanted) return i;
     fatal("finding a memory type", VK_ERROR_FEATURE_NOT_PRESENT);
+}
+
+VkResult VulkanRenderer::allocate(const VkMemoryRequirements& req, VkMemoryPropertyFlags wanted, VkDeviceMemory* memory) {
+    VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    info.allocationSize = req.size;
+    info.memoryTypeIndex = memory_type(req.memoryTypeBits, wanted);
+    const auto full = [](VkResult r) { return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY; };
+    VkResult made = vkAllocateMemory(device_, &info, nullptr, memory);
+    if (full(made) && !spare_targets_.empty()) {
+        drop_spare_targets();
+        made = vkAllocateMemory(device_, &info, nullptr, memory);
+    }
+    // What the CPU maps must keep its flags; an image can be in the
+    // computer's own memory, slower but there.
+    const VkMemoryPropertyFlags must = wanted & ~VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    constexpr VkMemoryPropertyFlags kSpecial = ~VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    const uint32_t first = info.memoryTypeIndex;
+    for (uint32_t i = 0; full(made) && i < memory_.memoryTypeCount; ++i) {
+        const VkMemoryPropertyFlags has = memory_.memoryTypes[i].propertyFlags;
+        if (i == first || !(req.memoryTypeBits & (1u << i)) || (has & must) != must || (has & kSpecial)) continue;
+        info.memoryTypeIndex = i;
+        made = vkAllocateMemory(device_, &info, nullptr, memory);
+    }
+    return made;
 }
 
 Target VulkanRenderer::create_target(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width,
@@ -1449,11 +1509,8 @@ Target VulkanRenderer::create_image(VkFormat format, VkImageUsageFlags usage, Vk
     t.image = image;
     VkMemoryRequirements req{};
     vkGetImageMemoryRequirements(device_, t.image, &req);
-    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    alloc.allocationSize = req.size;
-    alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    if (!allocated(vkAllocateMemory(device_, &alloc, nullptr, &memory), "vkAllocateMemory")) return {};
+    if (!allocated(allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &memory), "vkAllocateMemory")) return {};
     t.memory = memory;
     if (!allocated(vkBindImageMemory(device_, t.image, t.memory, 0), "vkBindImageMemory")) return {};
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -2033,10 +2090,24 @@ void VulkanRenderer::load_pipeline_cache() {
                           std::memcmp(data.data() + 16, props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
         if (!ours) data.clear();
     }
+    // A damaged file with a sound header can crash the driver that reads it,
+    // at every start. A note beside it for as long as the driver does: still
+    // there at the next start, the cache is left unread and made afresh.
+    const std::filesystem::path note = data.empty() ? std::filesystem::path{} : qilin::native_path(config_.pipeline_cache + ".reading");
+    std::error_code ec;
+    if (!note.empty() && std::filesystem::exists(note, ec)) {
+        std::fprintf(stderr, "qilin: Vulkan: the last run ended while the driver read its pipeline cache; making a new one\n");
+        data.clear();
+        ++unsaved_pipelines_;
+    } else if (!note.empty()) {
+        std::ofstream(note, std::ios::binary) << "reading\n";
+    }
     VkPipelineCacheCreateInfo info{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
     info.initialDataSize = data.size();
     info.pInitialData = data.empty() ? nullptr : data.data();
-    if (vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_) == VK_SUCCESS) return;
+    const VkResult made = vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_);
+    if (!note.empty()) std::filesystem::remove(note, ec);
+    if (made == VK_SUCCESS) return;
     // The driver refused the file (damaged, say): an empty cache, saved over it.
     info.initialDataSize = 0, info.pInitialData = nullptr;
     if (vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_) != VK_SUCCESS) pipeline_cache_ = VK_NULL_HANDLE;
@@ -2165,7 +2236,7 @@ void VulkanRenderer::recreate_surface() {
         std::fflush(stdout);
         std::fprintf(stderr, "qilin: Vulkan: the window's surface was lost and can't be made again on %s%s%s\n", device_name_.c_str(),
                      error.empty() ? "" : ": ", error.c_str());
-        std::exit(3);
+        give_up();
     }
     surface_lost_ = false;
     swap_stale_ = true;
@@ -2190,13 +2261,15 @@ bool VulkanRenderer::acquire_early() {
     if (w != swap_asked_.width || h != swap_asked_.height) return false;  // the next present makes the swapchain again
     uint32_t index = 0;
     const VkSemaphore sem = take_acquire_semaphore();
-    const VkResult got = vkAcquireNextImageKHR(device_, swapchain_, kAcquireWaitNs, sem, VK_NULL_HANDLE, &index);
+    const VkResult got = vkAcquireNextImageKHR(device_, swapchain_, acquire_starved_ ? kStarvedWaitNs : kAcquireWaitNs, sem, VK_NULL_HANDLE, &index);
     if (got == VK_ERROR_OUT_OF_DATE_KHR || got == VK_ERROR_SURFACE_LOST_KHR || got == VK_TIMEOUT || got == VK_NOT_READY) {
         acquire_free_.push_back(sem);  // nothing was acquired: it won't be signalled
+        acquire_starved_ = got == VK_TIMEOUT || got == VK_NOT_READY;
         if (got == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
         if (got == VK_ERROR_OUT_OF_DATE_KHR || got == VK_ERROR_SURFACE_LOST_KHR) swap_stale_ = true;
         return false;  // (no image in time: the present asks again)
     }
+    acquire_starved_ = false;
     acquired_suboptimal_ = got == VK_SUBOPTIMAL_KHR;
     if (got == VK_SUBOPTIMAL_KHR) suboptimal();
     else check(got, "vkAcquireNextImageKHR");
@@ -2359,33 +2432,35 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     if (extent.width == 0 || extent.height == 0) return false;  // minimised
     if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         std::fprintf(stderr, "qilin: Vulkan: the window's images can't be copied into on %s\n", device_name_.c_str());
-        std::exit(3);
+        give_up();
     }
 
-    if (swap_format_ == VK_FORMAT_UNDEFINED) {
-        uint32_t n = 0;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &n, nullptr);
-        std::vector<VkSurfaceFormatKHR> formats(n);
-        vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &n, formats.data());
-        formats.resize(n);
-        auto blits = [&](VkFormat f) {
+    {
+        // Looked at each time: a window moved to another screen, or HDR
+        // switched on, can take the format in use away.
+        uint32_t count = 0;
+        vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &count, nullptr);
+        std::vector<VkSurfaceFormatKHR> formats(count);
+        vkGetPhysicalDeviceSurfaceFormatsKHR(gpu_, surface_, &count, formats.data());
+        formats.resize(count);
+        // (No answer, as from a surface just lost: the one in use, and the
+        // swapchain's own answer says what's wrong.)
+        if (formats.empty() && swap_format_ != VK_FORMAT_UNDEFINED) formats.push_back({swap_format_, swap_space_});
+        const auto chosen = choose_surface_format(formats, {swap_format_, swap_space_}, [&](VkFormat f) {
             VkFormatProperties fp{};
             vkGetPhysicalDeviceFormatProperties(gpu_, f, &fp);
             return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
-        };
-        for (const VkFormat want : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_A8B8G8R8_UNORM_PACK32})
-            for (const VkSurfaceFormatKHR& f : formats)
-                if (swap_format_ == VK_FORMAT_UNDEFINED && f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && blits(want))
-                    swap_format_ = want;
-        if (swap_format_ == VK_FORMAT_UNDEFINED) {  // an sRGB format only: the copy would encode, so the picture is brighter
-            for (const VkSurfaceFormatKHR& f : formats)
-                if (swap_format_ == VK_FORMAT_UNDEFINED && blits(f.format)) swap_format_ = f.format;
-            if (swap_format_ == VK_FORMAT_UNDEFINED) {
-                std::fprintf(stderr, "qilin: Vulkan: the window has no image format the renderer can copy into\n");
-                std::exit(3);
-            }
-            std::fprintf(stderr, "qilin: the window has only sRGB formats; colours will be lighter than the console's\n");
+        });
+        if (!chosen) {
+            std::fprintf(stderr, "qilin: Vulkan: the window has no image format the renderer can copy into\n");
+            give_up();
         }
+        if (chosen->format != swap_format_ && encodes_srgb(chosen->format))
+            std::fprintf(stderr, "qilin: the window has only sRGB formats; colours will be lighter than the console's\n");
+        if (chosen->colorSpace != swap_space_ && chosen->colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+            std::fprintf(stderr, "qilin: the window has only HDR colour spaces; colours will be off (turn HDR off for this screen)\n");
+        swap_format_ = chosen->format, swap_space_ = chosen->colorSpace;
+        window_format_ = uint32_t(swap_format_);
     }
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(gpu_, surface_, &n, nullptr);
@@ -2414,7 +2489,7 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     info.surface = surface_;
     info.minImageCount = count;
     info.imageFormat = swap_format_;
-    info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    info.imageColorSpace = swap_space_;
     info.imageExtent = extent;
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -2437,9 +2512,23 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     if (const VkResult created = vkCreateSwapchainKHR(device_, &info, nullptr, &made); created == VK_ERROR_SURFACE_LOST_KHR) {
         surface_lost_ = true;  // (the old swapchain is retired either way: recreate_surface destroys it)
         return false;
+    } else if (created == VK_ERROR_INITIALIZATION_FAILED || created == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+        // Some drivers refuse one while the screen changes mode or another
+        // program holds it full screen. The old one is retired all the same:
+        // it goes, this frame isn't shown, and the next asks again.
+        const auto now = std::chrono::steady_clock::now();
+        if (!std::exchange(swapchain_refused_, true)) refused_since_ = now;
+        if (now - refused_since_ > std::chrono::seconds(10)) fatal("vkCreateSwapchainKHR", created);
+        for (VkImageView v : swap_views_) vkDestroyImageView(device_, v, nullptr);
+        swap_views_.clear();
+        swap_images_.clear();
+        if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+        swapchain_ = VK_NULL_HANDLE;
+        return false;
     } else {
         check(created, "vkCreateSwapchainKHR");
     }
+    swapchain_refused_ = false;
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = made;
     swap_extent_ = extent;
@@ -2516,13 +2605,15 @@ void VulkanRenderer::show(Target& frame) {
         // picture, not the game. Nothing was acquired in each of these
         // cases, so the semaphore won't be signalled and goes back.
         const VkSemaphore sem = take_acquire_semaphore();
-        const VkResult got = vkAcquireNextImageKHR(device_, swapchain_, kAcquireWaitNs, sem, VK_NULL_HANDLE, &index);
+        const VkResult got = vkAcquireNextImageKHR(device_, swapchain_, acquire_starved_ ? kStarvedWaitNs : kAcquireWaitNs, sem, VK_NULL_HANDLE, &index);
         if (got == VK_ERROR_OUT_OF_DATE_KHR || got == VK_ERROR_SURFACE_LOST_KHR || got == VK_TIMEOUT || got == VK_NOT_READY) {
             acquire_free_.push_back(sem);
+            acquire_starved_ = got == VK_TIMEOUT || got == VK_NOT_READY;
             if (got == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
             if (got == VK_ERROR_OUT_OF_DATE_KHR || got == VK_ERROR_SURFACE_LOST_KHR) swap_stale_ = true;
             return submit();
         }
+        acquire_starved_ = false;
         acquired_suboptimal_ = got == VK_SUBOPTIMAL_KHR;
         if (got == VK_SUBOPTIMAL_KHR) suboptimal();
         else check(got, "vkAcquireNextImageKHR");
@@ -2696,7 +2787,10 @@ void VulkanRenderer::set_gamma_ramp(const uint8_t ramp[3][256]) {
 }
 
 VkPipeline VulkanRenderer::present_pipeline(VkFormat format, bool smooth, bool crt) {
-    const bool rescaled = present_scale_[0] != config_.scale_x || present_scale_[1] != config_.scale_y;
+    // (The size itself, not the scale: a game's new mode at the same scale
+    // left sharp scaling snapping to the old mode's texels.)
+    const uint32_t size[3] = {config_.width * config_.scale_x, config_.height * config_.scale_y, config_.height};
+    const bool rescaled = !std::ranges::equal(size, present_size_);
     const uint32_t variant = uint32_t(smooth) | uint32_t(crt) << 1;
     if (present_pipeline_ && present_format_ == format && !rescaled && present_variant_ == variant) return present_pipeline_;
     if (!present_set_layout_) {
@@ -2724,13 +2818,13 @@ VkPipeline VulkanRenderer::present_pipeline(VkFormat format, bool smooth, bool c
     // The fragment shader samples the frame at its size, and is made for the settings.
     if (rescaled || present_variant_ != variant || !present_shaders_[1]) {
         if (present_shaders_[1]) vkDestroyShaderModule(device_, present_shaders_[1], nullptr);
-        const std::vector<uint32_t> fs = present_fs(config_.width * config_.scale_x, config_.height * config_.scale_y, config_.height, smooth, crt);
+        const std::vector<uint32_t> fs = present_fs(size[0], size[1], size[2], smooth, crt);
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         mi.codeSize = fs.size() * 4;
         mi.pCode = fs.data();
         check(vkCreateShaderModule(device_, &mi, nullptr, &present_shaders_[1]), "vkCreateShaderModule");
     }
-    present_scale_[0] = config_.scale_x, present_scale_[1] = config_.scale_y;
+    std::ranges::copy(size, present_size_);
     present_variant_ = variant;
     if (present_pipeline_) {  // a frame on its way may still use it
         wait_idle();
@@ -3615,10 +3709,7 @@ VkBuffer VulkanRenderer::staging_buffer(const void* data, VkDeviceSize bytes) {
     check(vkCreateBuffer(device_, &bi, nullptr, &staging), "vkCreateBuffer");
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(device_, staging, &req);
-    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    alloc.allocationSize = req.size;
-    alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    check(vkAllocateMemory(device_, &alloc, nullptr, &memory), "vkAllocateMemory");
+    check(allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &memory), "vkAllocateMemory");
     check(vkBindBufferMemory(device_, staging, memory, 0), "vkBindBufferMemory");
     void* mapped = nullptr;
     check(vkMapMemory(device_, memory, 0, bi.size, 0, &mapped), "vkMapMemory");
@@ -4739,7 +4830,7 @@ void VulkanRenderer::start_library() {
             in.remove_prefix(38);
             k.primitive = b[0], k.blend = b[1], k.write_mask = b[2], k.factors[0] = b[3], k.factors[1] = b[4], k.factors[2] = b[5];
             k.factors[3] = b[6], k.ops[0] = b[7], k.ops[1] = b[8], k.depth = b[9];
-            if (in.size() < n || k.primitive > 4) break;
+            if (in.size() < n || !library_state_valid(b, k.inputs, k.constant_inputs)) break;
             if (k.primitive != topology_class(Primitive(k.primitive))) {  // written before topology was dynamic (round 7)
                 k.primitive = topology_class(Primitive(k.primitive));
                 older = true;
@@ -5026,7 +5117,7 @@ uint32_t VulkanRenderer::create_texture(const TextureData& data) {
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() { ++c.textures, c.texture_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
     } timed{costs_};
-    const Packing packing = t.blocks == Blocks::None ? packing_for(t.rgba) : Packing::Rgba;
+    const Packing packing = t.blocks == Blocks::None && swizzles_views_ ? packing_for(t.rgba) : Packing::Rgba;
     if (stats_.on && t.blocks == Blocks::None) {
         const size_t kind = size_t(packing);
         ++stats_.textures, stats_.texture_bytes += t.rgba.size();
@@ -5058,7 +5149,7 @@ VulkanRenderer::Texture VulkanRenderer::make_texture(const TextureData& t, Packi
                                                   : VK_FORMAT_R8G8B8A8_UNORM;
     if (t.blocks != Blocks::None && (!takes_blocks_ || t.dims() == 3)) {
         std::fprintf(stderr, "qilin: renderer: BC blocks for a device or shape that doesn't take them\n");
-        std::exit(3);
+        give_up();
     }
     info.extent = {t.width, t.height, t.depth};
     info.mipLevels = t.levels;
@@ -5077,7 +5168,7 @@ VulkanRenderer::Texture VulkanRenderer::make_texture(const TextureData& t, Packi
     if (pool_take(req, alloc.memoryTypeIndex, tex)) {
         check(vkBindImageMemory(device_, tex.image, texture_blocks_[tex.pooled - 1].memory, tex.pool_offset), "vkBindImageMemory");
     } else {
-        check(vkAllocateMemory(device_, &alloc, nullptr, &tex.memory), "vkAllocateMemory");
+        check(allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &tex.memory), "vkAllocateMemory");
         check(vkBindImageMemory(device_, tex.image, tex.memory, 0), "vkBindImageMemory");
     }
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -5156,10 +5247,7 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
         check(vkCreateBuffer(device_, &bi, nullptr, &from), "vkCreateBuffer");
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device_, from, &req);
-        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-        alloc.allocationSize = req.size;
-        alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        check(vkAllocateMemory(device_, &alloc, nullptr, &staging_memory), "vkAllocateMemory");
+        check(allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &staging_memory), "vkAllocateMemory");
         check(vkBindBufferMemory(device_, from, staging_memory, 0), "vkBindBufferMemory");
         void* mapped = nullptr;
         check(vkMapMemory(device_, staging_memory, 0, bytes, 0, &mapped), "vkMapMemory");
@@ -5714,7 +5802,7 @@ void VulkanRenderer::set_render_target(uint32_t id, uint32_t depth) {
     if (id == current_rt_ && depth == rt_depth_) return;
     if (id && !render_targets_.count(id)) {
         std::fprintf(stderr, "qilin: renderer: no render target %u\n", id);
-        std::exit(3);
+        give_up();
     }
     if (depth && !(id == 0 && depth == kDeviceDepth)) {  // (the back buffer with the device's depth buffer, or none if it has none)
         const Target& rt = id ? render_targets_.at(id) : back_buffer();
@@ -5722,7 +5810,7 @@ void VulkanRenderer::set_render_target(uint32_t id, uint32_t depth) {
                                                   : (depth_targets_.count(depth) ? &depth_targets_.at(depth) : nullptr);
         if (!dt || dt->width < rt.width || dt->height < rt.height) {
             std::fprintf(stderr, "qilin: renderer: depth buffer %u doesn't fit render target %u\n", depth, id);
-            std::exit(3);
+            give_up();
         }
     }
     end_pass(EndWhy::SetTarget);
@@ -5749,7 +5837,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         if (c.textures[i] == DrawCmd::kBackBufferTexture) {
             if (!current_rt_ || packed_back_.image) {
                 std::fprintf(stderr, "qilin: renderer: a draw needs a snapshot of the back buffer\n");
-                std::exit(3);
+                give_up();
             }
             views[i] = sample_target(color_[back_]);
             continue;
@@ -5766,7 +5854,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         if (rt == render_targets_.end()) continue;
         if (c.textures[i] == current_rt_) {
             std::fprintf(stderr, "qilin: renderer: a draw samples the texture it draws into\n");
-            std::exit(3);
+            give_up();
         }
         views[i] = sample_target(rt->second);
     }
@@ -6004,8 +6092,11 @@ bool has_pipeline_library(const std::string& pipeline_cache) {
         return false;
 
     char key[kLibraryLayout[0]];
-    uint32_t size;
-    if (!in.read(key, sizeof key) || uint8_t(key[24]) > 4 || !in.read(reinterpret_cast<char*>(&size), sizeof size))
+    uint32_t size, inputs[2];
+    uint8_t state[10];
+    if (!in.read(key, sizeof key)) return false;
+    std::memcpy(inputs, key + 16, sizeof inputs), std::memcpy(state, key + 24, sizeof state);
+    if (!library_state_valid(state, inputs[0], inputs[1]) || !in.read(reinterpret_cast<char*>(&size), sizeof size))
         return false;
     constexpr size_t max_source = kLibrarySourceHeader + kLibraryMaxInstructions * kLibraryInstructionSize + sizeof(nv2a::CombinerSetup);
     if (size > max_source) return false;

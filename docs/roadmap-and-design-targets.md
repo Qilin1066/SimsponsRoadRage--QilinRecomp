@@ -55,8 +55,8 @@ All enhancements live behind a settings file (`roadrage.ini`: `[display]`, `[con
 
 ### The settings menu
 The same menu as the other recomps, and on this console the same as GBTGhoulies--QilinRecomp's item for item (Dear ImGui; its `recomp/runtime/ui/menu.cpp` and `platform/settings.*` are the model, and the projects are kept in step):
-- **Opening:** F1 or Esc; on a controller, Back + Start. It pauses the game and saves the settings on close. **Close** and **Quit the game** sit top right.
-- **Controls:** the controllers found, rumble and its strength (0-100%), the sticks' dead zone (0-50%, 0: the game's own only), every control of the Xbox controller set by pressing a key (A, B, X, Y, Black, White, both triggers, Start, Back, the D-pad, both sticks' four directions and their clicks; kept in `[controls]`), back to the defaults.
+- **Opening:** F1 or Esc; on a controller, Back + Start. It pauses the game and saves the settings on close. **Close** and **Quit the game** (asked first) sit top right. A controller alone works all of it: B closes, L1 and R1 turn the pages, Y takes a key or button away. Each page has its own way back to the defaults, asked first (Display's leaves full screen as it is). The text grows with the window, by its tighter side, and with the screen's scale.
+- **Controls:** the controllers found and which of the game's four each is, rumble and its strength (0-100%), the sticks' dead zone (0-50%, 0: the game's own only), every control of the Xbox controller set by pressing a key (A, B, X, Y, Black, White, both triggers, Start, Back, the D-pad, both sticks' four directions and their clicks; kept in `[controls]`), back to the defaults. A key is removed by choosing it (or with Delete, Y or a right-click).
 - **Display:**
   - *Window:* full screen (F11 or Alt+Enter).
   - *Picture:* whole multiples, fit, or fill the window; smooth (bilinear) or sharp pixels; SMAA anti-aliasing; AMD FSR 1 upscaling with its sharpness; plain or CRT television with scanlines and phosphor stripes.
@@ -66,7 +66,7 @@ The same menu as the other recomps, and on this console the same as GBTGhoulies-
   - *Graphics device.*
   - *Sound and language:* volume; mute while another window has the focus; sound output (the device's own, stereo, 5.1: from the next start); the console's language (from the next start).
   - *About.*
-- **Conventions around it:** the window is named after the game and opens at the largest whole multiple of 640×480 that fits; every gamepad is opened and their buttons added up; the data folder is `<per-user data>/qilin/roadrage`.
+- **Conventions around it:** the window is named after the game and opens at three quarters of the screen's usable area, in the game's shape; the mouse's cursor hides over it after two seconds without a move; every gamepad is opened and their buttons added up; the data folder is `<per-user data>/qilin/roadrage`.
 
 The menu came with the seed (`recomp/runtime/ui/menu.cpp`), with every entry above. By v0.2.0 the entries that need the game act on it: the aspect ratio (Hor+ at `SetFOV`, every 3D camera), the HUD (flat draws, the race's 3D HUD and its map placed by the setting; the front end squeezed as one composition), the frame rate (the game steps by the time that passed: only the pacing), the language (the game's own index; on the US disc only the loading screen's caption differs), SMAA and FSR (checked headless), the sound device (`docs/graphics.md`, `docs/runtime.md`, `docs/audio.md`). Render resolution (1× to 4×: every target, clear, scissor, copy and line at the larger size, the HUD and map placed as at 1×) and anisotropic filtering (the 3D world's textures only) are checked against this game's render targets (`docs/graphics.md`).
 
