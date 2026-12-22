@@ -656,6 +656,7 @@ int main(int argc, char** argv) {
         if (runner_window) {
             runner_input = std::make_unique<platform::Input>();
             runner_input->start();
+            host::at_stop([] { runner_input->stop_rumble(); });
             runner_input->set_keys(settings.keys);
             runner_input->set_pad(settings.pad);
             runner_input->set_rumble(settings.rumble);
@@ -708,6 +709,7 @@ int main(int argc, char** argv) {
         if (window) {
             input = std::make_unique<platform::Input>();
             input->start();
+            host::at_stop([] { input->stop_rumble(); });
             input->set_keys(settings.keys);
             input->set_pad(settings.pad);
             input->set_rumble(settings.rumble);

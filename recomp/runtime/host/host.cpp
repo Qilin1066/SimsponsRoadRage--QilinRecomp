@@ -45,6 +45,7 @@ std::vector<Region>& regions() {
     return r;
 }
 thread_local rt::Context* g_current = nullptr;
+std::atomic<void (*)()> g_at_stop{nullptr};
 
 }  // namespace
 
@@ -278,6 +279,7 @@ void set_regions(std::vector<Region> r, bool use_road_rage_symbols) {
     g_describe_with_road_rage_symbols = use_road_rage_symbols;
 }
 void set_current(rt::Context* c) { g_current = c; }
+void at_stop(void (*action)()) { g_at_stop.store(action); }
 rt::Context* current_context() { return g_current; }
 
 namespace {
@@ -482,6 +484,8 @@ void mmio_write32(uint32_t addr, uint32_t value, uint32_t at) {
     // queued, written: a save the game has just begun rewriting is otherwise
     // lost with its copy (kernel_io.cpp's Closer).
     host::finish_file_work();
+    // (Once: the action itself, or another thread meanwhile, may stop too.)
+    if (const auto action = host::g_at_stop.exchange(nullptr)) action();
     std::_Exit(3);  // other guest threads may be blocked: no static destructors
 }
 
