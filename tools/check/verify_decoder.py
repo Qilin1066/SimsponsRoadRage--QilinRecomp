@@ -176,7 +176,10 @@ def main():
     hard, stats = [], Counter()
     benign = defaultdict(list)
     for p, reach in files:
+        before = sum(stats.values())
         check(p, reach, dis, hard, benign, stats)
+        if sum(stats.values()) == before:  # an empty listing (a failed `qilin insns`) checked nothing and passed
+            sys.exit(f"{p}: no instructions in this listing")
     for k, v in stats.items():
         print(f"{k}: {v} instructions checked")
     if benign:
