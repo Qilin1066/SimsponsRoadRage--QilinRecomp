@@ -31,6 +31,9 @@ Playing
    matching games in a ROMs folder. Select Use scanned disc to assign a match.
    On first use, the launcher extracts an ISO/XISO inside the game's work
    folder. Allow disk space for the extracted game as well as the build.
+   For an image split in parts (.1.iso and .2.iso, or .001, .002 ...), keep
+   the parts in one folder and choose the first. Unpack a .zip, .7z, .rar,
+   CSO, CCI or CHD to an ISO first.
 4. Wait for the first build: a few minutes (up to 15 on a slower PC). Your
    game files never leave your PC.
 5. Click Play. The window hides while the game runs. "Add a desktop
