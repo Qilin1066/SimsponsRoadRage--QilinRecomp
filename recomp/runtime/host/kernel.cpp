@@ -4,7 +4,9 @@
 // own data structures, so lifted code that looks inside them (the C runtime's
 // locks, XAPI's thread data) sees what it would on the Xbox.
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <ctime>
 #include <map>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +20,13 @@
 #include "host.hpp"
 #include "sched.hpp"
 #include "strf.hpp"
+#include "time.hpp"
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace qilin::host {
 namespace {
@@ -371,13 +380,66 @@ uint32_t g_language = 1;  // XC_LANGUAGE_ENGLISH; the settings' [console] langua
 // for a 16:9 screen (squeezed into its 640×480 frame, as on a 16:9 TV).
 bool g_widescreen = false;
 Setting kSettings[] = {
-    {0x002, 0, "time zone bias"},        {0x007, 1, "language: English"},
+    {0x007, 1, "language: English"},
     {0x008, 0x00400000, "video: 60 Hz"}, {0x009, 0, "audio: stereo"},
     {0x00A, 0, "parental control, games"}, {0x00B, 0, "parental control password"},
     {0x00C, 0, "parental control, movies"}, {0x011, 0, "misc flags: no auto power-down"},
     {0x012, 1, "DVD region 1"},          {0x103, 0x00400100, "AV region: NTSC-M"},
     {0x104, 1, "game region: North America"},
 };
+// The player's time zone, from their system, as the console's own settings
+// would have it: the games' C runtime makes local time from it (a save's
+// date and time, Road Rage's holidays). Asked once: its rules cover the
+// clocks changing while the game runs. Virtual time keeps the console's
+// factory zone, UTC, so a run is the same wherever it's made.
+const time::Zone& player_zone() {
+    static const time::Zone zone = [] {
+        time::Zone z;
+        if (clock::is_virtual()) return z;
+#if defined(_WIN32)
+        TIME_ZONE_INFORMATION info{};
+        if (GetTimeZoneInformation(&info) == TIME_ZONE_ID_INVALID) return z;
+        const auto date = [](const SYSTEMTIME& t) {
+            // A year: that one day, not "the nth weekday" (its week in the month then).
+            if (t.wYear && t.wMonth)
+                return time::zone_date(std::chrono::year(t.wYear) / std::chrono::month(t.wMonth) / std::chrono::day(t.wDay), t.wHour);
+            return time::ZoneDate{uint8_t(t.wMonth), uint8_t(t.wDay), uint8_t(t.wDayOfWeek), uint8_t(t.wHour)};
+        };
+        z.bias = int32_t(info.Bias);
+        if (info.StandardDate.wMonth && info.DaylightDate.wMonth) {
+            z.standard_bias = int32_t(info.StandardBias), z.daylight_bias = int32_t(info.DaylightBias);
+            z.standard = date(info.StandardDate), z.daylight = date(info.DaylightDate);
+        } else {
+            z.bias += int32_t(info.StandardBias);
+        }
+#else
+        z = time::zone_from_offsets(
+            [](int64_t t) {
+                const std::time_t at = std::time_t(t);
+                std::tm local{};
+                return localtime_r(&at, &local) ? int32_t(local.tm_gmtoff) : 0;
+            },
+            int64_t(std::time(nullptr)));
+#endif
+        return z;
+    }();
+    return zone;
+}
+// XC_TIMEZONE_BIAS to XC_TIMEZONE_DLT_BIAS (settings 0-6) and where the user
+// section holds each: the bias, then the standard time's name, date and
+// bias, and the daylight time's. The names are four characters, the dates
+// month, week, weekday and hour (XAPI's GetTimeZoneInformation, 0x96008).
+constexpr uint32_t kZoneOffsets[7] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C};
+std::array<uint32_t, 7> zone_settings() {
+    const time::Zone& z = player_zone();
+    const auto name = [](const char (&text)[5]) { return uint32_t(text[0]) | uint32_t(text[1]) << 8 | uint32_t(text[2]) << 16; };
+    const auto date = [](const time::ZoneDate& d) {
+        return uint32_t(d.month) | uint32_t(d.week) << 8 | uint32_t(d.weekday) << 16 | uint32_t(d.hour) << 24;
+    };
+    return {uint32_t(z.bias), name("STD "), date(z.standard), uint32_t(z.standard_bias),
+            name("DST "), date(z.daylight), uint32_t(z.daylight_bias)};
+}
+
 void ex_query_non_volatile_setting(rt::Context& c) {
     const uint32_t index = arg(c, 0), ptype = arg(c, 1), value = arg(c, 2), len = arg(c, 3), plen = arg(c, 4);
     const auto it = std::ranges::find(kSettings, index, &Setting::index);
@@ -392,7 +454,7 @@ void ex_query_non_volatile_setting(rt::Context& c) {
         // controls, and the network settings, 0x60 bytes. Built from the same
         // values the single settings return (the misc flags at 0x58 and the
         // DVD region at 0x5C too: region 0 there was a region-free console);
-        // the time zone is UTC with no daylight saving, and what has no
+        // the time zone is the player's (player_zone), and what has no
         // single setting is zero.
         constexpr uint32_t kUserSection = 0x60;
         if (len < kUserSection) {
@@ -404,6 +466,8 @@ void ex_query_non_volatile_setting(rt::Context& c) {
             return s != std::end(kSettings) ? s->value : 0u;
         };
         for (uint32_t k = 0; k < kUserSection; k += 4) st(c, value + k, 0);
+        const auto zone = zone_settings();
+        for (size_t k = 0; k < zone.size(); ++k) st(c, value + kZoneOffsets[k], zone[k]);
         st(c, value + 0x30, g_language);
         st(c, value + 0x34, g_widescreen ? 0x00410000u : 0x00400000u);
         st(c, value + 0x38, g_audio_flags);
@@ -417,7 +481,7 @@ void ex_query_non_volatile_setting(rt::Context& c) {
         ret(c, kStatusSuccess, 20);
         return;
     }
-    if (it == std::end(kSettings)) {
+    if (it == std::end(kSettings) && index >= std::size(kZoneOffsets)) {
         static std::string why;
         why = strf("ExQueryNonVolatileSetting: setting %#x isn't modelled yet", index);
         rt::trap(kernel_addr(24), why.c_str());
@@ -426,8 +490,9 @@ void ex_query_non_volatile_setting(rt::Context& c) {
         ret(c, 0xC0000023, 20);  // STATUS_BUFFER_TOO_SMALL
         return;
     }
-    if (ptype) st(c, ptype, 4);  // REG_DWORD
-    st(c, value, it->value);
+    const bool zone = index < std::size(kZoneOffsets), number = !zone || index == 0 || index == 3 || index == 6;
+    if (ptype) st(c, ptype, number ? 4 : 3);  // REG_DWORD; the zone's names and dates REG_BINARY
+    st(c, value, zone ? zone_settings()[index] : it->value);
     if (plen) st(c, plen, 4);
     ret(c, kStatusSuccess, 20);
 }
