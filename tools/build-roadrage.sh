@@ -64,7 +64,7 @@ has_entry() {
 image=
 if [ -f "$disc" ]; then
     case $(printf '%s' "$disc" | tr '[:upper:]' '[:lower:]') in
-        *.[iI][sS][oO]|*.[xX][iI][sS][oO]|*.001) image=$(CDPATH= cd "$(dirname "$disc")" && pwd)/$(basename "$disc") ;;
+        *.iso|*.xiso|*.001) image=$(CDPATH= cd "$(dirname "$disc")" && pwd)/$(basename "$disc") ;;
         */default.xbe|default.xbe) disc=$(dirname "$disc") ;;
     esac
 fi
