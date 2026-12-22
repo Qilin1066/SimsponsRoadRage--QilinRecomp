@@ -72,6 +72,9 @@ public:
     // A stable identity until the device leaves the port, or zero when absent.
     // Port 1 is always the virtual keyboard and controller combination.
     uint64_t connection_id(uint32_t port) const;
+    // The port (from 0) SDL's gamepad `id` plays, or -1: a fifth controller
+    // waits for one to be let go.
+    int port_of(uint32_t id) const;
 
     // Rumble, the two motors' speeds from 0 to 65535 (the Xbox's left motor
     // is the low-frequency one). Lasts until changed: kept while the motors

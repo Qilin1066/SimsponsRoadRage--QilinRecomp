@@ -347,6 +347,12 @@ uint64_t Input::connection_id(uint32_t port) const {
     return 0;
 }
 
+int Input::port_of(uint32_t id) const {
+    for (uint32_t n = 0; n < kPorts; ++n)
+        if (id && ports_[n].pad && ports_[n].id == id) return int(n);
+    return -1;
+}
+
 PadState Input::state(uint32_t port) const {
     PadState s;
     if (port >= kPorts) return s;
