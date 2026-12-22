@@ -9,7 +9,9 @@ game's own program translated into C++ and compiled for your Mac, drawn with Vul
 No game data is included. Use your own copy of @RELEASE@. Choose an
 Xbox disc image (.iso or .xiso) or an extracted folder with default.xbe
 and the .rcf files and the art, movies and sound folders. The launcher extracts images
-locally on first use.
+locally on first use. For an image split in parts (.1.iso and .2.iso, or .001,
+.002 ...), keep the parts in one folder and choose the first. Unpack a
+.zip, .7z, .rar, CSO, CCI or CHD to an ISO first.
 
 This is an unofficial fan project. It is not affiliated with, authorised or
 endorsed by Electronic Arts, Fox Interactive, Radical Entertainment, 20th
