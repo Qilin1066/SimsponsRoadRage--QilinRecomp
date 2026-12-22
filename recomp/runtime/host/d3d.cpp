@@ -343,11 +343,7 @@ struct Device {
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
     std::vector<std::array<float, 4>> flat_now, flat_before;
-    // The last frame's flat draws joined where they touch or overlap, any
-    // height (x0, x1, y0, y1): a page laid out as one (the pause menu's
-    // board with its arrows, bars and text) moves as one.
-    std::vector<std::array<float, 4>> flat_panels;
-    std::vector<uint32_t> flat_panel_of;  // flat_before's pieces' panels (UINT32_MAX: none)
+    mutable hud::SteadyEdges steady_edges;  // the custom HUD's corners
     // Flat draws as wide as the frame (0.9 of it) that don't reach both its
     // edges, this frame's and the last's: a picture drawn in one (the race's
     // GAME OVER bar with its sign and plug), left as drawn, as the pieces
@@ -1316,8 +1312,6 @@ void reset(rt::Context& c) {
     d.last_refresh = {};
     d.flat_now.clear();
     d.flat_before.clear();
-    d.flat_panels.clear();
-    d.flat_panel_of.clear();
     d.wide_now.clear();
     d.wide_before.clear();
     d.race_now = d.race_before = false;
@@ -1940,7 +1934,7 @@ bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t 
     // icons (the flat pieces about it, last frame) as one group.
     hud::Placement p;
     if (custom && hud::corner_placement({float(vx), float(vx + vw), float(vy), float(vy + vh)}, d.flat_before, w, float(target_h), out->k,
-                                        hs->hud_inset_x, hs->hud_inset_y, &p))
+                                        hs->hud_inset_x, hs->hud_inset_y, &p, &d.steady_edges, d.swaps))
         out->about = p.about, out->offset = p.offset;
     return true;
 }
@@ -2139,36 +2133,6 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
 
 // The window's events (the settings menu's first); closing the window, or
 // the menu's Quit, stops the runtime.
-// Joins the last frame's flat draws that touch or overlap (within a pixel)
-// into panels, kept where there are several pieces (see the HUD placement).
-void join_flat_panels(Device& d) {
-    const auto& f = d.flat_before;
-    d.flat_panels.clear();
-    d.flat_panel_of.assign(f.size(), UINT32_MAX);
-    if (f.size() < 2 || f.size() > 4096) return;
-    std::vector<uint32_t> up(f.size());
-    for (uint32_t i = 0; i < up.size(); ++i) up[i] = i;
-    auto root = [&](uint32_t i) {
-        while (up[i] != i) i = up[i] = up[up[i]];
-        return i;
-    };
-    for (uint32_t i = 0; i < f.size(); ++i)
-        for (uint32_t j = i + 1; j < f.size(); ++j)
-            if (f[i][0] <= f[j][1] + 1 && f[j][0] <= f[i][1] + 1 && f[i][2] <= f[j][3] + 1 && f[j][2] <= f[i][3] + 1)
-                up[root(i)] = root(j);
-    std::vector<std::array<float, 4>> box(f.size(), {INFINITY, -INFINITY, INFINITY, -INFINITY});
-    std::vector<uint32_t> count(f.size());
-    for (uint32_t i = 0; i < f.size(); ++i) {
-        auto& b = box[root(i)];
-        b = {std::min(b[0], f[i][0]), std::max(b[1], f[i][1]), std::min(b[2], f[i][2]), std::max(b[3], f[i][3])};
-        ++count[root(i)];
-    }
-    std::vector<uint32_t> panel(f.size(), UINT32_MAX);
-    for (uint32_t i = 0; i < f.size(); ++i)
-        if (count[i] >= 4) panel[i] = uint32_t(d.flat_panels.size()), d.flat_panels.push_back(box[i]);
-    for (uint32_t i = 0; i < f.size(); ++i) d.flat_panel_of[i] = panel[root(i)];
-}
-
 void pump_window(const Device& d) {
     platform::Window* w = d.config.window;
     if (!w || !host::sched::on_main_thread()) return;  // SDL's events belong to the first thread (macOS)
@@ -2464,7 +2428,6 @@ void swap(rt::Context& c) {
     d.flat_now.clear();
     d.wide_before.swap(d.wide_now);
     d.wide_now.clear();
-    join_flat_panels(d);
     d.race_before = std::exchange(d.race_now, false);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
     if (d.swaps % 16 == 0)  // a run not drawn again within 16 frames starts over as new
@@ -6128,27 +6091,17 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                         if (r[0] < lo || r[1] > hi) lo = std::min(lo, r[0]), hi = std::max(hi, r[1]), grew = true;
                     }
             }
-            // Within a panel that doesn't reach the frame's edges (the pause
-            // menu's board: Sound Settings' volume bar with an arrow either
-            // side), the panel's place is its pieces': the right arrow, a
-            // line on its own, went to the right edge, out of the board. Only
-            // a piece touching one of the panel's, its line within the panel:
-            // the race's HUD under the board's corner keeps its own place.
-            bool page = false;
-            if (!front_end)
-                for (size_t i = 0; i < d.flat_before.size() && i < d.flat_panel_of.size() && !page; ++i) {
-                    const auto& r = d.flat_before[i];
-                    if (d.flat_panel_of[i] == UINT32_MAX || r[0] > flat_x1 + 1 || flat_x0 > r[1] + 1 || r[2] > flat_y1 + 1 || flat_y0 > r[3] + 1)
-                        continue;
-                    const auto& b = d.flat_panels[d.flat_panel_of[i]];
-                    if (lo >= b[0] - 1 && hi <= b[1] + 1 && flat_y0 >= b[2] - 1 && flat_y1 <= b[3] + 1 && b[0] > 0.02f * w &&
-                        b[1] < 0.98f * w)
-                        lo = b[0], hi = b[1], page = true;
-                }
+            // On a board (the pause menu's, Mission Over's), the board's place
+            // is its pieces': Sound Settings' right arrow, a line on its own,
+            // went to the right edge, out of the board. The race's HUD, drawn
+            // before the board, keeps its own place where the two touch.
+            const hud::Rect* board = front_end ? nullptr
+                                               : hud::board_under({flat_x0, flat_x1, flat_y0, flat_y1}, d.flat_now, w, float(target_h));
+            if (board) lo = (*board)[0], hi = (*board)[1];
             // In the race, a row of pieces across the whole frame is a
             // backdrop drawn in tiles: it stays across the whole picture. (In
             // the front end a sign's pieces line up with the overhead wire's.)
-            if (page || hi - lo < 0.9f * w) {
+            if (hi - lo < 0.9f * w) {
                 const float centre = (lo + hi) * 0.5f;
                 const float k = squeeze_hud ? (4.0f / 3.0f) / d.aspect : 1.0f;
                 float about = front_end || hs->hud == platform::Settings::Hud::Middle ? w * 0.5f
@@ -6158,7 +6111,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 hud::Placement p;
                 if (custom_hud && !front_end &&
                     hud::corner_placement({lo, hi, flat_y0, flat_y1}, d.flat_before, w, float(target_h), k, hs->hud_inset_x,
-                                          hs->hud_inset_y, &p))
+                                          hs->hud_inset_y, &p, &d.steady_edges, d.swaps))
                     about = p.about, hud_offset = p.offset;
                 vsu[gfx::nv2a::kVsPixels * 4 + 1] = k;
                 vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;

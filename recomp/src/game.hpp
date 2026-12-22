@@ -169,7 +169,9 @@ inline Conventions conventions() {
     // Native code after these (host/game_hooks.cpp; bringup's request): the
     // game's settings reset (0x14C40, language 0 among them) and its settings
     // loaded from a save (0x15170): the settings menu's language goes in.
-    c.after_return = {0x14C40, 0x15170, 0xD3C10, 0xD3D10, 0xD3DD0};
+    // After its holiday costume for today's date (0x14870): the settings
+    // menu's choice instead.
+    c.after_return = {0x14870, 0x14C40, 0x15170, 0xD3C10, 0xD3D10, 0xD3DD0};
     // Native code before the cameras' SetFOV (0xD39D0, thiscall, ret 8; the
     // D3D work's finding, docs/graphics.md): its field of view and aspect
     // are widened there for pictures wider than 4:3 (host/aspect.cpp).
@@ -237,6 +239,7 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"OutputDebugStringA", 0x137BD0},   // game_native.cpp
     {"Bink MMX probe", 0x1A5210},       // game_native.cpp
     {"XInitDevices jump", 0x1B0F7C},    // xinput.cpp: the library's jump to it, which the game calls
+    {"holiday costume", 0x14870},       // game_hooks.cpp: after_return
     {"settings reset", 0x14C40},        // game_hooks.cpp: after_return
     {"settings loaded", 0x15170},       // game_hooks.cpp: after_return
     {"camera point visibility", 0xD3C10},

@@ -148,7 +148,7 @@ int main() {
         for (const char* section : {"[display]", "[controls]", "[sound]", "[console]"}) CHECK(has(text, section));
         for (const char* key : {"fullscreen =", "scaling =", "smooth =", "fsr =", "sharpness =", "antialiasing =", "fsr3_mode =", "fsr3_frame_generation =", "performance_overlay =", "look =", "scanlines =", "mask =",
                                 "vsync =", "frame_rate =", "low_latency =", "anisotropy =", "texture_packs =", "dump_textures =", "aspect =", "resolution =", "hud =", "rumble =",
-                                "hud_placement =", "hud_inset_x =", "hud_inset_y =", "volume =", "channels =", "language ="})
+                                "hud_placement =", "hud_inset_x =", "hud_inset_y =", "volume =", "channels =", "language =", "holiday_costume ="})
             CHECK(has(text, key));
         // Every control of the Xbox controller has a line, and the defaults give the keyboard the face buttons.
         for (uint32_t c = 0; c < kControlCount; ++c) CHECK(has(text, control_name(Control(c))));
@@ -188,6 +188,7 @@ int main() {
         s.channels = 6;
         s.sound_device = "USB interface";
         s.language = 4;
+        s.holiday_costume = Settings::HolidayCostume::NewYear;
         std::vector<std::string> warnings;
         const Settings b = parse_settings(std::string("\xEF\xBB\xBF") + settings_text(s), warnings);  // read past an editor's byte-order mark
         CHECK(warnings.empty());
@@ -209,6 +210,11 @@ int main() {
         CHECK(b.draw_distance == 16);
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
         CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);
+        CHECK(b.holiday_costume == Settings::HolidayCostume::NewYear);
+        CHECK(parse_settings("[console]\nholiday_costume = Halloween\n", warnings).holiday_costume == Settings::HolidayCostume::Halloween);
+        CHECK(warnings.empty());
+        CHECK(parse_settings("[console]\nholiday_costume = easter\n", warnings).holiday_costume == Settings::HolidayCostume::Calendar);
+        CHECK(warnings.size() == 1);
         CHECK(settings_text(b) == settings_text(s));
     }
     // Lines that can't be read: each named, each left at its default, the rest still read.

@@ -5,7 +5,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <span>
+#include <vector>
 
 namespace qilin::host::hud {
 
@@ -57,6 +59,21 @@ inline bool gui_projection(float cotangent, float aspect, bool depth_test, bool 
 inline bool usable(const Rect& r, float width, float height) {
     return std::ranges::all_of(r, [](float v) { return std::isfinite(v); }) &&
            r[1] > r[0] && r[3] > r[2] && r[1] - r[0] < 0.8f * width && r[3] - r[2] < 0.8f * height;
+}
+
+// The board a piece is drawn on, or null: of the pieces drawn before it this
+// frame (`drawn`, in order), the last one large enough to be a menu's board,
+// clear of the frame's sides, that it overlaps. One that hangs over the
+// board's side is on it (Quit's traffic light); one drawn before the board is
+// under it, whatever they share (the race's timer behind Mission Over).
+inline const Rect* board_under(const Rect& piece, std::span<const Rect> drawn, float width, float height) {
+    for (std::size_t i = drawn.size(); i-- > 0;) {
+        const Rect& b = drawn[i];
+        if (usable(b, width, height) && b[1] - b[0] >= 0.3f * width && b[3] - b[2] >= 0.25f * height && b[0] > 0.02f * width &&
+            b[1] < 0.98f * width && piece[0] < b[1] && piece[1] > b[0] && piece[2] < b[3] && piece[3] > b[2])
+            return &b;
+    }
+    return nullptr;
 }
 
 // Nearby pieces form one rigid group: `group` grown by every piece of the
@@ -111,6 +128,40 @@ inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width
             top ? margin_y - group[2] : height - margin_y - group[3]};
 }
 
+// The corners' outer edges held steady while a piece at one pulses: the edge
+// is the outermost of the last 128 to 256 frames. (The clock beside the timer
+// swells and shrinks by 1% of the frame, and took the timer with it.) Groups
+// further apart than that, or one that moves, each keep their own.
+class SteadyEdges {
+public:
+    // The edge `x`, `y` of a group in the corner `left`, `top`, seen in `frame`.
+    Offset hold(bool left, bool top, float x, float y, uint64_t frame, float width, float height) {
+        const uint64_t span = frame / 128;
+        std::erase_if(held_, [&](const Held& h) { return h.span + 1 < span || h.span > span; });
+        const auto outer = [&](Offset a, Offset b) {
+            return Offset{left ? std::min(a.x, b.x) : std::max(a.x, b.x), top ? std::min(a.y, b.y) : std::max(a.y, b.y)};
+        };
+        const Offset seen{x, y};
+        for (Held& h : held_) {
+            const Offset edge = outer(h.before, h.now);
+            if (h.left != left || h.top != top || std::fabs(edge.x - x) > 0.015f * width || std::fabs(edge.y - y) > 0.015f * height) continue;
+            if (h.span != span) h.before = h.now, h.now = seen, h.span = span;
+            h.now = outer(h.now, seen);
+            return outer(h.before, h.now);
+        }
+        held_.push_back({left, top, span, seen, seen});
+        return seen;
+    }
+
+private:
+    struct Held {
+        bool left, top;
+        uint64_t span;       // the 128 frames `now` is of
+        Offset before, now;  // the outermost edge in the span before, and in this one
+    };
+    std::vector<Held> held_;
+};
+
 // The HUD setting's "custom" placement for a game whose 2D is squeezed back
 // to its shape about the screen's edges (the HUD at the edges, d3d.cpp): a
 // piece in the left or right third of the frame moves with its corner (every
@@ -127,7 +178,7 @@ struct Placement {
     Offset offset;
 };
 inline bool corner_placement(Rect group, std::span<const Rect> layout, float width, float height, float squeeze,
-                             unsigned inset_x, unsigned inset_y, Placement* out) {
+                             unsigned inset_x, unsigned inset_y, Placement* out, SteadyEdges* steady = nullptr, uint64_t frame = 0) {
     if (!(width > 0 && height > 0 && squeeze > 0) || !usable(group, width, height)) return false;
     const float centre_x = (group[0] + group[1]) * 0.5f;
     const bool left = centre_x < width / 3, right = centre_x > width * 2 / 3;
@@ -151,8 +202,10 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
     const float margin_x = std::max(2.0f, width * float(std::min(inset_x, 25u)) / 100);
     const float margin_y = std::max(2.0f, height * float(std::min(inset_y, 25u)) / 100);
     out->about = left ? 0.0f : width;
-    const float side = out->about + ((left ? group[0] : group[1]) - out->about) * squeeze;  // on screen
-    out->offset = {left ? margin_x - side : width - margin_x - side, top ? margin_y - group[2] : height - margin_y - group[3]};
+    Offset edge{group[left ? 0 : 1], group[top ? 2 : 3]};
+    if (steady) edge = steady->hold(left, top, edge.x, edge.y, frame, width, height);
+    const float side = out->about + (edge.x - out->about) * squeeze;  // on screen
+    out->offset = {left ? margin_x - side : width - margin_x - side, (top ? margin_y : height - margin_y) - edge.y};
     return true;
 }
 

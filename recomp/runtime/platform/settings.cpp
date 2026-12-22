@@ -194,6 +194,9 @@ bool read_uint(std::string_view v, uint32_t lo, uint32_t hi, uint32_t* out) {
     return true;
 }
 const char* on(bool b) { return b ? "on" : "off"; }
+// holiday_costume's values, in Settings::HolidayCostume's order.
+constexpr std::string_view kHolidayCostumes[] = {"calendar", "halloween", "thanksgiving", "christmas", "new_year"};
+
 bool known_section(std::string_view section) {
     return section == "display" || section == "controls" || section == "sound" || section == "console";
 }
@@ -417,7 +420,11 @@ std::string settings_text(const Settings& s) {
     o << "\n[console]\n"
          "# The game's language: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian (on this\n"
          "# disc only the loading screen's caption; menus and voices stay English). From the next start.\n"
-         "language = " << s.language << "\n";
+         "language = " << s.language << "\n"
+         "# Road Rage's holiday costume on the character select: calendar (each on its\n"
+         "# own day, as on the console), or on any day halloween (Bart), thanksgiving\n"
+         "# (Marge), christmas (Apu) or new_year (Krusty).\n"
+         "holiday_costume = " << kHolidayCostumes[size_t(s.holiday_costume)] << "\n";
     kept("console");
     // Sections this version doesn't have, in the order the file had them.
     std::vector<std::string_view> others;
@@ -617,6 +624,11 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = read_uint(v, 1, 6, &asked) && asked != 2;  // 2 Japanese: not on this disc
                 if (ok) s.language = asked;
                 expect = "1, 3, 4, 5 or 6";
+            } else if (key == "holiday_costume") {
+                const auto at = std::ranges::find(kHolidayCostumes, std::string_view(lv));
+                ok = at != std::end(kHolidayCostumes);
+                if (ok) s.holiday_costume = Settings::HolidayCostume(at - std::begin(kHolidayCostumes));
+                expect = "calendar, halloween, thanksgiving, christmas or new_year";
             }
             else ok = known = false;
         } else {

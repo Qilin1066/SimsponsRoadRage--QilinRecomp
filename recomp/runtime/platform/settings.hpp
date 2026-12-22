@@ -106,6 +106,9 @@ struct Settings {
     std::string sound_device;          // the playback device by its name; empty: the system's default, followed when it changes
     // [console]: what the game reads as the Xbox's own settings
     uint32_t language = 1;             // XC_LANGUAGE: 1 English, 3 German, 4 French, 5 Spanish, 6 Italian
+    // Road Rage's costume for a holiday, which the game offers on that day
+    // only: by the calendar, or one of them every day (host/game_hooks.cpp).
+    enum class HolidayCostume : uint8_t { Calendar, Halloween, Thanksgiving, Christmas, NewYear } holiday_costume = HolidayCostume::Calendar;
     // Lines this version doesn't know (a setting a newer version wrote, or a
     // section of its own), by their section's name: written back as they
     // were, in their section, so saving here doesn't drop them.

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+#include <span>
 #include <fstream>
 #include <initializer_list>
 #include <memory>
@@ -2056,6 +2057,28 @@ int main() {
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
     }
 
+    // The holiday costume: the game's own answer by the calendar, else the settings'.
+    {
+        Guest g;
+        platform::Settings settings;
+        host::D3dConfig cfg;
+        cfg.settings = &settings;
+        host::register_hit_and_run_d3d(cfg);
+        using Costume = platform::Settings::HolidayCostume;
+        const std::pair<Costume, uint32_t> costumes[] = {{Costume::Calendar, 0x1A}, {Costume::Halloween, 0x11}, {Costume::Thanksgiving, 0x12},
+                                                         {Costume::Christmas, 0x13}, {Costume::NewYear, 0x14}};
+        for (const auto& [costume, character] : costumes) {
+            settings.holiday_costume = costume;
+            g.c.eax = 0x1A;  // no holiday today
+            host::holiday_costume_found(g.c);
+            CHECK(g.c.eax == character);
+        }
+        settings.holiday_costume = Costume::Calendar;
+        g.c.eax = 0x13;  // Christmas day
+        host::holiday_costume_found(g.c);
+        CHECK(g.c.eax == 0x13);
+    }
+
     // A real native 4:3 -> 16:9 switch can equal an earlier widened aspect.
     // It must be treated as a new native input, not a cached host value.
     {
@@ -2206,6 +2229,36 @@ int main() {
         CHECK(placed.about == 640 && 625 + placed.offset.x == 576 && 72 + placed.offset.y == 48);
         CHECK(twin.offset.x == placed.offset.x && twin.offset.y == placed.offset.y);
         CHECK(!host::hud::corner_placement(prompts[2], prompts, 640, 480, 1, 10, 10, &placed));
+        // The clock beside the timer pulses (issue 11): once it has been its
+        // widest, the timer stays where it is; the widest long gone, it moves up.
+        {
+            host::hud::SteadyEdges steady;
+            const Rect digits = {98, 167, 49, 83};
+            float still = 0;
+            for (uint64_t n = 0; n < 1000; ++n) {
+                const float pulse = n < 500 ? float(n % 7) : 6.0f;
+                const std::array<Rect, 2> pieces = {{{52 + pulse, 86 - pulse, 50 + pulse / 2, 78 - pulse / 2}, digits}};
+                host::hud::Placement at;
+                CHECK(host::hud::corner_placement(digits, pieces, 640, 480, 0.5f, 3, 3, &at, &steady, n));
+                if (n == 0) still = at.offset.x;
+                if (n < 500) CHECK(at.offset.x == still);
+                if (n == 999) CHECK(std::fabs(at.offset.x - (still - 3)) < 0.01f);
+            }
+            // Another group in the same corner, further off, has its own edge.
+            CHECK(steady.hold(true, true, 90, 49, 999, 640, 480).x == 90 && steady.hold(true, true, 58, 49, 999, 640, 480).x == 58);
+        }
+        // Mission Over (issue 11): the timer and the count, drawn before the
+        // board, aren't on it though they touch it, wherever the timer's
+        // digits move; the board's own pieces are, one over its side too.
+        const std::array<Rect, 7> over = {{{59, 80, 47, 81}, {100, 113, 53, 80}, {138, 167, 50, 83}, {474, 541, 77, 96},
+                                           {102, 522, 79, 351}, {452, 467, 169, 195}, {81, 136, 156, 205}}};
+        for (std::size_t i = 0; i < over.size(); ++i) {
+            const Rect* board = host::hud::board_under(over[i], std::span<const Rect>(over).first(i + 1), 640, 480);
+            CHECK(i < 4 ? board == nullptr : board == &over[4]);
+        }
+        CHECK(!host::hud::board_under({291, 310, 375, 401}, over, 640, 480));  // Accept, below the board
+        const std::array<Rect, 2> not_boards = {{{0, 640, 0, 480}, {184, 446, 138, 171}}};  // a fade, a title's plate
+        CHECK(!host::hud::board_under({239, 391, 147, 164}, not_boards, 640, 480));
     }
 
     // Hit & Run retains the original side margins and recognises the

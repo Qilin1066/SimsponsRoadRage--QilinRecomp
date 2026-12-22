@@ -5,6 +5,7 @@
 #include "host.hpp"
 #include "clock.hpp"
 #include "sched.hpp"
+#include "settings.hpp"
 #include "crash_tag_team_racing_build.hpp"
 #include "dark_summit_build.hpp"
 #include "scarface_build.hpp"
@@ -61,6 +62,26 @@ void yield_for_dark_summit_opening(rt::Context& c) {
 }
 
 }  // namespace
+
+// The character of today's date, 0x14870's result: 0x11 Halloween Bart
+// (October 31), 0x12 Pilgrim Marge (Thanksgiving), 0x13 Christmas Apu
+// (December 25), 0x14 New Year's Krusty (January 1), 0x1A none. The one place
+// the game reads the date: its character select asks it which costume the
+// holiday slot shows (0x71721) and whether that is unlocked (0x14FB3,
+// 0x70533), so its answer is all a costume needs on another day.
+void holiday_costume_found(rt::Context& c) {
+    using Costume = platform::Settings::HolidayCostume;
+    const auto* settings = d3d_config().settings;
+    if (!settings) return;
+    switch (settings->holiday_costume) {
+        case Costume::Calendar: return;
+        case Costume::Halloween: c.eax = 0x11; return;
+        case Costume::Thanksgiving: c.eax = 0x12; return;
+        case Costume::Christmas: c.eax = 0x13; return;
+        case Costume::NewYear: c.eax = 0x14; return;
+    }
+}
+
 }  // namespace qilin::host
 
 namespace qilin::rt {
@@ -78,6 +99,8 @@ void after_return(Context& c, uint32_t fn) {
     // (game.hpp's kRuntimeAddresses; 0x14C40 and 0x15170 in the USA build).
     static const uint32_t settings_reset = host::find_build_address("settings reset");
     static const uint32_t settings_loaded = host::find_build_address("settings loaded");
+    static const uint32_t holiday_costume = host::find_build_address("holiday costume");
+    if (fn == holiday_costume) return host::holiday_costume_found(c);
     if (fn == settings_reset || fn == settings_loaded) return host::language_set(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_end(c);
     trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");

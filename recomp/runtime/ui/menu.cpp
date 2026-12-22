@@ -924,6 +924,14 @@ void Menu::game_page() {
             changed();
         }
     }
+    if (game_title_ == "The Simpsons: Road Rage") {
+        // In Settings::HolidayCostume's order.
+        static const char* kCostumes[] = {"By the calendar", "Halloween Bart", "Pilgrim Marge", "Christmas Apu", "New Year's Krusty"};
+        int costume = int(s_.holiday_costume);
+        if (ImGui::Combo("Holiday costume", &costume, kCostumes, IM_ARRAYSIZE(kCostumes)))
+            s_.holiday_costume = platform::Settings::HolidayCostume(costume), changed();
+        ImGui::TextDisabled("(from the next time you open the character select)");
+    }
     ImGui::SeparatorText("Sound and language");
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = uint32_t(volume), changed();

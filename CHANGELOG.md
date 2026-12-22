@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- Road Rage: **F1 → Game → Holiday costume** puts Halloween Bart, Pilgrim Marge, Christmas Apu or New Year's Krusty on the character select on any day (#12). By the calendar, the default, keeps each to its own day.
+
+### Fixed
+
+- Road Rage: on wide screens, the timer no longer flickers between two places behind the **Mission Over** board, and the mission's count and the money behind the pause menu no longer move next to the board (#11). With the custom HUD placement, the timer no longer sways as the clock beside it pulses.
+
 ## [0.7.5] - 2026-12-21
 
 - Expand Xbox disc inputs and graphics settings.
