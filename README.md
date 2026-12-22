@@ -10,6 +10,8 @@ It has the same requirements and scope as its sister projects, down to the same 
 
 ## Your disc
 
+**Expanded disc inputs.** The launcher accepts Xbox ISO and XISO images, extracted folders, and the `default.xbe` within an extraction. Road Rage's USA release is verified. Its PAL release is recognized for identification, and the separate Hit & Run PAL build is experimental.
+
 **Supported releases** (`recomp/src/game_builds.hpp`):
 
 | Game | Release | Product (title ID) | `default.xbe` built |
