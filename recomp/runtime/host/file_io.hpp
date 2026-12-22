@@ -43,6 +43,14 @@ inline uint64_t write_offset(WriteAccess access, uint64_t requested) {
     return access == WriteAccess::AppendOnly ? kAppendOffset : requested;
 }
 
+// Whether a save of `size` bytes can be written over: the disk must hold a
+// copy of the old one (the save history's) beside it while the game empties
+// the file and writes it again, and a little for the file system's own use.
+inline bool room_to_replace(uint64_t size, uint64_t available) {
+    constexpr uint64_t margin = 64 * 1024;
+    return available >= margin && available - margin >= size;
+}
+
 inline bool flush(std::ostream& stream) {
     // A preceding read may have reached EOF; that is not a flush failure.
     if (stream.eof() && !stream.bad()) stream.clear();

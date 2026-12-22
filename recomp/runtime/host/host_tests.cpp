@@ -740,6 +740,27 @@ int main() {
             CHECK(slot(1) == "66" && slot(2) == "6x" && slot(3) == "55" && slot(4) == "44" && slot(5) == "33");
             CHECK(!fs::exists(stage));
         }
+        // The same bytes saved again, or a change to an empty file, push no
+        // older version out of the history.
+        {
+            const auto rewrite = [&](std::string_view bytes) {
+                CHECK(g.call("NtCreateFile", {handle, 0xC0100000, save_name, iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+                const uint32_t out = g.u32(handle);
+                if (!bytes.empty()) CHECK(g.call("NtWriteFile", {out, 0, 0, 0, iosb, g.bytes(bytes.data(), uint32_t(bytes.size())), uint32_t(bytes.size()), 0}) == 0);
+                CHECK(g.call("NtClose", {out}) == 0);
+                host::finish_file_work();
+            };
+            const auto slot = [&](int n) {
+                std::string bytes;
+                std::getline(std::ifstream(history / (std::to_string(n) + ".bin"), std::ios::binary), bytes);
+                return bytes;
+            };
+            for (int k = 0; k < 4; ++k) rewrite("77");
+            CHECK(slot(1) == "77" && slot(2) == "66" && slot(5) == "44");
+            rewrite("");
+            rewrite("77");
+            CHECK(slot(1) == "77" && slot(2) == "66" && slot(5) == "44");
+        }
         // A cache partition keeps no history.
         CHECK(g.call("NtCreateFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\c.bin"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
         CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
@@ -839,10 +860,12 @@ int main() {
             fs::create_symlink("/dev/full", root / "hdd" / "partition3" / "full", ec);
             CHECK(g.call("NtOpenFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\full"), iosb, 0, 0x60}) == 0);
             const uint32_t full = g.u32(handle);
-            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC0000022 && g.u32(iosb + 4) == 0);
-            CHECK(g.call("NtFlushBuffersFile", {full, iosb}) == 0xC0000022);
-            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC0000022);
-            CHECK(g.call("NtClose", {full}) == 0xC0000022);
+            // The disk full, by the system's own error: the volume the file
+            // is on has room, as one with a quota has.
+            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC000007F && g.u32(iosb + 4) == 0);
+            CHECK(g.call("NtFlushBuffersFile", {full, iosb}) == 0xC000007F);
+            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC000007F);
+            CHECK(g.call("NtClose", {full}) == 0xC000007F);
         }
 #endif
         // Past the end of a file: a write there fills the gap with zeros, a
@@ -1665,6 +1688,26 @@ int main() {
             CHECK(g.call("KeDelayExecutionThread", {1, 1, immediate}) == 0xC0);
             CHECK(g_io_completion == std::vector<uint32_t>({0x12345, 1, 2, 3}));
             g_io_completion.clear();
+
+            // A read that succeeds queues its completion routine; one that
+            // returns an error (past the end) doesn't (ReadFileEx: FALSE, the
+            // routine never runs).
+            {
+                const auto folder = scratch() / "apc";
+                std::filesystem::create_directories(folder / "disc");
+                std::ofstream(folder / "disc" / "a.dat", std::ios::binary) << "abcd";
+                host::register_kernel_io({folder / "disc", folder / "hdd"});
+                const uint32_t status = g.alloc(8), data = g.alloc(16);
+                CHECK(g.call("NtOpenFile", {out, 0x80100000, g.attributes("\\Device\\CdRom0\\a.dat"), status, 1, 0x40}) == 0);
+                const uint32_t file = g.u32(out);
+                CHECK(g.call("NtReadFile", {file, 0, 0x12345, 77, status, data, 4, 0}) == 0);
+                CHECK(g.call("KeDelayExecutionThread", {1, 1, immediate}) == 0xC0);
+                CHECK(g_io_completion == std::vector<uint32_t>({0x12345, 77, status, 0}));
+                g_io_completion.clear();
+                CHECK(g.call("NtReadFile", {file, 0, 0x12345, 77, status, data, 4, 0}) == 0xC0000011);
+                CHECK(g.call("KeDelayExecutionThread", {1, 1, immediate}) == 0 && g_io_completion.empty());
+                CHECK(g.call("NtClose", {file}) == 0);
+            }
 
             const uint32_t far_timer = g.alloc(40), near_timer = g.alloc(40);
             g.call("KeInitializeTimerEx", {far_timer, 0});
