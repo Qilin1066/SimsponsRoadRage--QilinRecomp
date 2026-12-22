@@ -78,6 +78,21 @@ int main() {
         }
     }
     host::Device d;
+    // Memory another thread locked is compared once a frame until the
+    // resource there is destroyed and the drawing thread locks a new one.
+    {
+        host::Device t;
+        t.track.page_gen.assign(16, 0);
+        const auto since = [&](uint32_t seen) { return host::texture_since(t, 0x2000, 0x1000, seen); };
+        host::track_write(t, 0x2000, 0x1000, false, true);
+        REQUIRE(since(t.track.gen - 1) == host::Since::EachFrame);
+        host::track_write(t, 0x2000, 0x1000, false, false);
+        REQUIRE(since(t.track.gen - 1) == host::Since::EachFrame);  // the other thread may still write
+        host::track_write(t, 0x2000, 0x1000, true, false);
+        REQUIRE(since(t.track.gen - 1) == host::Since::EachFrame);  // freed: anyone's
+        host::track_write(t, 0x2000, 0x1000, false, false);
+        REQUIRE(since(t.track.gen - 1) == host::Since::Compare && since(t.track.gen) == host::Since::Same);
+    }
     gfx::Config config;
     config.width = 64; config.height = 48; config.validation = true;
     std::string error;
@@ -144,6 +159,76 @@ int main() {
     ++d.swaps;
     REQUIRE(stream(small_at, 16));
     REQUIRE(stream(live_at, 256));
+    d.track.page_gen.assign(size_t(c.mem_size >> host::kTrackPageBits), 0);
+    // A frame buffer locked a second time with no draw between keeps what
+    // the CPU wrote after the first lock.
+    {
+        const uint32_t surfaces[2] = {0x100, 0x120}, data[2] = {0x100000, 0x110000}, pitch = 256;
+        for (int i = 0; i < 2; ++i) {
+            host::st(c, surfaces[i], host::kTypeSurface | 1);
+            host::st(c, surfaces[i] + 4, data[i]);
+            host::st(c, surfaces[i] + 12, host::kFmtLinX8R8G8B8 << 8 | 0x10029);
+            host::st(c, surfaces[i] + 16, (pitch / 64 - 1) << 24 | 47u << 12 | 63u);
+        }
+        d.width = 64, d.height = 48;
+        d.frame_buffers = {surfaces[0], surfaces[1]};
+        host::g_device = &d;
+        const uint32_t back = d.renderer->back_index();
+        host::cpu_may_write(c, surfaces[back], false);
+        host::st(c, data[back], 0xFF336699);
+        host::cpu_may_write(c, surfaces[back], false);
+        const uint32_t kept = host::ld(c, data[back]);
+        host::g_device = nullptr;
+        d.cpu_frames.clear(), d.frame_buffers.clear();
+        REQUIRE((kept & 0xFFFFFF) == 0x336699);
+    }
+    // A drawn texture's memory is looked at again after a write event over
+    // it, not after a lock of something else.
+    {
+        const uint32_t drawn = 0x200000;
+        std::memset(ram.get() + drawn, 0x11, 16 * 16 * 4);
+        const uint64_t first = host::texture_target(c, d, drawn, 16, 16, host::kFmtLinA8R8G8B8, 64).guest;
+        host::st(c, drawn, 0x12345678);
+        ++d.memory_epoch;
+        REQUIRE(host::texture_target(c, d, drawn, 16, 16, host::kFmtLinA8R8G8B8, 64).guest == first);
+        host::track_write(d, drawn, 16 * 16 * 4, false, false);
+        const uint64_t second = host::texture_target(c, d, drawn, 16, 16, host::kFmtLinA8R8G8B8, 64).guest;
+        REQUIRE(second != first);
+        // Freed memory anything may write: after any lock, and each frame.
+        host::track_write(d, drawn, 16 * 16 * 4, true, false);
+        (void)host::texture_target(c, d, drawn, 16, 16, host::kFmtLinA8R8G8B8, 64);
+        host::st(c, drawn, 0x9ABCDEF0);
+        REQUIRE(host::texture_target(c, d, drawn, 16, 16, host::kFmtLinA8R8G8B8, 64).guest == second);
+        ++d.memory_epoch;
+        REQUIRE(host::texture_target(c, d, drawn, 16, 16, host::kFmtLinA8R8G8B8, 64).guest != second);
+    }
+    // Textures not drawn lately leave the cache: soon when their memory was
+    // written since, else much later; one still drawn stays.
+    {
+        const uint32_t places[3] = {0x300000, 0x310000, 0x320000};
+        gfx::TextureData t;
+        t.width = t.height = 1, t.levels = 1;
+        t.rgba.assign(4, 255);
+        for (uint32_t i = 0; i < 3; ++i) {
+            auto& e = d.textures_front.get(d.textures, i + 1);
+            e.id = d.renderer->create_texture(t);
+            e.data = places[i], e.used = d.swaps, e.seen = d.track.gen;
+            e.texels.assign(64, 0);
+        }
+        host::track_write(d, places[0], 64, true, false);
+        d.swaps += host::kStaleTextureSwaps;
+        host::sweep_textures(d);
+        REQUIRE(d.textures.size() == 3);
+        ++d.swaps;
+        d.textures[3].used = d.swaps;
+        host::sweep_textures(d);
+        REQUIRE(d.textures.size() == 2 && !d.textures.contains(1));
+        REQUIRE(!d.textures_front.find(d.textures, 1));
+        d.swaps += host::kIdleTextureSwaps;
+        host::sweep_textures(d);
+        REQUIRE(d.textures.size() == 1 && d.textures.contains(3));
+    }
+    std::puts("Direct3D memory: a second frame-buffer lock keeps the first's pixels; targets compared by their own writes; idle textures freed");
     std::puts("Vertex arena: runs admitted on a later frame; full: bounded sweeps, live runs retained, deferred space reused");
     return 0;
 }

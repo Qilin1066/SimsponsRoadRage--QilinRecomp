@@ -476,6 +476,8 @@ struct Device {
         std::vector<uint8_t> texels;  // the guest's texels when uploaded, compared byte for byte
         uint32_t checked_swap = ~0u, checked_epoch = ~0u;  // when the texels were last compared
         uint32_t seen = 0;       // track.gen when they were last found the same (0: compare)
+        uint32_t used = 0;       // the swap it was last drawn in (sweep_textures)
+        uint32_t data = 0;       // where its texels are
         uint32_t dims = 2;
         bool linear = false;
         uint32_t width = 0, height = 0, depth = 1;
@@ -494,7 +496,7 @@ struct Device {
     };
     CachedTexture back_buffer_snapshot, back_buffer_view;
     bool back_buffer_snapshot_valid = false;
-    std::unordered_map<uint64_t, CachedTexture, KeyHash> textures;  // (never erased)
+    std::unordered_map<uint64_t, CachedTexture, KeyHash> textures;  // (sweep_textures erases)
     FrontCache<CachedTexture> textures_front;
     struct StageTextureShape {
         uint32_t format = 0, size = 0;
@@ -569,6 +571,7 @@ struct Device {
         uint64_t drawn = 0;   // bumped each time it's bound: what it holds may have changed
         uint64_t guest = 0;   // hash of its guest memory, which the GPU never writes
         uint32_t checked_swap = ~0u, checked_epoch = ~0u;
+        uint32_t seen = 0;    // as TargetTexture's
         // Its depth and stencil as the console's memory holds them, for draws
         // that read the surface as an A8R8G8B8 texture (depth_texture).
         CachedTexture packed;
@@ -1404,8 +1407,11 @@ void track_write(Device& d, uint32_t lo, uint64_t bytes, bool freed, bool foreig
     lo = tracked_address(lo);
     const uint64_t hi = track_changed_pages(t, lo, bytes);
     if (lo >= hi) return;
-    if (foreign) ranges_add(t.foreign, lo, uint32_t(hi));
-    else if (freed) ranges_add(t.freed, lo, uint32_t(hi));
+    // (A destroy ends another thread's writes too: they were to the resource
+    // that's gone. Without that, memory a loading thread once locked was
+    // compared every frame for the rest of the session.)
+    if (freed) ranges_remove(t.foreign, lo, uint32_t(hi)), ranges_add(t.freed, lo, uint32_t(hi));
+    else if (foreign) ranges_add(t.foreign, lo, uint32_t(hi));
     else ranges_remove(t.freed, lo, uint32_t(hi));  // a resource there again, locked
 }
 void track_everything(Device& d) { d.track.everything = d.track.paged = ++d.track.gen; }
@@ -1432,6 +1438,12 @@ Since buffer_since(const Device& d, const Device::TrackedBuffer& b, uint32_t see
     if (!t.exact || b.freed || b.foreign) return Since::EachFrame;
     if (!seen || t.everything > seen) return Since::Compare;
     return b.gen > seen ? Since::Compare : Since::Same;
+}
+// Whether a surface's memory is hashed again: not while the tracking vouches
+// for it, whatever else was locked since; where it can't, once a frame and
+// after every lock.
+bool surface_compared(const Device& d, Since s, uint32_t checked_swap, uint32_t checked_epoch) {
+    return s == Since::Compare || (s == Since::EachFrame && (checked_swap != d.swaps || checked_epoch != d.memory_epoch));
 }
 // The generation a comparison made now vouches for (0 where the tracking doesn't).
 uint32_t seen_now(const Device& d, Since s) { return s == Since::EachFrame ? 0 : d.track.gen; }
@@ -1462,8 +1474,9 @@ void track_resource(rt::Context& c, Device& d, uint32_t resource, bool destroy) 
     if (type == kTypeVertexBuffer) {
         Device::TrackedBuffer& b = t.buffers[data];
         b.gen = ++t.gen;
-        if (foreign) b.foreign = true;
-        else b.freed = destroy;
+        if (destroy) b.freed = true, b.foreign = false;
+        else if (foreign) b.foreign = true;
+        else b.freed = false;
     } else if (type == kTypeTexture || type == kTypeSurface) {
         gfx::TextureShape shape;
         std::string why;
@@ -1493,6 +1506,7 @@ void track_resource(rt::Context& c, Device& d, uint32_t resource, bool destroy) 
 void cpu_frame_to_guest(rt::Context& c, Device& d, uint32_t index);
 bool cpu_supplied_depth_to_guest(rt::Context& c, Device& d);
 void sweep_vertex_runs(Device& d, uint32_t idle);
+void sweep_textures(Device& d);
 void flush_cpu_frames(rt::Context& c, Device& d);
 void hand_back_target(rt::Context& c, Device& d, uint32_t data);
 Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, uint32_t w, uint32_t h, uint32_t fmt, uint32_t pitch);
@@ -1504,7 +1518,12 @@ void cpu_may_write(rt::Context& c, uint32_t resource, bool destroy) {
     // memory before the CPU touches them.
     hand_back_target(c, *g_device, ld(c, resource + 4));
     const int frame = frame_buffer_index(c, *g_device, resource);
-    if (frame >= 0) cpu_frame_to_guest(c, *g_device, uint32_t(frame));
+    if (frame >= 0) {
+        // Locked again with no draw between: what the CPU wrote since the
+        // last lock is newer than the image, and goes into it first.
+        if (g_device->supplied_depth_hash || !g_device->cpu_frames.empty()) flush_cpu_frames(c, *g_device);
+        cpu_frame_to_guest(c, *g_device, uint32_t(frame));
+    }
     else if (g_device->supplied_frames && (resource == g_device->depth || same_surface_backing(c, resource, g_device->depth))) {
         flush_cpu_frames(c, *g_device);
         cpu_supplied_depth_to_guest(c, *g_device);
@@ -2430,6 +2449,7 @@ void swap(rt::Context& c) {
     d.wide_now.clear();
     d.race_before = std::exchange(d.race_now, false);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
+    if (d.swaps % 128 == 0) sweep_textures(d);
     if (d.swaps % 16 == 0)  // a run not drawn again within 16 frames starts over as new
         std::erase_if(d.run_candidates, [&](const auto& kv) { return d.swaps - kv.second > 16; });
     // (The render target stays: the back buffer's object is still the back buffer.)
@@ -3674,6 +3694,7 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
     }
     const uint64_t key = (uint64_t(data) << 32 ^ uint64_t(format) * 0x9E3779B1u ^ size) + palette_hash * 31;
     Device::CachedTexture& e = d.textures_front.get(d.textures, key);
+    e.used = d.swaps, e.data = data;
     const uint8_t* texels = c.mem + data;
     const Since since = texture_since(d, data, shape.bytes, e.id ? e.seen : 0);
     // Texture packs: decoded again when the packs have changed since it was
@@ -3745,6 +3766,25 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
     e.checked_swap = d.swaps, e.checked_epoch = d.memory_epoch;
     e.seen = seen_now(d, since);
     return &e;
+}
+
+// Textures not drawn lately leave the GPU, and their copies of the texels
+// the host's memory (they were kept for the whole session: every level's
+// textures, and every step of an animated palette): after 10 seconds at 60
+// frames a second those whose memory was freed or written since they were
+// drawn, which are mostly gone for good, after two minutes any. One drawn
+// again is decoded again.
+constexpr uint32_t kStaleTextureSwaps = 600, kIdleTextureSwaps = 7200;
+void sweep_textures(Device& d) {
+    const size_t erased = std::erase_if(d.textures, [&](const auto& entry) {
+        const Device::CachedTexture& t = entry.second;
+        const uint32_t idle = d.swaps - t.used;
+        if (idle <= kStaleTextureSwaps) return false;
+        if (idle <= kIdleTextureSwaps && (!d.track.exact || texture_since(d, t.data, t.texels.size(), t.seen) == Since::Same)) return false;
+        if (t.id) d.renderer->destroy_texture(t.id);
+        return true;
+    });
+    if (erased) d.textures_front.clear();
 }
 
 const gfx::SamplerDesc& stage_sampler(const rt::Context& c, Device& d, const char* fn, uint32_t stage, bool linear, uint32_t levels) {
@@ -4059,10 +4099,12 @@ Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, 
         if (!t.guest_current && target_guest_hash(c, data, t) == t.guest) read_target_to_guest(c, d, data, t);
         d.renderer->destroy_texture(t.texture.id);
     }
-    // Compared once a frame, or not even that while no write event has come
-    // over its memory since (the tracking, as for textures; GBTGhoulies' 259bbdd).
+    // Compared again only after a write event over its memory (the tracking,
+    // as for textures; GBTGhoulies' 259bbdd), not after every lock of
+    // anything: a scene drawn into a full-size texture between the locks of
+    // its moving meshes was hashed whole after each.
     const Since since = texture_since(d, data, SurfaceMemory{w, h, pitch, linear}.bytes(), recreate ? 0 : t.seen);
-    const bool compare = recreate || t.checked_epoch != d.memory_epoch || (t.checked_swap != d.swaps && since != Since::Same);
+    const bool compare = recreate || surface_compared(d, since, t.checked_swap, t.checked_epoch);
     if (!compare && since == Since::Same && t.checked_swap != d.swaps && check_tracking() && surface_hash(c, data, w, h, linear, pitch) != t.guest)
         tracking_missed(d, "a drawn texture", data);
     const uint64_t guest = compare ? surface_hash(c, data, w, h, linear, pitch) : t.guest;
@@ -4142,7 +4184,7 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
             }
             const bool linear_depth = dfmt == kFmtLinD24S8;
             const uint32_t depth_pitch = ((ld(c, depth + 16) >> 24) + 1) * 64;
-            if (dt.linear != linear_depth || dt.pitch != depth_pitch) dt.checked_swap = ~0u;
+            if (dt.linear != linear_depth || dt.pitch != depth_pitch) dt.checked_swap = ~0u, dt.seen = 0;
             dt.linear = linear_depth;
             dt.pitch = depth_pitch;
             if (auto old = d.targets.find(ddata); old != d.targets.end()) {
@@ -4163,10 +4205,11 @@ std::pair<uint32_t, uint32_t> apply_target(rt::Context& c, Device& d, const char
                 d.targets.erase(old);
             }
             ++dt.drawn;
-            if (dt.checked_swap != d.swaps || dt.checked_epoch != d.memory_epoch) {
-                if (SurfaceMemory{dw, dh, dt.pitch, dt.linear}.fits(ddata, c.mem_size))
-                    dt.guest = surface_hash(c, ddata, dw, dh, dt.linear, dt.pitch);
+            const SurfaceMemory layout{dw, dh, dt.pitch, dt.linear};
+            if (const Since since = texture_since(d, ddata, layout.bytes(), dt.seen); surface_compared(d, since, dt.checked_swap, dt.checked_epoch)) {
+                if (layout.fits(ddata, c.mem_size)) dt.guest = surface_hash(c, ddata, dw, dh, dt.linear, dt.pitch);
                 dt.checked_swap = d.swaps, dt.checked_epoch = d.memory_epoch;
+                dt.seen = seen_now(d, since);
             }
             depth_id = dt.id;
         }
@@ -4213,8 +4256,10 @@ const Device::CachedTexture* depth_texture(rt::Context& c, Device& d, const Text
     if (!(linear || fmt == kFmtA8R8G8B8 || fmt == kFmtX8R8G8B8) || linear != dt.linear || ((format >> 16) & 0xF) > 1) return nullptr;
     const auto [w, h] = surface_size(format, size);
     if (w > dt.width || h > dt.height) return nullptr;
-    if (!implicit && (dt.checked_swap != d.swaps || dt.checked_epoch != d.memory_epoch)) {
-        const bool cpu_wrote = !SurfaceMemory{dt.width, dt.height, dt.pitch, dt.linear}.fits(data, c.mem_size) ||
+    const SurfaceMemory layout{dt.width, dt.height, dt.pitch, dt.linear};
+    const Since since = implicit ? Since::Same : texture_since(d, data, layout.bytes(), dt.seen);
+    if (surface_compared(d, since, dt.checked_swap, dt.checked_epoch)) {
+        const bool cpu_wrote = !layout.fits(data, c.mem_size) ||
                                surface_hash(c, data, dt.width, dt.height, dt.linear, dt.pitch) != dt.guest;
         if (cpu_wrote) {  // the memory holds something else now
             if (trace_draws(d)) trace_line(strf("dropped %u depth=%08X\n", d.swaps, data));
@@ -4224,6 +4269,7 @@ const Device::CachedTexture* depth_texture(rt::Context& c, Device& d, const Text
             return nullptr;
         }
         dt.checked_swap = d.swaps, dt.checked_epoch = d.memory_epoch;
+        dt.seen = seen_now(d, since);
     }
     if (!dt.packed.id || dt.packed.width != w || dt.packed.height != h) {
         if (dt.packed.id) d.renderer->destroy_texture(dt.packed.id);
@@ -4254,7 +4300,7 @@ const Device::CachedTexture* target_texture(rt::Context& c, Device& d, const Tex
     const bool same_shape = fmt == t.format && w == t.texture.width && h == t.texture.height &&
                             (!t.texture.linear || pitch == t.pitch) && ((format >> 16) & 0xF) <= 1;
     const Since since = texture_since(d, data, SurfaceMemory{t.texture.width, t.texture.height, t.pitch, t.texture.linear}.bytes(), t.seen);
-    const bool compare = !same_shape || t.checked_epoch != d.memory_epoch || (t.checked_swap != d.swaps && since != Since::Same);
+    const bool compare = !same_shape || surface_compared(d, since, t.checked_swap, t.checked_epoch);
     if (!compare && since == Since::Same && t.checked_swap != d.swaps && check_tracking() && target_guest_hash(c, data, t) != t.guest)
         tracking_missed(d, "a drawn texture", data);
     if (compare && target_guest_hash(c, data, t) != t.guest) {
