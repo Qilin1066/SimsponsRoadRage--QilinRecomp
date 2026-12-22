@@ -954,6 +954,34 @@ int main() {
         CHECK(hash == expected);
     }
 
+    // OutputGain: at a steady level a plain product (1 leaves the samples as
+    // they are); a change, a stop and the start after it without a step.
+    {
+        audio::OutputGain gain;
+        const auto largest_step = [](const std::vector<float>& x, float before) {
+            float most = 0;
+            for (size_t k = 0; k < x.size(); k += 2) most = std::max(most, std::fabs(x[k] - before)), before = x[k];
+            return most;
+        };
+        constexpr float kStep = 1.01f / float(audio::OutputGain::kRamp);
+        std::vector<float> io(600, 0.75f);
+        gain.process(io.data(), 300, 2, 1.0f);
+        CHECK(io == std::vector<float>(600, 0.75f));  // the first block at its level, not faded in
+        io.assign(600, 1.0f);
+        gain.process(io.data(), 300, 2, 0.0f);
+        CHECK(largest_step(io, 1.0f) <= kStep && io[598] == 0.0f && io[599] == 0.0f);
+        io.assign(600, 1.0f);
+        gain.process(io.data(), 300, 2, 0.5f);
+        CHECK(largest_step(io, 0.0f) <= kStep && io[598] == 0.5f);
+        const std::vector<float> tail = gain.stop();
+        CHECK(tail.size() == 2 * audio::OutputGain::kRamp && largest_step(tail, 0.5f) <= kStep && tail.back() == 0.0f);
+        io.assign(600, 1.0f);
+        gain.process(io.data(), 300, 2, 1.0f);
+        CHECK(largest_step(io, 0.0f) <= kStep && io[598] == 1.0f);
+        audio::OutputGain silent;
+        CHECK(silent.stop().empty());  // nothing played: nothing to end
+    }
+
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
     else std::printf("all audio tests passed\n");
     return failures != 0;

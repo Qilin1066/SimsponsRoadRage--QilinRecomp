@@ -352,6 +352,24 @@ private:
     double gain_ = 1.0;  // double: the release's last steps are smaller than a float's near 1
 };
 
+// The settings' volume on what goes to the device, moved to a new level over
+// a few milliseconds (5 for the whole range): a step in the middle of a
+// waveform is a click, and a slider's steps, muting in the background and
+// the pause under the settings menu each made one.
+class OutputGain {
+public:
+    static constexpr uint32_t kRamp = kOutputRate / 200;  // frames
+    // Interleaved frames, in place. The first call starts at `target`.
+    void process(float* io, uint32_t frames, uint32_t channels, float target);
+    // The sound stops here: kRamp frames that take the last one played down
+    // to silence. The next process() comes up from silence.
+    const std::vector<float>& stop();
+
+private:
+    float gain_ = -1.0f;  // under 0: nothing played yet
+    std::vector<float> last_, tail_;
+};
+
 // Xbox ADPCM: decodes one block (36 bytes per channel, channel headers then
 // interleaved 4-byte groups) into 64 samples per channel.
 void decode_xbox_adpcm_block(const uint8_t* block, uint32_t channels, int16_t out[][64]);

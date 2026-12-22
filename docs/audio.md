@@ -62,6 +62,8 @@ The effects image isn't run: the DSP isn't emulated. The game's image has no rev
 
 ## Output
 
+The settings' volume is applied to what goes to the device through a 5 ms ramp (`audio::OutputGain`), so the slider, muting in the background and unmuting don't click; the settings menu's pause fades the last sample out and the sound back in the same way. A capture is taken before it. When the audio clock has run more than 5 s past the mix, the PC was asleep (Windows' and macOS's steady clocks run on through it): the clock is moved on and the sound goes on from where it was, where it used to mix the whole time away with the game waiting.
+
 When a mixer catch-up exceeds 240 ms, speaker output clears obsolete queued samples and skips the catch-up's older frames, retaining its newest 60 ms. The mixer still advances every voice and writes every mixed frame to an active WAV capture. Ordinary short catch-ups keep their existing queue and clock trim.
 
 Voice gain ramps retain their start, target, and progress across mixer calls. A fade takes 32 samples even when several shorter blocks split it; a new target starts at the current interpolated gain. The focused audio test compares split and unsplit fades exactly. Existing local route baselines need rerecording when they exercised the previously truncated fade.
