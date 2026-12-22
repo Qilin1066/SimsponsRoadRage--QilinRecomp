@@ -14,6 +14,7 @@
 #include <span>
 #include <fstream>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <cstdio>
 #include <string>
@@ -223,6 +224,64 @@ int main() {
         CHECK(t::next_period(100, 100, 100) == 200);
         CHECK(t::next_period(100, 100, 50) == 100);
         CHECK(t::next_period(UINT64_MAX - 10, 100, UINT64_MAX - 5) == UINT64_MAX);
+    }
+    // fist, fistp and cvtss2si against their definition (guest.hpp takes the
+    // host's own conversions on x86-64): the ranges' edges, halves, NaNs,
+    // infinities, denormals and a spread of magnitudes, in every mode.
+    {
+        std::vector<double> values = {0.0, 0x1p-1074, 0.5, 1.5, 2.5, 0x1.fffffffffffffp-2, 32766.5, 32767.0, 32767.4, 32767.5, 32768.0, 32768.5,
+                                      32769.0, 65536.0, 2147483646.5, 2147483647.0, 2147483647.4, 2147483647.5, 2147483648.0, 2147483648.5,
+                                      2147483649.0, 4294967296.0, 0x1p52, 0x1p52 + 1, 0x1p53, 0x1.fffffffffffffp62, 0x1p63, 0x1p64, 1e300,
+                                      std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
+        uint64_t seed = 0x9E3779B97F4A7C15ull;
+        for (int k = 0; k < 4000; ++k) {
+            seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+            values.push_back(std::ldexp(double(seed >> 11), int(seed & 63) - 54));
+        }
+        const auto rounded = [](uint32_t mode, double a) {
+            return mode == 0 ? std::nearbyint(a) : mode == 1 ? std::floor(a) : mode == 2 ? std::ceil(a) : std::trunc(a);
+        };
+        bool same = true;
+        for (const double magnitude : values)
+            for (const double a : {magnitude, -magnitude}) {
+                for (uint32_t mode = 0; mode < 4; ++mode) {
+                    const uint32_t cw = 0x027F | mode << 10;
+                    const double r = rounded(mode, a);
+                    same = same && rt::fist16(cw, a) == (r >= -32768.0 && r <= 32767.0 ? uint16_t(int16_t(r)) : uint16_t(0x8000));
+                    same = same && rt::fist32(cw, a) == (r >= -0x1p31 && r < 0x1p31 ? uint32_t(int32_t(r)) : 0x80000000u);
+                    same = same && rt::fist64(cw, a) == (r >= -0x1p63 && r < 0x1p63 ? uint64_t(int64_t(r)) : 1ull << 63);
+                }
+                const float f = float(a);
+                const float r = std::nearbyint(f);
+                same = same && rt::cvt_f32_i32(f) == (r >= -0x1p31f && r < 0x1p31f ? uint32_t(int32_t(r)) : 0x80000000u);
+            }
+        CHECK(same);
+    }
+    // The player's time zone from a system that only says its offset at a
+    // moment (time.hpp), 2026's rules.
+    {
+        namespace t = host::time;
+        using namespace std::chrono;
+        const auto at = [](year_month_day day, int64_t second) { return int64_t(sys_seconds(sys_days(day)).time_since_epoch().count()) + second; };
+        const int64_t summer = at(2026y / July / 1, 0), winter = at(2026y / December / 22, 0);
+        const auto between = [](int64_t from, int64_t to, int32_t inside, int32_t outside) {
+            return [=](int64_t when) { return when >= from && when < to ? inside : outside; };
+        };
+        // London: the last Sundays of March and October, 01:00 UTC.
+        const auto london = between(at(2026y / March / 29, 3600), at(2026y / October / 25, 3600), 3600, 0);
+        const t::Zone uk{0, 0, -60, {10, 5, 0, 2}, {3, 5, 0, 1}};
+        CHECK(t::zone_from_offsets(london, summer) == uk && t::zone_from_offsets(london, winter) == uk);
+        // New York: the second Sunday of March and the first of November, 02:00 local.
+        const auto york = between(at(2026y / March / 8, 7 * 3600), at(2026y / November / 1, 6 * 3600), -4 * 3600, -5 * 3600);
+        CHECK((t::zone_from_offsets(york, winter) == t::Zone{300, 0, -60, {11, 1, 0, 2}, {3, 2, 0, 2}}));
+        // Sydney, south of the equator: daylight saving over the new year.
+        const auto sydney = between(at(2026y / April / 4, 16 * 3600), at(2026y / October / 3, 16 * 3600), 10 * 3600, 11 * 3600);
+        CHECK((t::zone_from_offsets(sydney, winter) == t::Zone{-600, 0, -60, {4, 1, 0, 3}, {10, 1, 0, 2}}));
+        // India, no change, and a half hour; a year of four changes: the offset now.
+        CHECK((t::zone_from_offsets([](int64_t) { return 19800; }, summer) == t::Zone{-330, 0, 0, {}, {}}));
+        const auto four = [&](int64_t when) { return (when / 86400 / 80) % 2 ? 3600 : 0; };
+        CHECK(t::zone_from_offsets(four, summer).standard == t::ZoneDate{});
+        CHECK((t::zone_date(2026y / February / 28, 1) == t::ZoneDate{2, 5, 6, 1}));
     }
     // KeSetTimer on a guest KTIMER, without the scheduler's clock thread: an
     // absolute due time (a system time) becomes the interrupt clock's, and
@@ -740,6 +799,27 @@ int main() {
             CHECK(slot(1) == "66" && slot(2) == "6x" && slot(3) == "55" && slot(4) == "44" && slot(5) == "33");
             CHECK(!fs::exists(stage));
         }
+        // The same bytes saved again, or a change to an empty file, push no
+        // older version out of the history.
+        {
+            const auto rewrite = [&](std::string_view bytes) {
+                CHECK(g.call("NtCreateFile", {handle, 0xC0100000, save_name, iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+                const uint32_t out = g.u32(handle);
+                if (!bytes.empty()) CHECK(g.call("NtWriteFile", {out, 0, 0, 0, iosb, g.bytes(bytes.data(), uint32_t(bytes.size())), uint32_t(bytes.size()), 0}) == 0);
+                CHECK(g.call("NtClose", {out}) == 0);
+                host::finish_file_work();
+            };
+            const auto slot = [&](int n) {
+                std::string bytes;
+                std::getline(std::ifstream(history / (std::to_string(n) + ".bin"), std::ios::binary), bytes);
+                return bytes;
+            };
+            for (int k = 0; k < 4; ++k) rewrite("77");
+            CHECK(slot(1) == "77" && slot(2) == "66" && slot(5) == "44");
+            rewrite("");
+            rewrite("77");
+            CHECK(slot(1) == "77" && slot(2) == "66" && slot(5) == "44");
+        }
         // A cache partition keeps no history.
         CHECK(g.call("NtCreateFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\c.bin"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
         CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
@@ -839,10 +919,12 @@ int main() {
             fs::create_symlink("/dev/full", root / "hdd" / "partition3" / "full", ec);
             CHECK(g.call("NtOpenFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\full"), iosb, 0, 0x60}) == 0);
             const uint32_t full = g.u32(handle);
-            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC0000022 && g.u32(iosb + 4) == 0);
-            CHECK(g.call("NtFlushBuffersFile", {full, iosb}) == 0xC0000022);
-            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC0000022);
-            CHECK(g.call("NtClose", {full}) == 0xC0000022);
+            // The disk full, by the system's own error: the volume the file
+            // is on has room, as one with a quota has.
+            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC000007F && g.u32(iosb + 4) == 0);
+            CHECK(g.call("NtFlushBuffersFile", {full, iosb}) == 0xC000007F);
+            CHECK(g.call("NtWriteFile", {full, 0, 0, 0, iosb, text, 1, 0}) == 0xC000007F);
+            CHECK(g.call("NtClose", {full}) == 0xC000007F);
         }
 #endif
         // Past the end of a file: a write there fills the gap with zeros, a
@@ -1093,6 +1175,15 @@ int main() {
             CHECK(g.u32(section + offset) == g.u32(one));
         }
         CHECK(g.u32(section + 0x5C) == 1);  // DVD region 1, as the single setting says
+        // The player's time zone, in the section and one setting at a time.
+        constexpr uint32_t zone_at[] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C};
+        for (uint32_t index = 0; index < 7; ++index) {
+            CHECK(g.call("ExQueryNonVolatileSetting", {index, type, one, 4, length}) == 0);
+            CHECK(g.u32(section + zone_at[index]) == g.u32(one));
+        }
+        CHECK(std::abs(int32_t(g.u32(section + 0x04))) <= 14 * 60);
+        CHECK((g.u32(section + 0x18) == 0) == (g.u32(section + 0x1C) == 0));  // both changes, or neither
+        CHECK(g.ram[section + 0x18] <= 12 && g.ram[section + 0x19] <= 5 && g.ram[section + 0x1A] <= 6 && g.ram[section + 0x1B] <= 23);
     }
 
     // Virtual time (last: it can't be switched off): still until the guest
@@ -1665,6 +1756,26 @@ int main() {
             CHECK(g.call("KeDelayExecutionThread", {1, 1, immediate}) == 0xC0);
             CHECK(g_io_completion == std::vector<uint32_t>({0x12345, 1, 2, 3}));
             g_io_completion.clear();
+
+            // A read that succeeds queues its completion routine; one that
+            // returns an error (past the end) doesn't (ReadFileEx: FALSE, the
+            // routine never runs).
+            {
+                const auto folder = scratch() / "apc";
+                std::filesystem::create_directories(folder / "disc");
+                std::ofstream(folder / "disc" / "a.dat", std::ios::binary) << "abcd";
+                host::register_kernel_io({folder / "disc", folder / "hdd"});
+                const uint32_t status = g.alloc(8), data = g.alloc(16);
+                CHECK(g.call("NtOpenFile", {out, 0x80100000, g.attributes("\\Device\\CdRom0\\a.dat"), status, 1, 0x40}) == 0);
+                const uint32_t file = g.u32(out);
+                CHECK(g.call("NtReadFile", {file, 0, 0x12345, 77, status, data, 4, 0}) == 0);
+                CHECK(g.call("KeDelayExecutionThread", {1, 1, immediate}) == 0xC0);
+                CHECK(g_io_completion == std::vector<uint32_t>({0x12345, 77, status, 0}));
+                g_io_completion.clear();
+                CHECK(g.call("NtReadFile", {file, 0, 0x12345, 77, status, data, 4, 0}) == 0xC0000011);
+                CHECK(g.call("KeDelayExecutionThread", {1, 1, immediate}) == 0 && g_io_completion.empty());
+                CHECK(g.call("NtClose", {file}) == 0);
+            }
 
             const uint32_t far_timer = g.alloc(40), near_timer = g.alloc(40);
             g.call("KeInitializeTimerEx", {far_timer, 0});

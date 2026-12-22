@@ -800,6 +800,30 @@ void saturate(Bins& bins, uint32_t first_bin, uint32_t count) {
     }
 }
 
+void OutputGain::process(float* io, uint32_t frames, uint32_t channels, float target) {
+    if (!frames || !channels) return;
+    if (gain_ < 0) gain_ = target;
+    constexpr float step = 1.0f / float(kRamp);
+    uint32_t i = 0;
+    for (; i < frames && gain_ != target; ++i) {
+        gain_ = gain_ < target ? std::min(gain_ + step, target) : std::max(gain_ - step, target);
+        for (uint32_t ch = 0; ch < channels; ++ch) io[size_t(i) * channels + ch] *= gain_;
+    }
+    if (gain_ != 1.0f)
+        for (size_t k = size_t(i) * channels; k < size_t(frames) * channels; ++k) io[k] *= gain_;
+    last_.assign(io + size_t(frames - 1) * channels, io + size_t(frames) * channels);
+}
+
+const std::vector<float>& OutputGain::stop() {
+    const size_t channels = last_.size();
+    tail_.resize(channels * kRamp);
+    for (uint32_t i = 0; i < kRamp; ++i)
+        for (size_t ch = 0; ch < channels; ++ch) tail_[i * channels + ch] = last_[ch] * (1.0f - float(i + 1) / float(kRamp));
+    last_.clear();
+    gain_ = 0;
+    return tail_;
+}
+
 void Limiter::process(float* io, uint32_t frames) {
     // Each frame waits kLookahead frames in the ring; slot pos_ holds the
     // one going out now, then pos_ + 1 … the ones after it, k frames from

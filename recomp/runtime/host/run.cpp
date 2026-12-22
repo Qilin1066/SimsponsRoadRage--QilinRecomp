@@ -165,6 +165,52 @@ uint32_t tls_size(const rt::Mem& m, uint32_t dir) {
     return ((ld(dir + 16) - ld(dir) + ld(dir + 4) + 15) & ~15u) + 4;
 }
 
+// Said in the log, and in a box where there's a screen: the player started
+// the game from an icon and sees no log.
+void tell_player(const std::string& text, bool headless) {
+    std::fprintf(stderr, "qilin_run: %s\n", text.c_str());
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(kRunnerBuild.game).c_str(), text.c_str(), nullptr);
+}
+
+// The data folder for this run alone, every game's. One copy of a game at a
+// time (a second double-click, a shortcut while the launcher's copy runs):
+// two would write over each other's saves and settings. False while another
+// copy holds it.
+bool claim_data_folder(const std::filesystem::path& folder, bool headless) {
+    std::error_code ec;
+    const std::filesystem::path whole = std::filesystem::absolute(folder, ec);
+    const std::string shown = utf8_path(ec ? folder : whole);
+    std::string note;
+    if (!platform::lock_folder(folder, "qilin_run.lock", 3000, &note)) {
+        tell_player(std::string(kRunnerBuild.game) + " is already running with the data folder " + shown +
+                        ". Close it first: two copies would write over each other's saves and settings.",
+                    headless);
+        return false;
+    }
+    if (!note.empty()) std::printf("qilin_run: %s\n", note.c_str());
+    // A folder nothing can be written to (under Program Files, on a
+    // write-protected drive, a full disk) showed only as the game's own
+    // save error, after a race or a mission: said before it's played.
+    const std::filesystem::path probe = folder / ".write-test";
+    if (!platform::atomic_write(probe, "qilin")) {
+        const auto space = std::filesystem::space(folder, ec);
+        const bool full = !ec && space.available < 64 * 1024;
+        tell_player("Nothing can be saved: the data folder " + shown +
+                        (full ? " is on a disk with no free space. Free some, or progress in this session is lost."
+                              : " can't be written to. Check its permissions, or choose another folder; "
+                                "until then, progress is lost when the game closes."),
+                    headless);
+        return true;
+    }
+    std::filesystem::remove(probe, ec);
+    // What a crash or a power cut in the middle of a write left (the
+    // settings, the pipeline cache): the folder is this run's alone now.
+    if (const size_t stale = note.empty() ? platform::remove_stale_temporaries(folder) : 0)
+        std::printf("qilin_run: removed %zu unfinished temporary file%s left in the data folder by an earlier run\n", stale,
+                    stale == 1 ? "" : "s");
+    return true;
+}
+
 }  // namespace
 
 // Its arguments are UTF-8 everywhere (command_line.hpp: on Windows, read
@@ -569,6 +615,7 @@ int main(int argc, char** argv) {
     host::virtual_memory().init(c.mem, mm.ram_size, rt::kVirtualLimit, true);
 
     host::register_kernel();
+    if (!shader_disk && !claim_data_folder(player_data, headless)) return 5;
     if (const auto* profile = runner_profile()) {
         constexpr bool hit_and_run_runner = kRunnerBuild.key == kHitAndRun.key;
         static platform::Settings settings = hit_and_run_runner && !shader_disk ? platform::load_settings(player_data)
@@ -598,14 +645,18 @@ int main(int argc, char** argv) {
         if (!headless) {
             std::string why;
             runner_window = platform::Window::create(std::string(kRunnerBuild.game), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why);
-            if (!runner_window) {
-                std::printf("qilin_run: no window (%s); running headless\n", why.c_str());
-                headless = true;
+            // As Road Rage below: without a window there's no input and no
+            // way to close it, so only a run that stops by itself goes on.
+            if (!runner_window && !d3d.max_frames) {
+                tell_player("The game's window can't be opened (" + why + "). Check the graphics driver supports Vulkan 1.3.", headless);
+                return 3;
             }
+            if (!runner_window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
         }
         if (runner_window) {
             runner_input = std::make_unique<platform::Input>();
             runner_input->start();
+            host::at_stop([] { runner_input->stop_rumble(); });
             runner_input->set_keys(settings.keys);
             runner_input->set_pad(settings.pad);
             runner_input->set_rumble(settings.rumble);
@@ -630,26 +681,6 @@ int main(int argc, char** argv) {
         host::register_game_natives();
         // The settings (roadrage.ini in the data folder): written with the defaults the first time.
         static platform::Settings settings = shader_disk ? platform::default_settings() : platform::load_settings(player_data);
-        // One copy of the game at a time on the data folder (a second
-        // double-click, a shortcut while the launcher's copy runs): two would
-        // write over each other's saves and settings.
-        if (std::string note; !shader_disk && !platform::lock_folder(player_data, "qilin_run.lock", 3000, &note)) {
-            std::error_code note_ec;
-            const std::string text = std::string(game::kTitle) + " is already running with the data folder " +
-                                     utf8_path(std::filesystem::absolute(player_data, note_ec)) +
-                                     ". Close it first: two copies would write over each other's saves and settings.";
-            std::fprintf(stderr, "qilin_run: %s\n", text.c_str());
-            if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(game::kTitle).c_str(), text.c_str(), nullptr);
-            return 5;
-        } else if (!note.empty()) {
-            std::printf("qilin_run: %s\n", note.c_str());
-        } else if (!shader_disk) {
-            // What a crash or a power cut in the middle of a write left (the
-            // settings, the pipeline cache): the folder is this run's alone now.
-            if (const size_t stale = platform::remove_stale_temporaries(player_data))
-                std::printf("qilin_run: removed %zu unfinished temporary file%s left in the data folder by an earlier run\n", stale,
-                            stale == 1 ? "" : "s");
-        }
         fullscreen = fullscreen || settings.fullscreen;
         if (!audio_channels) audio_channels = settings.channels;
         // The game's text language (game_hooks.cpp), and the console's.
@@ -668,7 +699,7 @@ int main(int argc, char** argv) {
             // ran on unseen, with sound, until ended in the task manager. A
             // run that stops by itself (--frames) goes on as --headless does.
             if (!window && !d3d.max_frames) {
-                std::fprintf(stderr, "qilin_run: can't open the game's window (%s); check the graphics driver supports Vulkan 1.3\n", why.c_str());
+                tell_player("The game's window can't be opened (" + why + "). Check the graphics driver supports Vulkan 1.3.", headless);
                 return 3;
             }
             if (!window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
@@ -678,6 +709,7 @@ int main(int argc, char** argv) {
         if (window) {
             input = std::make_unique<platform::Input>();
             input->start();
+            host::at_stop([] { input->stop_rumble(); });
             input->set_keys(settings.keys);
             input->set_pad(settings.pad);
             input->set_rumble(settings.rumble);

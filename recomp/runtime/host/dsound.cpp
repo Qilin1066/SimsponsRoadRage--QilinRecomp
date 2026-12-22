@@ -58,6 +58,7 @@
 #include "host.hpp"
 #include "scarface_audio.hpp"
 #include "strf.hpp"
+#include "time.hpp"
 
 namespace qilin::host {
 namespace {
@@ -161,6 +162,7 @@ struct DirectSound {
     std::thread mixer;
     std::atomic<bool> quit{false};
     float volume = 1.0f;  // the settings' volume, on what goes to the device
+    audio::OutputGain gain;  // what applies it, without a step
     float peak = 0;       // the mix's loudest sample since the sound log last looked
     bool paused = false;  // the settings menu is up: nothing mixed, the clock stopped
     std::chrono::steady_clock::time_point paused_at;
@@ -261,6 +263,16 @@ Buffer& buffer(uint32_t a, const char* fn) {
     return *it->second;
 }
 
+// The 3D voice a commit's calculator has just run for (the lock held), or
+// null: that is guest code, run without the lock, and another of the game's
+// threads may have released the buffer meanwhile (a sound ending on the
+// streaming thread while the main one commits every voice). Its block may
+// be another buffer's by then, too.
+Buffer* committed_buffer(uint32_t a, uint32_t block) {
+    const auto it = ds().buffers.find(a);
+    return it == ds().buffers.end() || it->second->block3d != block ? nullptr : it->second.get();
+}
+
 // Calls a lifted DirectSound function from the runtime, `this` in ecx,
 // keeping the caller's registers; returns its eax.
 uint32_t call_library(rt::Context& c, uint32_t fn, uint32_t self, std::initializer_list<uint32_t> args) {
@@ -336,17 +348,16 @@ void mix_block(DirectSound& d, uint32_t n) {
         d.wav.reset();
     }
     for (float x : d.stereo) d.peak = std::max(d.peak, std::fabs(x));
-    const float v = d.volume;
     if (d.out && d.out->channels() == 6) {
         d.speakers.resize(size_t(n) * 6);
         for (uint32_t i = 0; i < n; ++i) {
             float* o = &d.speakers[size_t(i) * 6];
-            o[0] = fl[i] * v, o[1] = fr[i] * v, o[2] = fc[i] * v, o[3] = lfe[i] * v, o[4] = bl[i] * v, o[5] = br[i] * v;
+            o[0] = fl[i], o[1] = fr[i], o[2] = fc[i], o[3] = lfe[i], o[4] = bl[i], o[5] = br[i];
         }
+        d.gain.process(d.speakers.data(), n, 6, d.volume);
         d.out->push(d.speakers.data(), n);
     } else if (d.out) {
-        if (v != 1.0f)
-            for (float& x : d.stereo) x *= v;
+        d.gain.process(d.stereo.data(), n, 2, d.volume);
         d.out->push(d.stereo.data(), n);
     }
 }
@@ -355,7 +366,15 @@ void mix_block(DirectSound& d, uint32_t n) {
 void catch_up() {
     DirectSound& d = ds();
     if (!d.object) return;
-    const uint64_t target = audio_now();
+    uint64_t target = audio_now();
+    // The PC slept: the sound goes on from where it was. Mixing the hours it
+    // was away held the lock, and with it the game, for minutes.
+    if (const auto gap = std::chrono::duration<double>(double(target > d.mixed ? target - d.mixed : 0) / audio::kOutputRate);
+        !host::clock::is_virtual() && time::slept(gap)) {
+        d.epoch += std::chrono::duration_cast<std::chrono::steady_clock::duration>(gap);
+        target = d.mixed;
+        if (d.out) d.out->prime();
+    }
     if (d.out && target > d.mixed) d.out->prepare_catch_up(target - d.mixed);
     while (d.mixed < target) {
         const uint32_t n = uint32_t(std::min<uint64_t>(target - d.mixed, 256));
@@ -627,7 +646,9 @@ void hit_and_run_commit_voice(rt::Context& c, uint32_t a, uint32_t source) {
     const int32_t doppler = int32_t(ld(c, result + 0x24));
     Lock lock_(ds().m);
     catch_up();
-    Buffer& b = buffer(a, fn);
+    Buffer* const found = committed_buffer(a, source);
+    if (!found) return;
+    Buffer& b = *found;
     audio::Voice3d& v = b.voice.three_d;
     if (!v.hrtf || filter_changed) {
         std::memcpy(v.taps, taps, sizeof taps);
@@ -690,7 +711,9 @@ void commit_voice(rt::Context& c, uint32_t a, uint32_t blk, uint32_t listener_fl
     const uint32_t fcb = disabled ? 0 : ld(c, blk + 0x13C) << 16 | (ld(c, blk + 0x138) & 0xFFFF);
     Lock lock_(ds().m);
     catch_up();
-    Buffer& b = buffer(a, "Commit3dSettings");
+    Buffer* const found = committed_buffer(a, blk);
+    if (!found) return;
+    Buffer& b = *found;
     audio::Voice3d& v = b.voice.three_d;
     v.active = true;
     std::fill(std::begin(v.bin_offset), std::end(v.bin_offset), 0);
@@ -1430,6 +1453,8 @@ void pause_audio(bool paused) {
         catch_up();
         d.paused_at = host::clock::now();
         d.paused = true;
+        if (d.out)  // down to silence, not cut off
+            if (const std::vector<float>& tail = d.gain.stop(); !tail.empty()) d.out->push(tail.data(), audio::OutputGain::kRamp);
     } else {
         d.epoch += host::clock::now() - d.paused_at;
         d.paused = false;

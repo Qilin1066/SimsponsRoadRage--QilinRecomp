@@ -6,6 +6,7 @@
 
 #include "clock.hpp"
 #include "host.hpp"
+#include "time.hpp"
 
 namespace qilin::host {
 
@@ -16,6 +17,26 @@ std::mutex g_lock;
 std::atomic<bool> g_paused{false};
 std::atomic<int64_t> g_skipped{0};        // ns the game stood still under the menu, pauses ended
 clock::Clock::time_point g_paused_since;  // the pause under way (under the lock)
+// When the clock was last read by the scheduler's clock thread (each
+// millisecond), 0 before it starts: a long gap since is the PC's sleep,
+// which the game's clock leaves out as it does a pause. Whichever reader
+// is first after it takes it off, so none sees the jump: a race's
+// countdown would otherwise have run out overnight.
+std::atomic<int64_t> g_seen{0};
+
+int64_t ns_of(clock::Clock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+}
+bool just_slept(clock::Clock::time_point now) {
+    const int64_t seen = g_seen.load(std::memory_order_acquire);
+    return seen && time::slept(std::chrono::nanoseconds(ns_of(now) - seen)) && !clock::is_virtual();
+}
+void take_off_sleep(clock::Clock::time_point now) {  // the lock held
+    if (!just_slept(now)) return;
+    if (!g_paused.load(std::memory_order_relaxed))  // (a pause's own time covers it)
+        g_skipped.fetch_add(ns_of(now) - g_seen.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_seen.store(ns_of(now), std::memory_order_release);
+}
 
 clock::Clock::time_point game_time() {
     const auto as_duration = [](int64_t ns) {
@@ -25,10 +46,11 @@ clock::Clock::time_point game_time() {
     if (!g_paused.load(std::memory_order_acquire)) {
         const auto now = clock::now();
         // Both checks are needed: a complete pause can occur between clock reads.
-        if (!g_paused.load(std::memory_order_acquire) && skipped == g_skipped.load(std::memory_order_relaxed))
+        if (!just_slept(now) && !g_paused.load(std::memory_order_acquire) && skipped == g_skipped.load(std::memory_order_relaxed))
             return now - as_duration(skipped);
     }
     const std::lock_guard lock(g_lock);
+    take_off_sleep(clock::now());
     const auto now = g_paused.load(std::memory_order_relaxed) ? g_paused_since : clock::now();
     return now - as_duration(g_skipped.load(std::memory_order_relaxed));
 }
@@ -38,9 +60,21 @@ void game_clock_pause(bool on) {
     std::lock_guard lk(g_lock);
     if (on == g_paused.load(std::memory_order_relaxed)) return;
     const auto t = clock::now();
+    take_off_sleep(t);
     if (on) g_paused_since = t;
     else g_skipped.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(t - g_paused_since).count(), std::memory_order_relaxed);
     g_paused.store(on, std::memory_order_release);
+}
+
+void game_clock_beat(clock::Clock::time_point now) {
+    if (just_slept(now)) {
+        const std::lock_guard lk(g_lock);
+        take_off_sleep(now);
+    }
+    // Only forward: `now` may have been read before another reader's.
+    int64_t seen = g_seen.load(std::memory_order_relaxed);
+    while (ns_of(now) > seen && !g_seen.compare_exchange_weak(seen, ns_of(now), std::memory_order_release, std::memory_order_relaxed)) {
+    }
 }
 
 std::chrono::nanoseconds game_clock_stopped(clock::Clock::time_point now) {

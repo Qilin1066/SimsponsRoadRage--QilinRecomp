@@ -7,6 +7,20 @@
 int main() {
     using namespace std::chrono_literals;
     using namespace qilin::host;
+    // The PC's sleep, on the real clock: a gap between the scheduler's
+    // beats comes off the game's clock, once; the beats before don't.
+    {
+        const auto t = clock::now() + 24h;  // ahead of the real clock, which mustn't reach it
+        game_clock_beat(t);
+        game_clock_beat(t + 1ms);
+        game_clock_beat(t + 4s);
+        if (game_clock_stopped(t + 4s) != 0ns) return 6;
+        game_clock_beat(t + 4s + 8h);
+        if (game_clock_stopped(t + 4s + 8h) != 8h) return 7;
+        game_clock_beat(t + 5s + 8h);
+        game_clock_beat(t + 4s);  // an older reading takes nothing back
+        if (game_clock_stopped(t + 5s + 8h) != 8h) return 8;
+    }
     clock::use_virtual();
     clock::spend(1ms);
     game_clock_pause(true);

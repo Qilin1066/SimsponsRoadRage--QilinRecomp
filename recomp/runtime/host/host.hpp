@@ -186,6 +186,11 @@ void shutdown_d3d();
 // (shutdown_dsound), then shutdown_d3d; the window, controllers and sound
 // device go after it, at exit. Safe to call again.
 void shutdown_player();
+// What a stop with an error (rt::trap) still does for the player, which
+// can't wait for that orderly end as other guest threads may be blocked:
+// the controllers' motors stopped (run.cpp), which some keep running for as
+// long as they have power.
+void at_stop(void (*action)());
 
 // The console's audio setting the game reads (ExQueryNonVolatileSetting):
 // surround with Dolby Digital when the output is 5.1, else stereo.
@@ -256,6 +261,9 @@ uint64_t tsc_now(std::chrono::nanoseconds work = {});
 // its frames) leave out the time from game_clock_pause(true) to (false), so
 // neither the game's frame timer nor anything else reading them sees a jump.
 void game_clock_pause(bool on);
+// The scheduler's clock is running, at `now`: called every millisecond or
+// so. A gap of seconds is the PC's sleep, left out as a pause is.
+void game_clock_beat(std::chrono::steady_clock::time_point now);
 // The time the game's clock has stood still up to `now` (a pause under way included).
 std::chrono::nanoseconds game_clock_stopped(std::chrono::steady_clock::time_point now);
 void add_idle_hook(void (*hook)(rt::Context&));

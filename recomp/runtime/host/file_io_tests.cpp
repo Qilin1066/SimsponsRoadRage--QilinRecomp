@@ -34,6 +34,10 @@ int main() {
           "append-only permission opens the stream for writes");
     check(full_write == io::WriteAccess::Positional && io::write_offset(full_write, 1) == 1,
           "positional write permission takes precedence over append permission");
+    // A save is written over only while the disk holds a copy of the old one beside it.
+    check(io::room_to_replace(0, 64 * 1024) && !io::room_to_replace(0, 64 * 1024 - 1), "an empty file needs only the margin");
+    check(io::room_to_replace(1000, 64 * 1024 + 1000) && !io::room_to_replace(1001, 64 * 1024 + 1000), "a save needs its own size free");
+    check(!io::room_to_replace(std::numeric_limits<uint64_t>::max(), std::numeric_limits<uint64_t>::max()), "a huge size doesn't wrap");
     std::stringstream journal("old", std::ios::in | std::ios::out | std::ios::binary);
     uint64_t journal_offset = io::write_offset(append_only, 0);
     check(io::write(journal, journal_offset, "new", 3) && journal_offset == 3 && journal.str() == "oldnew",

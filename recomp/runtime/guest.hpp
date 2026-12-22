@@ -878,8 +878,12 @@ inline uint32_t cvtt_f32_i32(float f) {
 }
 // cvtss2si: round to nearest even (MXCSR default), same overflow rule.
 inline uint32_t cvt_f32_i32(float f) {
+#if defined(QILIN_MMX_SSE2)
+    return uint32_t(_mm_cvtss_si32(_mm_set_ss(f)));  // the instruction itself
+#else
     if (!(f >= -2147483648.0f && f < 2147483648.0f)) return 0x80000000u;
     return uint32_t(int32_t(std::nearbyint(f)));
+#endif
 }
 // Scalar SSE arithmetic with x86's NaN results, whatever the host CPU or the
 // compiler's operand order: a NaN operand propagates, quietened (the first
@@ -1260,19 +1264,40 @@ inline double x87_round(uint32_t cw, double a) {
     }
 }
 // fist/fistp: round by the control word's rounding mode; out of range (or
-// NaN) gives the integer indefinite.
+// NaN) gives the integer indefinite. On x86-64 to nearest and towards zero
+// (the C runtime's _ftol, every float-to-int cast) are SSE2's own
+// conversions, which give the same integers and the same indefinite: the
+// rounding is otherwise a call into the C library.
+#if defined(QILIN_MMX_SSE2)
+inline constexpr uint32_t kRoundingBits = 0xC00, kRoundNearest = 0, kRoundToZero = 0xC00;
+#endif
 inline uint16_t fist16(uint32_t cw, double a) {
+#if defined(QILIN_MMX_SSE2)
+    if (const uint32_t mode = cw & kRoundingBits; mode == kRoundNearest || mode == kRoundToZero) {
+        const __m128d x = _mm_set_sd(a);
+        const int32_t r = mode == kRoundNearest ? _mm_cvtsd_si32(x) : _mm_cvttsd_si32(x);
+        return r == int16_t(r) ? uint16_t(r) : uint16_t(0x8000u);
+    }
+#endif
     const double r = x87_round(cw, a);
     if (!(r >= -32768.0 && r <= 32767.0)) return 0x8000u;
     return uint16_t(int16_t(r));
 }
 inline uint32_t fist32(uint32_t cw, double a) {
+#if defined(QILIN_MMX_SSE2)
+    if ((cw & kRoundingBits) == kRoundNearest) return uint32_t(_mm_cvtsd_si32(_mm_set_sd(a)));
+    if ((cw & kRoundingBits) == kRoundToZero) return uint32_t(_mm_cvttsd_si32(_mm_set_sd(a)));
+#endif
     const double r = x87_round(cw, a);
     if (!(r >= -2147483648.0 && r <= 2147483647.0)) return 0x80000000u;
     return uint32_t(int32_t(r));
 }
 // fistp m64: the integer indefinite 0x8000000000000000 on overflow or NaN.
 inline uint64_t fist64(uint32_t cw, double a) {
+#if defined(QILIN_MMX_SSE2)
+    if ((cw & kRoundingBits) == kRoundNearest) return uint64_t(_mm_cvtsd_si64(_mm_set_sd(a)));
+    if ((cw & kRoundingBits) == kRoundToZero) return uint64_t(_mm_cvttsd_si64(_mm_set_sd(a)));
+#endif
     const double r = x87_round(cw, a);
     if (!(r >= -9223372036854775808.0 && r < 9223372036854775808.0)) return 0x8000000000000000ull;
     return uint64_t(int64_t(r));
