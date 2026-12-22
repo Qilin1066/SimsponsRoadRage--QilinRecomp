@@ -2255,13 +2255,13 @@ int main() {
             const Rect digits = {98, 167, 49, 83};
             float still = 0;
             for (uint64_t n = 0; n < 1000; ++n) {
-                const float pulse = n < 500 ? float(n % 7) : 6.0f;
+                const float pulse = n < 500 ? float(n % 12) : 11.0f;
                 const std::array<Rect, 2> pieces = {{{52 + pulse, 86 - pulse, 50 + pulse / 2, 78 - pulse / 2}, digits}};
                 host::hud::Placement at;
                 CHECK(host::hud::corner_placement(digits, pieces, 640, 480, 0.5f, 3, 3, &at, &steady, n));
                 if (n == 0) still = at.offset.x;
                 if (n < 500) CHECK(at.offset.x == still);
-                if (n == 999) CHECK(std::fabs(at.offset.x - (still - 3)) < 0.01f);
+                if (n == 999) CHECK(std::fabs(at.offset.x - (still - 5.5f)) < 0.01f);
             }
             // Another group in the same corner, further off, has its own edge.
             CHECK(steady.hold(true, true, 90, 49, 999, 640, 480).x == 90 && steady.hold(true, true, 58, 49, 999, 640, 480).x == 58);

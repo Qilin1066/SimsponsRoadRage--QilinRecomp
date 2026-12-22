@@ -167,7 +167,7 @@ inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width
 // The corners' outer edges held steady while a piece at one pulses: the edge
 // is the outermost of the last 128 to 256 frames (the caller's count: the
 // display's sixtieths of a second, so a faster frame rate holds no less long). (The clock beside the timer
-// swells and shrinks by 1% of the frame, and took the timer with it.) Groups
+// swells and shrinks by 1.6% of the frame, and took the timer with it.) Groups
 // further apart than that, or one that moves, each keep their own.
 class SteadyEdges {
 public:
@@ -181,7 +181,7 @@ public:
         const Offset seen{x, y};
         for (Held& h : held_) {
             const Offset edge = outer(h.before, h.now);
-            if (h.left != left || h.top != top || std::fabs(edge.x - x) > 0.015f * width || std::fabs(edge.y - y) > 0.015f * height) continue;
+            if (h.left != left || h.top != top || std::fabs(edge.x - x) > 0.03f * width || std::fabs(edge.y - y) > 0.02f * height) continue;
             if (h.span != span) h.before = h.now, h.now = seen, h.span = span;
             h.now = outer(h.now, seen);
             return outer(h.before, h.now);
