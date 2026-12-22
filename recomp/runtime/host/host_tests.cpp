@@ -2266,6 +2266,30 @@ int main() {
             // Another group in the same corner, further off, has its own edge.
             CHECK(steady.hold(true, true, 90, 49, 999, 640, 480).x == 90 && steady.hold(true, true, 58, 49, 999, 640, 480).x == 58);
         }
+        // Two players: each half of the frame is its player's view, and a
+        // piece is placed in the one it lies in; one across both keeps the frame.
+        {
+            using host::hud::Split;
+            CHECK(host::hud::split_of({0, 640, 0, 240}, 640, 480) == Split::Rows && host::hud::split_of({0, 640, 240, 480}, 640, 480) == Split::Rows);
+            CHECK(host::hud::split_of({0, 320, 0, 480}, 640, 480) == Split::Columns && host::hud::split_of({320, 640, 0, 480}, 640, 480) == Split::Columns);
+            CHECK(host::hud::split_of({0, 640, 0, 480}, 640, 480) == Split::None && host::hud::split_of({45, 170, 315, 440}, 640, 480) == Split::None);
+            CHECK(host::hud::split_of({0, 640, 120, 360}, 640, 480) == Split::None);  // half as high, but in the middle
+            const Rect whole = {0, 640, 0, 480}, lower = {0, 640, 240, 480}, right_view = {320, 640, 0, 480};
+            CHECK(host::hud::player_view(Split::None, {40, 80, 270, 290}, 640, 480) == whole);
+            CHECK(host::hud::player_view(Split::Rows, {40, 80, 270, 290}, 640, 480) == lower);
+            CHECK(host::hud::player_view(Split::Columns, {350, 400, 20, 40}, 640, 480) == right_view);
+            CHECK(host::hud::player_view(Split::Columns, {280, 360, 20, 40}, 640, 480) == whole);
+            CHECK(host::hud::squeeze_about(whole, 40, 80, false) == 0 && host::hud::squeeze_about(whole, 560, 600, false) == 640);
+            CHECK(host::hud::squeeze_about(whole, 40, 80, true) == 320 && host::hud::squeeze_about(whole, 300, 340, false) == 320);
+            CHECK(host::hud::squeeze_about(right_view, 330, 370, false) == 320 && host::hud::squeeze_about(right_view, 460, 500, false) == 480);
+            // The same timer in both players' corners lands alike in each.
+            const std::array<Rect, 2> timers = {{{40, 80, 30, 50}, {40, 80, 270, 290}}};
+            CHECK(host::hud::corner_placement_in({0, 640, 0, 240}, timers[0], timers, 0.75f, 5, 10, &placed));
+            CHECK(host::hud::corner_placement_in(lower, timers[1], timers, 0.75f, 5, 10, &twin));
+            CHECK(placed.offset.x == twin.offset.x && placed.offset.y == twin.offset.y && 270 + twin.offset.y == 264);
+            CHECK(host::hud::corner_placement_in(right_view, {580, 620, 30, 50}, timers, 0.75f, 0, 0, &placed));
+            CHECK(placed.about == 640 && std::fabs(640 + (620 - 640) * 0.75f + placed.offset.x - 638) < 1e-4f);
+        }
         // Mission Over (issue 11): the timer and the count, drawn before the
         // board, aren't on it though they touch it, wherever the timer's
         // digits move; the board's own pieces are, one over its side too.

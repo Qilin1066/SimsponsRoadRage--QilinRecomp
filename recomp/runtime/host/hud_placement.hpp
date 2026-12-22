@@ -76,6 +76,42 @@ inline const Rect* board_under(const Rect& piece, std::span<const Rect> drawn, f
     return nullptr;
 }
 
+// How two players share the frame: one view above the other, or side by side.
+enum class Split { None, Rows, Columns };
+
+// The split a viewport belongs to: exactly one half of the frame, a whole
+// side long.
+inline Split split_of(const Rect& viewport, float width, float height) {
+    const auto half = [](float from, float to, float whole) {
+        return std::fabs(to - from - whole / 2) <= 1 && (std::fabs(from) <= 1 || std::fabs(to - whole) <= 1);
+    };
+    const auto all = [](float from, float to, float whole) { return std::fabs(from) <= 1 && std::fabs(to - whole) <= 1; };
+    if (all(viewport[0], viewport[1], width) && half(viewport[2], viewport[3], height)) return Split::Rows;
+    if (half(viewport[0], viewport[1], width) && all(viewport[2], viewport[3], height)) return Split::Columns;
+    return Split::None;
+}
+
+// The view a piece belongs to: the player's half it lies in, or the whole
+// frame (one player, or a piece across both halves).
+inline Rect player_view(Split split, const Rect& piece, float width, float height) {
+    const float slack = 0.01f * height;
+    if (split == Split::Rows) {
+        if (piece[3] <= height / 2 + slack) return {0, width, 0, height / 2};
+        if (piece[2] >= height / 2 - slack) return {0, width, height / 2, height};
+    } else if (split == Split::Columns) {
+        if (piece[1] <= width / 2 + slack) return {0, width / 2, 0, height};
+        if (piece[0] >= width / 2 - slack) return {width / 2, width, 0, height};
+    }
+    return {0, width, 0, height};
+}
+
+// The x a piece from `lo` to `hi` is squeezed about in its view: the side
+// whose third its middle is in, else (or for `middle`) the view's middle.
+inline float squeeze_about(const Rect& view, float lo, float hi, bool middle) {
+    const float width = view[1] - view[0], centre = (lo + hi) * 0.5f - view[0];
+    return middle ? view[0] + width * 0.5f : centre < width / 3 ? view[0] : centre > width * 2 / 3 ? view[1] : view[0] + width * 0.5f;
+}
+
 // Nearby pieces form one rigid group: `group` grown by every piece of the
 // layout within 2% of the frame of it, until none is.
 inline Rect grown(Rect group, std::span<const Rect> layout, float width, float height) {
@@ -129,7 +165,8 @@ inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width
 }
 
 // The corners' outer edges held steady while a piece at one pulses: the edge
-// is the outermost of the last 128 to 256 frames. (The clock beside the timer
+// is the outermost of the last 128 to 256 frames (the caller's count: the
+// display's sixtieths of a second, so a faster frame rate holds no less long). (The clock beside the timer
 // swells and shrinks by 1% of the frame, and took the timer with it.) Groups
 // further apart than that, or one that moves, each keep their own.
 class SteadyEdges {
@@ -206,6 +243,21 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
     if (steady) edge = steady->hold(left, top, edge.x, edge.y, frame, width, height);
     const float side = out->about + (edge.x - out->about) * squeeze;  // on screen
     out->offset = {left ? margin_x - side : width - margin_x - side, (top ? margin_y : height - margin_y) - edge.y};
+    return true;
+}
+
+// corner_placement within a player's view: `group` and the layout's pieces
+// that lie in it are placed as if the view were the frame.
+inline bool corner_placement_in(const Rect& view, const Rect& group, std::span<const Rect> layout, float squeeze, unsigned inset_x,
+                                unsigned inset_y, Placement* out, SteadyEdges* steady = nullptr, uint64_t frame = 0) {
+    const auto within = [&](const Rect& r) { return Rect{r[0] - view[0], r[1] - view[0], r[2] - view[2], r[3] - view[2]}; };
+    const float width = view[1] - view[0], height = view[3] - view[2], slack = 0.02f * height;
+    std::vector<Rect> local;
+    local.reserve(layout.size());
+    for (const Rect& r : layout)
+        if (r[0] >= view[0] - slack && r[1] <= view[1] + slack && r[2] >= view[2] - slack && r[3] <= view[3] + slack) local.push_back(within(r));
+    if (!corner_placement(within(group), local, width, height, squeeze, inset_x, inset_y, out, steady, frame)) return false;
+    out->about += view[0];
     return true;
 }
 

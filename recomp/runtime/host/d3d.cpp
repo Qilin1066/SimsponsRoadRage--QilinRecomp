@@ -343,7 +343,11 @@ struct Device {
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
     std::vector<std::array<float, 4>> flat_now, flat_before;
-    mutable hud::SteadyEdges steady_edges;  // the custom HUD's corners
+    mutable std::array<hud::SteadyEdges, 3> steady_edges;  // the custom HUD's corners: the whole frame's, and each player's view's
+    // Road Rage's two-player races draw in two half-frame viewports, which
+    // nothing else of the game does (0x69B80): this frame, and the last.
+    hud::Split split_now = hud::Split::None, split_before = hud::Split::None;
+    hud::Split split() const { return split_now != hud::Split::None ? split_now : split_before; }
     // Flat draws as wide as the frame (0.9 of it) that don't reach both its
     // edges, this frame's and the last's: a picture drawn in one (the race's
     // GAME OVER bar with its sign and plug), left as drawn, as the pieces
@@ -1319,6 +1323,8 @@ void reset(rt::Context& c) {
     d.wide_before.clear();
     d.race_now = d.race_before = false;
     d.hud_minimap.reset();
+    d.split_now = d.split_before = hud::Split::None;
+    d.steady_edges = {};  // (in the old frame's pixels)
     host::call_guest(c, g_d3d_addresses->set_render_target, {d.frame_buffers[d.renderer->back_index()], d.depth});
     clear_target(c, d, 0, 0, kClearTarget | kClearZBuffer | kClearStencil, 0, 1.0f, 0);
     ret(c, 0, 4);
@@ -1925,6 +1931,16 @@ bool road_rage_custom_hud(const Device& d) {
            d.config.settings->hud_placement == platform::Settings::HudPlacement::Custom;
 }
 
+// A Road Rage piece's custom placement in its player's view.
+bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& piece, float squeeze, hud::Placement* out) {
+    const platform::Settings& s = *d.config.settings;
+    const bool whole = view[2] == 0 && view[0] == 0;
+    const size_t steady = d.split() == hud::Split::None || (whole && view[1] == float(d.width) && view[3] == float(d.height)) ? 0 : whole ? 1 : 2;
+    if (steady == 0)
+        return hud::corner_placement(piece, d.flat_before, view[1], view[3], squeeze, s.hud_inset_x, s.hud_inset_y, out, &d.steady_edges[0], d.vblanks);
+    return hud::corner_placement_in(view, piece, d.flat_before, squeeze, s.hud_inset_x, s.hud_inset_y, out, &d.steady_edges[steady], d.vblanks);
+}
+
 bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
     if (g_d3d_addresses == &kHitAndRunD3d) {
         hud::Rect r;
@@ -1946,14 +1962,14 @@ bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t 
     if (!vw || !vh || 2 * vw >= target_w || 2 * vh >= target_h) return false;
     const uint32_t target = ld(c, device_storage() + kDevRenderTarget);
     if (std::find(d.frame_buffers.begin(), d.frame_buffers.end(), target) == d.frame_buffers.end()) return false;
-    const float w = float(target_w), centre = float(vx) + float(vw) * 0.5f;
+    const hud::Rect map = {float(vx), float(vx + vw), float(vy), float(vy + vh)};
+    const hud::Rect view = hud::player_view(d.split(), map, float(target_w), float(target_h));
     out->k = squeezed ? (4.0f / 3.0f) / d.aspect : 1.0f;
-    out->about = hs->hud == platform::Settings::Hud::Middle ? w * 0.5f : centre < w / 3 ? 0.0f : centre > w * 2 / 3 ? w : w * 0.5f;
+    out->about = hud::squeeze_about(view, map[0], map[1], hs->hud == platform::Settings::Hud::Middle);
     // Custom placement: the map at its corner's insets, with its frame and
     // icons (the flat pieces about it, last frame) as one group.
     hud::Placement p;
-    if (custom && hud::corner_placement({float(vx), float(vx + vw), float(vy), float(vy + vh)}, d.flat_before, w, float(target_h), out->k,
-                                        hs->hud_inset_x, hs->hud_inset_y, &p, &d.steady_edges, d.swaps))
+    if (custom && road_rage_corner(d, view, map, out->k, &p))
         out->about = p.about, out->offset = p.offset;
     return true;
 }
@@ -2448,6 +2464,7 @@ void swap(rt::Context& c) {
     d.wide_before.swap(d.wide_now);
     d.wide_now.clear();
     d.race_before = std::exchange(d.race_now, false);
+    d.split_before = std::exchange(d.split_now, hud::Split::None);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
     if (d.swaps % 128 == 0) sweep_textures(d);
     if (d.swaps % 16 == 0)  // a run not drawn again within 16 frames starts over as new
@@ -5886,6 +5903,13 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const uint32_t drawn_into = ld(c, dev + boot_fields().render_target);
     const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
     note_hit_and_run_minimap(c, d, target_w, target_h);
+    hud::Rect viewport{};
+    if (frame_buffer && g_d3d_addresses == &kRoadRageD3d) {
+        const uint32_t vp = dev + boot_fields().viewport;
+        const float vx = float(ld(c, vp)), vy = float(ld(c, vp + 4));
+        viewport = {vx, vx + float(ld(c, vp + 8)), vy, vy + float(ld(c, vp + 12))};
+        if (d.split_now == hud::Split::None) d.split_now = hud::split_of(viewport, float(target_w), float(target_h));
+    }
 
     // The draw's state, translated (translate_state): the draw before's
     // translation when all it is made from is as it was then (StateInputs;
@@ -6109,11 +6133,18 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool squeeze_hud = hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f;
     const bool custom_hud = road_rage_custom_hud(d);
     if (flat && !native_flat && (squeeze_hud || custom_hud)) {
-        const float w = float(target_w);
         if (frame_buffer) flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
-        if (frame_buffer && (ld(c, dev + boot_fields().viewport) != 0 || ld(c, dev + boot_fields().viewport + 8) != target_w)) d.race_now = true;
-        const bool whole_width = frame_buffer && ld(c, dev + boot_fields().viewport) == 0 && ld(c, dev + boot_fields().viewport + 8) == target_w;
-        if (whole_width && flat_x1 - flat_x0 >= 0.9f * w && std::isfinite(flat_x0) && std::isfinite(flat_x1) && (flat_x0 > 0.02f * w || flat_x1 < 0.98f * w))
+        const uint32_t view_x = ld(c, dev + boot_fields().viewport), view_w = ld(c, dev + boot_fields().viewport + 8);
+        const hud::Split split = d.split();
+        if (frame_buffer && (view_x != 0 || view_w != target_w || split != hud::Split::None)) d.race_now = true;
+        // A viewport as wide as the frame, or as a player's view beside the other's.
+        const bool whole_width = frame_buffer && ((view_x == 0 && view_w == target_w) ||
+                                                  hud::split_of(viewport, float(target_w), float(target_h)) == hud::Split::Columns);
+        // The view the piece is placed in: the frame, or with two players the half it lies in.
+        hud::Rect view = hud::player_view(split, {flat_x0, flat_x1, flat_y0, flat_y1}, float(target_w), float(target_h));
+        const float w = view[1] - view[0];
+        if (whole_width && flat_x1 - flat_x0 >= 0.9f * w && std::isfinite(flat_x0) && std::isfinite(flat_x1) &&
+            (flat_x0 > view[0] + 0.02f * w || flat_x1 < view[1] - 0.02f * w))
             d.wide_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
         // A piece drawn on one of those stays with it: GAME OVER's light, on
         // its own, was squeezed to the middle off the stretched bar.
@@ -6130,6 +6161,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 grew = false;
                 for (const auto* list : {&d.flat_before, &d.flat_now})
                     for (const auto& r : *list) {
+                        if (split == hud::Split::Columns && (r[0] + r[1] > view[0] + view[1] + w || r[0] + r[1] < view[0] + view[1] - w))
+                            continue;  // the other player's
                         const float shared = std::min(r[3], flat_y1) - std::max(r[2], flat_y0);
                         if (shared <= 0.5f * std::min(h, r[3] - r[2]) || std::fabs(r[3] - r[2] - h) > 0.25f * std::max(h, r[3] - r[2]) ||
                             r[0] > hi + gap || r[1] < lo - gap)
@@ -6145,23 +6178,19 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             // went to the right edge, out of the board. The race's HUD, drawn
             // before the board, keeps its own place where the two touch.
             const hud::Rect* board = front_end ? nullptr
-                                               : hud::board_under({flat_x0, flat_x1, flat_y0, flat_y1}, d.flat_now, w, float(target_h));
-            if (board) lo = (*board)[0], hi = (*board)[1];
+                                               : hud::board_under({flat_x0, flat_x1, flat_y0, flat_y1}, d.flat_now, float(target_w), float(target_h));
+            if (board) lo = (*board)[0], hi = (*board)[1], view = hud::player_view(split, *board, float(target_w), float(target_h));
             // In the race, a row of pieces across the whole frame is a
             // backdrop drawn in tiles: it stays across the whole picture. (In
             // the front end a sign's pieces line up with the overhead wire's.)
-            if (hi - lo < 0.9f * w) {
-                const float centre = (lo + hi) * 0.5f;
+            if (hi - lo < 0.9f * (view[1] - view[0])) {
                 const float k = squeeze_hud ? (4.0f / 3.0f) / d.aspect : 1.0f;
-                float about = front_end || hs->hud == platform::Settings::Hud::Middle ? w * 0.5f
-                              : centre < w / 3                                       ? 0.0f
-                              : centre > w * 2 / 3                                   ? w
-                                                                                     : w * 0.5f;
+                float about = hud::squeeze_about(view, lo, hi, front_end || hs->hud == platform::Settings::Hud::Middle);
+                // (On a board, the board's corner: its pieces, at different
+                // heights, would each find another.)
+                const hud::Rect piece = board ? *board : hud::Rect{lo, hi, flat_y0, flat_y1};
                 hud::Placement p;
-                if (custom_hud && !front_end &&
-                    hud::corner_placement({lo, hi, flat_y0, flat_y1}, d.flat_before, w, float(target_h), k, hs->hud_inset_x,
-                                          hs->hud_inset_y, &p, &d.steady_edges, d.swaps))
-                    about = p.about, hud_offset = p.offset;
+                if (custom_hud && !front_end && road_rage_corner(d, view, piece, k, &p)) about = p.about, hud_offset = p.offset;
                 vsu[gfx::nv2a::kVsPixels * 4 + 1] = k;
                 vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
             }
