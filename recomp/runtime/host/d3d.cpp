@@ -2135,7 +2135,7 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     if (d.config.window) {
         uint32_t ww = 0, wh = 0;
         d.config.window->pixel_size(&ww, &wh);
-        if (ww && wh) shown = std::min(wh, uint32_t(float(ww) / aspect));
+        if (ww && wh) shown = s->scaling == platform::Settings::Scaling::Stretch ? wh : std::min(wh, uint32_t(float(ww) / aspect));
     }
     uint32_t sx = 1, sy = 1;
     platform::resolution_scale(*s, aspect, shown, &sx, &sy);
@@ -5310,7 +5310,7 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
             const float across = length_off_w(m), down = length_off_w(m + 4);
             if (!(across > 0) || !(down > 0)) unmodelled(fn, "a vertex program's perspective with a row along w alone");
             aspect = down / across;
-            if (g_d3d_addresses == &kHitAndRunD3d) horizontal_cotangent = across / std::sqrt(ww);
+            horizontal_cotangent = across / std::sqrt(ww);
         }
     }
     if (ortho) return true;
@@ -5328,9 +5328,12 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
     if (!(d.aspect > 4.0f / 3.0f + 1e-3f)) return false;
     const float screen_shape = float(d.width) / float(d.height);
     const bool camera = camera_aspect(aspect), screen = std::fabs(aspect - screen_shape) <= 1e-3f * screen_shape;
-    if (camera == screen)
-        unmodelled(fn, strf("a %s perspective of aspect %g that is %s (swap %u)", fixed_function ? "fixed-function" : "vertex program's",
-                            double(aspect), camera ? "both a camera's and the game's screen's" : "neither a camera's nor the game's screen's", d.swaps));
+    // A camera can be widened to the screen's own 4:3 (two players side by
+    // side, 16/15, on a 5:3 picture): the screen's is the one 90 degrees across.
+    if (camera && screen) return std::fabs(horizontal_cotangent - 1.0f) <= 1e-3f;
+    if (!camera && !screen)
+        unmodelled(fn, strf("a %s perspective of aspect %g that is neither a camera's nor the game's screen's (swap %u)",
+                            fixed_function ? "fixed-function" : "vertex program's", double(aspect), d.swaps));
     return screen;
 }
 

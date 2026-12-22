@@ -65,6 +65,10 @@ constexpr uint32_t kCameraFov = 0x50, kCameraAspect = 0x54;
 // tPointCamera, tVectorCamera.
 constexpr uint32_t kCameraVtables[] = {0x1C456C, 0x1C2534, 0x1C51E4};
 constexpr float k43 = 4.0f / 3.0f;
+// The aspects the game's own code gives (the list above). One of them is the
+// game's even where another camera's widened aspect is the same number, as on
+// a 5:3 picture: 16/15 side by side widens to 4/3, one player's own.
+constexpr uint32_t kGameAspects[] = {0x3FAAAAAB, 0x3FAAAA8F, 0x402AAAAB, 0x3F7851EC, 0x3F888889};
 
 float g_aspect = k43;     // the shape being drawn for
 bool g_setting = false;   // rewiden_cameras is calling SetFOV
@@ -305,7 +309,7 @@ void projection_built(rt::Context& c) {
     if (const auto it = g_cameras.find(camera); it != g_cameras.end() && aspect == it->second.set_aspect && aspect != it->second.aspect) {
         if (fov == it->second.set_fov) return;  // set again from its own widened values
         own = it->second.aspect;  // a new fov with the aspect read back (a camera animation's, 0xC8B5C)
-    } else if (g_given.contains(aspect)) {
+    } else if (g_given.contains(aspect) && !std::ranges::contains(kGameAspects, aspect)) {
         stop(c, camera, fov, aspect, "an aspect widened here for another camera");
     }
     const auto [f, a] = widened(fov, own);

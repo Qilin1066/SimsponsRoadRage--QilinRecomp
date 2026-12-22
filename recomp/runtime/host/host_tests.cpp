@@ -2000,6 +2000,25 @@ int main() {
         }
     }
 
+    // Road Rage's side-by-side cameras (16/15) widen to exactly 4/3 on a 5:3
+    // picture. A camera then given the game's own 4/3 is widened as ever.
+    {
+        Guest g;
+        const rt::Mem m{g.c.mem, g.c.mem_size};
+        host::set_game_aspect(m, 5.0f / 3.0f, false);
+        const auto given = [&](uint32_t camera, float fov, uint32_t aspect) {
+            g.c.ecx = camera, g.c.esp = 0xE0000;
+            g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(fov));
+            g.put32(g.c.esp + 8, aspect);
+            host::projection_built(g.c);
+            return g.u32(g.c.esp + 8);
+        };
+        CHECK(given(0x8000, 0.8378f, 0x3F888889) == 0x3FAAAAAB);
+        CHECK(std::fabs(std::bit_cast<float>(given(0x8100, 1.2217f, 0x3FAAAAAB)) - 5.0f / 3.0f) < 1e-5f);
+        CHECK(host::camera_aspect(4.0f / 3.0f) && host::camera_aspect(5.0f / 3.0f));
+        host::set_game_aspect(m, 4.0f / 3.0f, false);
+    }
+
     // World render distance is scoped to the world view and visibility query.
     {
         Guest g;
