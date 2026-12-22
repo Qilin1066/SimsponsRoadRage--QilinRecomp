@@ -76,6 +76,10 @@ public:
     bool want_dump(const std::string& name) const { return !dump_.empty() && !dumped_.contains(name); }
     void dump(const std::string& name, uint32_t width, uint32_t height, std::vector<uint32_t> rgba);
     uint32_t replaced() const { return replaced_; }
+    // The decoded replacements kept once drawn, in bytes: past it the ones
+    // longest unused are let go at update() (the GPU has them), and read
+    // again if a texture needs one afresh.
+    void keep_at_most(size_t bytes) { kept_budget_ = bytes; }
     // Until the worker has nothing left to do (tests).
     void wait_idle();
 
@@ -89,7 +93,14 @@ private:
     // Direct3D's thread's.
     std::filesystem::path load_, dump_;
     std::unordered_map<std::string, std::filesystem::path> index_;
-    std::unordered_map<std::string, std::unique_ptr<PackImage>> ready_;
+    struct Ready {
+        std::unique_ptr<PackImage> image;
+        uint64_t drawn = 0;  // draws_ when last taken (0: never)
+        size_t bytes() const { return image->pixels.capacity() * sizeof(uint32_t); }
+    };
+    std::unordered_map<std::string, Ready> ready_;
+    size_t ready_bytes_ = 0, kept_budget_ = size_t{256} << 20;
+    uint64_t draws_ = 0;
     std::unordered_set<std::string> requested_, dumped_;
     uint64_t generation_ = 0;
     uint32_t replaced_ = 0;

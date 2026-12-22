@@ -293,6 +293,7 @@ bool TexturePacks::update() {
             }
 
             index_.clear(), ready_.clear(), requested_.clear();
+            ready_bytes_ = 0;
             // Index regular files recursively. For duplicate names, use a
             // stable relative-path order independent of directory enumeration.
             std::error_code ec;
@@ -338,12 +339,30 @@ bool TexturePacks::update() {
         done.swap(done_), generations.swap(done_generation_);
     }
     for (size_t i = 0; i < done.size(); ++i)
-        if (generations[i] == generation_ && done[i].second) ready_[done[i].first] = std::move(done[i].second);
+        if (generations[i] == generation_ && done[i].second) {
+            Ready& kept = ready_[done[i].first];
+            kept = {std::move(done[i].second), 0};
+            ready_bytes_ += kept.bytes();
+        }
+    // A pack of large pictures decoded whole is gigabytes: those already
+    // drawn go, the longest unused first (one never drawn is still wanted).
+    while (ready_bytes_ > kept_budget_) {
+        auto oldest = ready_.end();
+        for (auto it = ready_.begin(); it != ready_.end(); ++it)
+            if (it->second.drawn && (oldest == ready_.end() || it->second.drawn < oldest->second.drawn)) oldest = it;
+        if (oldest == ready_.end()) break;
+        ready_bytes_ -= oldest->second.bytes();
+        requested_.erase(oldest->first);
+        ready_.erase(oldest);
+    }
     return false;
 }
 
 const PackImage* TexturePacks::replacement(const std::string& name, bool mipmapped) {
-    if (const auto it = ready_.find(name); it != ready_.end()) return ++replaced_, it->second.get();
+    if (const auto it = ready_.find(name); it != ready_.end()) {
+        it->second.drawn = ++draws_;
+        return ++replaced_, it->second.image.get();
+    }
     const auto file = index_.find(name);
     if (file == index_.end() || !requested_.insert(name).second) return nullptr;
     {

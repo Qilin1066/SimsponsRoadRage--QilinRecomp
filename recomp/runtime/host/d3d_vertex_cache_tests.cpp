@@ -58,6 +58,14 @@ int main() {
             const host::PackImage* p = packs.replacement(name_good, false);
             REQUIRE(p && p->width == 4 && p->height == 2 && p->levels == 1 && p->pixels.size() == 8);
             REQUIRE(std::memcmp(p->pixels.data(), good.rgba.data(), good.rgba.size()) == 0);
+            // Past the memory allowed, one already drawn is let go, and read
+            // again when asked for; one not drawn yet is kept.
+            packs.keep_at_most(16);
+            REQUIRE(!packs.update() && !packs.ready(name_good));
+            REQUIRE(packs.replacement(name_good, false) == nullptr);
+            packs.wait_idle();
+            REQUIRE(!packs.update() && packs.ready(name_good));
+            REQUIRE(!packs.update() && packs.replacement(name_good, false) != nullptr);
         }
         std::error_code ec;
         fs::remove_all(dir, ec);
