@@ -287,6 +287,7 @@ public:
     // What a direct call to it adds to esp, if proven (Lifter::stack_pops).
     // Instead of run().
     std::optional<uint32_t> stack_pops(const std::unordered_map<uint32_t, uint32_t>& known);
+    void set_comments(bool comments) { comments_ = comments; }
     // Those of its direct callees (Lifter::set_stack).
     void set_pops(const std::unordered_map<uint32_t, uint32_t>* pops) { pops_ = pops; }
     // What the generated code references (Lifter::Refs), once run.
@@ -544,6 +545,7 @@ private:
     bool esp0_ = false;     // needs its entry esp (a call that may return past it)
     bool x87_locals_;       // may keep the x87 stack in locals
     bool inline_mode_;      // emitting il_XXXXXXXX (Lifter::lift_inline): byref() are the caller's locals
+    bool comments_ = true;  // each instruction's disassembly beside its code
     bool fstatic_ = false;  // does: fd_ holds each instruction's depth
     std::vector<int> fd_;   // the x87 depth at each instruction, relative to fb
     int fd_now_ = 0;        // the depth as the current instruction is emitted
@@ -2819,7 +2821,7 @@ std::string FnEmitter::run() {
             out_ += std::format("L_{:08X}:;\n", i.addr);
             fnar_ = 0;  // other paths meet here
         }
-        out_ += std::format("    // {:08X}  {}\n", i.addr, dec_.format(i));
+        if (comments_) out_ += std::format("    // {:08X}  {}\n", i.addr, dec_.format(i));
         df_now_ = df[k] == 0xFF ? 0 : df[k];
         cur_ = k;
         if (fstatic_) fd_now_ = fd_[k];
@@ -2838,7 +2840,8 @@ std::string FnEmitter::run() {
     if (inline_mode_ && (!callees_.empty() || opaque_ || calls_ || esp0_ || flags_in(f_.start) || flags_out(f_.start) ||
                          (conv_ && conv_->stack_glue.contains(f_.start))))
         throw Abort{{LiftFailure::Kind::Unsupported, f_.start, {}, {}, "not a leaf: it can't run inline"}};
-    for (int k = 0; k < 8; ++k) {  // MMX registers: locals, synced by sync (mm_used_)
+    const bool any_mm = out_.contains("c.mm[");  // (few functions have any)
+    for (int k = 0; any_mm && k < 8; ++k) {  // MMX registers: locals, synced by sync (mm_used_)
         const std::string in_context = std::format("c.mm[{}]", k), local = std::format("mm{}", k);
         if (out_.find(in_context) == std::string::npos) continue;
         mm_used_ |= uint8_t(1u << k);
@@ -2982,37 +2985,46 @@ std::optional<uint32_t> Lifter::stack_pops(const Function& f, const std::unorder
 
 std::unordered_map<uint32_t, uint32_t> Lifter::stack_effects(const std::vector<Function>& fns) {
     std::unordered_map<uint32_t, uint32_t> pops;
-    std::vector<const Function*> left;
-    for (const Function& f : fns) left.push_back(&f);
-    // Each round proves those whose callees the rounds before proved; a
-    // function proven stays so, and it ends when a round proves none.
+    // Which functions name each address in a call or a jump: all that
+    // stack_pops reads of `pops`, so nothing else can change its answer.
+    std::unordered_map<uint32_t, std::vector<size_t>> users;
+    for (size_t k = 0; k < fns.size(); ++k)
+        for (const uint32_t a : fns[k].insns)
+            if (const Insn* i = dec_.decode(a))
+                if (const auto t = i->rel_target())
+                    if (auto& u = users[*t]; u.empty() || u.back() != k) u.push_back(k);
+    // Each round proves those whose callees were proved before; a function
+    // proven stays so, and it ends when a round proves none.
+    std::vector<bool> proven(fns.size()), stale(fns.size(), true);
     for (bool more = true; more;) {
         more = false;
-        std::vector<const Function*> still;
-        for (const Function* f : left) {
-            if (const auto p = stack_pops(*f, pops)) {
-                pops.emplace(f->start, *p);
-                more = true;
-            } else {
-                still.push_back(f);
-            }
+        for (size_t k = 0; k < fns.size(); ++k) {
+            if (proven[k] || !stale[k]) continue;
+            stale[k] = false;
+            const auto p = stack_pops(fns[k], pops);
+            if (!p) continue;
+            pops.emplace(fns[k].start, *p);
+            proven[k] = more = true;
+            if (const auto u = users.find(fns[k].start); u != users.end())
+                for (const size_t caller : u->second) stale[caller] = true;
         }
-        left = std::move(still);
     }
     return pops;
 }
 
-std::expected<std::string, LiftFailure> Lifter::lift(const Function& f, Refs* refs) {
+std::expected<std::string, LiftFailure> Lifter::lift(const Function& f, Refs* refs, bool comments) {
     try {
         try {
             FnEmitter e(dec_, f, conv_, true, touched_, inline_, false);
             e.set_pops(pops_);
+            e.set_comments(comments);
             std::string s = e.run();
             if (refs) e.refs(*refs);
             return s;
         } catch (const X87Dynamic&) {
             FnEmitter e(dec_, f, conv_, false, touched_, inline_, false);  // the x87 stack in the Context
             e.set_pops(pops_);
+            e.set_comments(comments);
             std::string s = e.run();
             if (refs) e.refs(*refs);
             return s;

@@ -180,6 +180,49 @@ void test_input_hardening() {
         const auto extracted = extract_xiso(*empty, iso, top / "out", "audio");
         CHECK(extracted && extracted->files == 0 && fs::is_directory(top / "out" / "audio"));
     }
+    // Files needing more room than any drive has: refused before one is written.
+    {
+        auto big = make_disc();
+        big.resize(85 * 2048);
+        put32(big, 32 * 2048 + 24, 8 * 32);
+        std::vector<std::pair<uint32_t, DiscEntry>> root, children;
+        for (uint32_t i = 0; i < 8; ++i)
+            root.push_back({i * 32, {"d" + std::to_string(i), 0, uint16_t(i == 7 ? 0 : (i + 1) * 8), 50, 2048 * 32, 0x10}});
+        for (uint32_t i = 0; i < 2048; ++i)
+            children.push_back({i * 32, {"f" + std::to_string(i), 0, uint16_t(i == 2047 ? 0 : (i + 1) * 8), 1, UINT32_MAX, 0x20}});
+        put_dir(big, 0, 33, root);
+        put_dir(big, 0, 50, children);
+        const auto huge = Xiso::open(reader(big), uint64_t(8) << 30);
+        CHECK(huge.has_value());
+        if (huge) {
+            const auto extracted = extract_xiso(*huge, iso, top / "huge", {});
+            CHECK(!extracted && extracted.error().contains("not enough room"));
+            CHECK(fs::is_empty(top / "huge"));
+        }
+    }
+    // Stopped partway (here, a file that can't be read): no default.xbe, which
+    // comes last, so what was written isn't taken for the disc. What an
+    // earlier stopped extraction left goes; a fresh one (another is running) stays.
+    {
+        const auto full = make_disc();
+        const auto torn = Xiso::open([&](uint64_t offset, std::span<uint8_t> out) {
+            return offset != 36 * 2048 && reader(full)(offset, out);
+        }, full.size());
+        CHECK(torn.has_value());
+        const fs::path stopped = top / "stopped";
+        for (const char* left : {".qilin-extract-0", ".qilin-extract-1"}) {
+            fs::create_directories(stopped / left);
+            write(stopped / left / "payload", std::string("part"));
+        }
+        fs::last_write_time(stopped / ".qilin-extract-0" / "payload", fs::file_time_type::clock::now() - std::chrono::hours(3));
+        if (torn) {
+            const auto extracted = extract_xiso(*torn, iso, stopped, {});
+            CHECK(!extracted && extracted.error().contains("default.xbe"));
+            CHECK(fs::is_regular_file(stopped / "audio" / "Track01.wma") && fs::is_regular_file(stopped / "media.dat"));
+            CHECK(!fs::exists(stopped / "default.xbe") && !fs::exists(stopped / ".qilin-extract-0"));
+            CHECK(fs::exists(stopped / ".qilin-extract-1" / "payload"));
+        }
+    }
     // --only from the disc's root, as `qilin disc` lists it ("/audio/").
     {
         const auto full = make_disc();

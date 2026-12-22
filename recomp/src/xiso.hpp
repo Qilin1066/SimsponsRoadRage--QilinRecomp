@@ -45,8 +45,16 @@ public:
     // Reads `out.size()` bytes at `offset`; false if they aren't all there.
     using ReadFn = std::function<bool(uint64_t offset, std::span<uint8_t> out)>;
 
-    // Recognizes an Xbox volume without reading its directory tree.
+    // Recognizes an Xbox volume without reading its directory tree. A later
+    // part of a split image (first_part) isn't one by itself.
     static bool has_volume_descriptor(const std::filesystem::path& path);
+    // A split image's first part, for any of its parts (NAME.1.iso, NAME.2.iso, ...;
+    // the same with .xiso; NAME.001, NAME.002, ...); any other path as it is.
+    static std::filesystem::path first_part(const std::filesystem::path& path);
+    // What a file that isn't an Xbox disc image is, by its own signature, with
+    // what to do ("a zip archive: unpack it, ..."); empty when it isn't known.
+    static std::string other_format(const std::filesystem::path& path);
+    // A split image is read as one, whichever of its parts is given.
     // File-backed reads can run concurrently, including through copies of the Xiso.
     static std::expected<Xiso, std::string> open(const std::string& path);
     // A supplied reader is responsible for its own synchronization.
@@ -66,6 +74,7 @@ public:
 
 private:
     std::expected<void, std::string> walk(uint32_t sector, uint32_t size, const std::string& prefix, int depth);
+    std::string outside(const std::string& what, uint32_t sector, uint32_t size) const;
 
     ReadFn read_;
     uint64_t size_ = 0, partition_ = 0;
@@ -75,6 +84,9 @@ private:
 };
 
 // Extracts whole files below root; optional "only" matches a disc file or directory.
+// The room it needs is checked before anything is written, and the root's
+// default.xbe is written last: a folder an interrupted extraction left has
+// none, so it isn't taken for a whole disc.
 std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const std::filesystem::path& image,
                                                        const std::filesystem::path& root, std::string_view only);
 

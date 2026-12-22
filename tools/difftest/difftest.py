@@ -1235,9 +1235,14 @@ def main():
     probe = C.CDLL(lib)
     probe.qd_function_addr.restype = C.c_uint32
     funcs = [probe.qd_function_addr(i) for i in range(probe.qd_function_count())]
+    if not funcs:
+        sys.exit("difftest: the library has no lifted functions")
     range_bounds = list(funcs)  # every lifted entry, before any filter
     if args.test:
         want = {int(x, 16) for x in args.test.split(",")}
+        missing = want - set(funcs)
+        if missing:  # a mistyped address tested nothing and passed
+            sys.exit("difftest: no lifted function starts at " + ", ".join(f"{a:08X}" for a in sorted(missing)))
         funcs = [f for f in funcs if f in want]
     if args.limit:
         funcs = funcs[:args.limit]

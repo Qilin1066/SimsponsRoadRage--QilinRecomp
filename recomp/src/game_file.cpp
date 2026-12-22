@@ -29,7 +29,7 @@ std::expected<std::vector<uint8_t>, std::string> read_xbe_file(const std::filesy
 }
 
 bool is_disc_image(const std::string& path) {
-    return Xiso::has_volume_descriptor(existing_any_case(native_path(path)));
+    return Xiso::has_volume_descriptor(Xiso::first_part(existing_any_case(native_path(path))));
 }
 
 std::expected<fs::path, std::string> find_extracted_xbe(const fs::path& folder) {
@@ -67,7 +67,7 @@ bool has_non_xbe_prefix(const fs::path& path) {
 }  // namespace
 
 std::expected<std::vector<uint8_t>, std::string> load_game_executable(const std::string& path) {
-    const fs::path p = existing_any_case(native_path(path));
+    const fs::path p = Xiso::first_part(existing_any_case(native_path(path)));
     std::error_code ec;
     const auto status = fs::status(p, ec);
     if (fs::is_directory(status)) {

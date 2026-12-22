@@ -1,5 +1,6 @@
 package io.github.qilin1066.roadrage;
 
+import android.app.ActivityManager;
 import android.content.Context;
 import android.util.Log;
 import java.io.BufferedInputStream;
@@ -21,11 +22,18 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 final class DeviceBuild {
     // The CPU the app's libraries were installed for: ARM64 on a phone, x86_64 in CI's emulator
@@ -164,8 +172,38 @@ final class DeviceBuild {
         }
     }
 
+    // The recompiler, with what it said as the error: `identify`'s message, or an error's line. The player was
+    // only told "Disc check failed (3). See the build log." for another game's or release's disc.
+    static void runQilin(Context context, Path directory, String stage, List<String> args)
+            throws IOException, InterruptedException {
+        try {
+            run(context, directory, stage, args);
+        } catch (IOException e) {
+            String said = lastWords(context, stage);
+            throw said.isEmpty() ? e : new IOException(said, e);
+        }
+    }
+
+    private static String lastWords(Context context, String stage) {
+        try {
+            String said = "";
+            for (String line : readText(log(context).toPath()).split("\n")) {
+                if (line.equals(stage)) said = "";  // (an earlier run's)
+                else if (line.startsWith("{")) said = new JSONObject(line).optString("message", said);
+                else if (line.startsWith("qilin: error: ")) said = line.substring("qilin: error: ".length());
+            }
+            return said;
+        } catch (IOException | JSONException e) {
+            return "";
+        }
+    }
+
     static void checkDisc(Context context, File disc) throws IOException, InterruptedException {
         DeviceRecipe.checkDisc(context, work(context), disc);
+    }
+
+    static void extractDisc(Context context, File image, File folder) throws IOException, InterruptedException {
+        DeviceRecipe.extract(context, work(context), image, folder);
     }
 
     interface LockedOperation {
@@ -292,6 +330,53 @@ final class DeviceBuild {
         }
     }
 
+    // How many files to compile at once: one takes up to 800 MB (games.sh's compile_memory_mb), and two of the
+    // processor's cores stay free for the system.
+    private static int compileJobs(Context context, int files) {
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
+        long room = Math.min(memory.availMem / (800L << 20), Runtime.getRuntime().availableProcessors() - 2);
+        return (int) Math.max(1, Math.min(room, files));
+    }
+
+    // Runs every compile, several at once; the first that fails stops the rest.
+    private static void compileAll(Context context, Path stage, List<List<String>> compiles, Consumer<String> progress)
+            throws IOException, InterruptedException {
+        ExecutorService pool = Executors.newFixedThreadPool(compileJobs(context, compiles.size()));
+        try {
+            ExecutorCompletionService<Void> finished = new ExecutorCompletionService<>(pool);
+            for (List<String> compile : compiles) {
+                finished.submit(() -> {
+                    run(context, stage, "Native compilation", compile);
+                    return null;
+                });
+            }
+            for (int done = 0; done < compiles.size(); ++done) {
+                progress.accept("Compiling: " + done + " of " + compiles.size() + " files done…");
+                try {
+                    finished.take().get();
+                } catch (ExecutionException e) {
+                    Throwable cause = e.getCause();
+                    if (cause instanceof IOException) throw (IOException) cause;
+                    if (cause instanceof InterruptedException) throw (InterruptedException) cause;
+                    throw new IOException("Native compilation failed: " + cause, cause);
+                }
+            }
+        } finally {
+            // The compilers still running stop (run() ends them) before the folder they write to goes.
+            pool.shutdownNow();
+            boolean interrupted = false;
+            while (!pool.isTerminated()) {
+                try {
+                    pool.awaitTermination(1, TimeUnit.MINUTES);
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
     // The sources compiled and linked with the runtime into libmain.so in the stage folder: the same
     // steps for the game's generated code and for the self-test.
     private static Path compileAndLink(Context context, Path kit, Path stage, Path generated, List<Path> sources,
@@ -299,10 +384,10 @@ final class DeviceBuild {
         String clang = tool(context, "qilin_clang").getPath();
         Path include = kit.resolve("sysroot/usr/include");
         List<String> objects = new ArrayList<>();
+        List<List<String>> compiles = new ArrayList<>();
         for (int i = 0; i < sources.size(); ++i) {
             Path source = sources.get(i);
             String object = stage.resolve("chunk-" + i + ".o").toString();
-            progress.accept("Compiling " + (i + 1) + " of " + sources.size() + " files…");
             List<String> compile = new ArrayList<>(List.of(clang, "clang", "--target=" + PLATFORM,
                 "-std=c++23", "-O2", "-DNDEBUG", "-fPIC", "-ffp-contract=off", "-w", "-nostdinc",
                 "-isystem", include.resolve("c++/v1").toString(),
@@ -311,9 +396,10 @@ final class DeviceBuild {
                 "-I", kit.resolve("include").toString(), "-I", generated.toString()));
             compile.addAll(DeviceRecipe.compilerFlags());
             compile.addAll(List.of("-c", source.toString(), "-o", object));
-            run(context, stage, "Native compilation", compile);
+            compiles.add(compile);
             objects.add(object);
         }
+        compileAll(context, stage, compiles, progress);
         progress.accept("Linking the game runtime…");
         Path abiLib = kit.resolve("sysroot/usr/lib").resolve(TRIPLE);
         Path apiLib = abiLib.resolve("33");

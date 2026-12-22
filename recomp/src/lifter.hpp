@@ -91,7 +91,9 @@ public:
     // forwards to rt::call_unlifted (qilin lift generates those).
     // With `refs`, what the generated function references is reported too.
     struct Refs;
-    std::expected<std::string, LiftFailure> lift(const Function& f, Refs* refs = nullptr);
+    // `comments`: each instruction's disassembly beside its code. Without
+    // them (a pass whose text isn't kept) nothing else differs.
+    std::expected<std::string, LiftFailure> lift(const Function& f, Refs* refs = nullptr, bool comments = true);
 
     // What a lifted function's code can read or write of the Context's
     // registers: the general registers (bits 0-7, eax..edi), xmm0-7 (bits
@@ -152,8 +154,9 @@ public:
     // differ, a call that may return past f, a jump through dispatch, and
     // the conventions' stack glue, returns_past_caller and hooked functions.
     std::optional<uint32_t> stack_pops(const Function& f, const std::unordered_map<uint32_t, uint32_t>& known);
-    // stack_pops for every function, each round with the last's results,
-    // until a round proves no more (set_touched first).
+    // stack_pops for every function, in rounds, until a round proves no more
+    // (set_touched first). After the first, only a function with a callee or
+    // tail-call target proven since its last try is tried again.
     std::unordered_map<uint32_t, uint32_t> stack_effects(const std::vector<Function>& fns);
     // Given those, esp after a direct call to one is computed, not read
     // back from the Context (the map must outlive the Lifter's use of it).

@@ -88,7 +88,7 @@ In F1, tick **Original** to compare the original picture with your current displ
 
 | Part | State |
 |---|---|
-| Disc image reader (full-disc dump or game partition) | ✅ tested on synthetic images, malformed ones included |
+| Disc image reader (full-disc dump, game partition or split image) | ✅ tested on synthetic images, malformed ones included |
 | XBE loader, the supported build recognised by SHA-256 | ✅ reads the game; the USA release's hash is recorded |
 | x86 decoder (Zydis, vendored) | ✅ agrees with LLVM on all 494,978 reachable instructions |
 | Function discovery, control flow and byte coverage | ✅ `.text` mapped into regions with evidence; no unknown byte in lifted code, every jump table in it proven ([`docs/code-analysis.md`](docs/code-analysis.md)) |
@@ -117,23 +117,23 @@ Each release on the [Releases page](https://github.com/Qilin1066/SimsponsRoadRag
 | Linux x86-64 (glibc 2.35 or later) | `SimsponsRoadRage--QilinRecomp-<version>-linux-x86_64.tar.gz` | unpack it, double-click **Play Road Rage** |
 | Linux ARM64: Raspberry Pi 4 or 5 (64-bit Raspberry Pi OS) | `SimsponsRoadRage--QilinRecomp-<version>-linux-arm64.tar.gz` | the same |
 | macOS 14.5 or later, Apple silicon or Intel | `SimsponsRoadRage--QilinRecomp-<version>-macos.dmg` | drag the app onto Applications and open it; the first time, Privacy & Security's **Open Anyway** |
-| Android 13 or newer, ARM64, Vulkan 1.3 | `SimsponsRoadRage--QilinRecomp-<version>-android.apk` | install it, choose your disc folder, tap **Build game** (**On Android**, below) |
+| Android 13 or newer, ARM64, Vulkan 1.3 | `SimsponsRoadRage--QilinRecomp-<version>-android.apk` | install it, choose your disc folder or image, tap **Build game** (**On Android**, below) |
 
-Choose an Xbox disc image or its extracted folder, or drag either onto the window. The first start builds the game from it on your computer, in a few minutes (longer on a Raspberry Pi); after that, **Play** starts it. Each download's `README.txt` has the details, the controls and where saves go. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere. The game's code is built from your copy and never distributed. [`docs/platforms.md`](docs/platforms.md) describes the downloads.
+Choose an Xbox disc image or its extracted folder, or drag either onto the window. An image split in parts (`.1.iso` and `.2.iso`, or `.001`, `.002` and so on) works too: keep the parts together in one folder and choose the first. An image inside a `.zip`, `.7z` or `.rar`, or in a compressed format such as CSO, CCI or CHD, has to be unpacked to an ISO first. The first start builds the game from it on your computer, in a few minutes (longer on a Raspberry Pi); after that, **Play** starts it. Each download's `README.txt` has the details, the controls and where saves go. Windows and Linux bring their own compiler (LLVM-MinGW, zig); a Mac uses Apple's command line tools, which the app offers to install. A graphics driver with Vulkan 1.3 is needed everywhere. The game's code is built from your copy and never distributed. [`docs/platforms.md`](docs/platforms.md) describes the downloads.
 
 ### On Android
 
-Each release has an Android app, `SimsponsRoadRage--QilinRecomp-<version>-android.apk`, that builds the game on the phone or tablet itself from your own disc: no PC is needed. It needs Android 13 or newer on ARM64 with a Vulkan 1.3 driver, and a game controller to play. Copy the APK to the device and open it to install it (Android asks you to allow installs from the app you opened it with). In the app (The Simpsons: Road Rage), choose the folder you extracted your USA disc into (the one holding `default.xbe`); it is copied into the app and checked. Then **Build game** recompiles and compiles it there, which takes a while on a phone, and **Play** starts it. The app is signed with the project's own key, the same for every release, so each new version installs over the last and keeps your build's files. The earlier preview APK (`android-on-device-preview`) was signed differently: uninstall it before installing this one. CI builds the APK and runs its on-device toolchain in an Android emulator before each release (`.github/workflows/android-apk.yml`); like the other downloads it holds none of the game's code.
+Each release has an Android app, `SimsponsRoadRage--QilinRecomp-<version>-android.apk`, that builds the game on the phone or tablet itself from your own disc: no PC is needed. It needs Android 13 or newer on ARM64 with a Vulkan 1.3 driver, and a game controller to play. Copy the APK to the device and open it to install it (Android asks you to allow installs from the app you opened it with). In the app (The Simpsons: Road Rage), choose the folder you extracted your USA disc into (the one holding `default.xbe`), or **Choose disc image** for its `.iso`, which needs free space for the image and the extracted files together while it is prepared; either is copied into the app and checked. Keep the app open while it copies and builds. Then **Build game** recompiles and compiles it there, which takes a while on a phone, and **Play** starts it. The app is signed with the project's own key, the same for every release, so each new version installs over the last and keeps your build's files. The earlier preview APK (`android-on-device-preview`) was signed differently: uninstall it before installing this one. CI builds the APK and runs its on-device toolchain in an Android emulator before each release (`.github/workflows/android-apk.yml`); like the other downloads it holds none of the game's code.
 
 ### From the source
 
 On Windows with Visual Studio 2022 (17.10 or later) or Visual Studio 2026, with "Desktop development with C++", **`Play Road Rage.bat`** in a clone builds and starts the game; **`Update Road Rage.bat`** pulls the latest code first. Both run `tools/build-roadrage.ps1`. On Linux and macOS, from a clone, with CMake 3.25 and GCC 14 or Clang 19 (Xcode 16 on macOS; on Linux, the SDL packages under [Building](#building)):
 
 ```sh
-tools/build-roadrage.sh <disc folder> --run
+tools/build-roadrage.sh <disc folder or image> --run
 ```
 
-This builds the recompiler, lifts your `default.xbe` into `build-game/gen`, builds the game and starts it. After a `git pull`, run it again (with no folder it reuses the last); only what changed is rebuilt.
+This builds the recompiler, extracts a disc image into `build-game/disc`, lifts your `default.xbe` into `build-game/gen`, builds the game and starts it. After a `git pull`, run it again (with no disc given it reuses the last); only what changed is rebuilt.
 
 ## Building
 
