@@ -1,0 +1,55 @@
+name: Android app
+
+# Compiles the Android app's Java (tools/player-kit/android) when it changes:
+# the APK itself is only built for a release (android-apk.yml), so a mistake
+# there showed first when a release failed. The app's sources, with SDL's
+# (the release CMakeLists.txt pins) and stand-ins for the two classes Gradle
+# generates, against the platform the app is built for.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'tools/player-kit/android/**'
+      - '.github/workflows/android-java.yml'
+      - 'CMakeLists.txt'
+  pull_request:
+    paths:
+      - 'tools/player-kit/android/**'
+      - '.github/workflows/android-java.yml'
+      - 'CMakeLists.txt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Compile the app's Java
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' > /dev/null
+          url="$(sed -nE 's/^ *URL (https:.*SDL3-[0-9.]+\.tar\.gz)$/\1/p' CMakeLists.txt)"
+          sum="$(sed -n "/SDL3-[0-9.]*\.tar\.gz/{n;s/.*SHA256=\([0-9a-f]*\).*/\1/p;}" CMakeLists.txt)"
+          work="$RUNNER_TEMP/java" && mkdir -p "$work/sdl" "$work/stubs" "$work/classes"
+          curl -sSfL --retry 3 --retry-all-errors -o "$work/sdl.tar.gz" "$url"
+          echo "$sum  $work/sdl.tar.gz" | sha256sum -c
+          tar xzf "$work/sdl.tar.gz" -C "$work/sdl" --strip-components 1
+          package=io.github.qilin1066.roadrage
+          printf 'package %s;\nfinal class BuildConfig { static final boolean DEBUG = Boolean.parseBoolean("true"); }\n' "$package" > "$work/stubs/BuildConfig.java"
+          {
+            printf 'package %s;\nfinal class R { static final class string {' "$package"
+            sed -nE "s/^ *resValue 'string', '([a-z_]+)'.*/ static final int \1 = 0;/p" tools/player-kit/android/app/build.gradle
+            printf ' } }\n'
+          } > "$work/stubs/R.java"
+          javac -encoding UTF-8 -source 17 -target 17 -nowarn -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$work/classes" \
+            $(find "$work/stubs" "$work/sdl/android-project/app/src/main/java/org" tools/player-kit/android/app/src/main/java -name '*.java')
