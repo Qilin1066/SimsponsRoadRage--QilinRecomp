@@ -7,10 +7,30 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Added
 
 - Road Rage: **F1 → Game → Holiday costume** puts Halloween Bart, Pilgrim Marge, Christmas Apu or New Year's Krusty on the character select on any day (#12). By the calendar, the default, keeps each to its own day.
+- Split disc images (`NAME.1.iso` with `NAME.2.iso`, or `NAME.001`, `NAME.002` and so on) are read as one disc from whichever part is chosen. `Play Road Rage.bat` and `build-roadrage.sh` take a disc image as well as an extracted folder.
+- Android: the app takes an `.iso` on the device itself, compiles several files at once, and shows why a disc is refused.
+- The settings menu can be used with a controller alone: B closes it, L1 and R1 turn its pages, and keys and buttons can be removed. Every page can go back to its defaults.
+
+### Changed
+
+- **Quit the game** and the menu's resets ask first.
+- The mouse cursor hides over the game after two seconds without a move.
+- The games use the PC's time zone, so save dates and Road Rage's holiday costumes follow the local date.
+- **Original** display settings use the console's draw distance too.
 
 ### Fixed
 
 - Road Rage: on wide screens, the timer no longer flickers between two places behind the **Mission Over** board, and the mission's count and the money behind the pause menu no longer move next to the board (#11). With the custom HUD placement, the timer no longer sways as the clock beside it pulses.
+- Saves: a full disk no longer costs the save being written over, a save is written through to the disk as soon as the game closes it, a file held for a moment by a virus scanner or a cloud folder is tried again, and saving the same thing again no longer pushes older versions out of the save history.
+- Two copies of any of the games can no longer write over each other's saves; a data folder that can't be written to is reported before the game starts.
+- After the PC sleeps, the game carries on from where it was, without a jump in time or a long freeze.
+- Memory no longer grows for as long as Road Rage or Hit & Run is played, and large texture packs need much less of it.
+- Road Rage: side-by-side races on 5:3 screens no longer stop the game, and custom HUD placement treats both players' views alike.
+- Changing the volume, muting in the background and opening the settings menu no longer click.
+- The game no longer drops to about four frames a second behind other windows on some desktops, and no longer ends when the graphics driver refuses the window for a moment, video memory runs out while spare images could be freed, or its cache file is damaged.
+- The menu's text fits narrow windows and stays readable on dense screens, letter keys have names on Russian and Greek keyboard layouts, and settings that can't be saved say so on screen.
+- A disc file that is packed, cut short, incomplete or another console's is named as that, with what to do. Extraction checks for free space first, and one that was interrupted no longer passes for a whole disc.
+- Building Dark Summit, Crash Tag Team Racing, Hit & Run or Scarface from source with CMake links again.
 
 ## [0.7.5] - 2026-12-21
 
