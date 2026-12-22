@@ -57,8 +57,8 @@ struct Zone {
 };
 inline ZoneDate zone_date(std::chrono::year_month_day day, uint32_t hour) {
     using namespace std::chrono;
-    const unsigned d = unsigned(day.day()), last = unsigned(year_month_day_last(day.year(), month_day_last(day.month())).day());
-    return {uint8_t(unsigned(day.month())), uint8_t(d + 7 > last ? 5 : (d - 1) / 7 + 1),
+    const unsigned d = unsigned(day.day()), days_in_month = unsigned(year_month_day_last(day.year(), month_day_last(day.month())).day());
+    return {uint8_t(unsigned(day.month())), uint8_t(d + 7 > days_in_month ? 5 : (d - 1) / 7 + 1),
             uint8_t(weekday(sys_days(day)).c_encoding()), uint8_t(hour)};
 }
 // The zone of a system that only says its offset at a moment: `offset` gives
