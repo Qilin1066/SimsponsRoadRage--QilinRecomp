@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "frame_times.hpp"
+#include "menu_layout.hpp"
 #include "menu_shortcut.hpp"
 
 namespace {
@@ -24,6 +25,18 @@ int failures = 0;
 bool close_to(double a, double b) { return std::fabs(a - b) < 1e-3; }
 
 constexpr bool kStart = true, kBack = false, kDown = true, kUp = false;
+
+// The menu's text size: with the window, by its tighter side; readable on a
+// dense screen where its lines still fit; never past its limits.
+void menu_size() {
+    using qilin::menu_scale;
+    CHECK(close_to(menu_scale(1280, 720, 1), 1.25) && close_to(menu_scale(2560, 1440, 1), 2.5));
+    CHECK(close_to(menu_scale(960, 2160, 1), 1.25));             // narrow and tall: by its width
+    CHECK(close_to(menu_scale(320, 240, 1), 1.0) && close_to(menu_scale(7680, 4320, 1), 3.75));
+    CHECK(menu_scale(1280, 720, 2) > 1.9 && menu_scale(1280, 720, 2) <= 2.0001);  // 200%: larger text in the same window
+    CHECK(menu_scale(640, 480, 3) <= 1.0001);                    // too small for it: its lines first
+    CHECK(close_to(menu_scale(0, 0, 0), 1.0));
+}
 
 void menu_shortcut() {
     using qilin::MenuShortcut;
@@ -137,6 +150,7 @@ void frame_times() {
 }  // namespace
 
 int main() {
+    menu_size();
     menu_shortcut();
     frame_times();
     if (failures) {

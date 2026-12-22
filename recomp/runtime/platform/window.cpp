@@ -284,6 +284,11 @@ bool Window::take_fullscreen_switch(bool* on) {
     return true;
 }
 
+bool Window::fullscreen_keys(const SDL_Event& e) {
+    return e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+           (e.key.key == SDLK_F11 || ((e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT)));
+}
+
 void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hook) {
 #if !defined(QILIN_IOS)
     fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -298,6 +303,8 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
         if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN)
             fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
 #endif
+        if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_WHEEL)
+            cursor_.moved(SDL_GetTicks());
         if (input) input->on_event(e);  // controller changes and our window's focus
         const bool handled = hook && hook(e);
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
@@ -323,12 +330,18 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
             break;
 #if !defined(QILIN_IOS)
         case SDL_EVENT_KEY_DOWN:
-            if (!e.key.repeat && (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))))
+            if (fullscreen_keys(e))
                 apply_fullscreen(!fullscreen());
             break;
 #endif
         default: break;
         }
+    }
+    // (SDL hides it only over this window.)
+    if (const bool show = cursor_.visible(SDL_GetTicks(), cursor_wanted_); show != cursor_shown_) {
+        cursor_shown_ = show;
+        if (show) SDL_ShowCursor();
+        else SDL_HideCursor();
     }
 }
 

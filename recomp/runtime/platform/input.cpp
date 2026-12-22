@@ -144,12 +144,13 @@ PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, bool 
     int key_count = 0;
     const bool* key = focused ? SDL_GetKeyboardState(&key_count) : nullptr;
     // Alt+Enter switches full screen (window.cpp): its Enter isn't also the
-    // game's Start (which paused a race as the window changed).
+    // game's Start (which paused a race as the window changed), nor is
+    // Alt+Tab's Tab its Back where the system lets the game see it.
     const bool alt = key && key_count > SDL_SCANCODE_RALT && (key[SDL_SCANCODE_LALT] || key[SDL_SCANCODE_RALT]);
     auto down = [&](Control c) {
         return std::ranges::any_of(keys[c], [&](int s) {
             if (s <= SDL_SCANCODE_UNKNOWN || s >= SDL_SCANCODE_COUNT) return false;
-            if (alt && s == SDL_SCANCODE_RETURN && !g_held[static_cast<size_t>(s)]) return false;
+            if (alt && (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER || s == SDL_SCANCODE_TAB) && !g_held[static_cast<size_t>(s)]) return false;
             return (key && s < key_count && key[s]) || g_held[static_cast<size_t>(s)];
         });
     };
@@ -344,6 +345,12 @@ uint64_t Input::connection_id(uint32_t port) const {
     }
 #endif
     return 0;
+}
+
+int Input::port_of(uint32_t id) const {
+    for (uint32_t n = 0; n < kPorts; ++n)
+        if (id && ports_[n].pad && ports_[n].id == id) return int(n);
+    return -1;
 }
 
 PadState Input::state(uint32_t port) const {

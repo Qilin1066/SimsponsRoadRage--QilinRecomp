@@ -77,6 +77,8 @@ private:
     void close();
     void save();  // the settings to the file, or why not in the log
     bool told_unread_ = false;
+    // A button that asks first, in a popup saying `what`: true when it's confirmed.
+    bool confirmed_button(const char* label, const char* what, const char* yes);
     void draw_menu();
     void draw_hint();
     void draw_frame_times();
@@ -122,6 +124,10 @@ private:
     uint32_t axes_pushed_ = 0;    // bit 2a: axis a pushed past half way positive, 2a+1 negative
     uint64_t capture_until_ = 0;  // when waiting gives up
     std::string note_;
+    // What the last frame's menu was doing with the controller: a value being
+    // changed or a list or popup up, so B and the shoulder buttons are its.
+    bool nav_busy_ = false;
+    int select_page_ = -1, page_ = 0;  // the page to turn to, and the one shown
     bool capture_frames_ = false;
     bool reload_textures_ = false;
     std::string banner_;

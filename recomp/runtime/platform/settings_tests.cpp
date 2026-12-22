@@ -301,6 +301,62 @@ int main() {
         const Settings s = parse_settings("; written by hand\n[sound]\n; volume = 3\nvolume = 7 # quieter\n[controls]\na = ;, Z\n", warnings);
         CHECK(warnings.empty() && s.volume == 7 && s.keys[kCtlA] == std::vector<std::string>({";", "Z"}));
     }
+    // And a ';' comment after a section or a value, but not in a key's or a
+    // device's name; the lines after such a section are read in it.
+    {
+        std::vector<std::string> warnings;
+        const Settings s = parse_settings("[display] ; the picture\nvsync = off ; tears\naspect = 16:9\t; wide\n[sound];\n"
+                                          "[controls]\npad_a = b ; swapped\na = Z, ;\n[sound]\nvolume = 7 ;\ndevice = Desk ; left\n",
+                                          warnings);
+        CHECK(warnings.empty() && !s.vsync && s.aspect_w == 16 && s.volume == 7);
+        CHECK(s.pad[kCtlA] == kCtlB && s.keys[kCtlA] == std::vector<std::string>({"Z", ";"}) && s.sound_device == "Desk ; left");
+    }
+    // Texture filtering has only the levels the file names.
+    {
+        std::vector<std::string> warnings;
+        CHECK(parse_settings("[display]\nanisotropy = 3\n", warnings).anisotropy == 1);
+        CHECK(warnings.size() == 1 && has(warnings[0], "1, 2, 4, 8 or 16 expected"));
+        warnings.clear();
+        for (const uint32_t level : {1u, 2u, 4u, 8u, 16u})
+            CHECK(parse_settings("[display]\nanisotropy = " + std::to_string(level) + "\n", warnings).anisotropy == level);
+        CHECK(warnings.empty());
+    }
+    // The Original comparison is the console's draw distance too, and gives
+    // the player's back.
+    {
+        Settings s = default_settings();
+        s.draw_distance = 8;
+        set_original_display(s, true);
+        CHECK(s.draw_distance == 1 && has(settings_text(s), "draw_distance = 8"));
+        set_original_display(s, false);
+        CHECK(s.draw_distance == 8);
+    }
+    // Each page back to its defaults, the other pages' settings left alone.
+    {
+        Settings changed = default_settings();
+        changed.fullscreen = true;
+        changed.scaling = Settings::Scaling::Integer, changed.smooth = changed.fsr = changed.fsr3_fg = true, changed.sharpness = 5;
+        changed.fsr3 = Settings::Fsr3::Quality, changed.look = Settings::Look::Crt, changed.scanlines = changed.mask = 1;
+        changed.vsync = changed.low_latency = changed.texture_packs = false, changed.performance_overlay = changed.dump_textures = true;
+        changed.frame_rate = Settings::FrameRate::Unlimited, changed.anisotropy = 8, changed.aspect_w = 16, changed.aspect_h = 9;
+        changed.resolution = 2, changed.hud = Settings::Hud::Middle, changed.hud_placement = Settings::HudPlacement::Custom;
+        changed.hud_inset_x = changed.hud_inset_y = 3;
+        changed.draw_distance = 4, changed.holiday_costume = Settings::HolidayCostume::Christmas, changed.volume = 1;
+        changed.mute_unfocused = true, changed.channels = 2, changed.sound_device = "Desk", changed.language = 3;
+        changed.rumble = false, changed.rumble_strength = 5, changed.stick_deadzone = 20, changed.keys[kCtlA] = {"Z"}, changed.pad[kCtlA] = kCtlB;
+        Settings s = changed;
+        default_display(s);
+        CHECK(s.fullscreen && s.volume == 1 && s.draw_distance == 4 && !s.rumble && s.keys[kCtlA] == changed.keys[kCtlA]);
+        default_game(s);
+        CHECK(!s.rumble && s.pad[kCtlA] == kCtlB);
+        default_controls(s);
+        s.fullscreen = false;
+        CHECK(settings_text(s) == settings_text(default_settings()));  // nothing any page has is missed
+        s = changed;
+        set_original_display(s, true);
+        default_display(s);  // out of the comparison, which would bring the old settings back
+        CHECK(!s.enhanced_display && s.anisotropy == 1 && s.aspect_w == 0 && s.draw_distance == 4);
+    }
     // A warning says what was wrong, so a hand edit can be put right: the
     // values a setting takes, a name no section has, a section no file has,
     // a setting before any section.

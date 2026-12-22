@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "audio_out.hpp"
+#include "cursor_timer.hpp"
 #include "file_store.hpp"
 #include "input.hpp"
 #include "path.hpp"
@@ -75,6 +76,15 @@ int main() {
         fs::remove_all(held, held_ec);
     }
 
+    {
+        // The mouse's cursor over the game: hidden once the mouse has been
+        // still for a moment, back as it moves, kept while the menu is up.
+        CursorTimer cursor;
+        CHECK(cursor.visible(0, false) && !cursor.visible(CursorTimer::kShownMs, false));
+        cursor.moved(10000);
+        CHECK(cursor.visible(10000 + CursorTimer::kShownMs - 1, false) && !cursor.visible(10000 + CursorTimer::kShownMs, false));
+        CHECK(cursor.visible(60000, true) && cursor.visible(60001, false) && !cursor.visible(60000 + CursorTimer::kShownMs, false));
+    }
     // The settings: written, replaced (Windows too), read back; a BOM from an editor accepted.
     Settings s = default_settings();
     s.volume = 37;

@@ -241,6 +241,9 @@ public:
     // The window's Vulkan objects for a UI drawn over it; false without a
     // window (or before the first frame shown).
     virtual bool overlay(Overlay& out) const = 0;
+    // The window's image format now (a VkFormat; 0 before the first): it can
+    // change with the screen. Any thread; exact inside set_overlay's callback.
+    virtual uint32_t window_format() const { return 0; }
     // Called with the command buffer (a VkCommandBuffer) inside the pass that
     // draws the frame into the window, after the frame; empty for none.
     virtual void set_overlay(std::function<void(void* command_buffer)> draw) = 0;

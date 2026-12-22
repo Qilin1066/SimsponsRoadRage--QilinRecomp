@@ -270,6 +270,7 @@ std::vector<uint32_t> combiners(const CombinerSetup& s) {
         const Id high = b.op(op::FOrdGreaterThanEqual, p.boolean, {x, b.c_float(128)});
         return b.op(op::FDiv, p.f, {b.op(op::Select, p.f, {high, b.op(op::FSub, p.f, {x, b.c_float(256)}), x}), b.c_float(127)});
     };
+    Id killed = 0;  // the pixels CLIPPLANE and ALPHAKILL discard
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t m = mode_of(s, i);
         // A stage with no texture (NONE) reads (0, 0, 0, 1), not zero as
@@ -333,7 +334,7 @@ std::vector<uint32_t> combiners(const CombinerSetup& s) {
                 const Id c = b.op(ge ? op::FOrdGreaterThanEqual : op::FOrdLessThan, p.boolean, {p.comp(t[i], k), b.c_float(0)});
                 any = any ? b.op(op::LogicalOr, p.boolean, {any, c}) : c;
             }
-            b.kill_if(any);
+            killed = killed ? b.op(op::LogicalOr, p.boolean, {killed, any}) : any;  // (once every stage has sampled)
         } else if ((m == kProject2d || m == kProject3d || m == kCubemap) && s.texture_dims[i]) {
             const uint32_t dims = s.texture_dims[i];
             const Id sampler_type = dims == 6 ? b.t_sampler_cube() : dims == 3 ? b.t_sampler3d() : b.t_sampler2d();
@@ -357,10 +358,9 @@ std::vector<uint32_t> combiners(const CombinerSetup& s) {
         p.regs[kT0 + i] = result;
     }
     // D3DTSS_ALPHAKILL: a pixel whose texel in such a stage has alpha 0 isn't
-    // drawn (decided after every stage has sampled, so none samples in a
-    // quad with a lane already gone).
+    // drawn (decided after every stage has sampled, as CLIPPLANE is, so none
+    // samples in a quad with a lane already gone).
     {
-        Id killed = 0;
         for (uint32_t i = 0; i < 4; ++i) {
             if (!(s.alpha_kill >> i & 1) || mode_of(s, i) == kNone) continue;
             const Id zero_alpha = b.op(op::FOrdEqual, p.boolean, {p.comp(p.regs[kT0 + i], 3), b.c_float(0)});

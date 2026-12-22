@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "cursor_timer.hpp"
+
 struct SDL_Window;
 union SDL_Event;
 
@@ -57,6 +59,11 @@ public:
     // A menu or shortcut switch was accepted since the last call. The
     // window may still be animating toward *on.
     bool take_fullscreen_switch(bool* on);
+    // The settings menu is up: the mouse's cursor stays shown. Without it
+    // pump() hides the cursor while the mouse is still (cursor_timer.hpp).
+    void want_cursor(bool wanted) { cursor_wanted_ = wanted; }
+    // F11, or Alt with either Enter: the keys that switch full screen.
+    static bool fullscreen_keys(const SDL_Event& e);
     ::SDL_Window* sdl() const { return window_; }
     bool quit_requested() const { return quit_; }
 
@@ -81,6 +88,9 @@ private:
     void apply_fullscreen(bool on);  // window thread only
     ::SDL_Window* window_ = nullptr;
     bool quit_ = false;
+    std::atomic<bool> cursor_wanted_{false};
+    CursorTimer cursor_;
+    bool cursor_shown_ = true;
     std::atomic<bool> fullscreen_{false};
     std::atomic<FullscreenChange> fullscreen_requested_{FullscreenChange::None};
     std::atomic<FullscreenChange> fullscreen_accepted_{FullscreenChange::None};

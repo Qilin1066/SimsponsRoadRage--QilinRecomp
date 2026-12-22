@@ -56,6 +56,10 @@ constexpr size_t kNone = SIZE_MAX;
 // A batch goes to the render thread after this many draws (and at every
 // present), so it starts on a frame before the game has finished it.
 constexpr uint32_t kBatchDraws = 32;
+// Texels waiting in a batch before it goes without a draw: a level's load
+// makes hundreds of textures and draws nothing, and their copies all stood in
+// memory until its first present, which then waited for every upload.
+constexpr size_t kBatchTexels = size_t(16) << 20;
 // The most batches waiting: past it the game's thread waits (a loading screen
 // drawing without presenting).
 constexpr size_t kMostQueued = 64;
@@ -131,10 +135,12 @@ struct Batch {
     std::vector<Copy> copies;
     std::vector<std::function<void(void*)>> overlays;
     uint32_t presents = 0, draw_count = 0;
+    size_t texels = 0;  // bytes in textures
     size_t last_fs = kNone;  // the last draw's pixel uniforms in bytes (a draw with the same takes them)
     void clear() {
         cmds.clear(), bytes.clear(), draws.clear(), textures.clear(), images.clear(), copies.clear(), overlays.clear();
         presents = draw_count = 0;
+        texels = 0;
         last_fs = kNone;
     }
 };
@@ -212,6 +218,7 @@ public:
         const_cast<ThreadedRenderer*>(this)->wait_idle("overlay");
         return r_->overlay(out);
     }
+    uint32_t window_format() const override { return r_->window_format(); }
     void set_overlay(std::function<void(void* command_buffer)> draw) override {
         cur_->cmds.push_back({Op::SetOverlay, 0, 0, 0, 0, cur_->overlays.size()});
         cur_->overlays.push_back(std::move(draw));
@@ -333,6 +340,7 @@ public:
         made_[id] = {Kind::Texture, data.width, data.height};
         cur_->cmds.push_back({Op::CreateTexture, id, 0, 0, 0, cur_->textures.size()});
         cur_->textures.push_back(data);
+        queued_texels(data);
         return id;
     }
     bool takes_blocks() const override { return takes_blocks_; }
@@ -346,6 +354,7 @@ public:
             return false;
         cur_->cmds.push_back({Op::UpdateTexture, id, 0, 0, 0, cur_->textures.size()});
         cur_->textures.push_back(data);
+        queued_texels(data);
         return true;
     }
     void destroy_texture(uint32_t id) override {
@@ -508,6 +517,9 @@ private:
         std::array<uint64_t, 4> bits{};
     };
     std::array<Read, 32> read_{};
+    void queued_texels(const TextureData& data) {
+        if ((cur_->texels += data.rgba.size()) >= kBatchTexels) submit();
+    }
     void submit() {
         if (cur_->cmds.empty()) return;
         std::unique_ptr<Batch> next;
