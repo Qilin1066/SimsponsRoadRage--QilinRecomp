@@ -135,6 +135,12 @@ void resolution_scale(const Settings& s, float aspect, uint32_t shown_lines, uin
 
 Settings default_settings();
 void default_keys(Settings& s);  // the keyboard's keys and the controllers' buttons back to the defaults
+// The menu's pages, each back to its defaults: the controls (with the
+// rumble and the dead zone), the display (but not full screen, which is the
+// window's to switch) and the game's own, the sound and the language.
+void default_controls(Settings& s);
+void default_display(Settings& s);
+void default_game(Settings& s);
 
 // roadrage.ini in `folder`: read it, or write the defaults there if it's missing.
 Settings load_settings(const std::filesystem::path& folder);

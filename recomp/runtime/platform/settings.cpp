@@ -1,6 +1,7 @@
 #include "settings.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <utility>
 #include <fstream>
 #include <iterator>
+#include <ranges>
 #include <sstream>
 
 #include "file_store.hpp"
@@ -69,6 +71,15 @@ size_t separator(std::string_view s, char delimiter) {
         else if (!quoted && s[i] == delimiter) return i;
     }
     return std::string_view::npos;
+}
+
+// A comment in the other INI convention after a section or a value: a ';'
+// with a space or tab before it ("vsync = on ; no tearing"). Not for text
+// (key names, the sound device): ';' is a key's name and may be in a device's.
+std::string without_semicolon_comment(const std::string& s) {
+    for (size_t at = s.find(';'); at != std::string::npos; at = s.find(';', at + 1))
+        if (at && (s[at - 1] == ' ' || s[at - 1] == '\t')) return trim(s.substr(0, at));
+    return s;
 }
 
 bool read_string(const std::string& text, std::string& result) {
@@ -230,6 +241,55 @@ void default_keys(Settings& s) {
     s.pad = default_pad_map();
 }
 
+void default_controls(Settings& s) {
+    const Settings d;
+    default_keys(s);
+    s.rumble = d.rumble;
+    s.rumble_strength = d.rumble_strength;
+    s.stick_deadzone = d.stick_deadzone;
+}
+
+void default_display(Settings& s) {
+    const Settings d;
+    // (Not full screen: that's the window's, switched by the window's thread.)
+    set_original_display(s, false);  // (what the comparison set aside: the draw distance isn't this page's)
+    s.scaling = d.scaling;
+    s.smooth = d.smooth;
+    s.fsr = d.fsr;
+    s.sharpness = d.sharpness;
+    s.smaa = d.smaa;
+    s.fsr3 = d.fsr3;
+    s.fsr3_fg = d.fsr3_fg;
+    s.look = d.look;
+    s.scanlines = d.scanlines;
+    s.mask = d.mask;
+    s.vsync = d.vsync;
+    s.frame_rate = d.frame_rate;
+    s.low_latency = d.low_latency;
+    s.performance_overlay = d.performance_overlay;
+    s.anisotropy = d.anisotropy;
+    s.texture_packs = d.texture_packs;
+    s.dump_textures = d.dump_textures;
+    s.aspect_w = d.aspect_w;
+    s.aspect_h = d.aspect_h;
+    s.resolution = d.resolution;
+    s.hud = d.hud;
+    s.hud_placement = d.hud_placement;
+    s.hud_inset_x = d.hud_inset_x;
+    s.hud_inset_y = d.hud_inset_y;
+}
+
+void default_game(Settings& s) {
+    const Settings d;
+    s.draw_distance = d.draw_distance;
+    s.holiday_costume = d.holiday_costume;
+    s.volume = d.volume;
+    s.mute_unfocused = d.mute_unfocused;
+    s.channels = d.channels;
+    s.sound_device = d.sound_device;
+    s.language = d.language;
+}
+
 float aspect_ratio(const Settings& s, float screen) {
     return s.aspect_w && s.aspect_h ? float(s.aspect_w) / float(s.aspect_h) : screen;
 }
@@ -277,6 +337,7 @@ void set_original_display(Settings& s, bool original) {
         s.aspect_w = 4;
         s.aspect_h = 3;
         s.resolution = 1;
+        s.draw_distance = 1;
         s.hud_placement = Settings::HudPlacement::Original;
         return;
     }
@@ -293,6 +354,7 @@ void set_original_display(Settings& s, bool original) {
     s.aspect_w = enhanced->aspect_w;
     s.aspect_h = enhanced->aspect_h;
     s.resolution = enhanced->resolution;
+    s.draw_distance = enhanced->draw_distance;
     s.hud_placement = enhanced->hud_placement;
 }
 
@@ -470,9 +532,15 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         // Empty, or a whole-line comment in the other INI convention (';'),
         // which a hand edit may use: neither is a setting.
         if (line.empty() || line.front() == ';') continue;
-        if (line.front() == '[' && line.back() == ']') {
-            section = lower(trim(line.substr(1, line.size() - 2)));
-            continue;
+        if (line.front() == '[') {
+            // ("[display] ; the picture" was "not a setting", and what
+            // followed was read in the section before.)
+            const size_t end = line.find(']');
+            const std::string rest = end == std::string::npos ? std::string("?") : trim(line.substr(end + 1));
+            if (rest.empty() || rest.front() == ';') {
+                section = lower(trim(line.substr(1, end - 1)));
+                continue;
+            }
         }
         const size_t eq = line.find('=');
         auto warn = [&](const std::string& why) { warnings.push_back("line " + std::to_string(n) + ": " + why + " (ignored)"); };
@@ -483,7 +551,12 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         }
         // Names and words are read whatever their case ("Scaling = Fit", as a
         // hand edit may have it); the keyboard keys and the sound device keep theirs.
-        const std::string key = lower(trim(line.substr(0, eq))), v = trim(line.substr(eq + 1)), lv = lower(v);
+        const std::string key = lower(trim(line.substr(0, eq))), written = trim(line.substr(eq + 1));
+        const bool text_value = (section == "sound" && key == "device") ||
+                                (section == "controls" && std::ranges::any_of(std::views::iota(0u, uint32_t(kControlCount)), [&](uint32_t c) {
+                                     return key == control_name(Control(c));
+                                 }));
+        const std::string v = text_value ? written : without_semicolon_comment(written), lv = lower(v);
         bool ok = true, known = true;
         // What a refused value should have been, for the warning ("0-100", "on or off").
         std::string expect;
@@ -538,7 +611,12 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             } else if (key == "low_latency") ok = flag(&s.low_latency);
             else if (key == "performance_overlay") ok = flag(&s.performance_overlay);
-            else if (key == "anisotropy") ok = number(1, 16, &s.anisotropy);
+            else if (key == "anisotropy") {
+                uint32_t asked = 0;
+                ok = read_uint(v, 1, 16, &asked) && std::has_single_bit(asked);
+                if (ok) s.anisotropy = asked;
+                expect = "1, 2, 4, 8 or 16";
+            }
             else if (key == "texture_packs") ok = flag(&s.texture_packs);
             else if (key == "dump_textures") ok = flag(&s.dump_textures);
             else if (key == "aspect") {
