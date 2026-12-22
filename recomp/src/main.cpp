@@ -324,7 +324,11 @@ void write_file(const std::filesystem::path& path, std::string_view s) {
         }
     }
     std::ofstream f(path, std::ios::binary);
-    if (!f || !f.write(s.data(), std::streamsize(s.size()))) throw Failure{"cannot write " + utf8_path(path)};
+    if (f) f.write(s.data(), std::streamsize(s.size()));
+    // Closed before it's checked: the last of the text is written then, and
+    // on a full disk only that failed, leaving a cut-off file and no word.
+    f.close();
+    if (!f) throw Failure{"cannot write " + utf8_path(path) + " (is the disk full?)"};
 }
 
 using File = std::unique_ptr<FILE, int (*)(FILE*)>;
@@ -593,7 +597,7 @@ int cmd_lift(const Xbe& xbe, std::span<const uint8_t> file, const game::Selected
     auto lift_one = [&](uint32_t a, const Function& fn) {
         ++total;
         Lifter::Refs ref;
-        auto r = lifter.lift(fn, &ref);
+        auto r = lifter.lift(fn, &ref, false);  // (its text isn't kept)
         if (!r) {
             failures += r.error().message() + '\n';
             buckets[r.error().category()]++;
