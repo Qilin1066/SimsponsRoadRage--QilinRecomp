@@ -1,6 +1,7 @@
 #include "xiso.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -37,6 +38,7 @@ constexpr uint64_t kPartitionOffsets[] = {0, 0x18300000ull, 0x0FD90000ull, 0x020
 constexpr uint8_t kAttrDirectory = 0x10;
 constexpr int kMaxDepth = 64;
 constexpr size_t kMaxEntries = 1u << 20;
+constexpr char kCutShort[] = ": it is cut short, only ";
 
 uint16_t rd16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
 uint32_t rd32(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24); }
@@ -77,7 +79,7 @@ std::expected<fs::path, std::string> extraction_path(std::string_view path) {
             if (component.has_root_path() || component.has_parent_path())
                 return std::unexpected("the disc contains a path that is not relative to the extraction folder");
             relative /= component;
-        } catch (const fs::filesystem_error& e) {
+        } catch (const std::system_error& e) {  // (filesystem_error is one; MSVC throws the plain one for bytes that aren't UTF-8)
             return std::unexpected("cannot convert a disc file name: " + e.code().message());
         }
         if (slash == std::string_view::npos) return relative;
@@ -126,15 +128,32 @@ std::expected<void, std::string> extraction_directory(const fs::path& root, cons
     return {};
 }
 
+// A staging folder an extraction that was stopped (the window closed, a power
+// cut) left in the output folder: only its payload in it, untouched for an
+// hour, so not one another extraction is writing.
+void remove_abandoned_stage(const fs::path& stage) {
+    std::error_code ec;
+    if (!fs::is_directory(fs::symlink_status(stage, ec)) || ec) return;
+    for (fs::directory_iterator it(stage, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename() != "payload") return;
+    if (ec) return;
+    const fs::path payload = stage / "payload";
+    const bool has_payload = fs::is_regular_file(fs::symlink_status(payload, ec));
+    const auto written = fs::last_write_time(has_payload ? payload : stage, ec);
+    if (ec || fs::file_time_type::clock::now() - written < std::chrono::hours(1)) return;
+    if (has_payload) fs::remove(payload, ec);
+    fs::remove(stage, ec);
+}
+
 // A file replaces its final destination only after both the image read and
-// the output close have succeeded. The staging directory is created exclusively.
-std::expected<fs::path, std::string> extraction_stage(const fs::path& dest) {
-    const fs::path parent = dest.parent_path();
-    const std::string filename = utf8_path(dest.filename());
+// the output close have succeeded. The staging directory is created exclusively,
+// one for the whole extraction, under a name the disc doesn't use.
+std::expected<fs::path, std::string> extraction_stage(const Xiso& disc, const fs::path& parent) {
     for (unsigned n = 0; n < 256; ++n) {
         const std::string name = ".qilin-extract-" + std::to_string(n);
-        if (same_name(name, filename)) continue;
+        if (disc.find(name)) continue;
         const fs::path stage = parent / name;
+        remove_abandoned_stage(stage);
         std::error_code ec;
         if (fs::create_directory(stage, ec)) return stage;
         if (ec && ec != std::errc::file_exists) return std::unexpected(path_error("cannot create", stage, ec));
@@ -157,6 +176,44 @@ std::streamoff image_size(std::ifstream& file) {
     return file.tellg();
 }
 
+// "4.7 GB", "300 MB", "12 bytes".
+std::string size_text(uint64_t bytes) {
+    if (bytes >= 1000000000) return strf("%.1f GB", double(bytes) / 1e9);
+    if (bytes >= 1000000) return strf("%.0f MB", double(bytes) / 1e6);
+    return strf("%llu bytes", static_cast<unsigned long long>(bytes));
+}
+
+// What an image that has no Xbox volume is, by the signatures of the formats
+// players' files come in; empty when none fits.
+std::string format_of(const Xiso::ReadFn& read, uint64_t size) {
+    if (size == 0) return "an empty file: copy or make the image again";
+    uint8_t head[32] = {};
+    if (!read(0, std::span(head).first(size_t(std::min<uint64_t>(size, sizeof head))))) return {};
+    const auto starts = [&](std::string_view magic, size_t at = 0) { return std::memcmp(head + at, magic.data(), magic.size()) == 0; };
+    constexpr std::string_view unpack = ": unpack it, then choose the disc image or the folder that was in it";
+    if (starts("PK\x03\x04")) return "a zip archive" + std::string(unpack);
+    if (starts("7z\xBC\xAF\x27\x1C")) return "a 7z archive" + std::string(unpack);
+    if (starts("Rar!\x1A\x07")) return "a RAR archive" + std::string(unpack);
+    if (starts("\x1F\x8B")) return "a gzip archive" + std::string(unpack);
+    constexpr std::string_view convert = ": convert it back to an .iso with the program that made it, then choose that";
+    if (starts("CISO")) return "a compressed disc image (CSO)" + std::string(convert);
+    if (starts("CCIM")) return "a compressed disc image (CCI)" + std::string(convert);
+    if (starts("MComprHD")) return "a compressed disc image (CHD)" + std::string(convert);
+    if (starts("XBEH")) return "an Xbox program, not a disc: choose the extracted disc's folder, the one that holds default.xbe";
+    if (starts("\xC2\x33\x9F\x3D", 0x1C)) return "a GameCube disc image: this needs the Xbox release's disc";
+    if (starts("\x5D\x1C\x9E\xA3", 0x18)) return "a Wii disc image: this needs the Xbox release's disc";
+    // An ISO 9660 volume: another console's or a PC's disc, or the video part
+    // every Xbox disc opens with, which is all an ordinary DVD drive reads.
+    uint8_t volume[Xiso::kSector];
+    constexpr uint64_t kIsoVolume = 16 * uint64_t(Xiso::kSector);
+    if (kIsoVolume + sizeof volume <= size && read(kIsoVolume, volume) && std::memcmp(volume + 1, "CD001", 5) == 0) {
+        if (std::memcmp(volume + 8, "PLAYSTATION", 11) == 0) return "a PlayStation disc image: this needs the Xbox release's disc";
+        return "an ordinary DVD or CD image, with no Xbox game in it: an ordinary drive reads only an Xbox disc's short video "
+               "part, so the game has to be copied with an Xbox or a drive that can read the whole disc";
+    }
+    return {};
+}
+
 std::expected<uint64_t, std::string> find_volume_descriptor(
     const Xiso::ReadFn& read, uint64_t size, std::span<uint8_t, Xiso::kSector> vd) {
     constexpr uint32_t kSector = Xiso::kSector;
@@ -175,11 +232,84 @@ std::expected<uint64_t, std::string> find_volume_descriptor(
         }
         return part;
     }
-    if (!problem.empty()) return std::unexpected(std::move(problem));
+    if (!problem.empty()) return std::unexpected(std::move(problem) + ": the image is damaged, so copy or make it again");
+    if (const std::string other = format_of(read, size); !other.empty()) return std::unexpected("not an Xbox disc image but " + other);
     return std::unexpected(std::string("not an Xbox disc image: no volume descriptor (\"") + kMagic + "\") where one should be");
 }
 
+// A split image's part: what comes before and after its number in its file
+// name, and the number's digits (none: the name isn't a part's).
+struct PartName {
+    std::string before, after;
+    size_t digits = 0;
+    unsigned number = 0;
+    fs::path at(const fs::path& folder, unsigned n) const {
+        std::string text = std::to_string(n);
+        if (text.size() < digits) text.insert(0, digits - text.size(), '0');
+        return existing_any_case(folder / native_path(before + text + after));
+    }
+};
+PartName part_name(const fs::path& path) {
+    PartName part;
+    std::string name = utf8_path(path.filename());
+    std::string low = name;
+    std::ranges::transform(low, low.begin(), lower);
+    for (const std::string_view ext : {".iso", ".xiso"}) {
+        if (!low.ends_with(ext)) continue;
+        part.after = name.substr(name.size() - ext.size());
+        name.resize(name.size() - ext.size());
+        break;
+    }
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot == 0) return {};
+    const std::string digits = name.substr(dot + 1);
+    // NAME.1.iso, or NAME.001 (NAME.iso.001).
+    if (digits.empty() || digits.size() > 3 || (part.after.empty() && digits.size() != 3) ||
+        digits.find_first_not_of("0123456789") != std::string::npos)
+        return {};
+    part.before = name.substr(0, dot + 1);
+    part.digits = digits.size();
+    part.number = unsigned(std::stoul(digits));
+    return part.number ? part : PartName{};
+}
+
+// The files an image is in, in order: the path itself, and when it is a split
+// image's first part those that follow it. One that starts a volume of its
+// own isn't a part ("Game v1.1.iso" beside "Game v1.2.iso"). `next` is the
+// name the part after the last one would have.
+std::vector<fs::path> image_parts(const fs::path& first, std::string& next) {
+    std::vector<fs::path> parts{first};
+    const PartName name = part_name(first);
+    if (name.number != 1) return parts;
+    for (unsigned n = 2; n < 1000; ++n) {
+        const fs::path part = name.at(first.parent_path(), n);
+        std::error_code ec;
+        if (!fs::is_regular_file(part, ec) || Xiso::has_volume_descriptor(part)) {
+            next = utf8_path(part.filename());
+            break;
+        }
+        parts.push_back(part);
+    }
+    return parts;
+}
+
 }  // namespace
+
+fs::path Xiso::first_part(const fs::path& path) {
+    const PartName name = part_name(path);
+    if (name.number < 2 || has_volume_descriptor(path)) return path;
+    const fs::path first = name.at(path.parent_path(), 1);
+    return has_volume_descriptor(first) ? first : path;
+}
+
+std::string Xiso::other_format(const fs::path& path) {
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return {};
+    std::ifstream file(path, std::ios::binary);
+    const std::streamoff size = image_size(file);
+    if (size < 0) return {};
+    return format_of([&file](uint64_t offset, std::span<uint8_t> out) { return read_image(file, offset, out); }, uint64_t(size));
+}
 
 bool Xiso::has_volume_descriptor(const fs::path& path) {
     std::error_code ec;
@@ -194,22 +324,48 @@ bool Xiso::has_volume_descriptor(const fs::path& path) {
 }
 
 std::expected<Xiso, std::string> Xiso::open(const std::string& path) {
-    struct FileReader {
-        explicit FileReader(const fs::path& name) : file(name, std::ios::binary) {}
+    struct Part {
         std::ifstream file;
+        uint64_t start = 0, size = 0;
+    };
+    struct FileReader {
+        std::vector<Part> parts;
         std::mutex mutex;
     };
-    const fs::path name = native_path(path);
+    const fs::path name = first_part(existing_any_case(native_path(path)));
     std::error_code ec;
+    if (fs::is_directory(name, ec))
+        return std::unexpected("not a readable regular file but a folder: give the disc image itself: " + path);
     if (!fs::is_regular_file(name, ec)) return std::unexpected("not a readable regular file: " + path);
-    auto reader = std::make_shared<FileReader>(name);
-    if (!reader->file) return std::unexpected("cannot open " + path);
-    const std::streamoff size = image_size(reader->file);
-    if (size < 0) return std::unexpected("cannot read the size of " + path);
-    return open([reader](uint64_t offset, std::span<uint8_t> out) {
+    auto reader = std::make_shared<FileReader>();
+    std::string next_part;
+    uint64_t total = 0;
+    for (const fs::path& part : image_parts(name, next_part)) {
+        Part& p = reader->parts.emplace_back();
+        p.file.open(part, std::ios::binary);
+        if (!p.file) return std::unexpected("cannot open " + utf8_path(part));
+        const std::streamoff size = image_size(p.file);
+        if (size < 0) return std::unexpected("cannot read the size of " + utf8_path(part));
+        p.start = total;
+        p.size = uint64_t(size);
+        total += p.size;
+    }
+    auto disc = open([reader](uint64_t offset, std::span<uint8_t> out) {
         std::lock_guard lock(reader->mutex);
-        return read_image(reader->file, offset, out);
-    }, uint64_t(size));
+        for (Part& p : reader->parts) {
+            if (out.empty()) return true;
+            if (offset >= p.start + p.size) continue;
+            const size_t n = size_t(std::min<uint64_t>(out.size(), p.start + p.size - offset));
+            if (!read_image(p.file, offset - p.start, out.first(n))) return false;
+            offset += n;
+            out = out.subspan(n);
+        }
+        return out.empty();
+    }, total);
+    // The first part of a split image, without all the others.
+    if (!disc && !next_part.empty() && disc.error().contains(kCutShort))
+        return std::unexpected(disc.error() + ". If it is split into parts, " + next_part + " isn't beside the others");
+    return disc;
 }
 
 std::expected<Xiso, std::string> Xiso::open(ReadFn read, uint64_t size) {
@@ -228,11 +384,22 @@ std::expected<Xiso, std::string> Xiso::open(ReadFn read, uint64_t size) {
     return x;
 }
 
+// A table or a file past the image's end: a copy or a dump that stopped
+// early, unless it is further than any disc reaches (a damaged entry).
+std::string Xiso::outside(const std::string& what, uint32_t sector, uint32_t size) const {
+    constexpr uint64_t kLargestDisc = 9000000000ull;  // a dual-layer DVD, rounded up
+    const uint64_t end = partition_ + uint64_t(sector) * kSector + size;
+    std::string out = what + strf(" (sector %u, %u bytes) is outside the image", sector, size);
+    if (end > kLargestDisc) return out + ": the image is damaged, so copy or make it again";
+    return out + kCutShort + size_text(size_) + " of at least " + size_text(end) + " are there. Copy or make it again";
+}
+
 std::expected<void, std::string> Xiso::walk(uint32_t sector, uint32_t size, const std::string& prefix, int depth) {
     const std::string where = prefix.empty() ? std::string("the root directory") : "directory " + prefix;
     if (depth > kMaxDepth) return std::unexpected(where + " is nested too deeply (a loop?)");
     const uint64_t at = partition_ + uint64_t(sector) * kSector;
-    if (at + size > size_ || size > (64u << 20)) return std::unexpected(where + strf(" (sector %u, %u bytes) is outside the image", sector, size));
+    if (at + size > size_) return std::unexpected(outside(where, sector, size));
+    if (size > (64u << 20)) return std::unexpected(where + strf(" is %u bytes, larger than any disc's: the image is damaged", size));
     if (!active_directories_.insert(at).second) return std::unexpected(where + ": directory cycle");
     struct ActiveDirectory {
         std::set<uint64_t>& active;
@@ -306,7 +473,7 @@ std::expected<void, std::string> Xiso::walk(uint32_t sector, uint32_t size, cons
             return std::unexpected(where + ": an entry's name is not a plain file name");
         const std::string path = prefix.empty() ? e.name : prefix + "/" + e.name;
         const uint64_t off = partition_ + uint64_t(e.sector) * kSector;
-        if (e.size != 0 && off + e.size > size_) return std::unexpected(path + strf(" (sector %u, %u bytes) is outside the image", e.sector, e.size));
+        if (e.size != 0 && off + e.size > size_) return std::unexpected(outside(path, e.sector, e.size));
         // Empty entries occupy no sectors and can carry an unused sector pointer.
         files_.push_back({path, e.size ? off : std::min(off, size_), e.size, e.directory});
         if (e.directory && e.size != 0)
@@ -376,6 +543,36 @@ std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const 
     if (const auto status = extraction_status(root); !status) return std::unexpected(status.error());
     const fs::path output_root = fs::canonical(root, ec);
     if (ec) return std::unexpected(path_error("cannot open", root, ec));
+    // The root's default.xbe last (xiso.hpp).
+    std::ranges::stable_partition(entries, [](const Entry& e) { return !same_name(e.file->path, "default.xbe"); });
+    // Before anything is written: names Windows can't make in that folder,
+    // and the room the files need beyond what they replace.
+    uint64_t needed = 0;
+    for (const auto& [file, relative] : entries) {
+        const fs::path dest = output_root / relative;
+#if defined(_WIN32)
+        if (dest.native().size() >= (file->directory ? MAX_PATH - 12 : MAX_PATH))
+            return std::unexpected("the path would be too long for Windows (" + utf8_path(dest) + "): choose a folder with a shorter path");
+#endif
+        if (file->directory) continue;
+        std::error_code size_error;
+        const uint64_t old = fs::is_regular_file(fs::symlink_status(dest, size_error)) ? uint64_t(fs::file_size(dest, size_error)) : 0;
+        if (size_error || old < file->size) needed += file->size - (size_error ? 0 : old);
+    }
+    if (const auto space = fs::space(output_root, ec); !ec && space.capacity != 0 && space.available < needed)
+        return std::unexpected("not enough room in " + utf8_path(output_root) + ": the files need " + size_text(needed) + " more, and " +
+                               size_text(space.available) + " are free. Free some, or choose a folder on another drive");
+    ec.clear();
+    const auto stage = extraction_stage(disc, output_root);
+    if (!stage) return std::unexpected(stage.error());
+    struct StagedFile {
+        fs::path directory, file;
+        ~StagedFile() {
+            std::error_code error;
+            fs::remove(file, error);
+            fs::remove(directory, error);
+        }
+    } staged{*stage, *stage / "payload"};
     std::vector<uint8_t> buffer(1u << 20);
     XisoExtraction result;
     for (const auto& [file, relative] : entries) {
@@ -390,16 +587,6 @@ std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const 
             if (fs::equivalent(dest, image, ec)) return std::unexpected("refusing to overwrite the source disc image: " + utf8_path(dest));
             if (ec) return std::unexpected(path_error("cannot check", dest, ec));
         }
-        const auto stage = extraction_stage(dest);
-        if (!stage) return std::unexpected(stage.error());
-        struct StagedFile {
-            fs::path directory, file;
-            ~StagedFile() {
-                std::error_code error;
-                fs::remove(file, error);
-                fs::remove(directory, error);
-            }
-        } staged{*stage, *stage / "payload"};
         std::ofstream stream(staged.file, std::ios::binary);
         if (!stream) return std::unexpected("cannot open a temporary output file for " + utf8_path(dest));
         if (const auto copied = disc.copy(*file, stream, buffer); !copied) return std::unexpected(copied.error());

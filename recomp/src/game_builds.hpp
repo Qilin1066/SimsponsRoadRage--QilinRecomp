@@ -19,6 +19,9 @@ struct SupportedBuild {
     bool playable;
     std::array<std::string_view, 3> disc_folders;
     std::string_view alternate_sha256{};  // an explicitly verified variant of the same build
+    // Files at the disc's root beside default.xbe, where the project has
+    // recorded them (docs/xbe-analysis.md): a copy missing one is incomplete.
+    std::array<std::string_view, 8> disc_files{};
 
     constexpr bool matches_hash(std::string_view hash) const {
         return !hash.empty() && (hash == sha256 || (!alternate_sha256.empty() && hash == alternate_sha256));
@@ -27,7 +30,8 @@ struct SupportedBuild {
 
 inline constexpr SupportedBuild kRoadRage{
     "The Simpsons: Road Rage (USA)", "The Simpsons: Road Rage", "EA-019", 0x45410013u, 1004156422u,
-    "roadrage", "ffd49eb830977e2dad636792626e31da44718b68385ee3cf22d0c73e9b459410", true, {"art", "movies", "sound"},
+    "roadrage", "ffd49eb830977e2dad636792626e31da44718b68385ee3cf22d0c73e9b459410", true, {"art", "movies", "sound"}, {},
+    {"always.rcf", "fe1.rcf", "fe2.rcf", "fe3.rcf", "ingame.rcf", "loading.rcf", "nis.rcf", "stechng.rcf"},
 };
 
 inline constexpr SupportedBuild kCrashTagTeamRacing{

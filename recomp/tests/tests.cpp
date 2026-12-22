@@ -408,8 +408,23 @@ Xiso::ReadFn reader(const std::vector<uint8_t>& img, uint64_t partition = 0) {
     };
 }
 
+// What Road Rage's disc holds beside default.xbe, as game_builds.hpp has it.
+const std::vector<std::string> kDiscParts = [] {
+    std::vector<std::string> parts;
+    for (const std::string_view name : kRoadRage.disc_folders) parts.emplace_back(name);
+    for (const std::string_view name : kRoadRage.disc_files) parts.emplace_back(name);
+    return parts;
+}();
+void make_disc_parts(const std::filesystem::path& folder) {
+    for (const std::string& name : kDiscParts) {
+        if (name.contains('.')) std::ofstream(folder / name, std::ios::binary) << "rcf";
+        else std::filesystem::create_directories(folder / name);
+    }
+}
+
 // The image with `xbe` as its default.xbe (from sector 40) and `folders`
-// (directories) beside it, a chain to the right in the root's tree.
+// (directories, or files where the name has a dot) beside it, a chain to the
+// right in the root's tree.
 std::vector<uint8_t> make_disc_with(const std::vector<uint8_t>& xbe, const std::vector<std::string>& folders) {
     auto img = make_disc();
     img.resize(40 * 2048 + (xbe.size() + 2047) / 2048 * 2048, 0);
@@ -418,6 +433,7 @@ std::vector<uint8_t> make_disc_with(const std::vector<uint8_t>& xbe, const std::
         const uint32_t off = uint32_t(k) * 32;
         const uint16_t next = k == folders.size() ? 0 : uint16_t((off + 32) / 4);
         if (k == 0) root.push_back({off, {"default.xbe", 0, next, 40, uint32_t(xbe.size()), 0x20}});
+        else if (folders[k - 1].contains('.')) root.push_back({off, {folders[k - 1], 0, next, 36, 5, 0x20}});
         else root.push_back({off, {folders[k - 1], 0, next, 34, 2048, 0x10}});
     }
     put_dir(img, 0, 33, root);
@@ -549,6 +565,14 @@ void test_identify() {
     i = id(dir);
     CHECK(i.code == 2 && i.message.contains("no movies folder"));
     fs::create_directories(dir / "Movies");
+    // The archives beside the folders: a copy that stopped before them (or
+    // left one empty) built for half an hour, then met the game's disc error.
+    i = id(dir);
+    CHECK(i.code == 2 && i.message.contains("but the folder has no always.rcf beside it"));
+    for (const std::string_view name : kRoadRage.disc_files) std::ofstream(dir / name, std::ios::binary) << "rcf";
+    std::ofstream(dir / "nis.rcf", std::ios::binary).close();
+    CHECK(id(dir).message.contains("no nis.rcf beside it"));
+    std::ofstream(dir / "nis.rcf", std::ios::binary) << "rcf";
     CHECK(id(dir).code == 0);
     {
         // Where case counts (Linux, macOS's case-sensitive volumes), a file
@@ -565,7 +589,17 @@ void test_identify() {
     CHECK(id(dir, "The Simpsons: Road Rage (Europe)").code == 2);
     CHECK(id(dir / "missing").code == 2);
     i = id(dir / "art");
+    CHECK(i.code == 2 && i.message.starts_with("There's no default.xbe in this folder, but the folder it is in has one: choose that folder, ") &&
+          i.message.ends_with("disc."));
+    fs::create_directories(top / "nothing" / "here");
+    i = id(top / "nothing" / "here");
     CHECK(i.code == 2 && i.message.starts_with("There's no default.xbe in this folder.") && i.message.contains("extract-xiso"));
+    // A file still packed, alone in the folder or chosen itself: what it is.
+    std::ofstream(top / "nothing" / "Road Rage.zip", std::ios::binary) << "PK\x03\x04 and the rest of the archive";
+    i = id(top / "nothing");
+    CHECK(i.code == 2 && i.message.starts_with("There's no default.xbe in this folder. The file Road Rage.zip in it is a zip archive: unpack it"));
+    CHECK(id(top / "nothing" / "Road Rage.zip").message.starts_with("This file is a zip archive: unpack it"));
+    CHECK(id(top / "nothing" / "Road Rage.zip", {}, true).message.contains("not an Xbox disc image but a zip archive: unpack it"));
     // The folder above the extracted disc: told which folder to choose.
     i = id(top);
     CHECK(i.code == 2 && i.message == "There's no default.xbe in this folder, but the folder disc inside it has one: choose that folder.");
@@ -587,7 +621,7 @@ void test_identify() {
     const auto other_game = with(0x4D530053u, b.timestamp, 1);
     const fs::path others = top / "others";
     fs::create_directories(others);
-    put(others / "Other.iso", make_disc_with(other_game, {"art", "movies", "sound"}));
+    put(others / "Other.iso", make_disc_with(other_game, kDiscParts));
     i = id(others / "Other.iso");
     CHECK(i.code == 3 && !i.ok && i.id == "MS-083" &&
           i.message.starts_with("This Xbox disc image is T\xF0\x9F\x98\x80 (USA, MS-083, version 0), not The Simpsons: Road Rage."));
@@ -597,7 +631,10 @@ void test_identify() {
     CHECK(i.code == 3 && i.message.starts_with("This folder holds the disc image Other.iso, not the extracted disc. This Xbox disc image is T"));
     const fs::path mine = top / "mine";
     fs::create_directories(mine);
-    put(mine / "Road Rage.iso", make_disc_with(right, {"art", "movies", "sound"}));
+    put(mine / "Short.iso", make_disc_with(right, {"art", "movies", "sound"}));
+    CHECK(id(mine / "Short.iso", {}, true).message.starts_with("This is the right build, but the disc image has no always.rcf"));
+    fs::remove(mine / "Short.iso", ec);
+    put(mine / "Road Rage.iso", make_disc_with(right, kDiscParts));
     i = id(mine / "Road Rage.iso");
     CHECK(i.code == 2 && i.id == "EA-019" && i.message.starts_with("This is the disc image of The Simpsons: Road Rage (USA), not a folder"));
     i = id(mine);
@@ -612,9 +649,9 @@ void test_identify() {
     {
         const fs::path several = top / "several";
         fs::create_directories(several);
-        put(several / "A Other.iso", make_disc_with(other_game, {"art", "movies", "sound"}));
+        put(several / "A Other.iso", make_disc_with(other_game, kDiscParts));
         put(several / "B Broken.iso", make_disc_with(std::vector<uint8_t>{9, 0}, {}));
-        put(several / "C Road Rage.iso", make_disc_with(right, {"art", "movies", "sound"}));
+        put(several / "C Road Rage.iso", make_disc_with(right, kDiscParts));
         i = id(several);
         CHECK(i.code == 2 && i.id == "EA-019" &&
               i.message.starts_with("This folder holds the disc image C Road Rage.iso (and 2 other disc images), not the extracted disc. "
@@ -637,7 +674,7 @@ void test_identify() {
     CHECK(i.code == 0 && i.ok && i.message.ends_with(": the right disc."));
     // An image whose default.xbe is damaged: said of the image (it wasn't
     // extracted, so being told to extract it again misleads).
-    put(mine / "Broken.iso", make_disc_with(std::vector<uint8_t>{9, 0}, {"art", "movies", "sound"}));
+    put(mine / "Broken.iso", make_disc_with(std::vector<uint8_t>{9, 0}, kDiscParts));
     i = id(mine / "Broken.iso", {}, true);
     CHECK(i.code == 2 && !i.ok && i.message.starts_with("This Xbox disc image's default.xbe isn't a readable Xbox program"));
     fs::remove(mine / "Broken.iso", ec);
@@ -648,16 +685,47 @@ void test_identify() {
         CHECK(!loaded && loaded.error().ends_with("doesn't exist"));
         const fs::path only_image = top / "only-image";
         fs::create_directories(only_image / "empty");
-        put(only_image / "game.iso", make_disc_with(right, {"art", "movies", "sound"}));
+        put(only_image / "game.iso", make_disc_with(right, kDiscParts));
         loaded = load_game_executable(utf8_path(only_image));
         CHECK(!loaded && loaded.error().contains("holds no default.xbe, but the disc image game.iso: extract it"));
         loaded = load_game_executable(utf8_path(only_image / "empty"));
         CHECK(!loaded && loaded.error().contains("holds no default.xbe: give the folder the disc was extracted to"));
         fs::remove_all(only_image, ec);
     }
+    // The same image split in two (as for a FAT32 disk), whichever part is
+    // chosen; a part that isn't there is named; two whole images whose names
+    // only look like parts stay two images.
+    {
+        const auto whole = make_disc_with(right, kDiscParts);
+        const std::span<const uint8_t> bytes(whole);
+        const size_t cut = 36 * 2048 + 3;  // inside a file
+        for (const auto& [one, two_name] : {std::pair{"Game.1.iso", "Game.2.iso"}, std::pair{"Game.xiso.001", "Game.xiso.002"}}) {
+            const fs::path split = top / "split";
+            fs::create_directories(split);
+            put(split / one, bytes.first(cut));
+            i = id(split / one, {}, true);
+            CHECK(i.code == 2 && i.message.contains("cut short") && i.message.contains(std::string(two_name) + " isn't beside the others"));
+            put(split / two_name, bytes.subspan(cut));
+            CHECK(id(split / one, {}, true).code == 0);
+            CHECK(id(split / two_name, {}, true).code == 0);
+            CHECK(is_disc_image(utf8_path(split / two_name)));
+            i = id(split, {}, true);
+            CHECK(i.code == 2 && i.message.contains(std::string("the disc image ") + one + ", not the extracted disc"));
+            const auto loaded = load_game_executable(utf8_path(split / two_name));
+            CHECK(loaded && *loaded == right);
+            fs::remove_all(split, ec);
+        }
+        const fs::path versions = top / "versions";
+        fs::create_directories(versions);
+        put(versions / "Game v1.1.iso", bytes);
+        put(versions / "Game v1.2.iso", make_disc_with(other_game, kDiscParts));
+        CHECK(id(versions / "Game v1.1.iso", {}, true).code == 0);
+        CHECK(id(versions / "Game v1.2.iso", {}, true).code == 3);
+        fs::remove_all(versions, ec);
+    }
     // Another game extracted: said to be the extracted disc.
     const fs::path other_dir = top / "other-dir";
-    for (const char* sub : {"art", "movies", "sound"}) fs::create_directories(other_dir / sub);
+    make_disc_parts(other_dir);
     put(other_dir / "default.xbe", other_game);
     i = id(other_dir);
     CHECK(i.code == 3 && i.message.starts_with("This extracted disc is T\xF0\x9F\x98\x80 (USA, MS-083, version 0), not "));
@@ -685,7 +753,8 @@ void test_identify() {
     {
         const fs::path unicode = fs::temp_directory_path() / fs::path(u8"roadrage-identify-\u4fdd\u5b58 \u00e9t\u00e9");
         fs::remove_all(unicode, ec);
-        for (const char* sub : {"art", "movies", "sound"}) fs::create_directories(unicode / sub);
+        fs::create_directories(unicode);
+        make_disc_parts(unicode);
         put(unicode / "default.xbe", right);
         const fs::path out = unicode / "identify.json";
         auto run_identify = [&](const fs::path& input) {
@@ -773,6 +842,20 @@ void test_xiso() {
         CHECK(!Xiso::open(reader(junk), junk.size()));
         std::vector<uint8_t> tiny(100, 0);
         CHECK(!Xiso::open(reader(tiny), tiny.size()));
+        // Other formats, by their signatures: named, with what to do.
+        const auto refused = [](const std::vector<uint8_t>& bytes) {
+            const auto r = Xiso::open(reader(bytes), bytes.size());
+            return r ? std::string("opened") : r.error();
+        };
+        CHECK(refused({}).contains("an empty file"));
+        CHECK(refused({'P', 'K', 3, 4, 0, 0}).contains("zip archive"));
+        CHECK(refused({'C', 'I', 'S', 'O', 0, 0}).contains("(CSO): convert it back to an .iso"));
+        CHECK(refused({'X', 'B', 'E', 'H'}).contains("an Xbox program, not a disc"));
+        std::vector<uint8_t> video(40 * 2048, 0);
+        std::memcpy(&video[16 * 2048 + 1], "CD001", 5);
+        CHECK(refused(video).contains("video part"));
+        std::memcpy(&video[16 * 2048 + 8], "PLAYSTATION", 11);
+        CHECK(refused(video).contains("a PlayStation disc image"));
     }
     // The closing signature missing.
     img[32 * 2048 + 2047] ^= 1;
@@ -826,6 +909,13 @@ void test_xiso() {
         std::memcpy(&img[33 * 2048 + 8], &too_big, 4);
         auto r = Xiso::open(reader(img), img.size());
         CHECK(!r && r.error().contains("default.xbe"));
+        // Not far past the end: the copy stopped early, and how much is there.
+        r = Xiso::open(reader(good), 37 * 2048);
+        CHECK(!r && r.error().contains("audio/Track01.wma") && r.error().contains("cut short, only 75776 bytes of at least 75779 bytes"));
+        const uint32_t beyond = 0xF0000000;  // no disc is that large
+        std::memcpy(&img[33 * 2048 + 4], &beyond, 4);
+        r = Xiso::open(reader(img), img.size());
+        CHECK(!r && r.error().contains("the image is damaged") && !r.error().contains("cut short"));
         img = good;
     }
     // A tree that loops: the right child of "media.dat" is an entry already walked.
@@ -873,7 +963,7 @@ int main(int argc, char** argv) {
     // <file>`, a disc image holding it and the game's three folders.
     if (argc == 3 && (std::string_view(argv[1]) == "--write-xbe" || std::string_view(argv[1]) == "--write-disc")) {
         const std::vector<uint8_t> d =
-            std::string_view(argv[1]) == "--write-xbe" ? make_xbe() : make_disc_with(make_xbe(), {"art", "movies", "sound"});
+            std::string_view(argv[1]) == "--write-xbe" ? make_xbe() : make_disc_with(make_xbe(), kDiscParts);
         std::FILE* f = std::fopen(argv[2], "wb");
         if (!f || std::fwrite(d.data(), 1, d.size(), f) != d.size() || std::fclose(f) != 0) {
             std::println(stderr, "cannot write {}", argv[2]);
@@ -1495,6 +1585,37 @@ int main(int argc, char** argv) {
             CHECK(r->contains("rt::st64(m, uint32_t(esp + 0xFFFFFFF8u), rt::fist64(fpcw, ST(0u)), 0x113D8u);"));
         }
     } else CHECK(false);
+    // Every function lifted without comments (the first pass) is the same
+    // text but for them, and reports the same references. stack_effects
+    // proves what trying every function again each round does.
+    {
+        std::vector<Function> all;
+        for (const auto& [start, fn] : f) {
+            Lifter::Refs with_refs, bare_refs;
+            const auto with = lifter.lift(fn, &with_refs);
+            const auto bare = lifter.lift(fn, &bare_refs, false);
+            CHECK(with.has_value() == bare.has_value());
+            if (!with || !bare) continue;
+            all.push_back(fn);
+            std::string stripped;
+            std::istringstream lines(*with);
+            for (std::string line; std::getline(lines, line);)
+                if (!line.starts_with("    // ")) stripped += line + '\n';
+            CHECK(stripped == *bare && stripped.size() < with->size());
+            CHECK(with_refs.regs == bare_refs.regs && with_refs.callees == bare_refs.callees && with_refs.opaque == bare_refs.opaque);
+        }
+        // Both orders: callers before their callees need more rounds.
+        for (int order = 0; order < 2; ++order, std::ranges::reverse(all)) {
+            std::unordered_map<uint32_t, uint32_t> expected;
+            for (bool more = true; more;) {
+                more = false;
+                for (const Function& fn : all)
+                    if (!expected.contains(fn.start))
+                        if (const auto p = lifter.stack_pops(fn, expected)) expected.emplace(fn.start, *p), more = true;
+            }
+            CHECK(!expected.empty() && lifter.stack_effects(all) == expected);
+        }
+    }
     // A 32-bit title can explicitly branch on CX with the address-size prefix.
     {
         auto bytes = make_xbe();

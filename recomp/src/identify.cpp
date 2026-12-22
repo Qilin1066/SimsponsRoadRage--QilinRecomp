@@ -73,6 +73,23 @@ std::string lower(std::string s) {
     return s;
 }
 
+// "no movies folder", "no fe2.rcf": what an incomplete copy lacks.
+std::string lacking(std::string_view missing) {
+    return "no " + std::string(missing) + (missing.contains('.') ? "" : " folder");
+}
+
+// Whether `dir` has a file named `name` with something in it, whatever its case.
+bool has_file_named(const fs::path& dir, std::string_view name) {
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry_error;
+        if (lower(utf8_path(it->path().filename())) == name && it->is_regular_file(entry_error) && it->file_size(entry_error) != 0 &&
+            !entry_error)
+            return true;
+    }
+    return false;
+}
+
 // Whether `dir` has a folder named `name`, whatever its case (an extraction
 // may change the disc's capitals, and Linux and macOS tell them apart).
 // Every entry of that name is looked at: where case counts, a file `Movies`
@@ -112,6 +129,7 @@ Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<c
     std::error_code ec;
     std::vector<std::pair<std::string, fs::path>> images;
     std::vector<std::string> inner;
+    std::vector<std::pair<std::string, std::string>> packed;  // a file in another format, and what it is
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = utf8_path(it->path().filename());
         std::error_code entry_ec;
@@ -120,7 +138,12 @@ Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<c
             if (xbe && !xbe->empty()) inner.push_back(name);
         } else if (it->is_regular_file(entry_ec)) {
             const std::string ext = lower(utf8_path(it->path().extension()));
-            if ((ext == ".iso" || ext == ".xiso") && Xiso::has_volume_descriptor(it->path())) images.emplace_back(name, it->path());
+            if ((ext == ".iso" || ext == ".xiso" || ext == ".001") && Xiso::has_volume_descriptor(it->path())) {
+                images.emplace_back(name, it->path());
+            } else if (constexpr std::array<std::string_view, 10> kPacked{".iso", ".xiso", ".zip", ".7z", ".rar", ".gz", ".cso", ".ciso", ".cci", ".chd"};
+                       std::ranges::contains(kPacked, ext) && Xiso::first_part(it->path()) == it->path()) {
+                if (std::string what = Xiso::other_format(it->path()); !what.empty()) packed.emplace_back(name, std::move(what));
+            }
         }
     }
     std::ranges::sort(inner);
@@ -170,6 +193,18 @@ Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<c
         }
         return answer(2, std::format("{} {}", holds, kExtract));
     }
+    // A folder of the extracted disc (its art, say): the one above is the disc's.
+    if (const fs::path whole = fs::absolute(folder, ec).lexically_normal(); !ec) {
+        const fs::path above = (whole.has_filename() ? whole : whole.parent_path()).parent_path();
+        const auto xbe = above.empty() || above == whole ? std::expected<fs::path, std::string>{} : find_extracted_xbe(above);
+        if (xbe && !xbe->empty())
+            return answer(2, std::format("There's no default.xbe in this folder, but the folder it is in has one: choose that folder, {}.",
+                                         utf8_path(above)));
+    }
+    if (!packed.empty()) {
+        const auto& [name, what] = std::ranges::min(packed);
+        return answer(2, std::format("There's no default.xbe in this folder. The file {} in it is {}.", name, what));
+    }
     return answer(2, "There's no default.xbe in this folder. " + std::string(kExtract));
 }
 
@@ -201,7 +236,7 @@ std::string xbe_date(uint32_t timestamp) {
     return std::format("{} {} {}", day, kMonths[size_t(month - 1)], year);
 }
 
-Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_folder, const SupportedBuild& build, std::string_view kind,
+Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, const SupportedBuild& build, std::string_view kind,
                       std::span<const game::BuildDescription> releases) {
     const std::string wanted = " This download is for " + describe(build) + ".";
     auto xbe = Xbe::parse(bytes);
@@ -270,12 +305,12 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_f
                             wanted;
                 return i;
             }
-            if (!missing_folder.empty()) {
+            if (!missing.empty()) {
                 i.code = 2;
                 i.ok = false;
-                i.message = std::format("{} The folder has no {} folder beside it: extract the whole disc, not just default.xbe, and choose the "
+                i.message = std::format("{} The folder has {} beside it: extract the whole disc, not just default.xbe, and choose the "
                                         "folder that holds both.",
-                                        what, missing_folder);
+                                        what, lacking(missing));
                 return i;
             }
             i.message = what + " It is built unchecked: anything this port can't find in it stops the build with a message. Please report "
@@ -305,12 +340,12 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing_f
         }
     }
     i.title = std::string(build.title);
-    if (!missing_folder.empty()) {
+    if (!missing.empty()) {
         i.code = 2;
         i.ok = false;
-        i.message = std::format("This default.xbe is the right one, {}, but the folder has no {} folder beside it: extract the whole disc, not "
+        i.message = std::format("This default.xbe is the right one, {}, but the folder has {} beside it: extract the whole disc, not "
                                 "just default.xbe, and choose the folder that holds both.",
-                                build.title, missing_folder);
+                                build.title, lacking(missing));
         return i;
     }
     i.message = std::format("This is {}, {} (built {}): {}.", build.title, i.id, xbe_date(xbe->timestamp),
@@ -326,27 +361,38 @@ const SupportedBuild& detect_build(const std::vector<uint8_t>& bytes) {
     return kRoadRage;
 }
 
-template <class HasFolder>
-std::string_view missing_folder(const SupportedBuild& build, HasFolder has_folder) {
+// The first of the disc's folders, then of its files, that isn't there.
+template <class HasFolder, class HasFile>
+std::string_view missing_part(const SupportedBuild& build, HasFolder has_folder, HasFile has_file) {
     for (const std::string_view needed : build.disc_folders)
         if (!needed.empty() && !has_folder(needed)) return needed;
+    for (const std::string_view needed : build.disc_files)
+        if (!needed.empty() && !has_file(needed)) return needed;
     return {};
 }
 
-std::string_view missing_disc_folder(const SupportedBuild& build, const fs::path& folder) {
-    return missing_folder(build, [&](std::string_view needed) { return has_folder_named(folder, needed); });
+std::string_view missing_disc_part(const SupportedBuild& build, const fs::path& folder) {
+    return missing_part(build, [&](std::string_view needed) { return has_folder_named(folder, needed); },
+                        [&](std::string_view needed) { return has_file_named(folder, needed); });
 }
 
-std::string_view missing_disc_folder(const SupportedBuild& build, const Xiso& disc) {
-    return missing_folder(build, [&](std::string_view needed) {
-        const auto* entry = disc.find(needed);
-        return entry && entry->directory;
-    });
+std::string_view missing_disc_part(const SupportedBuild& build, const Xiso& disc) {
+    return missing_part(
+        build,
+        [&](std::string_view needed) {
+            const auto* entry = disc.find(needed);
+            return entry && entry->directory;
+        },
+        [&](std::string_view needed) {
+            const auto* entry = disc.find(needed);
+            return entry && !entry->directory && entry->size;
+        });
 }
 
-Identity identify(const fs::path& input, std::string_view want, bool allow_disc_image, std::span<const game::BuildDescription> releases) {
+Identity identify(const fs::path& chosen, std::string_view want, bool allow_disc_image, std::span<const game::BuildDescription> releases) {
     const SupportedBuild* build = want.empty() ? nullptr : find_game_build(want);
     if (!want.empty() && !build) return answer(2, "This recompiler knows no build called " + std::string(want) + ".");
+    const fs::path input = Xiso::first_part(chosen);  // (any part of a split image names it)
     std::error_code ec;
     const fs::file_status status = fs::status(input, ec);
     if (ec || !fs::exists(status)) return answer(2, "Can't find " + utf8_path(input) + ": the folder may have been moved, renamed or removed.");
@@ -373,8 +419,9 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
                 if (!build) build = &detect_build(*bytes);
                 Identity result = identify_xbe(*bytes, {}, *build, "Xbox disc image", releases);
                 if (!result.ok) return result;
-                if (const auto missing = missing_disc_folder(*build, *disc); !missing.empty())
-                    return answer(2, std::format("This is the right build, but the disc image has no {} folder.", missing));
+                if (const auto missing = missing_disc_part(*build, *disc); !missing.empty())
+                    return answer(2, std::format("This is the right build, but the disc image has {}: make a new copy of the whole disc.",
+                                                 lacking(missing)));
                 return result;
             }
             if (Xiso::has_volume_descriptor(input)) {
@@ -388,6 +435,8 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
                 }
                 return answer(2, "This is the disc image, not a folder: " + extract);
             }
+            if (const std::string what = Xiso::other_format(input); !what.empty())
+                return answer(2, std::format("This file is {}.", what));
             return answer(2, "This is a file, not a folder. Choose the folder you extracted your disc into, the one holding default.xbe.");
         }
         xbe_path = input;
@@ -400,7 +449,7 @@ Identity identify(const fs::path& input, std::string_view want, bool allow_disc_
     const auto& bytes = *read;
     if (!build) build = &detect_build(bytes);
 
-    return identify_xbe(bytes, missing_disc_folder(*build, folder), *build, "extracted disc", releases);
+    return identify_xbe(bytes, missing_disc_part(*build, folder), *build, "extracted disc", releases);
 }
 
 namespace {
@@ -413,7 +462,7 @@ const SupportedBuild* match_extracted_disc(const fs::path& executable) {
     const auto bytes = read_xbe_file(executable);
     if (!bytes) return nullptr;
     const SupportedBuild* build = find_game_hash(sha256_hex(*bytes));
-    return build && missing_disc_folder(*build, executable.parent_path()).empty() ? build : nullptr;
+    return build && missing_disc_part(*build, executable.parent_path()).empty() ? build : nullptr;
 }
 
 const SupportedBuild* match_disc_image(const fs::path& path) {
@@ -424,7 +473,7 @@ const SupportedBuild* match_disc_image(const fs::path& path) {
     const auto bytes = disc->read(*executable);
     if (!bytes) return nullptr;
     const SupportedBuild* build = find_game_hash(sha256_hex(*bytes));
-    return build && missing_disc_folder(*build, *disc).empty() ? build : nullptr;
+    return build && missing_disc_part(*build, *disc).empty() ? build : nullptr;
 }
 
 }  // namespace
@@ -460,7 +509,7 @@ std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::p
                     has_executable = true;
                 } else {
                     const std::string ext = lower(utf8_path(path.extension()));
-                    if (ext == ".iso" || ext == ".xiso")
+                    if ((ext == ".iso" || ext == ".xiso" || ext == ".001") && Xiso::has_volume_descriptor(path))
                         if (const auto* build = match_disc_image(path)) matches.push_back({build->key, path});
                 }
             }

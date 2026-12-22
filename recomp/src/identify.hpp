@@ -59,11 +59,12 @@ struct Identity {
 Identity identify(const std::filesystem::path& input, std::string_view want = {}, bool allow_disc_image = false,
                   std::span<const game::BuildDescription> releases = game::kBuilds);
 
-// The same for an XBE's bytes, with the first of the disc's folders that
-// isn't there (identify() looks for them; empty: all are): the tests' entry
+// The same for an XBE's bytes, with the first of the disc's folders and files
+// that isn't there (identify() looks for them; empty: all are; a file's name
+// has a dot): the tests' entry
 // point. `kind` is what the player chose, for the messages about another
 // game or release ("extracted disc", "Xbox disc image"; empty: unsaid).
-Identity identify_xbe(std::span<const uint8_t> xbe, std::string_view missing_folder, const SupportedBuild& build = kRoadRage,
+Identity identify_xbe(std::span<const uint8_t> xbe, std::string_view missing, const SupportedBuild& build = kRoadRage,
                       std::string_view kind = {}, std::span<const game::BuildDescription> releases = game::kBuilds);
 
 std::string to_json(const Identity& identity);
