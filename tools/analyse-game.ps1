@@ -123,7 +123,7 @@ if (-not $Game -or -not (Test-Path -LiteralPath $Game)) {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.OpenFileDialog
     $dialog.Title = "Choose an Xbox disc image or default.xbe from an extracted disc"
-    $dialog.Filter = "Xbox game (*.iso;*.xiso;*.xbe)|*.iso;*.xiso;*.xbe|All files (*.*)|*.*"
+    $dialog.Filter = "Xbox game (*.iso;*.xiso;*.001;*.xbe)|*.iso;*.xiso;*.001;*.xbe|All files (*.*)|*.*"
     $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }   # else the picker can open behind the console
     try { $answer = $dialog.ShowDialog($owner) } finally { $owner.Dispose() }
     if ($answer -ne [System.Windows.Forms.DialogResult]::OK) {
@@ -133,6 +133,12 @@ if (-not $Game -or -not (Test-Path -LiteralPath $Game)) {
     }
     $Game = $dialog.FileName
 }
+
+# Whole: without the backslash at a folder's end, which Windows PowerShell
+# gives a program escaping its closing quote ("D:\My Disc" ran into the
+# next argument).
+$Game = (Resolve-Path -LiteralPath $Game).ProviderPath
+if ($Game.TrimEnd([char]'\', [char]'/') -and -not $Game.TrimEnd([char]'\', [char]'/').EndsWith(":")) { $Game = $Game.TrimEnd([char]'\', [char]'/') }
 
 $configure = @("-S", $root, "-B", $build)
 if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.txt"))) {
@@ -147,6 +153,9 @@ $exe = if ($onWindows) { ".exe" } else { "" }
 $qilin = @((Join-Path $build "Release/qilin$exe"), (Join-Path $build "qilin$exe")) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
 
+# qilin writes UTF-8: without this, names outside the console's code page
+# came out garbled in the results.
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { Write-Verbose "no console: $_" }
 $any = @(if ($AnyBuild) { "--any-build" })
 $info = & $qilin (@("info", $Game) + $any)
 if ($LASTEXITCODE -eq 4 -and -not $AnyBuild) {

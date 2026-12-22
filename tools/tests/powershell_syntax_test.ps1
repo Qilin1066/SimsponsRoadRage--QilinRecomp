@@ -44,7 +44,7 @@ $tokens = $null
 $parseErrors = $null
 $script = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $root "tools/build-roadrage.ps1"), [ref]$tokens, [ref]$parseErrors)
-foreach ($name in @("Quote-GamePath", "Get-VsGenerator", "Read-DiscFolder")) {
+foreach ($name in @("Quote-GamePath", "Get-VsGenerator", "Read-DiscFolder", "Remove-LastSeparator", "Find-DiscImage")) {
     $definition = $script.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     if (-not $definition) { throw "build-roadrage.ps1 has no function $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -55,6 +55,12 @@ function Assert-Same($what, $got, $want) {
 # A drive's root keeps its backslash, doubled so the closing quote isn't escaped.
 Assert-Same "Quote-GamePath root" (Quote-GamePath 'E:\') '"E:\\"'
 Assert-Same "Quote-GamePath folder" (Quote-GamePath 'D:\My Games\Road Rage [USA]') '"D:\My Games\Road Rage [USA]"'
+# A folder's last backslash goes, or it would escape the quote Windows
+# PowerShell puts after it; a drive's root keeps its own.
+Assert-Same "Remove-LastSeparator folder" (Remove-LastSeparator 'D:\My Disc\') 'D:\My Disc'
+Assert-Same "Remove-LastSeparator plain" (Remove-LastSeparator 'D:\My Disc') 'D:\My Disc'
+Assert-Same "Remove-LastSeparator root" (Remove-LastSeparator 'E:\') 'E:\'
+Assert-Same "Remove-LastSeparator Unix root" (Remove-LastSeparator '/') '/'
 # Visual Studio 2026 is built with its own generator, not 2022's.
 Assert-Same "Get-VsGenerator 2022" (Get-VsGenerator "2022") "Visual Studio 17 2022"
 Assert-Same "Get-VsGenerator 2026" (Get-VsGenerator "2026") "Visual Studio 18 2026"
@@ -70,6 +76,21 @@ try {
     Assert-Same "Read-DiscFolder" (Read-DiscFolder) $remembered
     $discFile = Join-Path $scratch "none.txt"
     Assert-Same "Read-DiscFolder missing" (Read-DiscFolder) ""
+    # A disc image: chosen itself, or the only one in the folder chosen (a
+    # split one is its first part); not of an extracted disc's folder, and
+    # not when there are several.
+    $first = Join-Path $scratch "Road Rage.1.iso"
+    [IO.File]::WriteAllText($first, "x")
+    Assert-Same "Find-DiscImage file" (Find-DiscImage $first) $first
+    Assert-Same "Find-DiscImage folder" (Find-DiscImage $scratch) $first
+    [IO.File]::WriteAllText((Join-Path $scratch "Road Rage.2.iso"), "x")
+    Assert-Same "Find-DiscImage split" (Find-DiscImage $scratch) $first
+    [IO.File]::WriteAllText((Join-Path $scratch "Other.xiso"), "x")
+    Assert-Same "Find-DiscImage several" (Find-DiscImage $scratch) ""
+    [IO.File]::Delete((Join-Path $scratch "Other.xiso"))
+    [IO.File]::WriteAllText((Join-Path $scratch "default.xbe"), "x")
+    Assert-Same "Find-DiscImage extracted" (Find-DiscImage $scratch) ""
+    Assert-Same "Find-DiscImage nothing" (Find-DiscImage (Join-Path $scratch "gone")) ""
 } finally {
     [IO.Directory]::Delete($scratch, $true)
 }

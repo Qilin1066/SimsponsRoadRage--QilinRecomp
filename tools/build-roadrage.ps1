@@ -3,14 +3,15 @@
 # default.xbe, then the game. Run it again after a `git pull`: only what
 # changed is rebuilt (the lift leaves unchanged files alone).
 #
-#   powershell -ExecutionPolicy Bypass -File tools\build-roadrage.ps1 [-Disc <folder>] [-Run] [-Pull] [-ChooseDisc] [-Play]
+#   powershell -ExecutionPolicy Bypass -File tools\build-roadrage.ps1 [-Disc <folder or image>] [-Run] [-Pull] [-ChooseDisc] [-Play]
 #
 # On Windows, "Play Road Rage.bat" and "Update Road Rage.bat" in the project's
 # folder run it for you: double-click them. It needs Visual Studio 2022
 # 17.10 or newer, or Visual Studio 2026 (with "Desktop development with
 # C++"), and finds its CMake and Git itself, from any window. With no -Disc it uses the folder it used
 # last (build-game\disc-folder.txt), else asks with a folder picker: the
-# extracted disc, the folder holding default.xbe. -Run starts the game after;
+# extracted disc, the folder holding default.xbe, or the folder holding its
+# disc image (.iso, .xiso, .001), which is extracted to build-game\disc. -Run starts the game after;
 # -Pull fetches the latest code first; -Play starts it straight away if it's
 # already built. The game's messages go to build-game\run.log.
 param(
@@ -44,6 +45,31 @@ function Find-Built([string]$name) {
 # page, and a folder with an accented letter in its name wasn't found.
 function Read-DiscFolder {
     if (Test-Path -LiteralPath $discFile -PathType Leaf) { return ([string](Get-Content -LiteralPath $discFile -Raw -Encoding UTF8)).Trim() }
+    return ""
+}
+
+# A folder without the backslash at its end (a drive's root keeps its own):
+# Windows PowerShell gives a program D:\My Disc\ in quotes, its last backslash
+# escaping the closing one, and the path then ran into the next argument.
+function Remove-LastSeparator([string]$path) {
+    $short = $path.TrimEnd([char]'\', [char]'/')
+    if (-not $short -or $short.EndsWith(":")) { return $path }
+    return $short
+}
+
+# The disc image $path is or, for a folder without a default.xbe, the one
+# image in it ("" for none or several: which one is the game isn't known).
+function Find-DiscImage([string]$path) {
+    if (-not $path) { return "" }
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        if ([IO.Path]::GetExtension($path) -in @(".iso", ".xiso", ".001")) { return $path }
+        return ""
+    }
+    if (-not (Test-Path -LiteralPath $path -PathType Container) -or (Test-Path -LiteralPath (Join-Path $path "default.xbe"))) { return "" }
+    $images = @(Get-ChildItem -LiteralPath $path -File | Where-Object { $_.Extension -in @(".iso", ".xiso", ".001") })
+    # (A split image is its first part, NAME.1.iso: qilin reads the others.)
+    if ($images.Count -gt 1) { $images = @($images | Where-Object { $_.BaseName -notmatch '\.0*([2-9]|[1-9][0-9]+)$' }) }
+    if ($images.Count -eq 1) { return $images[0].FullName }
     return ""
 }
 
@@ -190,25 +216,26 @@ if ($Pull) {
 
 # The extracted disc: the one used last, else ask.
 if (-not $Disc -and -not $ChooseDisc -and (Test-Path -LiteralPath $discFile -PathType Leaf)) { $Disc = Read-DiscFolder }
-while (-not $Disc -or -not (Test-Path -LiteralPath (Join-Path $Disc "default.xbe") -PathType Leaf)) {
-    if ($Disc -and (Test-Path -LiteralPath $Disc -PathType Leaf) -and ([IO.Path]::GetExtension($Disc) -in @(".iso", ".xiso"))) {
-        Write-Host "$Disc is an Xbox disc image: the source build takes the extracted disc. Extract it (extract-xiso, xdvdfs, or this project's 'qilin extract <image> --out <folder>') and choose that folder." -ForegroundColor Yellow
-    } elseif ($Disc) { Write-Host "$Disc has no default.xbe: choose the extracted disc's folder (it holds default.xbe, the .rcf files and the art, movies and sound folders)." -ForegroundColor Yellow }
-    if (-not $onWindows) { throw "give the extracted disc with -Disc <folder>" }
+$image = Find-DiscImage $Disc
+while (-not $image -and (-not $Disc -or -not (Test-Path -LiteralPath (Join-Path $Disc "default.xbe") -PathType Leaf))) {
+    if ($Disc) { Write-Host "$Disc has no default.xbe: choose the extracted disc's folder (it holds default.xbe, the .rcf files and the art, movies and sound folders), or the folder holding its one disc image (.iso or .xiso)." -ForegroundColor Yellow }
+    if (-not $onWindows) { throw "give the extracted disc or its image with -Disc <folder or image>" }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dialog.Description = "Choose your extracted The Simpsons: Road Rage disc: the folder that holds default.xbe"
+    $dialog.Description = "Choose your extracted The Simpsons: Road Rage disc: the folder that holds default.xbe, or its .iso"
     $dialog.ShowNewFolderButton = $false
     $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }   # else the picker can open behind the console
     try { $answer = $dialog.ShowDialog($owner) } finally { $owner.Dispose() }
     if ($answer -ne [System.Windows.Forms.DialogResult]::OK) { throw "no disc folder chosen" }
     $Disc = $dialog.SelectedPath
+    $image = Find-DiscImage $Disc
 }
+if ($image) { $Disc = $image }
 # Whole: a relative -Disc was saved and passed as it was, and the game,
 # started in its own folder, then looked for the disc there; and "E:\"
 # trimmed to "E:" named that drive's current folder, not its root.
-$Disc = (Resolve-Path -LiteralPath $Disc).ProviderPath
-$xbe = Join-Path $Disc "default.xbe"
+$Disc = Remove-LastSeparator (Resolve-Path -LiteralPath $Disc).ProviderPath
+if ($image) { $image = $Disc }
 
 # The recompiler first, then the lift, then the game from the lifted code.
 $configure = @("-S", $root, "-B", $build, "-DQILIN_GEN_DIR=$gen")
@@ -219,7 +246,7 @@ if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.t
 if (-not $onWindows) { $configure += "-DCMAKE_BUILD_TYPE=Release" }
 New-Item -ItemType Directory -Force -Path $gen | Out-Null
 Invoke-Step "Configuring" "cmake" $configure
-Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8
+if (-not $image) { Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8 }
 Invoke-Step "Building the recompiler" "cmake" @("--build", $build, "--config", "Release", "--target", "qilin", "--parallel")
 $qilin = Find-Built "qilin"
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
@@ -227,12 +254,32 @@ if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
 # asks it: another game or release, or a copy missing its art, movies or
 # sound (which built for half an hour, then showed the game's disc error).
 Write-Host "== Checking the disc" -ForegroundColor Cyan
-$identity = (& $qilin identify $Disc --json --build roadrage) -join "`n"
+# qilin writes UTF-8; Windows PowerShell reads a program's output in the
+# console's code page, and a folder's accented letters came out garbled.
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { Write-Verbose "no console: $_" }
+$identity = (& $qilin identify $Disc --json --build roadrage --allow-disc-image) -join "`n"
 if ($LASTEXITCODE -ne 0) {
     $message = try { ($identity | ConvertFrom-Json).message } catch { "" }
     if (-not $message) { $message = "$Disc can't be used (qilin identify: $identity)" }
-    throw "$message This port needs The Simpsons: Road Rage, the USA release (EA-019), extracted to a folder."
+    throw "$message This port needs The Simpsons: Road Rage, the USA release (EA-019)."
 }
+if ($image) {
+    # Extracted once: again only for another image, or after an extraction
+    # that didn't finish (the stamp is written after it).
+    $folder = Join-Path $build "disc"
+    $stampFile = Join-Path $build "disc-image.txt"
+    $file = Get-Item -LiteralPath $image
+    $stamp = "$image|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+    $have = if (Test-Path -LiteralPath $stampFile -PathType Leaf) { ([string](Get-Content -LiteralPath $stampFile -Raw -Encoding UTF8)).Trim() } else { "" }
+    if ($have -ne $stamp -or -not (Test-Path -LiteralPath (Join-Path $folder "default.xbe") -PathType Leaf)) {
+        if (Test-Path -LiteralPath $stampFile) { Remove-Item -LiteralPath $stampFile }
+        Invoke-Step "Extracting the disc image (a minute or two)" $qilin @("extract", $image, "--out", $folder)
+        Set-Content -LiteralPath $stampFile -Value $stamp -Encoding UTF8
+    }
+    $Disc = $folder
+    Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8
+}
+$xbe = Join-Path $Disc "default.xbe"
 Invoke-Step "Recompiling default.xbe into C++" $qilin @("lift", $xbe, "--out", $gen)
 if ((Test-Path -LiteralPath (Join-Path $gen "failures.txt") -PathType Leaf) -and (Get-Item -LiteralPath (Join-Path $gen "failures.txt")).Length -gt 0) {
     throw "qilin couldn't recompile all of default.xbe (see $(Join-Path $gen "failures.txt"))"
