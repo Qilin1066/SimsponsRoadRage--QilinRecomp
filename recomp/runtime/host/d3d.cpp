@@ -352,6 +352,7 @@ struct Device {
     // a whole picture from the CPU's memory into the back buffer.
     bool frame_drew = false, frame_copied_whole = false;
     bool movie_shape = false;        // the frame shown is a movie's, at 4:3
+    bool frame_cleared = false;      // the game has cleared the colours in this frame
     float aspect = 0;                // the shape the game draws for and frames are shown at (0: not yet set)
     D3dConfig config;
     uint32_t width = 0, height = 0, interval = 1;
@@ -646,7 +647,7 @@ void show_picture(Device& d) {
 }
 void show_movie_shape(Device& d) {
     const bool movie = d.frame_copied_whole && !d.frame_drew;
-    d.frame_copied_whole = d.frame_drew = false;
+    d.frame_copied_whole = d.frame_drew = d.frame_cleared = false;
     if (movie == d.movie_shape) return;
     d.movie_shape = movie;
     if (std::fabs(d.picture.aspect - 4.0f / 3.0f) > 1e-4f) show_picture(d);  // (a 4:3 game's shape is the movie's already)
@@ -2159,7 +2160,7 @@ void clear_target(rt::Context& c, Device& d, uint32_t count, uint32_t rects, uin
     if (list.empty()) return;  // nothing inside the viewport: nothing to do
     uint32_t f = 0;
     const uint8_t mask = uint8_t((flags & kClearTarget) >> 4);
-    if (mask == 0xF) f |= gfx::kClearColor;
+    if (mask == 0xF) f |= gfx::kClearColor, d.frame_cleared = true;
     if (flags & kClearZBuffer) f |= gfx::kClearDepth;
     if (flags & kClearStencil) f |= gfx::kClearStencil;
     const float rgba[4] = {float((color >> 16) & 0xFF) / 255.0f, float((color >> 8) & 0xFF) / 255.0f, float(color & 0xFF) / 255.0f,
@@ -6327,6 +6328,19 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         // mission's card at 21:9.
         if (hit_and_run_wide && !cs.texture_modes && hud::covers_frame(bounds, float(target_w), float(target_h)))
             vsu[gfx::nv2a::kVsPixels * 4 + 1] = std::max(1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 1]);
+        // The game plays its films without a clear, and what the two back
+        // buffers last held stayed beside them: the end of a fade in one and
+        // black in the other, flickering for the whole film.
+        float left = 0, right = 0;
+        if (display_target && cs.texture_modes && !cmd.blend && !d.frame_cleared &&
+            hud::bare_sides(bounds, float(target_w), float(target_h), hit_and_run_wide ? d.config.native_aspect / d.aspect : 1.0f, &left, &right)) {
+            const auto edge = [&](float x) { return int32_t(std::clamp(x, 0.0f, float(target_w))); };
+            const int32_t l = edge(std::ceil(left)), r = edge(std::floor(right));
+            const gfx::Rect beside[2] = {{0, 0, uint32_t(l), target_h}, {r, 0, target_w - uint32_t(r), target_h}};
+            constexpr float black[4] = {0, 0, 0, 1};
+            d.renderer->clear(beside, 2, gfx::kClearColor, black, 1.0f, 0);
+            d.frame_cleared = true;
+        }
     }
     // Custom placement (road_rage_custom_hud): in the race, a line in a
     // corner moves with the rest of its corner to the insets asked for,

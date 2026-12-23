@@ -2643,6 +2643,13 @@ int main(int argc, char** argv) {
             CHECK(l.y == 0 && r.y == 0);
         }
         CHECK(host::hud::native_margin_offset({200, 520, 340, 460}, 720, 480, 0.75f).x == 0);
+        // A film on a wide screen leaves its sides bare; a fade and a panel don't count.
+        float left = 0, right = 0;
+        CHECK(host::hud::bare_sides({76, 644.9f, -74.5f, 555.5f}, 720, 480, 1.0f, &left, &right) && left == 76 && std::fabs(right - 644.9f) < 0.01f);
+        CHECK(host::hud::bare_sides({76, 644.9f, -74.5f, 555.5f}, 720, 480, 0.75f, &left, &right) && left == 147 && std::fabs(right - 573.675f) < 0.01f);
+        CHECK(!host::hud::bare_sides({0.5f, 720.5f, 0.5f, 480.5f}, 720, 480, 1.0f, &left, &right));
+        CHECK(!host::hud::bare_sides({76, 644.9f, 40, 555.5f}, 720, 480, 1.0f, &left, &right) &&
+              !host::hud::bare_sides({76, 300, -74.5f, 555.5f}, 720, 480, 1.0f, &left, &right));
         // A fade, and the two halves of the dark behind a mission's card.
         CHECK(host::hud::covers_frame({0.5f, 720.5f, -179.5f, 660.5f}, 720, 480) && host::hud::covers_frame({0, 639, 0, 479}, 640, 480));
         CHECK(host::hud::covers_frame({-0.1f, 731.2f, -10, 240}, 720, 480) && host::hud::covers_frame({-0.1f, 731.2f, 240, 480}, 720, 480));
