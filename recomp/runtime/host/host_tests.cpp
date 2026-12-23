@@ -2520,6 +2520,10 @@ int main() {
         CHECK(used[0] == (uint64_t(1) << 2) && used[1] == (uint64_t(1) << 6) && used[2] == 0 && used[3] == 0);
         p.code[0].relative = true;
         CHECK(host::scene_motion::position_constants(p)[3] == ~0ull);
+        // The HUD ends FSR 3's scene, flat or without a depth test; the stencil shadow's quad doesn't.
+        using host::scene_motion::ends_scene;
+        CHECK(ends_scene(true, true, false) && ends_scene(false, false, false) && ends_scene(true, false, false));
+        CHECK(!ends_scene(false, true, false) && !ends_scene(false, false, true) && !ends_scene(true, false, true));
     }
 
     host::finish_file_work();  // nothing still being closed in the scratch folder

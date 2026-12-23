@@ -162,4 +162,13 @@ inline std::array<uint64_t, 4> position_constants(const gfx::vsh::Program& p) {
     return used;
 }
 
+// Whether a draw into the frame buffer after the frame's 3D draws is the HUD's,
+// which ends the scene: 2D, or not depth tested. Not one that tests the
+// stencil: that is the scene's own, read where the scene's draws marked it.
+// (The cars' shadows are marked in the stencil and drawn by a quad across the
+// frame. Taken for the HUD, it was drawn at the frame's size over marks made
+// at FSR 3's smaller one: the shadow lay small on the road ahead, and what the
+// game draws after it, the pickups' rings, met a depth of the wrong size.)
+inline bool ends_scene(bool flat, bool depth_test, bool stencil_test) { return !stencil_test && (flat || !depth_test); }
+
 }  // namespace qilin::host::scene_motion

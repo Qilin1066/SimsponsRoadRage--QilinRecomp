@@ -6468,7 +6468,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             }
             d.scene.width = float(target_w), d.scene.height = float(target_h);
             d.scene.drawn = true;
-        } else if (d.scene.drawn && (flat || !cmd.depth_test)) {
+        } else if (d.scene.drawn && scene_motion::ends_scene(flat, cmd.depth_test, cmd.stencil_test)) {
             end_fsr3_scene(d);
         }
     }
