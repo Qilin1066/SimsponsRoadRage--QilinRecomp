@@ -82,13 +82,35 @@ if [ -z "$image" ]; then
     disc=$(CDPATH= cd "$disc" && pwd)
 fi
 
+# How many files to compile at once: one for each processor, and no more than
+# the memory holds at a gigabyte each. (`cmake --build --parallel` alone has
+# make start all the game's files at once, which took tens of gigabytes.)
+jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-}
+if [ -z "$jobs" ]; then
+    jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+    if [ -r /proc/meminfo ]; then
+        room=$(awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo)
+    else
+        room=$(sysctl -n hw.memsize 2>/dev/null | awk '{ print int($1 / 1073741824) - 2 }')
+    fi
+    if [ -n "$room" ] && [ "$room" -lt "$jobs" ]; then jobs=$room; fi
+    [ "$jobs" -ge 1 ] || jobs=1
+fi
+
+# A build folder made where the project no longer is (moved, renamed or
+# copied since): CMake refuses it, so its configuration is made again.
+if [ -f "$build/CMakeCache.txt" ] &&
+   ! [ "$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$build/CMakeCache.txt")" -ef "$build" ]; then
+    echo "The project's folder has moved since the last build: configuring again."
+    rm -rf "$build/CMakeCache.txt" "$build/CMakeFiles"
+fi
+
 step() { printf '\n== %s\n' "$1"; }
 mkdir -p "$build/gen"
 step "Configuring"
 cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release -DQILIN_GEN_DIR="$build/gen"
-[ -n "$image" ] || printf '%s\n' "$disc" > "$build/disc-folder.txt"
 step "Building the recompiler"
-cmake --build "$build" --target qilin --parallel
+cmake --build "$build" --target qilin --parallel "$jobs"
 step "Checking the disc"
 # identify (recomp/src/identify.hpp) says what the folder is in a sentence
 # for the player: another game or release, a damaged or incomplete copy, a
@@ -108,6 +130,8 @@ if [ "$status" != 0 ]; then
     echo "This port needs The Simpsons: Road Rage, the USA release (EA-019)." >&2
     exit 1
 fi
+# (Remembered now that it's known to be the right one.)
+[ -n "$image" ] || printf '%s\n' "$disc" > "$build/disc-folder.txt"
 if [ -n "$image" ]; then
     # Extracted once: again only for another image, or after an extraction
     # that didn't finish (the stamp is written after it).
@@ -130,7 +154,7 @@ fi
 step "Configuring with the recompiled code"
 cmake -S "$root" -B "$build"
 step "Building the game (the first time compiles all of it: 10 to 40 minutes)"
-cmake --build "$build" --target qilin_run --parallel
+cmake --build "$build" --target qilin_run --parallel "$jobs"
 
 printf '\nBuilt: %s\nRun it with: "%s" "%s"\n' "$build/qilin_run" "$build/qilin_run" "$disc"
 if [ "$run" = 1 ]; then exec "$build/qilin_run" "$disc"; fi

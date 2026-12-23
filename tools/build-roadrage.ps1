@@ -84,6 +84,31 @@ function Get-VsGenerator([string]$productLine) {
     return ""
 }
 
+# A build folder CMake can't use any more: the project's folder was moved,
+# renamed or copied since, or the Visual Studio it was configured for is
+# gone (CMake refused it, on every try). Its configuration is made again.
+function Reset-StaleBuild([string]$folder) {
+    $cache = Join-Path $folder "CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cache -PathType Leaf)) { return }
+    $stale = $false
+    foreach ($line in @(Get-Content -LiteralPath $cache -Encoding UTF8)) {
+        if ($line -match '^CMAKE_CACHEFILE_DIR:INTERNAL=(.+)$') {
+            # The same folder by another name (a link to it, a short name) isn't
+            # a move: a file made here is seen there.
+            $mark = "here-" + [guid]::NewGuid().ToString("N")
+            [IO.File]::WriteAllText((Join-Path $folder $mark), "")
+            if (-not (Test-Path -LiteralPath ($Matches[1].TrimEnd('/') + "/" + $mark))) { $stale = $true }
+            Remove-Item -LiteralPath (Join-Path $folder $mark)
+        }
+        if ($line -match '^CMAKE_GENERATOR_INSTANCE:INTERNAL=(.+)$' -and -not (Test-Path -LiteralPath $Matches[1])) { $stale = $true }
+    }
+    if (-not $stale) { return }
+    Write-Host "The project's folder or Visual Studio has changed since the last build: configuring again." -ForegroundColor Yellow
+    Remove-Item -LiteralPath $cache
+    $files = Join-Path $folder "CMakeFiles"
+    if (Test-Path -LiteralPath $files) { Remove-Item -LiteralPath $files -Recurse -Force }
+}
+
 # The game, if this build of it is running (Windows: its log is open and its
 # program can't be replaced while it runs, which failed the build at the link).
 function Get-RunningGame([string]$game) {
@@ -120,7 +145,13 @@ function Start-Game([string]$game, [string]$disc) {
     Write-Host "The game's messages go to $log"
 }
 
-if ($Play) {
+# default.xbe itself (dropped on Play Road Rage.bat, say): its folder.
+if ($Disc -and [IO.Path]::GetFileName($Disc) -eq "default.xbe" -and (Test-Path -LiteralPath $Disc -PathType Leaf)) {
+    $Disc = Split-Path -Parent (Resolve-Path -LiteralPath $Disc).ProviderPath
+}
+
+# (A disc given or asked for is used, not the one played last.)
+if ($Play -and -not $Disc -and -not $ChooseDisc) {
     $built = Find-Built "qilin_run"
     $last = Read-DiscFolder
     # A disc folder moved or renamed since: the game started hidden and
@@ -131,8 +162,8 @@ if ($Play) {
     }
     if ($built -and $last) { Write-Host "$last isn't there any more: choose the disc's folder again." -ForegroundColor Yellow }
     else { Write-Host "The Simpsons: Road Rage isn't built yet: building it now. The first build takes 10 to 40 minutes." }
-    $Run = $true
 }
+if ($Play) { $Run = $true }
 
 function Invoke-Step([string]$what, [string]$program, [string[]]$arguments) {
     Write-Host "== $what" -ForegroundColor Cyan
@@ -151,6 +182,7 @@ function Add-Tool([string]$name, [string[]]$folders) {
     }
     return $false
 }
+Reset-StaleBuild $build
 $generator = ""
 if ($onWindows) {
     $vs = ""
@@ -194,11 +226,17 @@ if ($onWindows) {
 if ($Pull) {
     Write-Host "== Getting the latest code" -ForegroundColor Cyan
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "Git isn't installed, so the code can't be updated." }
-    # Each reason a pull can't be done, said as it is.
+    # Each reason a pull can't be done, said as it is. (Under "Stop", Windows
+    # PowerShell ends the script at a program's first error line where that is
+    # redirected: git's own "fatal:" was all that was said.)
+    $ErrorActionPreference = "Continue"
     & git -C $root rev-parse --is-inside-work-tree 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "this folder isn't a git clone (a downloaded .zip, say), so it can't update itself: get the project with 'git clone', or download the latest again." }
+    $isClone = $LASTEXITCODE -eq 0
     & git -C $root rev-parse --abbrev-ref --symbolic-full-name "@{u}" 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "this clone's branch follows no branch on GitHub, so there's nothing to pull: 'git checkout main' first." }
+    $follows = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = "Stop"
+    if (-not $isClone) { throw "this folder isn't a git clone (a downloaded .zip, say), so it can't update itself: get the project with 'git clone', or download the latest again." }
+    if (-not $follows) { throw "this clone's branch follows no branch on GitHub, so there's nothing to pull: 'git checkout main' first." }
     $before = & git -C $root rev-parse HEAD
     & git -C $root pull --ff-only
     if ($LASTEXITCODE -ne 0) { throw "git pull failed (exit code $LASTEXITCODE). If you changed files in the project folder, that's why ('git status' lists them)." }
@@ -246,7 +284,6 @@ if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.t
 if (-not $onWindows) { $configure += "-DCMAKE_BUILD_TYPE=Release" }
 New-Item -ItemType Directory -Force -Path $gen | Out-Null
 Invoke-Step "Configuring" "cmake" $configure
-if (-not $image) { Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8 }
 Invoke-Step "Building the recompiler" "cmake" @("--build", $build, "--config", "Release", "--target", "qilin", "--parallel")
 $qilin = Find-Built "qilin"
 if (-not $qilin) { throw "built, but qilin$exe isn't where it should be" }
@@ -261,8 +298,12 @@ $identity = (& $qilin identify $Disc --json --build roadrage --allow-disc-image)
 if ($LASTEXITCODE -ne 0) {
     $message = try { ($identity | ConvertFrom-Json).message } catch { "" }
     if (-not $message) { $message = "$Disc can't be used (qilin identify: $identity)" }
+    # Not remembered: the next start asks again, where it met the same wrong
+    # disc each time with no way to choose another.
+    if (Test-Path -LiteralPath $discFile -PathType Leaf) { Remove-Item -LiteralPath $discFile }
     throw "$message This port needs The Simpsons: Road Rage, the USA release (EA-019)."
 }
+if (-not $image) { Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8 }
 if ($image) {
     # Extracted once: again only for another image, or after an extraction
     # that didn't finish (the stamp is written after it).
