@@ -14,6 +14,7 @@
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
 
+#include <array>
 #include <bit>
 #include <cmath>
 
@@ -120,6 +121,25 @@ void traffic_followed(rt::Context& c) {
     if (step >= car_steps::kShortestConsoleStep || !traffic_car) return;
     const float after = f32(m, traffic_car + kTrafficSpeed), kept = car_steps::following(traffic_speed, after, step);
     if (kept != after) set_f32(m, traffic_car + kTrafficSpeed, kept);
+}
+
+// A skidding wheel's mark on the road (0x6BFD0, thiscall: the place, half its
+// width, how strong, which wheel's, the ground; once a frame a wheel) is a
+// ring of some 25 pieces, a new one for each frame the wheel moved 0.35: at
+// 240 frames a second the pieces were shorter, and the marks behind a fast car
+// with them. The function does nothing for wheel 10 itself.
+constexpr uint32_t kGameTime = 0x20691C, kMarkStrips = 4, kMarkStride = 0x3A4, kMarkActive = 0x398, kNoMark = 10;
+
+void skid_mark(rt::Context& c) {
+    static std::array<uint32_t, 64> laid{};  // by wheel, the game's time of its last piece
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t step = rt::ld32(m, kGameStep, 0), wheel = rt::ld32(m, c.esp + 0x10, 0), ground = rt::ld32(m, c.esp + 0x14, 0);
+    if (step >= car_steps::kShortestConsoleStep || wheel >= laid.size() || wheel == kNoMark || wheel == kNoMark + 1) return;
+    if (!(f32(m, c.esp + 0xC) > 0.0f) || ground == 3 || ground == 4) return;  // it ends the mark
+    const uint32_t now = rt::ld32(m, kGameTime, 0);
+    const bool going_on = rt::ld8(m, rt::ld32(m, c.ecx + kMarkStrips, 0) + wheel * kMarkStride + kMarkActive, 0) != 0;
+    if (going_on && !car_steps::mark_due(now, laid[wheel], step)) return rt::st32(m, c.esp + 0x10, kNoMark, 0);
+    laid[wheel] = now;
 }
 
 // Hit & Run's smoke: a damaged car's (0x1169A0) and the slot cars' in the
@@ -231,6 +251,8 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == suspension) return host::wheel_suspension(c);
     if (fn == wheel_update) return host::wheel_update(c);
     if (fn == cheat_spin) return host::cheat_spin(c);
+    static const uint32_t skid_mark = host::find_build_address("skid mark");
+    if (fn == skid_mark) return host::skid_mark(c);
     static const uint32_t traffic_follow = host::find_build_address("traffic follow");
     if (fn == traffic_follow) return host::traffic_follow(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);

@@ -254,6 +254,18 @@ int main(int argc, char** argv) {
         float speed = 10.0f;
         for (int i = 0; i < 4; ++i) speed = steps::following(speed, speed * 0.5f, 4);
         CHECK(std::fabs(speed - 5.0f) < 1e-4f);
+        // A skid mark gets as many pieces in a second whatever the frame rate,
+        // and one every frame at the console's; a clock put back doesn't stop it.
+        for (const int hz : {120, 240, 480}) {
+            uint32_t pieces = 0, last = 0, before = 0;
+            for (int i = 1; i <= hz; ++i) {
+                const uint32_t now = uint32_t(i * 1000 / hz);
+                if (steps::mark_due(now, last, now - before)) ++pieces, last = now;
+                before = now;
+            }
+            CHECK(pieces >= 58 && pieces <= 64);
+        }
+        CHECK(steps::mark_due(100, 85, 15) && steps::mark_due(100, 100, 16) && steps::mark_due(4, 90000, 4) && !steps::mark_due(100, 92, 8));
     }
     // Destination texture stages select source UV sets independently of TEXn.
     {

@@ -186,8 +186,10 @@ inline Conventions conventions() {
     // update, so above the console's rate it goes by the update's length
     // (host/game_hooks.cpp). For the same reason before a wheel's own update
     // (0x23B40, thiscall: its spring's return in the air) and the spin a
-    // cheat gives the handbrake (0x208C0, thiscall, a float, ret 4).
-    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0};
+    // cheat gives the handbrake (0x208C0, thiscall, a float, ret 4), and
+    // before a skidding wheel's mark gets its piece for the frame (0x6BFD0,
+    // thiscall, ret 0x14).
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0};
     return c;
 }
 
@@ -260,6 +262,7 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"wheel update", 0x23B40},          // game_hooks.cpp: before_entry
     {"cheat spin", 0x208C0},            // game_hooks.cpp: before_entry
     {"traffic follow", 0x343E0},        // game_hooks.cpp: before_entry, after_return
+    {"skid mark", 0x6BFD0},             // game_hooks.cpp: before_entry
 };
 
 // XDK functions the symbol database doesn't name, identified by reading
