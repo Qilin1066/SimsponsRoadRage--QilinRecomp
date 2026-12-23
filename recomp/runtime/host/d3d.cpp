@@ -2828,8 +2828,13 @@ void copy_rects(rt::Context& c) {
     const bool packed_source = sampled_source && packed;
     const uint32_t src_samples_x = sampled_source ? d.samples_x : 1, src_samples_y = sampled_source ? d.samples_y : 1;
     const uint32_t from_w = supplied_samples ? from.width : from.width * src_samples_x, from_h = from.height * src_samples_y;
-    if (from.frame_buffer >= 0 && !separate_resolve && (d.samples_x != 1 || d.samples_y != 1))
-        unmodelled(fn, "a copy out of a multisampled frame buffer");
+    // The whole of a multisampled frame into a texture made to its size: its
+    // pixels, each the mean of its samples (Hit & Run lays the last frame over
+    // the next one). A part of it would be named in samples.
+    if (from.frame_buffer >= 0 && !separate_resolve && (d.samples_x != 1 || d.samples_y != 1) &&
+        (rects || to.frame_buffer >= 0 || to.width != from.width || to.height != from.height))
+        unmodelled(fn, strf("%u rectangles out of a multisampled frame buffer (%ux%u to %ux%u)", rects ? count : 0u, from.width, from.height,
+                            to.width, to.height));
     // The rectangles: source (left, top, right, bottom) and where each goes.
     struct Move {
         int32_t l, t, r, b, x, y;
