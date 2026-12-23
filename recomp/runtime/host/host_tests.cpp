@@ -27,6 +27,9 @@
 #include <unistd.h>
 #endif
 
+#include <SDL3/SDL.h>
+
+#include "audio_out.hpp"
 #include "car_steps.hpp"
 #include "clock.hpp"
 #include "crypto.hpp"
@@ -1409,7 +1412,10 @@ int main(int argc, char** argv) {
         guest.ram = std::make_unique<uint8_t[]>(16 * 1024 * 1024);
         guest.c.mem = guest.ram.get(); guest.c.mem_size = 16 * 1024 * 1024;
         host::vm().init(guest.ram.get(), 0x10000, 0x80000);
-        host::register_dsound(qilin::utf8_path(wav_path), nullptr);
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        qilin::platform::AudioOut speakers;
+        CHECK(speakers.start(48000, 2));
+        host::register_dsound(qilin::utf8_path(wav_path), &speakers);
         host::register_hle(0x18183E, "XAudioCalculatePitch (test stand-in)", fake_calculate_pitch);
         const auto* create = host::xdk_symbol("DirectSoundCreate");
         CHECK(create != nullptr);
@@ -1417,6 +1423,18 @@ int main(int argc, char** argv) {
             const uint32_t device_out = guest.alloc(4);
             CHECK(guest.call_xdk("DirectSoundCreate", {0, device_out, 0}) == 0);
             const uint32_t device = guest.u32(device_out);
+            // 5.1 chosen while the game runs reaches its 3D calculator's
+            // speaker setting, and stereo after it.
+            const auto surround_settings = [&] {
+                int n = 0;
+                for (uint32_t at = 0; at < guest.c.mem_size; at += 4) n += guest.u32(at) == 0x00010002u;
+                return n;
+            };
+            CHECK(!host::audio_surround() && surround_settings() == 0);
+            host::set_audio_channels(6);
+            CHECK(speakers.channels() == 6 && host::audio_surround() && surround_settings() == 1);
+            host::set_audio_channels(2);
+            CHECK(speakers.channels() == 2 && !host::audio_surround() && surround_settings() == 0);
             const uint32_t desc = guest.alloc(24), format = guest.alloc(18), result = guest.alloc(4);
 
             guest.put32(format, 1 | (1u << 16));  // PCM, mono

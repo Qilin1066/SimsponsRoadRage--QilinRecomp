@@ -475,10 +475,10 @@ std::string settings_text(const Settings& s) {
          "volume = " << s.volume << "\n"
          "# Silent while another window has the focus: on or off.\n"
          "mute_unfocused = " << on(s.mute_unfocused) << "\n"
-         "# 0: the device's own (5.1 where it has six speakers), 2: stereo, 6: 5.1. From the next start.\n"
+         "# 0: the device's own (5.1 where it has six speakers), 2: stereo, 6: 5.1.\n"
          "channels = " << s.channels << "\n"
          "# The playback device, by its name as the settings menu lists it; empty: the\n"
-         "# system's default, followed when that changes. From the next start.\n"
+         "# system's default, followed when that changes.\n"
          "device = " << write_string(s.sound_device) << "\n";
     kept("sound");
     o << "\n[console]\n"

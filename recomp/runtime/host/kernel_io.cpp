@@ -459,6 +459,18 @@ Handle* idle_handle(uint32_t h) {
     }
     return found;
 }
+// The same once none is reading its file through another handle either: a
+// rename closes and opens them all again.
+Handle* idle_file(uint32_t h) {
+    for (;;) {
+        Handle* const found = idle_handle(h);
+        if (!found || std::ranges::none_of(handles(), [&](const auto& item) {
+                return item.second.reading && same_host_path(item.second.host, found->host);
+            }))
+            return found;
+        sched::sleep_until(sched::Clock::now() + std::chrono::milliseconds(1));
+    }
+}
 
 bool delete_pending(const fs::path& path) {
     return std::ranges::any_of(handles(), [&](const auto& item) {
@@ -1193,9 +1205,9 @@ bool failed_at_once(uint32_t status) { return (status >> 30) == 3; }
 // folder gone, for up to four seconds, the time such a drive takes to be back;
 // once that has passed in vain, later reads aren't held up until one works.
 // `read` reads into the guest's buffer from h.file. True once it has.
+std::atomic<bool> g_drive_given_up{false};  // four seconds have passed in vain
 template <class Read>
 bool reread_disc_file(Handle& h, uint64_t size, Read read) {
-    static std::atomic<bool> given_up{false};
     std::error_code ec;
     const auto again = [&] {
         auto f = std::make_unique<std::fstream>(h.host, file_io::open_mode(file_io::WriteAccess::None));
@@ -1206,16 +1218,15 @@ bool reread_disc_file(Handle& h, uint64_t size, Read read) {
         return read();
     };
     if (again()) return true;
-    if (fs::is_directory(h.device->root, ec) || given_up.load()) return false;
+    if (fs::is_directory(h.device->root, ec) || g_drive_given_up.load()) return false;
     std::fprintf(stderr, "qilin: %s can't be read: waiting for the drive the game is on\n", h.object.c_str());
     for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4); std::chrono::steady_clock::now() < until;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if (!fs::is_directory(h.device->root, ec) || !again()) continue;
         std::fprintf(stderr, "qilin: the game's files can be read again\n");
-        given_up = false;
         return true;
     }
-    given_up = true;
+    g_drive_given_up = true;
     std::fprintf(stderr, "qilin: the game's files can't be read (is the drive they are on still connected?)\n");
     return false;
 }
@@ -1337,6 +1348,10 @@ void transfer(rt::Context& c, bool write, const char* fn) {
                 sched::off_processor([&] {
                     whole = read();
                     if (!whole && !h->device->writable) whole = reread_disc_file(*h, size, read);
+                    // The drive is back (its folder too: a read can be
+                    // answered from memory): its next absence is waited for.
+                    std::error_code gone;
+                    if (whole && g_drive_given_up.load() && fs::is_directory(h->device->root, gone)) g_drive_given_up = false;
                 });
                 h->reading = false;
                 // (Another thread may have closed the event meanwhile.)
@@ -1588,7 +1603,8 @@ void nt_set_information_file(rt::Context& c) {
             break;
         }
         case 10:  // FileRenameInformation: MoveFile
-            status = rename_file(c, *h, in);
+            h = idle_file(arg(c, 0));
+            status = h ? rename_file(c, *h, in) : kInvalidHandle;
             break;
         case 13:  // FileDispositionInformation: DeleteFile
             if (!h->device->writable) { status = kWriteProtected; break; }

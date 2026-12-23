@@ -208,7 +208,9 @@ bool AudioOut::adopt(SDL_AudioStream* stream, uint32_t id, uint32_t channels) {
 // under the mixer's lock, so the game stood still for as long every second
 // while there was no sound. A thread of its own opens it; push takes the
 // stream once it's there, and drops the frames meanwhile, as before.
-void AudioOut::retry_aside() {
+// `named_only`: the chosen device has come back while the default plays, which
+// goes on until the chosen one has opened, and stays if it can't be.
+void AudioOut::retry_aside(bool named_only) {
     if (retry_) {
         if (!retry_->done.load(std::memory_order_acquire)) return;
         const std::unique_ptr<Retry> r = std::move(retry_);
@@ -216,21 +218,23 @@ void AudioOut::retry_aside() {
         audio_initialized_ = audio_initialized_ || r->initialized;
         if (r->rejected) rejected_device_id_ = r->rejected;
         retry_at_ = SDL_GetTicks() + kDeviceCheckMs;
-        if (!r->stream) {
-            retrying_quietly_ = true;
-            return;
-        }
-        if (!adopt(r->stream, r->id, r->channels)) retrying_quietly_ = true;
+        if (r->stream && adopt(r->stream, r->id, r->channels)) return;
+        if (r->named_only) rejected_device_id_ = r->rejected ? r->rejected : r->id;
+        if (!stream_) retrying_quietly_ = true;
         return;
     }
     auto r = std::make_unique<Retry>();
-    r->device = device_, r->rate = rate_, r->channels = channels_, r->quiet = retrying_quietly_;
-    r->initialized = audio_initialized_, r->default_first = fallback_on_retry_;
-    fallback_on_retry_ = false;
+    r->device = device_, r->rate = rate_, r->channels = channels_, r->named_only = named_only;
+    r->initialized = audio_initialized_, r->default_first = !named_only && fallback_on_retry_;
+    if (!named_only) fallback_on_retry_ = false;
     Retry* job = r.get();
     try {
         r->thread = std::thread([job] { job->run(); });
     } catch (const std::system_error&) {  // no thread to be had: the old way
+        if (named_only) {
+            if (const SDL_AudioDeviceID id = find_playback_device(device_); id && !open_device(id, false)) rejected_device_id_ = id;
+            return;
+        }
         retry_at_ = SDL_GetTicks() + kDeviceCheckMs;
         fallback_on_retry_ = job->default_first;
         open(false);
@@ -264,7 +268,7 @@ void AudioOut::Retry::run() {
                 opened = attempt(named);
                 if (!opened) rejected = named;
             }
-        if (!opened && !default_first) attempt(system_default);
+        if (!opened && !default_first && !named_only) attempt(system_default);
     }
     done.store(true, std::memory_order_release);
 }
@@ -340,8 +344,8 @@ void AudioOut::push(const float* frames, uint32_t count) {
         if (!count) return;
     }
     const uint64_t now = SDL_GetTicks();
-    if (!stream_ && rate_ && (now >= retry_at_ || retry_)) retry_aside();
-    if (stream_ && !device_.empty() && now >= next_device_check_) {
+    if (rate_ && (retry_ || (!stream_ && now >= retry_at_))) retry_aside();
+    if (stream_ && !retry_ && !device_.empty() && now >= next_device_check_) {
         next_device_check_ = now + kDeviceCheckMs;
         if (selected_device_id_) {
             // SDL can retain a removed device's logical stream and accept samples.
@@ -353,9 +357,11 @@ void AudioOut::push(const float* frames, uint32_t count) {
         } else {
             // Recover the explicit selection after a device reappears. A device
             // that is still present after a failure waits for a fresh connection.
+            // (Opened aside: a headset takes half a second, and the frame stood
+            // still for it here.)
             const auto id = find_playback_device(device_);
             if (!id) rejected_device_id_ = 0;
-            else if (id != rejected_device_id_ && !open_device(id, false)) rejected_device_id_ = id;
+            else if (id != rejected_device_id_) retry_aside(true);
         }
     }
     if (!stream_) { dropped_ += count; return; }
