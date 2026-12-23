@@ -12,6 +12,9 @@
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
 
+#include <bit>
+#include <cmath>
+
 namespace qilin::host::guest_fibers {
 void before_switch(rt::Context& c, uint32_t fn);
 void after_switch(rt::Context& c, uint32_t fn);
@@ -45,6 +48,27 @@ uint32_t game_language(uint32_t console_language) {
 }
 
 void language_set(rt::Context& c) { rt::st32(rt::Mem{c.mem, c.mem_size}, kLanguageIndex, game_language(console_language()), 0); }
+
+// A car whose suspension is at its limit has its pitch and roll damped: the
+// cars' update (0x20AA0) sets the factor, 0.85, in the car (+0x39C), asks each
+// wheel for its force (0x23930; the wheel's car at +8), and if any was at its
+// limit multiplies that spin by it, once an update whatever the update's
+// length (0x20CC8, 0x20CF4). At 240 frames a second the cars lost it four
+// times as fast and turned further for the same steering. The factor goes by
+// the update's step (GameLoopInfo's, 0x206930, in ms) instead; the console's
+// own steps, 15 ms and up, keep it as it is.
+constexpr uint32_t kGameStep = 0x206930, kWheelCar = 8, kCarSpinDamping = 0x39C;
+constexpr uint32_t kPerUpdateDamping = 0x3F59999A;  // 0.85
+constexpr uint32_t kConsoleStep = 16, kShortestConsoleStep = 15;
+
+void wheel_suspension(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t step = rt::ld32(m, kGameStep, 0);
+    if (step >= kShortestConsoleStep) return;
+    const uint32_t factor = rt::ld32(m, c.ecx + kWheelCar, 0) + kCarSpinDamping;
+    if (rt::ld32(m, factor, 0) != kPerUpdateDamping) return;  // done before an earlier wheel
+    rt::st32(m, factor, std::bit_cast<uint32_t>(std::pow(std::bit_cast<float>(kPerUpdateDamping), float(step) / float(kConsoleStep))), 0);
+}
 
 void yield_for_dark_summit_opening(rt::Context& c) {
     if (!clock::is_virtual()) return;
@@ -132,6 +156,8 @@ void before_entry(Context& c, uint32_t fn) {
     // Road Rage's (0xD39D0 and 0x960B2 in the USA build).
     static const uint32_t set_fov = host::find_build_address("cameras SetFOV");
     static const uint32_t tick_count = host::find_build_address("GetTickCount");
+    static const uint32_t suspension = host::find_build_address("wheel suspension");
+    if (fn == suspension) return host::wheel_suspension(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
     if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
     if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock

@@ -178,7 +178,11 @@ inline Conventions conventions() {
     // polish: and before XAPI's GetTickCount (0x960B2: the game's frame
     // clock, through its jump at 0x15310, and Bink's), which reads
     // KeTickCount: brought up to the millisecond first (host/sched.cpp).
-    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0};
+    // And before a wheel's suspension force (0x23930, thiscall, ret 4), which
+    // the cars' update (0x20AA0) asks for each wheel between setting its
+    // damping of the car's pitch and roll and using it: that damping is per
+    // update, so above the console's rate it goes by the step (host/game_hooks.cpp).
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930};
     return c;
 }
 
@@ -247,6 +251,7 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"camera apply projection", 0xD3DD0},
     {"cameras SetFOV", 0xD39D0},        // game_hooks.cpp: before_entry
     {"GetTickCount", 0x960B2},          // game_hooks.cpp: before_entry, XAPI's, the game's frame clock
+    {"wheel suspension", 0x23930},      // game_hooks.cpp: before_entry
 };
 
 // XDK functions the symbol database doesn't name, identified by reading
@@ -293,7 +298,7 @@ inline const std::vector<PinnedOnly> kRuntimePinned = {
       0x15ED16, 0x15EDBA}},
     {"dsound.cpp (kRoadRageLayout): the default mix bins, the HRTF tables, the 3D calculator and pitch", {0x183878, 0x1965F4, 0x1800CD, 0x18183E}},
     {"aspect.cpp: the cameras' SetFOV and vtables, and the cheats in force", {0xD39D0, 0x1C456C, 0x1C2534, 0x1C51E4, 0x207B8C}},
-    {"game_hooks.cpp: the language index and the frame clock's globals", {0x2079EC, 0x21D220, 0x21D228, 0x217250}},
+    {"game_hooks.cpp: the language index, the frame clock's globals and the update's step", {0x2079EC, 0x21D220, 0x21D228, 0x217250, 0x206930}},
 };
 
 // Every address with an anchor: the code addresses above and the runtime's.
