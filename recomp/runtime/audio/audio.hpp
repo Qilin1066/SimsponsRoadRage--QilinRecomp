@@ -208,9 +208,8 @@ public:
     size_t packets_queued() const { return packets_.size(); }
 
 private:
-    // Renders frames into out (`dst` channels interleaved), channel c of the
-    // voice scaled by to[c][d] into channel d.
-    void render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst, const float to[2][2], uint32_t frames);
+    // Adds the source's next frames, resampled, into out (the voice's channels interleaved).
+    void render(const uint8_t* mem, size_t mem_size, float* out, uint32_t frames);
     // The voice's own signal for the block, one row a channel, through the
     // envelope and the filter, in scratch_; false if it's silent.
     bool process(const uint8_t* mem, size_t mem_size, uint32_t frames);
@@ -275,6 +274,7 @@ private:
     std::vector<float> window_;        // render(): the source frames around the cursor, left and right
 
     void decode_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, float* lr);
+    void decode_run(const uint8_t* mem, size_t mem_size, uint64_t frame, uint32_t count, float* lr);
     // The last frames decoded, by index (direct-mapped): the resampler
     // reads 8 around each position, and a stream's are still wanted after
     // their packet has been retired. The history is cleared at a restart.
@@ -315,7 +315,7 @@ private:
     std::deque<Packet> packets_;
     uint64_t queued_end_ = 0;  // the frame after the last one queued
     std::vector<Done> completed_;
-    void render_stream(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst, const float to[2][2], uint32_t frames);
+    void render_stream(const uint8_t* mem, size_t mem_size, float* out, uint32_t frames);
     void retire_played();
 };
 
