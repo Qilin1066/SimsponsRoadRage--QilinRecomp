@@ -287,12 +287,12 @@ struct PinnedOnly {
 };
 inline const std::vector<PinnedOnly> kRuntimePinned = {
     {"d3d.cpp (kRoadRageD3d): the device object, push-buffer sizes, the fixed-function shader, D3D's functions it calls, fog "
-     "tables, pass-through programs, return addresses in the resource code",
-     {0x175A50, 0x1786B4, 0x1786BC, 0x1786B8, 0x176004, 0x178780, 0x159110, 0x1593D0, 0x1591F0, 0x15D780, 0x15B7B0, 0x17557C,
+     "tables, pass-through programs, return addresses in the resource code, and the game's context word",
+     {0x206944, 0x175A50, 0x1786B4, 0x1786BC, 0x1786B8, 0x176004, 0x178780, 0x159110, 0x1593D0, 0x1591F0, 0x15D780, 0x15B7B0, 0x17557C,
       0x1C1998, 0x1C1994, 0x1749D8, 0x174928, 0x174868, 0x1592B0, kD3dReleaseGuestResources, kD3dPrivateDataList, 0x15DA92,
       0x15ED16, 0x15EDBA}},
     {"dsound.cpp (kRoadRageLayout): the default mix bins, the HRTF tables, the 3D calculator and pitch", {0x183878, 0x1965F4, 0x1800CD, 0x18183E}},
-    {"aspect.cpp: the cameras' SetFOV and vtables", {0xD39D0, 0x1C456C, 0x1C2534, 0x1C51E4}},
+    {"aspect.cpp: the cameras' SetFOV and vtables, and the cheats in force", {0xD39D0, 0x1C456C, 0x1C2534, 0x1C51E4, 0x207B8C}},
     {"game_hooks.cpp: the language index and the frame clock's globals", {0x2079EC, 0x21D220, 0x21D228, 0x217250}},
 };
 

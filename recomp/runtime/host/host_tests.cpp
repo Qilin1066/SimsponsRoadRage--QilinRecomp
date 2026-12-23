@@ -15,6 +15,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <cstdio>
 #include <string>
@@ -31,6 +32,7 @@
 #include "sched.hpp"
 #include "surface_memory.hpp"
 #include "texcoord_routes.hpp"
+#include "stop_notice.hpp"
 #include "strf.hpp"
 #include "time.hpp"
 #include "build_line.hpp"
@@ -420,6 +422,54 @@ int main() {
         CHECK(dense.reserve(0, 0x1000, 4, false, 0x1000) == 0x11000);
     }
 
+    // Where a reservation goes, and the totals, against a search of every
+    // page: 3000 random reservations, commits and releases (the seed fixed).
+    {
+        constexpr uint32_t kPage = host::VirtualMemory::kPage, kLo = 0x10000, kHi = 0x100000;
+        host::VirtualMemory quick;
+        quick.init(vram.get(), kLo, kHi);
+        std::map<uint32_t, uint32_t> made;  // base to size
+        std::map<uint32_t, bool> committed;  // the pages
+        std::minstd_rand random(20);
+        const auto pick = [&](uint32_t n) { return uint32_t(random() % n); };
+        const auto free_at = [&](uint64_t at, uint32_t bytes) {
+            for (const auto& [b, s] : made)
+                if (at < uint64_t(b) + s && b < at + bytes) return false;
+            return true;
+        };
+        bool same = true;
+        for (int step = 0; step < 3000 && same; ++step) {
+            if (!made.empty() && pick(100) < 45) {
+                const auto it = std::next(made.begin(), pick(uint32_t(made.size())));
+                if (pick(4) == 0) {
+                    const uint32_t page = it->first + pick(it->second / kPage) * kPage;
+                    const bool on = pick(2) != 0;
+                    same &= on ? quick.commit(page, 1, 4) : quick.decommit(page, 1);
+                    committed[page] = on;
+                } else {
+                    same &= quick.release(it->first);
+                    for (uint32_t a = it->first; a < it->first + it->second; a += kPage) committed.erase(a);
+                    made.erase(it);
+                }
+            } else {
+                const uint32_t bytes = (1 + pick(12)) * kPage, align = kPage << pick(5);
+                const bool top_down = pick(2) != 0, limits = pick(3) == 0;
+                const uint32_t lowest = limits ? pick(0x80) * kPage : 0, highest = limits ? 0x80000 + pick(0x90) * kPage - 1 : 0xFFFFFFFFu;
+                const uint64_t from = std::max(kLo, lowest), to = std::min<uint64_t>(kHi, uint64_t(highest) + 1);
+                uint32_t want = 0;
+                for (uint64_t at = kLo; at < kHi && (!want || top_down); at += kPage)
+                    if (!(at & (align - 1)) && at >= from && at + bytes <= to && free_at(at, bytes)) want = uint32_t(at);
+                same &= quick.reserve(0, bytes, 4, top_down, align, lowest, highest) == want;
+                if (want) made[want] = bytes;
+            }
+            uint64_t reserved = 0, pages = 0;
+            for (const auto& [b, s] : made) reserved += s;
+            for (const auto& [a, on] : committed) pages += on;
+            same &= quick.reserved_bytes() == reserved && quick.committed_bytes() == pages * kPage;
+        }
+        CHECK(same);
+    }
+
 #if !defined(_WIN32)
     // Run before the parent's first mapping: retain a pre-existing handler
     // across two maps. A self-chained handler recurses instead of reaching it.
@@ -489,6 +539,19 @@ int main() {
             for (uint32_t k = 0x2000; k < 0x6000; ++k) zero = zero && g[a + k] == 0;
             for (uint32_t k = 0x8000; k < 0x21000; ++k) zero = zero && g[a + k] == 0;
             CHECK(zero);
+            // A dump of it (QILIN_DUMP_RAM): RAM, then the virtual memory up
+            // to its last page in use, pages with no access as zeros.
+            CHECK(hv.decommit(a + 0x4000, 0x4000));
+            if (std::FILE* f = std::tmpfile()) {
+                CHECK(host::write_guest_memory(f));
+                CHECK(std::ftell(f) >= long(a + 0x21000) && std::ftell(f) < long(a + 0x40000));
+                std::vector<uint8_t> dump(a + 0x21000);
+                std::rewind(f);
+                CHECK(std::fread(dump.data(), 1, dump.size(), f) == dump.size());
+                CHECK(dump[0x20] == 0x55 && dump[a + 0x7FFF] == 0 && dump[a + 0x1000] == 0xEE);
+                std::fclose(f);
+            }
+            CHECK(hv.commit(a + 0x4000, 0x4000, 4));
             std::memset(g + a, 0xDD, 0x21000);
             CHECK(hv.release(a));
             const uint32_t b = hv.reserve(0, 0x40000, 4, false);
@@ -1406,6 +1469,32 @@ int main() {
     }
 
 #if !defined(_WIN32)
+    // A stop over a failed driver (the renderer's notify_stop) stops the
+    // controllers' motors as rt::trap does, and only the first of the two.
+    {
+        int out[2];
+        CHECK(pipe(out) == 0);
+        const pid_t child = fork();
+        if (child == 0) {
+            dup2(out[1], 2);
+            host::at_stop([] { std::fputs("motors stopped\n", stderr); });
+            qilin::notify_stop("the driver failed");
+            std::fputs("then ", stderr);
+            rt::trap(0x1234, "a test's stop");
+        }
+        close(out[1]);
+        std::string text;
+        char buf[256];
+        for (ssize_t n; (n = read(out[0], buf, sizeof buf)) > 0;) text.append(buf, size_t(n));
+        close(out[0]);
+        int status = 0;
+        waitpid(child, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 3);
+        const size_t motors = text.find("motors stopped"), then = text.find("then ");
+        CHECK(motors != std::string::npos && then != std::string::npos && motors < then);
+        CHECK(text.find("motors stopped", then) == std::string::npos);
+        CHECK(text.find("stopped at 00001234: a test's stop") != std::string::npos);
+    }
     // An access to guest memory that isn't mapped stops the runtime, naming
     // the guest address (guest_ram.cpp's fault handler), in a child process.
     {
@@ -2104,6 +2193,7 @@ int main() {
         cfg.native_aspect = shape < 1.7f ? 4.0f / 3.0f : 16.0f / 9.0f;
         cfg.boot_aspect = shape;
         host::register_hit_and_run_d3d(cfg);
+        host::register_hit_and_run_usa_d3d(cfg);
         // PDDI's cached mode agrees with the selected native console mode.
         // Its bool return changes AL only and pops just the return address.
         g.c.eax = 0x12345678;
@@ -2112,6 +2202,11 @@ int main() {
         rt::call_unlifted(g.c, 0x16E040);
         CHECK(g.c.eax == (0x12345600u | uint32_t(cfg.native_aspect >= 1.7f)));
         CHECK(g.c.ret_to == 0x98765432 && g.c.esp == 0xE0004);
+        g.c.eax = 0x12345678;
+        g.c.esp = 0xE0000;
+        rt::call_unlifted(g.c, 0x16D160);  // the USA/Japan release's
+        CHECK(g.c.eax == (0x12345600u | uint32_t(cfg.native_aspect >= 1.7f)) && g.c.esp == 0xE0004);
+        host::register_hit_and_run_d3d(cfg);
         g.c.ecx = 0x2000 + uint32_t(shape * 1000);
         g.c.esp = 0xE0000;
         g.c.eax = 0x12345678;
@@ -2181,13 +2276,16 @@ int main() {
         host::set_game_aspect(m, 4.0f / 3.0f, false);
     }
 
-    // World render distance is scoped to the world view and visibility query.
-    {
+    // World render distance is scoped to the world view and visibility query,
+    // at the addresses of the release that runs.
+    for (const bool usa : {false, true}) {
+        const uint32_t begin_return = usa ? 0x0B6F27 : 0x0B7917, end_return = usa ? 0x0B7009 : 0x0B79F9;
+        const uint32_t visibility_return = usa ? 0x0B6F80 : 0x0B7970, other_release = usa ? 0x0B7917 : 0x0B6F27;
         Guest g;
         platform::Settings settings;
         host::D3dConfig cfg;
         cfg.settings = &settings;
-        host::register_hit_and_run_d3d(cfg);
+        usa ? host::register_hit_and_run_usa_d3d(cfg) : host::register_hit_and_run_d3d(cfg);
         constexpr uint32_t view = 0x4000, camera = 0x5000, scene = 0x6000;
         constexpr uint32_t far = camera + 0x1C, radius = scene + 0x6C;
         g.put32(view + 0x18, camera);
@@ -2195,31 +2293,36 @@ int main() {
         g.put32(radius, std::bit_cast<uint32_t>(200.0f));
         g.c.esp = 0xE0000;
         g.c.ecx = view;
-        g.put32(g.c.esp, 0x0B7917);
+        g.put32(g.c.esp, begin_return);
         host::hit_and_run_view_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
         settings.draw_distance = 16;
-        g.put32(g.c.esp, 0x0B4EED);  // another tView caller
-        host::hit_and_run_view_begin(g.c);
-        CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
-        g.put32(g.c.esp, 0x0B7917);
+        for (const uint32_t other : {0x0B4EEDu, other_release}) {  // another tView caller
+            g.put32(g.c.esp, other);
+            host::hit_and_run_view_begin(g.c);
+            CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
+        }
+        g.put32(g.c.esp, begin_return);
         host::hit_and_run_view_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 5600.0f);
         g.c.ecx = scene;
-        g.put32(g.c.esp, 0x0B7970);
+        g.put32(g.c.esp, visibility_return);
         host::hit_and_run_visibility_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(radius)) == 3200.0f);
-        g.c.ret_to = 0x0B7970;
+        g.c.ret_to = visibility_return;
         host::hit_and_run_visibility_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(radius)) == 200.0f);
         g.c.ecx = view;
-        g.put32(g.c.esp, 0x0B79F9);
+        g.put32(g.c.esp, end_return);
         host::hit_and_run_view_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
     }
 
     {
         Guest g;
+        g.ram = std::make_unique<uint8_t[]>(0x300000);  // up to the game's cheats
+        g.c.mem = g.ram.get();
+        g.c.mem_size = 0x300000;
         platform::Settings settings;
         host::D3dConfig cfg;
         cfg.settings = &settings;
@@ -2234,6 +2337,12 @@ int main() {
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
         host::road_rage_distance_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
+        host::road_rage_distance_end(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
+        // At night the game's own far plane, where its fog ends, stays.
+        g.put32(0x207B8C, 8);
+        host::road_rage_distance_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
         host::road_rage_distance_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
     }
@@ -2354,6 +2463,27 @@ int main() {
         CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, true, true));
         CHECK(!host::hud::gui_projection(1, 16.0f / 9.0f, false, true));
         CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, false, false));
+        // Hit & Run's 3D view, short of the frame by one each way, fills it;
+        // the minimap's, a film's or a half's stays.
+        using View = std::array<uint32_t, 4>;
+        CHECK((host::hud::filled_view({0, 0, 639, 479}, 640, 480) == View{0, 0, 640, 480}));
+        CHECK((host::hud::filled_view({0, 0, 718, 479}, 720, 480) == View{0, 0, 720, 480}));
+        CHECK((host::hud::filled_view({0, 0, 640, 480}, 640, 480) == View{0, 0, 640, 480}));
+        CHECK((host::hud::filled_view({0, 0, 639, 480}, 640, 480) == View{0, 0, 639, 480}));
+        CHECK((host::hud::filled_view({500, 340, 100, 100}, 640, 480) == View{500, 340, 100, 100}));
+        CHECK((host::hud::filled_view({0, 0, 640, 240}, 640, 480) == View{0, 0, 640, 240}));
+        std::array<float, 16> gui = {1, 0, 0, 0, 0, 1.33333f, 0, 0, 0, 0, 1.0101f, 1, 0, 0, -0.101f, 0};
+        CHECK(host::hud::gui_camera(gui));
+        gui[5] = 1.77778f;  // a wide camera
+        CHECK(!host::hud::gui_camera(gui));
+        gui[5] = 1.33333f, gui[11] = 0, gui[15] = 1;  // flat
+        CHECK(!host::hud::gui_camera(gui));
+        // The television frame's tiles, at 640 and 720 across; not a line of text.
+        CHECK((host::hud::full_frame_tile({0, 254, 0.5f, 254.5f}, 640, 480) && host::hud::full_frame_tile({571.5f, 713.25f, 380.5f, 442.5f}, 720, 480)));
+        CHECK((host::hud::full_frame_tile({634, 664, 472.5f, 502.5f}, 640, 480) && !host::hud::full_frame_tile({254, 508, 60, 90}, 640, 480)));
+        CHECK((!host::hud::full_frame_tile({220, 420, 0, 254}, 640, 480) && !host::hud::full_frame_tile({0, 640, 0, 480}, 640, 480)));
+        CHECK(host::hud::cinematic_bar_away({-1, 641, -60, 1}, 640, 480) && host::hud::cinematic_bar_away({-1, 641, 479, 540}, 640, 480));
+        CHECK(!host::hud::cinematic_bar_away({-1, 641, -20, 40}, 640, 480) && !host::hud::cinematic_bar_away({0, 100, 0, 1}, 640, 480));
         const std::array<host::hud::Vertex, 4> padded = {{{0, 0, 0, 0}, {100, 0, 1, 0}, {100, 100, 1, 1}, {0, 100, 0, 1}}};
         const auto visible = host::hud::alpha_extent(padded, {0.2f, 0.8f, 0.25f, 0.75f});
         CHECK(std::fabs(visible[0] - 20) < 1e-4f && std::fabs(visible[1] - 80) < 1e-4f);
@@ -2362,6 +2492,11 @@ int main() {
         const auto rotated = host::hud::alpha_extent(turned, {0.2f, 0.8f, 0.25f, 0.75f});
         CHECK(std::fabs(rotated[0] - 25) < 1e-4f && std::fabs(rotated[1] - 75) < 1e-4f);
         CHECK(std::fabs(rotated[2] - 20) < 1e-4f && std::fabs(rotated[3] - 80) < 1e-4f);
+        // Two words of a centred line stay together; an icon and the map don't join.
+        const std::array<Rect, 4> hud_pieces = {{{55, 315, 225, 259}, {358, 675, 224, 260}, {40, 125, 30, 110}, {525, 655, 320, 420}}};
+        const Rect line = host::hud::text_line(hud_pieces[0], hud_pieces, 720, 480);
+        CHECK((line == Rect{55, 675, 224, 260}));
+        CHECK(host::hud::text_line(hud_pieces[2], hud_pieces, 720, 480) == hud_pieces[2] && host::hud::text_line(hud_pieces[3], hud_pieces, 720, 480) == hud_pieces[3]);
         const std::array<Rect, 2> portrait = {{{123, 160, 38, 110}, {160, 185, 38, 110}}};
         for (const float k : {1.0f, 0.75f, 0.5f}) {
             const auto a = host::hud::corner_inset(portrait[0], portrait, 720, 480, k, 5, 5);
@@ -2443,6 +2578,54 @@ int main() {
             CHECK(host::hud::player_view(Split::Columns, {280, 360, 20, 40}, 640, 480) == whole);
             CHECK(host::hud::squeeze_about(whole, 40, 80, false) == 0 && host::hud::squeeze_about(whole, 560, 600, false) == 640);
             CHECK(host::hud::squeeze_about(whole, 40, 80, true) == 320 && host::hud::squeeze_about(whole, 300, 340, false) == 320);
+            {
+                // A message (0.86 of the frame wide) sliding out to the right:
+                // it is in one place at every step, without a jump, and gone
+                // from the picture when the game's has gone.
+                const auto shown = [&](float lo, float x) {
+                    const float about = host::hud::squeeze_about(whole, lo, lo + 550, false);
+                    return about + (x - about) * 0.75f;
+                };
+                CHECK(host::hud::squeeze_about(whole, 45, 595, false) == 320);
+                bool smooth = true;
+                for (float lo = 45; lo < 640; lo += 1) {
+                    const float step = shown(lo + 1, lo + 1) - shown(lo, lo);
+                    smooth &= step > 0 && step < 2;
+                }
+                CHECK(smooth && std::fabs(shown(640, 640) - 640) < 1e-3f && std::fabs(shown(-550, 0)) < 1e-3f);
+                // Its pieces of the last frame are found where they were; a new one hasn't moved.
+                const std::array<Rect, 2> before = {Rect{40, 80, 20, 40}, Rect{45, 595, 400, 420}};
+                CHECK(host::hud::slide_of({75, 625, 400, 420}, before) == 30 && host::hud::slide_of({40, 80, 20, 40}, before) == 0 &&
+                      host::hud::slide_of({75, 600, 400, 420}, before) == 0);
+                // Custom placement: one passing a corner leaves the corner's pieces alone.
+                host::hud::Placement alone, passed;
+                const Rect corner = {45, 170, 315, 440};
+                const std::array<Rect, 2> with = {corner, Rect{-300, 100, 400, 420}};
+                CHECK(host::hud::corner_placement(corner, std::span(with).first(1), 640, 480, 0.75f, 3, 3, &alone) &&
+                      host::hud::corner_placement(corner, with, 640, 480, 0.75f, 3, 3, &passed) && alone.offset.x == passed.offset.x &&
+                      alone.offset.y == passed.offset.y);
+                CHECK(!host::hud::corner_placement(with[1], with, 640, 480, 0.75f, 3, 3, &passed));
+                // The destination's picture and its caption sliding in from the
+                // right of the upper player's view: the caption, low in the view,
+                // isn't pulled into the corner ahead of the picture, nor on its own.
+                const Rect upper = {0, 640, 0, 240};
+                bool pulled = false;
+                for (float x = 700; x > 480; x -= 5) {
+                    const std::array<Rect, 2> sliding = {Rect{x, x + 110, 80, 190}, Rect{x + 10, x + 100, 195, 210}};
+                    pulled |= host::hud::corner_placement_in(upper, sliding[1], sliding, 0.75f, 3, 3, &passed);
+                }
+                CHECK(!pulled);
+            }
+            {
+                // The rating screen's television at 16:9: a camera's picture,
+                // widened by 4/3 already, keeps its shape in the squeezed viewport.
+                const float k = 0.75f, about = 320, lo = 100, hi = 260;
+                const float shift = host::hud::camera_inset_shift(lo, hi, about, k);
+                const auto squeezed = [&](float x) { return about + (x - about) * k; };
+                const auto camera = [&](float x) { return 180 + (x - 180) * k + shift; };  // x as the 4:3 camera has it
+                CHECK(std::fabs(camera(lo) - squeezed(lo)) < 1e-3f && std::fabs(camera(hi) - squeezed(hi)) < 1e-3f);
+                CHECK(host::hud::camera_inset_shift(lo, hi, about, 1.0f) == 0);
+            }
             CHECK(host::hud::squeeze_about(right_view, 330, 370, false) == 320 && host::hud::squeeze_about(right_view, 460, 500, false) == 480);
             // The same timer in both players' corners lands alike in each.
             const std::array<Rect, 2> timers = {{{40, 80, 30, 50}, {40, 80, 270, 290}}};
@@ -2571,6 +2754,10 @@ int main() {
         CHECK(used[0] == (uint64_t(1) << 2) && used[1] == (uint64_t(1) << 6) && used[2] == 0 && used[3] == 0);
         p.code[0].relative = true;
         CHECK(host::scene_motion::position_constants(p)[3] == ~0ull);
+        // The HUD ends FSR 3's scene, flat or without a depth test; the stencil shadow's quad doesn't.
+        using host::scene_motion::ends_scene;
+        CHECK(ends_scene(true, true, false) && ends_scene(false, false, false) && ends_scene(true, false, false));
+        CHECK(!ends_scene(false, true, false) && !ends_scene(false, false, true) && !ends_scene(true, false, true));
     }
 
     host::finish_file_work();  // nothing still being closed in the scratch folder

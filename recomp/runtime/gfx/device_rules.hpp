@@ -33,6 +33,28 @@ std::optional<VkSurfaceFormatKHR> choose_surface_format(std::span<const VkSurfac
     return std::nullopt;
 }
 
+// A device, as the choice of one sees it.
+struct DeviceChoice {
+    VkPhysicalDeviceType type = VK_PHYSICAL_DEVICE_TYPE_OTHER;
+    bool usable = false;  // has what the renderer needs, and its driver hasn't refused to start
+};
+// The device to draw with: a discrete GPU, then an integrated one, a virtual
+// one and anything else (a software renderer); the first of equals.
+inline std::optional<uint32_t> best_device(std::span<const DeviceChoice> devices) {
+    std::optional<uint32_t> best;
+    int best_score = 0;
+    for (uint32_t i = 0; i < devices.size(); ++i) {
+        if (!devices[i].usable) continue;
+        const VkPhysicalDeviceType t = devices[i].type;
+        const int score = t == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? 4
+                          : t == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 3
+                          : t == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU    ? 2
+                                                                        : 1;
+        if (score > best_score) best = i, best_score = score;
+    }
+    return best;
+}
+
 // Whether a format's writes encode to sRGB.
 inline bool encodes_srgb(VkFormat f) {
     return f == VK_FORMAT_B8G8R8A8_SRGB || f == VK_FORMAT_R8G8B8A8_SRGB || f == VK_FORMAT_A8B8G8R8_SRGB_PACK32;

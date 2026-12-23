@@ -5,10 +5,12 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
@@ -87,14 +89,31 @@ final class DocumentTree {
         return found;
     }
 
-    // The chosen document's size as its provider says, or -1 when it doesn't.
+    private static void stopIfAsked() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Stopped.");
+    }
+
+    // A chosen file's size, 0 where its provider doesn't say.
     static long size(ContentResolver resolver, Uri document) {
-        try (Cursor cursor = resolver.query(document, new String[] { android.provider.OpenableColumns.SIZE }, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getLong(0);
+        try (Cursor cursor = resolver.query(document, new String[] { OpenableColumns.SIZE }, null, null, null)) {
+            return cursor != null && cursor.moveToFirst() && !cursor.isNull(0) ? Math.max(0, cursor.getLong(0)) : 0;
         } catch (RuntimeException e) {
-            // (a provider that can't say: the copy goes ahead unchecked)
+            return 0;
         }
-        return -1;
+    }
+
+    // A chosen file's own name, as Android's shared storage takes it: a split image's parts are known by theirs.
+    static String fileName(ContentResolver resolver, Uri document) {
+        String name = null;
+        try (Cursor cursor = resolver.query(document, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+        } catch (RuntimeException e) {
+            name = null;
+        }
+        if (name == null) return "disc.iso";
+        name = name.replaceAll("[\\p{Cntrl}\"*/:<>?\\\\|]", "_");
+        if (name.length() > 80) name = name.substring(name.length() - 80);  // the end has the part's number
+        return name.isEmpty() || name.startsWith(".") ? "disc" + name : name;
     }
 
     // The bytes the files under a chosen folder take, as the provider says (those it gives no size for left out).
@@ -132,6 +151,7 @@ final class DocumentTree {
             if (input == null) throw new IOException("Cannot open the chosen file.");
             try (OutputStream stream = Files.newOutputStream(target.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 for (int size; (size = input.read(buffer)) != -1;) {
+                    stopIfAsked();
                     stream.write(buffer, 0, size);
                     long before = copied / interval;
                     copied += size;
@@ -139,7 +159,7 @@ final class DocumentTree {
                 }
             }
         }
-        if (expected >= 0 && copied != expected)
+        if (expected > 0 && copied != expected)
             throw new IOException("The disc image came through cut short (" + (copied >> 20) + " of " + (expected >> 20)
                 + " MB). Check it is fully downloaded to this device, then try again.");
     }
@@ -166,6 +186,7 @@ final class DocumentTree {
                     if (input == null) throw new IOException("Cannot open " + entry.name + ".");
                     try (OutputStream stream = Files.newOutputStream(output.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                         for (int size; (size = input.read(buffer)) != -1;) {
+                            stopIfAsked();
                             stream.write(buffer, 0, size);
                             long before = copied / interval;
                             copied += size;

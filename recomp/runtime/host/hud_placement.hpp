@@ -54,6 +54,23 @@ inline bool gui_projection(float cotangent, float aspect, bool depth_test, bool 
     return !depth_test && alpha_blend && std::fabs(cotangent - 1) < 1e-3f && std::fabs(aspect - 4.0f / 3.0f) < 1e-3f;
 }
 
+// Hit & Run's 3D view stops a column (two of 720) and a row short of the
+// frame (its own window ends at 639/640 across and starts at 0.5/480 up),
+// which a TV's overscan hid: a line of the clear's colour down the right side.
+// Such a view, {x, y, width, height}, fills the frame; any other is as given.
+inline std::array<uint32_t, 4> filled_view(const std::array<uint32_t, 4>& v, uint32_t width, uint32_t height) {
+    if (v[0] == 0 && v[1] == 0 && v[2] < width && v[2] + 2 >= width && v[3] + 1 == height) return {0, 0, width, height};
+    return v;
+}
+
+// Whether a row-major projection is Hit & Run's GUI camera (cotangent 1 at
+// 4:3, w from z). Its half-pixel shift has the wrong sign down the screen,
+// so all it draws lies one row low: the front end's television frame left
+// the top row bare.
+inline bool gui_camera(std::span<const float, 16> projection) {
+    return projection[11] == 1 && projection[15] == 0 && std::fabs(projection[0] - 1) < 1e-3f && std::fabs(projection[5] - 4.0f / 3.0f) < 1e-3f;
+}
+
 // A piece the layout can anchor on: finite, and not a backdrop across most
 // of the frame.
 inline bool usable(const Rect& r, float width, float height) {
@@ -105,11 +122,41 @@ inline Rect player_view(Split split, const Rect& piece, float width, float heigh
     return {0, width, 0, height};
 }
 
+// A line too wide to rest in an outer third: a message ("You got the
+// passenger!"), whose place is the middle, and which slides in and out of the
+// view across the thirds.
+inline bool message(float lo, float hi, float width) { return hi - lo >= 0.5f * width; }
+
+// How far a piece moved since the last frame: from the nearest piece of the
+// same size at the same height in `before`; 0 for a new one.
+inline float slide_of(const Rect& piece, std::span<const Rect> before) {
+    float moved = INFINITY;
+    for (const Rect& r : before)
+        if (std::fabs(r[2] - piece[2]) < 0.5f && std::fabs(r[3] - piece[3]) < 0.5f && std::fabs((r[1] - r[0]) - (piece[1] - piece[0])) < 0.5f &&
+            std::fabs(piece[0] - r[0]) < std::fabs(moved))
+            moved = piece[0] - r[0];
+    return std::isfinite(moved) ? moved : 0.0f;
+}
+
 // The x a piece from `lo` to `hi` is squeezed about in its view: the side
-// whose third its middle is in, else (or for `middle`) the view's middle.
+// whose third its middle is in, else (or for `middle`) the view's middle. A
+// message goes from the one to the other as it leaves the view, so it slides
+// out without a jump and is gone at the view's side.
 inline float squeeze_about(const Rect& view, float lo, float hi, bool middle) {
     const float width = view[1] - view[0], centre = (lo + hi) * 0.5f - view[0];
+    if (!middle && message(lo, hi, width)) {
+        const float gone = std::max(0.0f, std::max(view[0] - lo, hi - view[1])) / (hi - lo);
+        const float side = std::min(gone, 1.0f) * width * 0.5f;
+        return view[0] + width * 0.5f + (centre < width * 0.5f ? -side : side);
+    }
     return middle ? view[0] + width * 0.5f : centre < width / 3 ? view[0] : centre > width * 2 / 3 ? view[1] : view[0] + width * 0.5f;
+}
+
+// A camera's picture in a viewport of its own (lo to hi) that is squeezed by
+// `k` about `about`: the camera is widened by 1/k already, so its picture is
+// moved with the viewport and not squeezed again. How far it moves.
+inline float camera_inset_shift(float lo, float hi, float about, float k) {
+    return ((lo + hi) * 0.5f - about) * (k - 1.0f);
 }
 
 // Nearby pieces form one rigid group: `group` grown by every piece of the
@@ -121,6 +168,28 @@ inline Rect grown(Rect group, std::span<const Rect> layout, float width, float h
         for (const Rect& r : layout) {
             if (!usable(r, width, height) || r[0] > group[1] + gap_x || r[1] < group[0] - gap_x ||
                 r[2] > group[3] + gap_y || r[3] < group[2] - gap_y) continue;
+            const Rect joined = {std::min(group[0], r[0]), std::max(group[1], r[1]),
+                                 std::min(group[2], r[2]), std::max(group[3], r[3])};
+            if (joined != group) group = joined, grew = true;
+        }
+    }
+    return group;
+}
+
+// A line of text is one group too, though the space between its words can be
+// wider than `grown` allows (Hit & Run's MISSION COMPLETE! spreads as it
+// fades): `group`, if no higher than text, with the pieces on its rows up to
+// one and a half of its heights away.
+inline Rect text_line(Rect group, std::span<const Rect> layout, float width, float height) {
+    const auto high = [](const Rect& r) { return r[3] - r[2]; };
+    for (bool grew = true; grew;) {
+        grew = false;
+        if (high(group) > 0.12f * height) return group;
+        const float gap = 1.5f * high(group);
+        for (const Rect& r : layout) {
+            const float shared = std::min(group[3], r[3]) - std::max(group[2], r[2]), tallest = std::max(high(group), high(r));
+            if (!usable(r, width, height) || high(r) > 0.12f * height || shared < 0.5f * tallest ||
+                r[0] > group[1] + gap || r[1] < group[0] - gap) continue;
             const Rect joined = {std::min(group[0], r[0]), std::max(group[1], r[1]),
                                  std::min(group[2], r[2]), std::max(group[3], r[3])};
             if (joined != group) group = joined, grew = true;
@@ -145,6 +214,28 @@ inline bool cinematic_bar_extent(const Rect& r, float width, float height) {
     if (!(std::fabs(r[0]) < 0.03f * width && std::fabs(r[1] - width) < 0.03f * width)) return false;
     return (r[2] <= 1.0f && r[3] < height * 0.25f) ||
            (r[2] > height * 0.75f && r[3] >= height - 1.0f);
+}
+
+// Whether a piece is a tile of artwork as large as the frame, as the game's
+// tools cut it: 254, 254, 126 and 30 units across and 254, 126, 62, 30 and 30
+// down, from the top-left corner, in its 640x480. The front end's television
+// frame is; the game stretches it with the picture (its 16:9), so a wider
+// picture does too, or the room shows on both sides of the set.
+inline bool full_frame_tile(const Rect& r, float width, float height) {
+    static constexpr std::array<std::array<float, 2>, 4> across = {{{0, 254}, {254, 254}, {508, 126}, {634, 30}}};
+    static constexpr std::array<std::array<float, 2>, 5> down = {{{0, 254}, {254, 126}, {380, 62}, {442, 30}, {472, 30}}};
+    const auto one = [](const auto& cuts, float from, float to, float scale) {
+        return std::ranges::any_of(cuts, [&](const auto& c) {
+            return std::fabs(from / scale - c[0]) < 1.5f && std::fabs((to - from) / scale - c[1]) < 0.75f;
+        });
+    };
+    return one(across, r[0], r[1], width / 640) && one(down, r[2], r[3], height / 480);
+}
+
+// A letterbox bar slid away: the game parks it a row short of off-screen,
+// which leaves a black line along the picture's edge.
+inline bool cinematic_bar_away(const Rect& r, float width, float height) {
+    return cinematic_bar_extent(r, width, height) && (r[3] <= 2.0f || r[2] >= height - 2.0f);
 }
 
 // Nearby pieces form one rigid group. Native inset viewports are included in
@@ -219,10 +310,10 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
     if (!(width > 0 && height > 0 && squeeze > 0) || !usable(group, width, height)) return false;
     const float centre_x = (group[0] + group[1]) * 0.5f;
     const bool left = centre_x < width / 3, right = centre_x > width * 2 / 3;
-    if (!left && !right) return false;
+    if ((!left && !right) || message(group[0], group[1], width)) return false;
     const auto same_side = [&](const Rect& r) {
         const float x = (r[0] + r[1]) * 0.5f;
-        return left ? x < width / 3 : x > width * 2 / 3;
+        return (left ? x < width / 3 : x > width * 2 / 3) && !message(r[0], r[1], width);  // (one sliding past took the corner with it)
     };
     const float gap_y = 0.1f * height;
     for (bool grew = true; grew;) {
@@ -233,6 +324,9 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
             if (joined != group) group = joined, grew = true;
         }
     }
+    // Past the side: it is sliding in or out (the destination's picture and
+    // its caption), and the corner would pull it in from off the screen.
+    if (left ? group[0] < -1 : group[1] > width + 1) return false;
     const float centre_y = (group[2] + group[3]) * 0.5f;
     const bool top = centre_y < height / 3, bottom = centre_y > height * 2 / 3;
     if (!top && !bottom) return false;
@@ -247,7 +341,8 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
 }
 
 // corner_placement within a player's view: `group` and the layout's pieces
-// that lie in it are placed as if the view were the frame.
+// that lie in it (across, their middles: one may be sliding past its side)
+// are placed as if the view were the frame.
 inline bool corner_placement_in(const Rect& view, const Rect& group, std::span<const Rect> layout, float squeeze, unsigned inset_x,
                                 unsigned inset_y, Placement* out, SteadyEdges* steady = nullptr, uint64_t frame = 0) {
     const auto within = [&](const Rect& r) { return Rect{r[0] - view[0], r[1] - view[0], r[2] - view[2], r[3] - view[2]}; };
@@ -255,7 +350,7 @@ inline bool corner_placement_in(const Rect& view, const Rect& group, std::span<c
     std::vector<Rect> local;
     local.reserve(layout.size());
     for (const Rect& r : layout)
-        if (r[0] >= view[0] - slack && r[1] <= view[1] + slack && r[2] >= view[2] - slack && r[3] <= view[3] + slack) local.push_back(within(r));
+        if (const float middle = (r[0] + r[1]) * 0.5f; middle >= view[0] && middle <= view[1] && r[2] >= view[2] - slack && r[3] <= view[3] + slack) local.push_back(within(r));
     if (!corner_placement(within(group), local, width, height, squeeze, inset_x, inset_y, out, steady, frame)) return false;
     out->about += view[0];
     return true;

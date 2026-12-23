@@ -44,7 +44,7 @@ $tokens = $null
 $parseErrors = $null
 $script = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $root "tools/build-roadrage.ps1"), [ref]$tokens, [ref]$parseErrors)
-foreach ($name in @("Quote-GamePath", "Get-VsGenerator", "Read-DiscFolder", "Remove-LastSeparator", "Find-DiscImage",
+foreach ($name in @("Quote-GamePath", "Get-VsGenerator", "Read-DiscFolder", "Remove-LastSeparator", "Find-DiscImage", "Reset-StaleBuild",
                   "Invoke-Quietly", "Get-FailureHint", "Get-FirstErrors", "Get-PullFailure")) {
     $definition = $script.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     if (-not $definition) { throw "build-roadrage.ps1 has no function $name" }
@@ -105,6 +105,21 @@ try {
     [IO.File]::WriteAllText((Join-Path $scratch "default.xbe"), "x")
     Assert-Same "Find-DiscImage extracted" (Find-DiscImage $scratch) ""
     Assert-Same "Find-DiscImage nothing" (Find-DiscImage (Join-Path $scratch "gone")) ""
+    # A build folder: left alone where it was made and its Visual Studio is
+    # there; configured again once moved, or once that Visual Studio is gone.
+    $made = Join-Path $scratch "build"
+    $cache = Join-Path $made "CMakeCache.txt"
+    $here = $made.Replace("\", "/")
+    foreach ($case in @(
+            @("in place", "CMAKE_CACHEFILE_DIR:INTERNAL=$here`nCMAKE_GENERATOR_INSTANCE:INTERNAL=$here`n", $true),
+            @("moved", "CMAKE_CACHEFILE_DIR:INTERNAL=$here-before`n", $false),
+            @("no Visual Studio", "CMAKE_CACHEFILE_DIR:INTERNAL=$here`nCMAKE_GENERATOR_INSTANCE:INTERNAL=$here/gone`n", $false))) {
+        [IO.Directory]::CreateDirectory((Join-Path $made "CMakeFiles")) | Out-Null
+        [IO.File]::WriteAllText($cache, $case[1])
+        Reset-StaleBuild $made
+        Assert-Same "Reset-StaleBuild $($case[0])" (Test-Path -LiteralPath $cache) $case[2]
+        Assert-Same "Reset-StaleBuild $($case[0]), CMakeFiles" (Test-Path -LiteralPath (Join-Path $made "CMakeFiles")) $case[2]
+    }
 } finally {
     [IO.Directory]::Delete($scratch, $true)
 }

@@ -4,7 +4,7 @@
 # templates' @NAME@ places (fill) and kit/game.txt (write_game_txt), which
 # is all the launcher knows about the game (tools/player-kit/launcher/ADOPTING.md).
 game=roadrage   # the data folder (qilin/roadrage, the runtime's own)
-extra_games="crash-tag-team-racing dark-summit hit-and-run scarface"
+extra_games="crash-tag-team-racing dark-summit hit-and-run hit-and-run-usa scarface"
 REPO="Qilin1066/SimsponsRoadRage--QilinRecomp"
 # TITLE names files (Play <TITLE>.exe, <TITLE>.app), so it has no colon;
 # FULL_TITLE is the game's whole name, for the READMEs' prose.
@@ -90,6 +90,8 @@ write_windows_game_profiles() (
         'Dark Summit (USA)' TQ-004 DarkSummit.exe libdark_summit_runner.a
     write_windows_game_profile "$profiles_dir" hit-and-run 'The Simpsons: Hit & Run' \
         'The Simpsons: Hit & Run (PAL)' VU-021 SimpsonsHitAndRun.exe libhit_and_run_runner.a
+    write_windows_game_profile "$profiles_dir" hit-and-run-usa 'The Simpsons: Hit & Run (USA, Japan)' \
+        'The Simpsons: Hit & Run (USA, Japan)' VU-021 SimpsonsHitAndRunUSA.exe libhit_and_run_usa_runner.a
     write_windows_game_profile "$profiles_dir" scarface 'Scarface: The World Is Yours' \
         'Scarface: The World Is Yours (USA, Europe)' VU-063 Scarface.exe libscarface_runner.a
 )

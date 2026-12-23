@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <exception>
 #include <initializer_list>
+#include <string>
 
 #include "build_line.hpp"
 #include "host.hpp"
@@ -215,6 +216,56 @@ void report_crashes() {
     for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(sig, &action, nullptr);
 #endif
     guard_thread_stack();
+}
+
+bool stderr_seen() {
+#if defined(_WIN32)
+    const HANDLE out = GetStdHandle(STD_ERROR_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) return false;
+    DWORD mode = 0;
+    if (!GetConsoleMode(out, &mode)) return true;  // a file, a pipe, or thrown away on purpose
+    DWORD processes[2] = {};
+    return GetConsoleProcessList(processes, 2) > 1;
+#else
+    return true;
+#endif
+}
+
+#if defined(_WIN32)
+namespace {
+DWORD WINAPI stop_box(void* why) {
+    // Not owned by the game's window, whose thread may be the one stopping
+    // or be waiting for it; above it, as it may fill the screen.
+    const auto wide = [](const std::string& s) {
+        std::wstring w(size_t(std::max(MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0), 0)), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), int(w.size()));
+        return w;
+    };
+    std::string text = static_cast<const char*>(why);
+    text += "\n\nThis version: ";
+    text += g_build_line;
+    MessageBoxW(nullptr, wide(text).c_str(), L"The game has stopped", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    return 0;
+}
+}  // namespace
+#endif
+
+void show_stop_reason(const char* why) {
+#if defined(_WIN32)
+    if (stderr_seen()) return;
+    // One box: another thread that stops meanwhile waits for the first to
+    // end the process, rather than ending it under the box.
+    static std::atomic<bool> shown{false};
+    if (shown.exchange(true)) Sleep(INFINITE);
+    // On a thread of its own: a box on the window's thread would run the
+    // window's messages, and with them the renderer that has just failed.
+    if (const HANDLE box = CreateThread(nullptr, 0, stop_box, const_cast<char*>(why), 0, nullptr)) {
+        WaitForSingleObject(box, INFINITE);
+        CloseHandle(box);
+    }
+#else
+    (void)why;
+#endif
 }
 
 void guard_thread_stack() {

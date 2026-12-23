@@ -31,6 +31,7 @@
 #include "host.hpp"
 #include "build_line.hpp"
 #include "strf.hpp"
+#include "stop_notice.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -307,6 +308,11 @@ void stop_at(uintptr_t host_address) {
         WriteFile(err, "\n", 1, &written, nullptr);
     }
     WriteFile(err, line, DWORD(n), &written, nullptr);
+    // (A vectored handler runs as ordinary code of the thread that faulted,
+    // in the game's own code or a copy to its memory. Elsewhere this is a
+    // signal handler, which may only write.)
+    line[n - 1] = '\0';     // the line's end
+    notify_stop(line + 16);  // from "guest memory" or "the game wrote"
 #else
     if (qilin::g_build_line_size) {
         [[maybe_unused]] const ssize_t build = write(2, qilin::g_build_line, qilin::g_build_line_size);
@@ -457,6 +463,21 @@ void free_guest_pages(uint32_t at, uint32_t size) {
             for (size_t k = first; k < first + n; ++k) p.committed[k] = false;
         }
     });
+}
+
+// RAM, then the virtual memory in use up to its last page; a page not in use
+// has no access, so it is written as zeros.
+bool write_guest_memory(std::FILE* f) {
+    if (!g_base) return false;
+    const size_t page = host_page();
+    const Pages& p = pages();
+    if (std::fwrite(g_base, 1, rt::g_ram_size, f) != rt::g_ram_size) return false;
+    size_t end = p.committed.size();
+    while (end && (!p.committed[end - 1] || p.kept[end - 1])) --end;
+    const std::vector<uint8_t> none(page);
+    for (size_t k = rt::g_ram_size / page; k < end; ++k)
+        if (std::fwrite(p.committed[k] && !p.kept[k] ? g_base + k * page : none.data(), 1, page, f) != page) return false;
+    return true;
 }
 
 // Only whole host pages (16 KB on Apple's ARM): a page the range shares with

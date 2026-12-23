@@ -10,8 +10,8 @@
 #pragma once
 
 #include <chrono>
-
 #include <cstdint>
+#include <cstdio>
 #include <initializer_list>
 #include <filesystem>
 #include <map>
@@ -112,9 +112,9 @@ public:
     uint32_t region_size(uint32_t base) const;           // a reservation's size, 0 if base isn't one
     uint32_t lo() const { return lo_; }
     uint32_t hi() const { return hi_; }
-    uint64_t committed_bytes() const;
+    uint64_t committed_bytes() const { return committed_; }
     uint64_t uncommitted_bytes(uint32_t base, uint32_t size) const;  // in [base, base + size), of one reservation
-    uint64_t reserved_bytes() const;
+    uint64_t reserved_bytes() const { return reserved_; }
 
 private:
     struct Region {
@@ -125,6 +125,10 @@ private:
     uint32_t lo_ = 0, hi_ = 0;
     bool host_backed_ = false;
     std::map<uint32_t, Region> regions_;
+    // Where reservations are, those that touch joined: start to end. A load
+    // makes thousands, most side by side, and every one looks for its gap.
+    std::map<uint32_t, uint32_t> used_;
+    uint64_t reserved_ = 0, committed_ = 0;  // bytes
     const std::pair<const uint32_t, Region>* find(uint32_t addr) const;
 };
 // RAM: what the image, the main stack and the kernel leave, for the
@@ -172,6 +176,7 @@ void register_d3d(const D3dConfig& config);
 void register_dark_summit_d3d(const D3dConfig& config);
 void register_crash_tag_team_racing_d3d(const D3dConfig& config);
 void register_hit_and_run_d3d(const D3dConfig& config);
+void register_hit_and_run_usa_d3d(const D3dConfig& config);
 void register_scarface_d3d(const D3dConfig& config);
 const D3dConfig& d3d_config();
 // The Direct3D device destroyed (the menu, then the renderer: its worker
@@ -189,8 +194,18 @@ void shutdown_player();
 // What a stop with an error (rt::trap) still does for the player, which
 // can't wait for that orderly end as other guest threads may be blocked:
 // the controllers' motors stopped (run.cpp), which some keep running for as
-// long as they have power.
+// long as they have power. With the action set, the files the game wrote are
+// finished and the reason is shown too (stop_notice.hpp, show_stop_reason),
+// also when the renderer ends the run over a failed driver.
 void at_stop(void (*action)());
+// The reason a run stopped, in a message box, waiting for its OK: on
+// Windows, where the game was started without the launcher and nobody sees
+// stderr (stderr_seen); nothing elsewhere (crash.cpp).
+void show_stop_reason(const char* why);
+// Whether what's written to stderr can be read after the run: it goes to a
+// file or a pipe (the launcher's), or to a console the game shares with the
+// shell it was typed in. A console of the game's own closes with it.
+bool stderr_seen();
 
 // The console's audio setting the game reads (ExQueryNonVolatileSetting):
 // surround with Dolby Digital when the output is 5.1, else stereo.
@@ -213,6 +228,7 @@ void set_game_aspect(const rt::Mem& m, float aspect, bool running);
 // Before the cameras' SetFOV (game_hooks.cpp): widens its field of view.
 void projection_built(rt::Context& c);
 // H&R's Pure3D camera setter computes projection and culling together.
+void hit_and_run_select_release(bool usa);  // whose world layer the view hooks below look for: the USA/Japan release's, or PAL's
 void hit_and_run_projection_built(rt::Context& c);
 void hit_and_run_projection_finished(rt::Context& c);
 void hit_and_run_camera_apply(rt::Context& c);
@@ -249,6 +265,7 @@ void shutdown_dsound();
 void register_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_dark_summit_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_hit_and_run_dsound(const std::string& dump_wav, platform::AudioOut* out);
+void register_hit_and_run_usa_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_crash_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_scarface_dsound(const std::string& dump_wav, platform::AudioOut* out);
 // Brings the mix up to now (DirectSound calls do this too); Swap calls it, so
@@ -279,6 +296,7 @@ void register_game_natives();
 void register_debug_output(uint32_t address);
 void register_dark_summit_natives();
 void register_hit_and_run_bink();
+void register_hit_and_run_usa_bink();
 void register_scarface_bink();
 void register_crash_tag_team_racing_natives();
 // A file the game may ask for that the disc doesn't have, and the one in
@@ -290,6 +308,7 @@ void register_xinput(platform::Input* input);
 void register_crash_tag_team_racing_xinput(platform::Input* input);
 void register_dark_summit_xinput(platform::Input* input);
 void register_hit_and_run_xinput(platform::Input* input);
+void register_hit_and_run_usa_xinput(platform::Input* input);
 void register_scarface_xinput(platform::Input* input);
 
 // Scripted controller presses (qilin_run --press), on port 1 over whatever
@@ -377,6 +396,9 @@ uint8_t* map_guest_ram(uint32_t ram_size, std::string* error);
 // accessible, or given back (only those the range covers whole).
 void commit_guest_pages(uint32_t at, uint32_t size);
 void free_guest_pages(uint32_t at, uint32_t size);
+// Writes guest memory to a file, each byte at its guest address: RAM and the
+// virtual memory in use. False if the file couldn't be written.
+bool write_guest_memory(std::FILE* f);
 // The host pages wholly inside guest RAM [at, at + size), at address 0 (not
 // the kernel's windows), made read-only: a write there then stops the
 // runtime, naming the address. False with the reason in *error.

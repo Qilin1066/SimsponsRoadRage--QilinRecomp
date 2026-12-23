@@ -52,6 +52,8 @@
 #include <utility>
 #include <vector>
 
+#include "hit_and_run_build.hpp"
+#include "hit_and_run_usa_build.hpp"
 #include "host.hpp"
 #include "settings.hpp"
 #include "strf.hpp"
@@ -88,6 +90,16 @@ struct HitAndRunCamera : Camera {
 };
 std::map<uint32_t, HitAndRunCamera> g_hit_and_run_cameras;
 uint32_t g_hit_and_run_active_camera = 0;
+// Where the world layer's calls of the view and visibility functions return
+// to, in the release that runs.
+struct WorldViewCalls {
+    uint32_t begin_return, end_return, visibility_return;
+};
+constexpr WorldViewCalls kPalWorldView{hit_and_run::kWorldViewBeginReturn, hit_and_run::kWorldViewEndReturn,
+                                       hit_and_run::kWorldVisibilityReturn};
+constexpr WorldViewCalls kUsaWorldView{hit_and_run_usa::kWorldViewBeginReturn, hit_and_run_usa::kWorldViewEndReturn,
+                                       hit_and_run_usa::kWorldVisibilityReturn};
+WorldViewCalls g_world_view = kPalWorldView;
 struct SavedCamera {
     uint32_t address = 0, fov = 0, aspect = 0;
 };
@@ -152,9 +164,15 @@ bool is_road_rage_distance_hook(uint32_t address) {
     return address && (address == point || address == bounds || address == apply);
 }
 
+// The game's cheats in force, bits of its state object (0x207918, +0x274): 8
+// is night. It gives the race's camera a far plane of 400 instead of 20,000
+// (0x45E02), past which its fog is black: further only brings back the
+// clouds, which have no fog, white in a black sky.
+constexpr uint32_t kCheats = 0x207B8C, kCheatNight = 8;
+
 void road_rage_distance_begin(rt::Context& c) {
     const auto* settings = d3d_config().settings;
-    if (!settings || settings->draw_distance == 1) {
+    if (!settings || settings->draw_distance == 1 || (rt::ld32(rt::Mem{c.mem, c.mem_size}, kCheats, 0) & kCheatNight)) {
         if (!g_road_rage_distances.empty()) g_road_rage_distances.push_back({0, 0, 0});
         return;
     }
@@ -186,7 +204,9 @@ void set_game_aspect(const rt::Mem&, float aspect, bool) {
     g_aspect = game_aspect_ratio(aspect);
 }
 
-// H&R's 0x153520 takes horizontal fov/aspect at [esp+4]/[esp+8].
+void hit_and_run_select_release(bool usa) { g_world_view = usa ? kUsaWorldView : kPalWorldView; }
+
+// H&R's 0x153520 (the PAL release's addresses here and below) takes horizontal fov/aspect at [esp+4]/[esp+8].
 // It stores both and derives the projection and frustum planes from them.
 // Widen from the selected native console mode, preserving vertical FOV.
 void hit_and_run_projection_built(rt::Context& c) {
@@ -253,38 +273,34 @@ void hit_and_run_camera_applied(rt::Context& c) {
 // closes it. Keep the far plane extended for that pass so the projection
 // and frustum tests agree. Other tView callers keep their stock planes.
 void hit_and_run_view_begin(rt::Context& c) {
-    constexpr uint32_t kWorldViewBeginReturn = 0x0B7917;
     constexpr uint32_t kViewCamera = 0x18, kCameraFar = 0x1C;
     const auto* settings = d3d_config().settings;
     if (!settings || settings->draw_distance == 1) return;
     const rt::Mem m{c.mem, c.mem_size};
-    if (rt::ld32(m, c.esp, 0) != kWorldViewBeginReturn) return;
+    if (rt::ld32(m, c.esp, 0) != g_world_view.begin_return) return;
     const uint32_t camera = rt::ld32(m, c.ecx + kViewCamera, 0);
     extend_distance(m, camera + kCameraFar, settings->draw_distance, g_view_distances);
 }
 
 void hit_and_run_view_end(rt::Context& c) {
-    constexpr uint32_t kWorldViewEndReturn = 0x0B79F9;
     if (g_view_distances.empty()) return;
     const rt::Mem m{c.mem, c.mem_size};
-    if (rt::ld32(m, c.esp, 0) == kWorldViewEndReturn) restore_distance(m, g_view_distances);
+    if (rt::ld32(m, c.esp, 0) == g_world_view.end_return) restore_distance(m, g_view_distances);
 }
 
 // WorldScene also builds a spatial search from a separate draw radius.
 // Extend that query only while the world layer gathers its visible objects.
 void hit_and_run_visibility_begin(rt::Context& c) {
-    constexpr uint32_t kWorldVisibilityReturn = 0x0B7970;
     constexpr uint32_t kWorldSceneDrawRadius = 0x6C;
     const auto* settings = d3d_config().settings;
     if (!settings || settings->draw_distance == 1) return;
     const rt::Mem m{c.mem, c.mem_size};
-    if (rt::ld32(m, c.esp, 0) == kWorldVisibilityReturn)
+    if (rt::ld32(m, c.esp, 0) == g_world_view.visibility_return)
         extend_distance(m, c.ecx + kWorldSceneDrawRadius, settings->draw_distance, g_visibility_distances);
 }
 
 void hit_and_run_visibility_end(rt::Context& c) {
-    constexpr uint32_t kWorldVisibilityReturn = 0x0B7970;
-    if (c.ret_to == kWorldVisibilityReturn)
+    if (c.ret_to == g_world_view.visibility_return)
         restore_distance(rt::Mem{c.mem, c.mem_size}, g_visibility_distances);
 }
 

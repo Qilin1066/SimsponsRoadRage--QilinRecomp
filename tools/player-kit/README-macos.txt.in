@@ -13,6 +13,15 @@ locally on first use. For an image split in parts (.1.iso and .2.iso, or .001,
 .002 ...), keep the parts in one folder and choose the first. Unpack a
 .zip, .7z, .rar, CSO, CCI or CHD to an ISO first.
 
+The launcher also builds these games, each from your own disc (an image or
+an extracted folder with default.xbe and the rest of the disc's files):
+
+  Crash Tag Team Racing           USA, VU-065
+  Dark Summit                     USA, TQ-004
+  The Simpsons: Hit & Run         PAL, VU-021 (version 2)
+  The Simpsons: Hit & Run         USA/Japan, VU-021 (version 1)
+  Scarface: The World Is Yours    USA/Europe, VU-063
+
 This is an unofficial fan project. It is not affiliated with, authorised or
 endorsed by Electronic Arts, Fox Interactive, Radical Entertainment, 20th
 Century Studios, Gracie Films or Microsoft. The Simpsons, Xbox and the other
@@ -86,6 +95,9 @@ saves, below), to send with a report of something drawn wrong.
 Saves and settings are kept in ~/Library/Application
 Support/qilin/@GAME@ (the settings in roadrage.ini), with the disc folder
 you chose, the build (work) and its cache of compiled files (build-cache).
+Each other game has its own folder beside that one: crash-tag-team-racing,
+dark-summit, scarface, and hit-and-run for both releases of Hit & Run, which
+share their saves (the USA/Japan one is built in hit-and-run-usa).
 
 Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history/partition1/<relative file>/1.bin through
@@ -102,7 +114,7 @@ Install on iPhone or iPad
 Build your chosen game on the Mac, select Play on iPad on its card, then
 choose your Apple development team and connected device. Xcode builds
 and signs a separate app for each game and the launcher copies your game
-files to that app. This is available for all five games in the launcher.
+files to that app. This is available for all the games in the launcher.
 
 What's in the app
 -----------------

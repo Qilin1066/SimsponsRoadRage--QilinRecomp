@@ -1,18 +1,36 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
+// The PAL release's addresses and device offsets (game_builds.hpp's
+// kHitAndRun). hit_and_run_usa_build.hpp gives the USA/Japan release's by the
+// same names: a constant added here is needed there too.
 namespace qilin::hit_and_run {
 
 inline constexpr uint32_t kXapiVerifyMedia = 0x12673E;
+inline constexpr uint32_t kXapiStartup = 0x126B7A;
+inline constexpr uint32_t kXapiStartupState = 0x35DAE0;
+inline constexpr uint32_t kXapiSetLastError = 0x1260CD;
+inline constexpr uint32_t kOutputDebugString = 0x20B17E;
 inline constexpr uint32_t kCameraSetFov = 0x153520;
 inline constexpr uint32_t kCameraApply = 0x153AB0;
 inline constexpr uint32_t kViewBegin = 0x130DE0;
 inline constexpr uint32_t kViewEnd = 0x131000;
 inline constexpr uint32_t kWorldSceneVisibility = 0x0AC130;
+// Where the world layer's calls of the three functions above return to.
+inline constexpr uint32_t kWorldViewBeginReturn = 0x0B7917;
+inline constexpr uint32_t kWorldViewEndReturn = 0x0B79F9;
+inline constexpr uint32_t kWorldVisibilityReturn = 0x0B7970;
 inline constexpr uint32_t kDisplayIsWidescreen = 0x16E040;
 // Optional PDDI frame throttle immediately before Swap, not a game wait.
 inline constexpr uint32_t kPddiVblankReturn = 0x16E45F;
+// The game flow (0x44FF0) and its context's number at +8, as 0x44ED0's table
+// has them: 1 start-up, 3, 6 and 8 the loading screens before the
+// demonstration, a bonus race and the game. The loading manager (0x4D270)
+// has a request in hand while its byte at +0x73AC is set (0x4CDC0). The film
+// player is at +0x54 of the object at 0x2E7748, its state at +4: 0 and 4 idle.
+inline constexpr uint32_t kGameFlow = 0x2E6B10, kLoadingManager = 0x2E6D6C, kPresentation = 0x2E7748;
 
 inline constexpr uint32_t kBinkMmxProbe = 0x1FB870;
 inline constexpr uint32_t kBinkHasMmx = 0x2E2DD0;
@@ -83,6 +101,12 @@ inline constexpr uint32_t kD3dResourceReleaseInternal = 0x228570;
 inline constexpr uint32_t kD3dSetVerticalBlankCallback = 0x2269A0;
 inline constexpr uint32_t kPddiVerticalBlankCallback = 0x16DED0;
 
+inline constexpr uint32_t kD3dPrivateDataList = 0x23650C;
+// Returns from destroy, Lock2D and Lock3D into the resource functions.
+inline constexpr uint32_t kD3dDestroyReturn = 0x228352;
+inline constexpr uint32_t kD3dLock2dReturn = 0x22C6F6;
+inline constexpr uint32_t kD3dLock3dReturn = 0x22C79A;
+
 inline constexpr uint32_t kD3dStreams = 0x236510;
 inline constexpr uint32_t kD3dTextureStates = 0x233BC0;
 inline constexpr uint32_t kD3dRenderStates = 0x233DC0;
@@ -101,6 +125,7 @@ inline constexpr uint32_t kD3dFrameBufferCountOffset = 0x1A00;
 inline constexpr uint32_t kD3dFrameBuffersOffset = 0x1A04;
 inline constexpr uint32_t kD3dAutoDepthOffset = 0x1A10;
 inline constexpr uint32_t kD3dGammaRampsOffset = 0x1DF4;
+inline constexpr uint32_t kD3dGammaPendingOffset = 0x23F4;
 inline constexpr uint32_t kD3dGammaCurrentOffset = 0x23FC;
 inline constexpr uint32_t kD3dRenderTargetOffset = 0x19F4;
 inline constexpr uint32_t kD3dRenderDepthOffset = 0x19F8;
@@ -129,5 +154,70 @@ inline constexpr uint32_t kD3dBackMaterialOffset = 0xF34;
 inline constexpr uint32_t kD3dTexturesOffset = 0xF78;
 inline constexpr uint32_t kD3dPalettesOffset = 0xF88;
 inline constexpr uint32_t kD3dVertexProgramOffset = 0x1098;
+// The guest push buffer being recorded and the bytes already in it.
+inline constexpr uint32_t kD3dGuestPushBufferOffset = 0x760;
+inline constexpr uint32_t kD3dGuestPushBytesOffset = 0x764;
+
+inline constexpr uint32_t kXppGamepad = 0x269714;
+inline constexpr uint32_t kXInitDevicesJump = 0x26A79C;  // jump to the public entry
+inline constexpr uint32_t kXInitDevices = 0x269BD3;
+inline constexpr uint32_t kXGetDevices = 0x26A7A1;
+inline constexpr uint32_t kXGetDeviceChanges = 0x26A7C3;
+inline constexpr uint32_t kXInputOpen = 0x26A672;
+inline constexpr uint32_t kXInputClose = 0x26A6C8;
+inline constexpr uint32_t kXInputGetState = 0x26A6D4;
+inline constexpr uint32_t kXInputSetState = 0x26A747;
+
+// DirectSound's functions the host replaces.
+inline constexpr uint32_t kAudioCreate = 0x24F842;
+inline constexpr uint32_t kAudioAddRef = 0x24D26B;
+inline constexpr uint32_t kAudioRelease = 0x24D281;
+inline constexpr uint32_t kAudioDownloadEffectsImage = 0x24DDCE;
+inline constexpr uint32_t kAudioSetI3dl2Listener = 0x24F67C;
+inline constexpr uint32_t kAudioCommitDeferredSettings = 0x24F0D1;
+inline constexpr uint32_t kAudioSetDistanceFactor = 0x24F55C;
+inline constexpr uint32_t kAudioSetDopplerFactor = 0x24F580;
+inline constexpr uint32_t kAudioSetRolloffFactor = 0x24F623;
+inline constexpr uint32_t kAudioSetOrientation = 0x24F5A4;
+inline constexpr uint32_t kAudioSetPosition = 0x24F5EE;
+inline constexpr uint32_t kAudioSetVelocity = 0x24F647;
+inline constexpr uint32_t kAudioUseFullHrtf = 0x24D2C8;
+inline constexpr uint32_t kAudioDoWork = 0x24DF0D;
+inline constexpr uint32_t kAudioCreateSoundBuffer = 0x24F538;
+inline constexpr uint32_t kAudioBufferAddRef = 0x24D29C;
+inline constexpr uint32_t kAudioBufferRelease = 0x24D2B2;
+inline constexpr uint32_t kAudioBufferSetData = 0x24ECDE;
+inline constexpr uint32_t kAudioBufferSetVolume = 0x24DDF5;
+inline constexpr uint32_t kAudioBufferSetHeadroom = 0x24DE11;
+inline constexpr uint32_t kAudioBufferSetMixBins = 0x24E713;
+inline constexpr uint32_t kAudioBufferSetMixBinVolumes = 0x24DE2D;
+inline constexpr uint32_t kAudioBufferSetAllParameters = 0x24E72F;
+inline constexpr uint32_t kAudioBufferSetPosition = 0x24E74F;
+inline constexpr uint32_t kAudioBufferSetRolloffCurve = 0x24E784;
+inline constexpr uint32_t kAudioBufferSetI3dl2Source = 0x24E7A8;
+inline constexpr uint32_t kAudioBufferSetFrequency = 0x24E6F7;
+inline constexpr uint32_t kAudioBufferPlay = 0x24DE49;
+inline constexpr uint32_t kAudioBufferStop = 0x24DE6D;
+inline constexpr uint32_t kAudioBufferGetStatus = 0x24DE85;
+inline constexpr uint32_t kAudioBufferGetCurrentPosition = 0x24DEA1;
+inline constexpr uint32_t kAudioBufferSetCurrentPosition = 0x24DEC1;
+inline constexpr uint32_t kAudioBufferLock = 0x24DEDD;
+inline constexpr uint32_t kAudioBufferUnlock = 0x24D297;
+
+// DirectSound's own data and the functions the host calls.
+inline constexpr uint32_t kAudioDefaultMixBins = 0x2563E4;
+inline constexpr uint32_t kAudioMixBins3d = 0x256544;
+inline constexpr uint32_t kAudioCalculatePitch = 0x24D2E7;
+inline constexpr uint32_t kAudioSourceGeometry = 0x2564FC;  // the voice constructor's templates
+inline constexpr uint32_t kAudioSourceI3dl2 = 0x2564D0;
+inline constexpr uint32_t kAudioCalculateGeometry = 0x24EA9E;
+inline constexpr uint32_t kAudioCalculate3d = 0x24D9B7;
+inline constexpr uint32_t kAudioNeutralHrtf = 0x268D18;
+inline constexpr uint32_t kAudioHrtfLookup = 0x251ADE;
+inline constexpr uint32_t kAudioHrtfDispatch = 0x26951C;
+inline constexpr std::array<uint32_t, 10> kAudioFullHrtf = {
+    0x24FBC1, 0x24FC0A, 0x24FD6D, 0x24FE03, 0x24FE4E,
+    0x24FF5F, 0x24FFEF, 0x2500BE, 0x250160, 0x2501D9,
+};
 
 }  // namespace qilin::hit_and_run

@@ -136,4 +136,20 @@ code=$?
 set -e
 cat "$scratch/run.txt"
 [ "$code" = 2 ] && grep -q '^usage: ' "$scratch/run.txt" || fail "the stand-in game ended with $code, not its usage"
+# The other games: each profile's runner (universal), linked ahead of the kit
+# as the launcher does, starts and says its usage too.
+for key in $extra_games; do
+    profile="$kit/games/$key.txt"
+    [ -f "$profile" ] || fail "no games/$key.txt in the kit"
+    runner=$(smoke_flag_value runner_lib "$profile") || fail "$key has no runner_lib"
+    [ -f "$kit/$runner" ] || fail "no $runner in the kit"
+    (cd "$scratch" && smoke_build "$kit" "$key" "$link_flags" "$link_libs" /usr/bin/clang++ '' -o "game-$key" stand_in.o "$kit/$runner")
+    set +e
+    (cd "$scratch" && "./game-$key") > "$scratch/run.txt" 2>&1
+    code=$?
+    set -e
+    [ "$code" = 2 ] && grep -q '^usage: ' "$scratch/run.txt" || { cat "$scratch/run.txt"; fail "$key's stand-in ended with $code, not its usage"; }
+    rm "$scratch/game-$key"
+    echo "$key: ok"
+done
 echo "check-macos: $dmg is good for $arch"

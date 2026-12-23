@@ -28,9 +28,22 @@ The PAL profile originally recorded a media-patched executable, causing clean re
 
 The files differ only at file offset `0x116976` (guest address `0x126976`): retail has `0x7D` (JGE), the research copy has `0xEB` (JMP). Restoring the retail byte makes the `.text` section match its embedded SHA-1 digest and gives file MD5 `5E64328FA81FCBAA3E862CAF7D5F0501`, matching [MobCat's title database](https://www.mobcat.zip/XboxIDs/). The other 27 sections already match their embedded digests. No executable bytes are changed by identification or loading.
 
-VU-021 / title ID `56550015` is shared by PAL (VU02102E, version 2) and USA/Japan (VU02101K, version 1). The latter has a different executable and is not supported by the PAL address profile. Unknown hashes remain rejected.
+VU-021 / title ID `56550015` is shared by PAL (VU02102E, version 2, built 3 September 2003) and USA/Japan (VU02101K, version 1, built 24 July 2003). The latter is a different executable with its own profile, `hit-and-run-usa` (below). Unknown hashes remain rejected; an executable of either release that is neither recorded copy is named by its build date.
 
 The clean executable also checks the physical DVD's authentication status and security sector during XAPI startup. The host mounts extracted files and has neither. After the exact executable hash check, the PAL runner binds XAPI's no-argument media verification helper (`0x12673E`) to the host's mounted-disc success result, just as it supplies the existing flat-memory startup binding. The lifter marks this hardware routine native so direct calls reach the host binding. Other SCSI requests keep their existing behavior.
+
+### The USA/Japan release
+
+| Executable | SHA-256 |
+|---|---|
+| Clean USA/Japan retail, VU02101K, version 1 (reconstructed, see below) | `8524f4c650cb29f75286ae997fc83c06113ce6564ed5f58ed98f56ae5674e130` |
+| Media-patched copy | `8f24bd1694298f45ae0929e32a007f6ac3eb65043f575af5cc72753ef0337ab2` |
+
+The copy examined carries the same media patch as the PAL research copy, at file offset `0x115A26` (guest address `0x125A26`). With `0x7D` there again, `.text` matches the SHA-1 digest in its own section header, as the other sections already did: that file's hash is recorded as the clean one. The same step on the PAL research copy gives the recorded clean PAL hash. No clean USA/Japan executable has been examined directly.
+
+Both releases have the same sections and nearly the same code at other addresses, so `hit_and_run_build.hpp` and `hit_and_run_usa_build.hpp` give the same names to each release's addresses and the host's bindings are written once over them. The USA/Japan disc uses XDK 5455 libraries and PAL 5558: the Direct3D device's fields sit `0x414` bytes nearer its start up to PAL's `0x96C`, and `0x410` nearer from `0x970` on. Every address was found by aligning the two executables' code and confirmed by a second route (the operands of matching instructions, their callers, or a signature that occurs once). A few entries of a numeric table in `.rdata` coincide with labels inside functions; the profile excludes them as function pointers. They aren't pointers: PAL's table holds the same numbers.
+
+The two releases share one data folder, `hit-and-run`. They have the same title ID and signature key, and register the same eight blocks of save data, in the same order and sizes, so they read each other's saves as they would on a console. The language isn't in the save. A launcher that passes its own per-game folder (`QILIN_SAVE_DIR`) keeps them apart.
 
 ## Hit & Run settings and widescreen
 
@@ -44,11 +57,17 @@ For 21:9 (64:27), 32:9 and other wider shapes, the Pure3D camera setter at `0x15
 
 Hit & Run's main loop at `0x4FDF0` computes elapsed milliseconds from RadTime and passes that delta into the update routines. Enhanced frame-rate modes skip only PDDI's optional pre-Swap vblank wait (return address `0x16E45F`); Original and other explicit guest vblank waits retain their behavior. Select **Unlimited** and turn **Vsync off** for uncapped presentation. This mode yields to ready guest threads without the shared pacing path's timed 2 ms delay. Hardware performance still determines the achieved frame rate. Prerendered movies retain their encoded cadence. To compare modes with inputs at the same elapsed times, prefix a `--press` route with `ms:`; starts and hold lengths then count milliseconds from the first controller poll, with a 100 ms default hold. Ordinary routes remain frame-based.
 
+The game loads one step a frame: the main loop serves the file system and the loading manager (`[0x2E6D6C]`) once each time round, so a load lasted as many frames as it had steps, 7.5 s for a new game's level at 60 frames a second. In the enhanced frame-rate modes a loading frame waits a millisecond, not a display's frame, and the picture is shown at most every 17 ms (`hit_and_run_loading`, `d3d.cpp`): 2 s for the same load. Original keeps the console's pace, as virtual time does.
+
+The picture's edges, which a TV's overscan hid, are the game's own. Its 3D view ends at 639/640 of the width and 479.5 of 480 rows, truncated to 639x479 (718x479 at 720 across), which left a line of the clear's colour: such a view fills the frame. The GUI's camera has its half-pixel shift the wrong way down the screen, so all it draws lies one row low: the front end is drawn a row up, and a letterbox bar parked off-screen isn't drawn. The television frame's artwork ends a pixel short of the right side, where the room showed: its tiles (`hud::full_frame_tile`) are drawn 0.6% wider. At shapes wider than 16:9 they are stretched across the picture, as the game stretches them from 4:3 to 16:9, while the menus on it keep their shape. A line of text too wide for one HUD group (MISSION COMPLETE! spreads as it fades) moves as one (`hud::text_line`).
+
+The film before a new game can't be skipped: the game's own flag for it (bit 0 at +0x298 of the film player's input handler) is clear there.
+
 ## Desktop player kits
 
-The Windows, Linux and macOS packaging scripts use the shared CMake player kit. The desktop build produces a runner archive for each of the four extra profiles. The launcher links the selected runner with the shared Road Rage kit when it builds the game from your disc. Selecting a game changes its disc validation, lift, runner archive and build directory. The launcher remembers the last selection and each title’s disc independently. Each runner uses its own save location. Windows has local smoke coverage. Native Linux and macOS multi-game verification and the four extra iOS profiles remain pending.
+The Windows, Linux and macOS packaging scripts use the shared CMake player kit. The desktop build produces a runner archive for each of the five extra profiles. The launcher links the selected runner with the shared Road Rage kit when it builds the game from your disc. Selecting a game changes its disc validation, lift, runner archive and build directory. The launcher remembers the last selection and each title’s disc independently. Each runner uses its own save location. Windows has local smoke coverage. Native Linux and macOS multi-game verification and the five extra iOS profiles remain pending.
 
-All five Windows profiles accept an extracted disc or Xbox ISO/XISO. Use **Scan disc library** to find exact build matches under a ROMs folder, including extracted folders with `.xiso` in the name. Scanning only reads disc data. Select a matched disc to prepare that game. The launcher extracts actual ISO/XISO files into the game's work directory on first use and runs from the extracted copy. Generated C++, executables and logs for the additional titles go under `work/<game-key>`.
+All six Windows profiles accept an extracted disc or Xbox ISO/XISO. Use **Scan disc library** to find exact build matches under a ROMs folder, including extracted folders with `.xiso` in the name. Scanning only reads disc data. Select a matched disc to prepare that game. The launcher extracts actual ISO/XISO files into the game's work directory on first use and runs from the extracted copy. Generated C++, executables and logs for the additional titles go under `work/<game-key>`.
 
 After a build, the launcher gives the verified disc build's shader warm-up route up to 18 seconds with a temporary Xbox hard disk. Each route has a frame limit and can use scripted controller input to advance past the intro. The runner normally stops drawing at the next frame after 14 seconds and saves the pipelines it found to the title's local cache. It records the route for reuse on later builds, while ordinary Play loads the cache and compiles additional shaders as needed.
 
@@ -64,7 +83,8 @@ The counts cover functions selected by each build's current profile. A call-targ
 | Crash Tag Team Racing | 19,971 of 19,971 | 79 |
 | Dark Summit | 11,661 of 11,661 | 75 |
 | Scarface: The World Is Yours | 24,288 of 24,288 | 63 |
-| The Simpsons: Hit & Run | 19,010 of 19,010 | 78 |
+| The Simpsons: Hit & Run (PAL) | 19,010 of 19,010 | 78 |
+| The Simpsons: Hit & Run (USA, Japan) | 18,970 of 18,970 | 78 |
 
 The counts can change as each build's code regions and entry points are established. Review the local `failures.txt` and coverage for each title.
 
@@ -141,7 +161,9 @@ A retail registration audit checked 1,641 calls across Crash's two script regist
 
 Configure `QILIN_HIT_AND_RUN_GEN_DIR` or `QILIN_SCARFACE_GEN_DIR` with the corresponding complete experimental lift, then build `hit_and_run` or `scarface`. Both Windows headless runners created a 640×480 Vulkan device. Hit & Run reached Talk to Marge and moved Homer around the house using scripted controller input in a 7,800-frame run. It initialized I3DL2 reverb from its original effects image and reads Vulkan occlusion counts during world rendering.
 
-A 9,600-frame PAL host-clock run activated `Drive to the Kwik-E-Mart`, drove the Family Sedan out of the driveway, steered, braked, and exited beside a residential fence, with zero clock warnings. The Kwik-E-Mart checkpoint and interior load remain unverified. The PAL title passes refresh rate zero on its device creation and reset paths. The current runner's NTSC-M console settings imply nominal 60 Hz output, consistent with its 59.94 Hz cadence; selectable PAL50/PAL60 encoder modes are not exposed.
+A 9,600-frame PAL host-clock run activated `Drive to the Kwik-E-Mart`, drove the Family Sedan out of the driveway, steered, braked, and exited beside a residential fence, with zero clock warnings. A later run played the whole first mission, The Cola Caper: Marge, the drive to the Kwik-E-Mart's checkpoint, the interior's load, Apu and the ice cream, to Mission Complete and the next mission's start. A game saved from the pause menu was loaded by itself in a second process, and Resume Game returned to the level. The PAL title passes refresh rate zero on its device creation and reset paths. The current runner's NTSC-M console settings imply nominal 60 Hz output, consistent with its 59.94 Hz cadence; selectable PAL50/PAL60 encoder modes are not exposed.
+
+The USA/Japan release has its own option, `QILIN_HIT_AND_RUN_USA_GEN_DIR`, and target, `hit_and_run_usa`. Its first Windows headless runs, under virtual time, reached the title screen by frame 1,400 and level 1 by about frame 10,600 (the level's loading takes thousands of quickly drawn frames under virtual time, in both releases). Scripted input walked Homer around the neighbours' garden, drove the family car into a phone box, and saved from the pause menu; the PAL runner then accepted that save. Missions, wide screens and a desktop player kit for this release haven't been tried. Its address map isn't needed by the PAL profile, whose lift is unchanged.
 
 The PAL lifter discovers the array-entry destructor before trying heuristic code boundaries, so cleanup callers can reach its lifted body from the game's destructor thunk. It also includes the registered `SetCompletionDialog` mission-command handler and PDDI's fallback shader factory. The engine reaches both through indirect calls.
 

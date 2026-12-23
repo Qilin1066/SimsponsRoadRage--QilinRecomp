@@ -389,6 +389,40 @@ int main() {
         pump();
         CHECK(input.connected_ports() == 1);  // the keyboard's alone
     }
+    // A controller plugged in again takes up the rumble the game still holds
+    // on port 1, which it never sees unplugged (the keyboard is there); one on
+    // another port, which the game opens anew, starts at rest.
+    {
+        std::array<SDL_JoystickID, 2> pads{SDL_AttachVirtualJoystick(&desc), SDL_AttachVirtualJoystick(&desc)};
+        Input input;
+        CHECK(input.start() && input.connected_ports() == 3);
+        auto pump = [&] {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) input.on_event(e);
+        };
+        const auto replug = [&](uint32_t port) {
+            const size_t k = input.port_of(uint32_t(pads[0])) == int(port) ? 0 : 1;
+            CHECK(SDL_DetachVirtualJoystick(pads[k]));
+            pump();
+            motors = {};
+            pads[k] = SDL_AttachVirtualJoystick(&desc);
+            pump();
+            CHECK(input.port_of(uint32_t(pads[k])) == int(port));
+        };
+        pump();
+        input.rumble(0, 300, 400);
+        replug(0);
+        CHECK(motors.left == 300 && motors.right == 400);
+        input.rumble(0, 0, 0);
+        replug(0);
+        CHECK(!motors.left && !motors.right);
+        input.rumble(1, 500, 600);
+        CHECK(motors.left == 500 && motors.right == 600);
+        replug(1);
+        CHECK(!motors.left && !motors.right);
+        for (SDL_JoystickID joystick : pads) CHECK(SDL_DetachVirtualJoystick(joystick));
+        pump();
+    }
     {
         // Focus events still reach the keyboard when gamepad support did not start.
         Input keyboard_only;

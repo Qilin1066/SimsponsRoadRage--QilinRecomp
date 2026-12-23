@@ -61,6 +61,31 @@ function Get-VsGenerator([string]$productLine) {
     return ""
 }
 
+# A build folder CMake can't use any more: the project's folder was moved,
+# renamed or copied since, or the Visual Studio it was configured for is
+# gone (CMake refused it, on every try). Its configuration is made again.
+function Reset-StaleBuild([string]$folder) {
+    $cache = Join-Path $folder "CMakeCache.txt"
+    if (-not (Test-Path -LiteralPath $cache -PathType Leaf)) { return }
+    $stale = $false
+    foreach ($line in @(Get-Content -LiteralPath $cache -Encoding UTF8)) {
+        if ($line -match '^CMAKE_CACHEFILE_DIR:INTERNAL=(.+)$') {
+            # The same folder by another name (a link to it, a short name) isn't
+            # a move: a file made here is seen there.
+            $mark = "here-" + [guid]::NewGuid().ToString("N")
+            [IO.File]::WriteAllText((Join-Path $folder $mark), "")
+            if (-not (Test-Path -LiteralPath ($Matches[1].TrimEnd('/') + "/" + $mark))) { $stale = $true }
+            Remove-Item -LiteralPath (Join-Path $folder $mark)
+        }
+        if ($line -match '^CMAKE_GENERATOR_INSTANCE:INTERNAL=(.+)$' -and -not (Test-Path -LiteralPath $Matches[1])) { $stale = $true }
+    }
+    if (-not $stale) { return }
+    Write-Host "The project's folder or Visual Studio has changed since the last build: configuring again." -ForegroundColor Yellow
+    Remove-Item -LiteralPath $cache
+    $files = Join-Path $folder "CMakeFiles"
+    if (Test-Path -LiteralPath $files) { Remove-Item -LiteralPath $files -Recurse -Force }
+}
+
 # CMake and Git: on the PATH, else the ones Visual Studio installs, else the usual places.
 function Add-Tool([string]$name, [string[]]$folders) {
     if (Get-Command $name -ErrorAction SilentlyContinue) { return $true }
@@ -72,6 +97,7 @@ function Add-Tool([string]$name, [string[]]$folders) {
     }
     return $false
 }
+Reset-StaleBuild $build
 $generator = ""
 if ($onWindows) {
     $vs = ""
@@ -173,9 +199,14 @@ $any = @(if ($AnyBuild) { "--any-build" })
 $info = & $qilin (@("info", $Game) + $any)
 if ($LASTEXITCODE -eq 4 -and -not $AnyBuild) {
     # (It was "Reading the executable failed (exit code 4)", with no way on.)
-    throw "this copy isn't the release the project supports (qilin says why above). Run it again with -AnyBuild to analyse it all the same."
+    throw "this copy isn't the release the project supports (qilin says why above). Run it again with -AnyBuild to analyse it all the same, or with -ChooseGame to choose another."
 }
-if ($LASTEXITCODE -ne 0) { throw "Reading the executable failed (exit code $LASTEXITCODE)" }
+if ($LASTEXITCODE -ne 0) {
+    $code = $LASTEXITCODE
+    # Not remembered: the next start asks again, not for the same bad file.
+    Remove-Item -LiteralPath $gameFile
+    throw "Reading the executable failed (exit code $code). Start this again to choose another copy."
+}
 $gameKey = $info | ForEach-Object { if ($_ -match '^game key: ([a-z0-9-]+)$') { $Matches[1] } }
 if (-not $gameKey -and $AnyBuild) { $gameKey = "other-build" }   # a release no game key names
 if (-not $gameKey) { throw "The executable did not match a registered game. Run qilin games for the list." }

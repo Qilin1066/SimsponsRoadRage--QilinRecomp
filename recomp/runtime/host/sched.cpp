@@ -548,6 +548,11 @@ void process_time(std::unique_lock<std::mutex>& lk, Clock::time_point now) {
     if (now >= s().next_ms + std::chrono::milliseconds(1)) {
         s().next_ms = now;
         write_tick_count(now);
+        // A thread that gave way to one below it (NtYieldExecution) has the
+        // processor back within this millisecond, as under virtual time,
+        // where every tick looks for a higher thread. It waited for the
+        // lower one's quantum to end: up to 20 ms, a frame missed.
+        if (const Thread* r = best_ready(); r && s().current && !clock::is_virtual() && r->priority > s().current->priority) request_preempt();
     }
     // Waits whose time is up.
     for (auto it = s().waiting.begin(); it != s().waiting.end();) {

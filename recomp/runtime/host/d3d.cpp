@@ -63,9 +63,11 @@
 #include "time.hpp"
 #include "host.hpp"
 #include "build_line.hpp"
+#include "stop_notice.hpp"
 #include "profiler.hpp"
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
+#include "hit_and_run_usa_build.hpp"
 #include "scarface_build.hpp"
 #include "sched.hpp"
 #include "surface_memory.hpp"
@@ -166,8 +168,24 @@ constexpr D3dAddresses kHitAndRunD3d{
     hit_and_run::kD3dVBlankCallbackOffset, hit_and_run::kPddiVerticalBlankCallback,
     hit_and_run::kD3dFreeFrameBuffers,
     {hit_and_run::kD3dDeviceShutdown, hit_and_run::kD3dDeviceBytes, hit_and_run::kD3dDisplayApertureOffset,
-     hit_and_run::kD3dDisplayPending0Offset, hit_and_run::kD3dDisplayPending1Offset, 0x23650C},
-    {0x228352, 0x22C6F6, 0x22C79A},
+     hit_and_run::kD3dDisplayPending0Offset, hit_and_run::kD3dDisplayPending1Offset, hit_and_run::kD3dPrivateDataList},
+    {hit_and_run::kD3dDestroyReturn, hit_and_run::kD3dLock2dReturn, hit_and_run::kD3dLock3dReturn},
+};
+constexpr D3dAddresses kHitAndRunUsaD3d{
+    hit_and_run_usa::kD3dDeviceStorage, hit_and_run_usa::kD3dGlobalDevice, 0,
+    hit_and_run_usa::kD3dPushBufferSize, hit_and_run_usa::kD3dKickoffSize, hit_and_run_usa::kD3dDeviceRefs,
+    hit_and_run_usa::kD3dDirtyFlags, hit_and_run_usa::kD3dFixedFunctionShader,
+    hit_and_run_usa::kD3dInitialMethods, hit_and_run_usa::kD3dInitFrameBuffers, hit_and_run_usa::kD3dDefaultState,
+    hit_and_run_usa::kD3dSetVertexShader, hit_and_run_usa::kD3dSetRenderTarget,
+    hit_and_run_usa::kD3dStreams, hit_and_run_usa::kD3dTextureStates, hit_and_run_usa::kD3dRenderStates,
+    hit_and_run_usa::kD3dFogFlat, hit_and_run_usa::kD3dFogExp, hit_and_run_usa::kD3dFogExp2,
+    hit_and_run_usa::kD3dPassthroughNoFog, hit_and_run_usa::kD3dPassthroughOrtho, hit_and_run_usa::kD3dPassthroughPerspective,
+    true,
+    hit_and_run_usa::kD3dVBlankCallbackOffset, hit_and_run_usa::kPddiVerticalBlankCallback,
+    hit_and_run_usa::kD3dFreeFrameBuffers,
+    {hit_and_run_usa::kD3dDeviceShutdown, hit_and_run_usa::kD3dDeviceBytes, hit_and_run_usa::kD3dDisplayApertureOffset,
+     hit_and_run_usa::kD3dDisplayPending0Offset, hit_and_run_usa::kD3dDisplayPending1Offset, hit_and_run_usa::kD3dPrivateDataList},
+    {hit_and_run_usa::kD3dDestroyReturn, hit_and_run_usa::kD3dLock2dReturn, hit_and_run_usa::kD3dLock3dReturn},
 };
 namespace crash_d3d = crash_tag_team_racing;
 constexpr D3dAddresses kCrashD3d{
@@ -188,6 +206,8 @@ constexpr D3dAddresses kCrashD3d{
 
 const D3dAddresses* g_d3d_addresses = &kRoadRageD3d;
 uint32_t device_storage() { return g_d3d_addresses->device; }
+// Either release of Hit & Run.
+bool is_hit_and_run_d3d() { return g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kHitAndRunUsaD3d; }
 
 
 // Fields of the device object (CDevice), as this build's code uses them.
@@ -226,9 +246,15 @@ constexpr BootFields kHitAndRunBootFields{
     hit_and_run::kD3dRefsOffset, hit_and_run::kD3dVertexShaderOffset, hit_and_run::kD3dFrameBufferCountOffset,
     hit_and_run::kD3dFrameBuffersOffset, hit_and_run::kD3dAutoDepthOffset, hit_and_run::kD3dGammaRampsOffset,
     hit_and_run::kD3dGammaCurrentOffset, hit_and_run::kD3dInitialDirtyMask, hit_and_run::kD3dRenderTargetOffset,
-    hit_and_run::kD3dRenderDepthOffset, hit_and_run::kD3dViewportOffset, 0x23F4, hit_and_run::kD3dSwapCountOffset};
+    hit_and_run::kD3dRenderDepthOffset, hit_and_run::kD3dViewportOffset, hit_and_run::kD3dGammaPendingOffset, hit_and_run::kD3dSwapCountOffset};
+constexpr BootFields kHitAndRunUsaBootFields{
+    hit_and_run_usa::kD3dRefsOffset, hit_and_run_usa::kD3dVertexShaderOffset, hit_and_run_usa::kD3dFrameBufferCountOffset,
+    hit_and_run_usa::kD3dFrameBuffersOffset, hit_and_run_usa::kD3dAutoDepthOffset, hit_and_run_usa::kD3dGammaRampsOffset,
+    hit_and_run_usa::kD3dGammaCurrentOffset, hit_and_run_usa::kD3dInitialDirtyMask, hit_and_run_usa::kD3dRenderTargetOffset,
+    hit_and_run_usa::kD3dRenderDepthOffset, hit_and_run_usa::kD3dViewportOffset, hit_and_run_usa::kD3dGammaPendingOffset, hit_and_run_usa::kD3dSwapCountOffset};
 const BootFields& boot_fields() {
     if (g_d3d_addresses == &kHitAndRunD3d) return kHitAndRunBootFields;
+    if (g_d3d_addresses == &kHitAndRunUsaD3d) return kHitAndRunUsaBootFields;
     return g_d3d_addresses->newer_device ? kNewerBootFields : kDefaultBootFields;
 }
 
@@ -340,6 +366,9 @@ struct Device {
     std::chrono::steady_clock::time_point next_frame{};    // the next frame's time, pacing without vsync
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
+    bool loading = false;  // Hit & Run shows a loading screen, paced by its work (hit_and_run_loading)
+    bool menu_pause = false;  // the clocks and the sound stand still for the settings menu
+    std::chrono::steady_clock::time_point loading_shown{};  // when one of its frames was last presented
     // The flat draws' extents in the frame buffer (x0, x1, y0, y1, the
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
@@ -766,13 +795,39 @@ void submit_dark_display_swap(rt::Context& c, Device& d) {
     call_dark_display_callback(c, callback, data);
 }
 
+// Hit & Run's game context (its GameFlow's table: 2 the front end, 3, 6 and 8
+// loading the demo, the bonus game and the level), or 0.
+constexpr uint32_t kFrontEndContext = 2;
+uint32_t hit_and_run_context(const rt::Context& c) {
+    if (!is_hit_and_run_d3d()) return 0;
+    const uint32_t flow = ld(c, g_d3d_addresses == &kHitAndRunD3d ? hit_and_run::kGameFlow : hit_and_run_usa::kGameFlow);
+    return flow ? ld(c, flow + 8) : 0;
+}
+
+// Hit & Run's loading screens. The game takes its loading one step a frame
+// (the main loop, 0x4FDF0, serves the file system and the loading manager
+// once each time round), hundreds of steps for a level: a new game's took
+// 7.5 s at 60 frames a second and 2 s at the work's own pace.
+bool hit_and_run_loading(const rt::Context& c) {
+    const uint32_t context = hit_and_run_context(c);
+    if (context == 3 || context == 6 || context == 8) return true;
+    if (context != 1) return false;
+    // Start-up: its loading, not the films before it.
+    const bool pal = g_d3d_addresses == &kHitAndRunD3d;
+    const uint32_t manager = ld(c, pal ? hit_and_run::kLoadingManager : hit_and_run_usa::kLoadingManager);
+    const uint32_t presentation = ld(c, pal ? hit_and_run::kPresentation : hit_and_run_usa::kPresentation);
+    if (!manager || !(ld(c, manager + 0x73AC) & 0xFF)) return false;
+    const uint32_t film = presentation ? ld(c, presentation + 0x54) : 0, state = film ? ld(c, film + 4) : 0;
+    return state == 0 || state == 4;
+}
+
 void block_until_vblank(rt::Context& c) {
     Device& d = device("D3DDevice_BlockUntilVerticalBlank");
     // PDDI adds its own optional vblank wait before Swap. Host frame pacing
     // owns that throttle in enhanced modes. Other explicit waits retain their
     // Xbox semantics, as does Original (including virtual-time regressions).
-    if (g_d3d_addresses == &kHitAndRunD3d && d.frame_rate != platform::Settings::FrameRate::Original &&
-        ld(c, c.esp) == hit_and_run::kPddiVblankReturn) {
+    if (is_hit_and_run_d3d() && d.frame_rate != platform::Settings::FrameRate::Original &&
+        ld(c, c.esp) == (g_d3d_addresses == &kHitAndRunD3d ? hit_and_run::kPddiVblankReturn : hit_and_run_usa::kPddiVblankReturn)) {
         ret(c, 0, 0);
         return;
     }
@@ -795,9 +850,10 @@ void block_until_vblank(rt::Context& c) {
 // Debugging aids for exploring the game in scripted runs (docs/runtime.md):
 // QILIN_DUMP_RAM=frame,file writes guest memory to a file at that frame
 // (to find where the game keeps something by comparing two dumps), and
-// QILIN_POKE=frame:addr=value[,addr=value...] (hexadecimal, 32-bit words)
-// writes guest memory once at that frame (to unlock a place the script
-// can't reach yet). Neither is set in normal use.
+// QILIN_POKE=frame:addr=value[,addr=value...][;frame:...] (hexadecimal,
+// 32-bit words) writes guest memory once at each of those frames, in rising
+// order (to unlock a place the script can't reach yet). Neither is set in
+// normal use.
 void debug_memory(rt::Context& c, const Device& d) {
     static const std::string dump_value = qilin::environment_utf8("QILIN_DUMP_RAM");  // its file named in UTF-8
     static const char* dump = dump_value.empty() ? nullptr : dump_value.c_str();
@@ -806,22 +862,22 @@ void debug_memory(rt::Context& c, const Device& d) {
         const char* comma = std::strchr(dump, ',');
         if (!comma) unmodelled("QILIN_DUMP_RAM", "a value without ,file");
         FILE* f = qilin::open_file(qilin::native_path(comma + 1), "wb");
-        if (!f || std::fwrite(c.mem, 1, c.mem_size, f) != c.mem_size) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
+        if (!f || !write_guest_memory(f)) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
         std::fclose(f);
     }
-    if (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
+    while (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
         const char* p = std::strchr(poke, ':');
         if (!p) unmodelled("QILIN_POKE", "a value without frame:");
-        for (++p; *p;) {
+        for (++p; *p && *p != ';';) {
             char* end = nullptr;
             const uint32_t addr = uint32_t(std::strtoul(p, &end, 16));
             if (*end != '=') unmodelled("QILIN_POKE", "an entry without addr=value");
             const uint32_t value = uint32_t(std::strtoul(end + 1, &end, 16));
             rt::st32(mem(c), addr, value, 0);
             p = *end == ',' ? end + 1 : end;
-            if (*end && *end != ',') unmodelled("QILIN_POKE", "entries not separated by commas");
+            if (*end && *end != ',' && *end != ';') unmodelled("QILIN_POKE", "entries not separated by commas");
         }
-        poke = nullptr;
+        poke = *p == ';' ? p + 1 : nullptr;
     }
 }
 
@@ -872,6 +928,19 @@ void frame_pacing(rt::Context& c, Device& d) {
     debug_memory(c, d);
     using Rate = platform::Settings::FrameRate;
     using Clock = std::chrono::steady_clock;
+    // QILIN_VIRTUAL_HZ=N: a repeatable run at a display's refresh rate, paced
+    // by the virtual clock as FrameRate::Display is by the host's.
+    static const double virtual_hz = [] {
+        const char* v = host::clock::is_virtual() ? std::getenv("QILIN_VIRTUAL_HZ") : nullptr;
+        return v ? std::clamp(std::strtod(v, nullptr), 24.0, 1000.0) : 0.0;
+    }();
+    if (virtual_hz > 0) {
+        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / virtual_hz));
+        d.next_frame = std::max(d.next_frame + period, host::clock::now());
+        pace_to(d.next_frame);
+        d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
+        return;
+    }
     if (d.frame_rate == Rate::Original) {
         if (!d.interval) {
             d.vblanks = vblanks_elapsed(d);
@@ -883,8 +952,18 @@ void frame_pacing(rt::Context& c, Device& d) {
         d.vblanks = target;
         return;
     }
-    if (g_d3d_addresses == &kHitAndRunD3d && d.frame_rate == Rate::Unlimited && !d.picture.vsync) {
+    if (is_hit_and_run_d3d() && d.frame_rate == Rate::Unlimited && !d.picture.vsync) {
         host::sched::yield_ready();
+        d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
+        return;
+    }
+    if (d.loading) {
+        // A millisecond a step, so the game's clock moves in each, and the
+        // threads that read the disc and mix the sound have their turns.
+        const auto next = Clock::now() + std::chrono::milliseconds(1);
+        host::sched::yield_until(next);
+        host::sched::precise_wait_until(next);
+        d.next_frame = Clock::now();
         d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
         return;
     }
@@ -1155,6 +1234,9 @@ void link_guest_frames(rt::Context& c, Device& d) {
 }
 
 void guest_pause(std::chrono::milliseconds t);
+#if !defined(QILIN_IOS)
+void app_away(bool away);
+#endif
 void create_device(rt::Context& c) {
     static constexpr const char* fn = "Direct3D_CreateDevice";
     const uint32_t behaviour = arg(c, 3), pp = arg(c, 4), out = arg(c, 5);
@@ -1217,6 +1299,7 @@ void create_device(rt::Context& c) {
         qilin::say_build_line(stderr);
         std::fprintf(stderr, "qilin: can't start the renderer: %s\n", error.c_str());
         host::shutdown_player();  // the sound and controllers, which are up already
+        qilin::notify_stop(("The game can't draw: " + error).c_str());
 #if defined(QILIN_IOS)
         platform::ios::show_fatal(("The game can't draw: " + error).c_str());
 #endif
@@ -1226,6 +1309,8 @@ void create_device(rt::Context& c) {
     // From here the app's going to the background waits for the game to
     // park (window.hpp), giving it the processor to get there.
     if (platform::Window* w = d->config.window) w->set_park_pause([] { guest_pause(std::chrono::milliseconds(5)); });
+#else
+    if (platform::Window* w = d->config.window) w->set_away(app_away);
 #endif
     // Its work on a thread of its own (gfx::make_threaded, GBTGhoulies'
     // 0.51.0): this thread translates the game's calls and goes on with the
@@ -1934,12 +2019,12 @@ struct Squeeze {
     }
 };
 bool hit_and_run_aspect_override(const Device& d) {
-    return g_d3d_addresses == &kHitAndRunD3d && d.config.native_aspect > 0 &&
+    return is_hit_and_run_d3d() && d.config.native_aspect > 0 &&
            std::fabs(d.aspect - d.config.native_aspect) > 1e-3f;
 }
 
 bool hit_and_run_hud_viewport(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, hud::Rect* out) {
-    if (g_d3d_addresses != &kHitAndRunD3d || !(d.config.native_aspect > 0) || target_w != d.width || target_h != d.height) return false;
+    if (!is_hit_and_run_d3d() || !(d.config.native_aspect > 0) || target_w != d.width || target_h != d.height) return false;
     const uint32_t vp = device_storage() + boot_fields().viewport;
     const uint32_t x = ld(c, vp), y = ld(c, vp + 4), w = ld(c, vp + 8), h = ld(c, vp + 12);
     // Gameplay's bottom-right minimap. Frontend and movie viewports are full size.
@@ -1967,7 +2052,7 @@ hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t
         // same bounds, regardless of which piece is drawn first.
         if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4) group = map;
     }
-    group = hud::grown(group, d.flat_before, float(width), float(height));
+    group = hud::text_line(hud::grown(group, d.flat_before, float(width), float(height)), d.flat_before, float(width), float(height));
     const float squeeze = d.config.native_aspect / d.aspect;
     if (s && s->hud_placement == platform::Settings::HudPlacement::Custom)
         return hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
@@ -1992,8 +2077,19 @@ bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& p
     return hud::corner_placement_in(view, piece, d.flat_before, squeeze, s.hud_inset_x, s.hud_inset_y, out, &d.steady_edges[steady], d.vblanks);
 }
 
+// Road Rage's own word for where it is, a bit of its main loop's object
+// (0x206918, +0x2C): 4 the front end and 8 its results, 0x10 and 0x200 loading
+// into and out of a race, 0x20 the race, 0x40 paused, 0x1000 Mission Over. Its
+// code tests 0x13F0 for "in the game" (0x69AB9). The race's map alone doesn't
+// tell: the game has a code that hides it, and the HUD went to the middle.
+constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210;
+bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
+    if (d.race_now || d.race_before) return false;
+    return g_d3d_addresses != &kRoadRageD3d || !(ld(c, kRoadRageContext) & in_game);
+}
+
 bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
-    if (g_d3d_addresses == &kHitAndRunD3d) {
+    if (is_hit_and_run_d3d()) {
         hud::Rect r;
         if (!hit_and_run_hud_viewport(c, d, target_w, target_h, &r)) return false;
         const bool custom = d.config.settings && d.config.settings->hud_placement == platform::Settings::HudPlacement::Custom;
@@ -2016,7 +2112,12 @@ bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t 
     const hud::Rect map = {float(vx), float(vx + vw), float(vy), float(vy + vh)};
     const hud::Rect view = hud::player_view(d.split(), map, float(target_w), float(target_h));
     out->k = squeezed ? (4.0f / 3.0f) / d.aspect : 1.0f;
-    out->about = hud::squeeze_about(view, map[0], map[1], hs->hud == platform::Settings::Hud::Middle);
+    // Outside a race it is the rating screen's television (0x90050 sets its
+    // viewport), which stands with the front end's other pieces, squeezed
+    // about the middle.
+    const bool front_end = road_rage_front_end(c, d, kRoadRageInGame);
+    out->about = hud::squeeze_about(view, map[0], map[1], front_end || hs->hud == platform::Settings::Hud::Middle);
+    if (front_end) return true;
     // Custom placement: the map at its corner's insets, with its frame and
     // icons (the flat pieces about it, last frame) as one group.
     hud::Placement p;
@@ -2316,6 +2417,36 @@ void park_in_background(Device& d) {
     d.frame_began = {};
     if (d.menu) d.menu->restart_frame_times();
 }
+#else
+// Android (Window::set_away): SDL holds the pumping thread, and so the whole
+// game, while the app is in the background, and pauses the sound device; but
+// the clocks went on. A game back after a call found the minutes gone from
+// its tick count and time-stamp counter at once, its sounds played out, and
+// the controller had gone on rumbling meanwhile (the window's loss of focus
+// is only read after the return). So the time away is taken off, as for the
+// settings menu, which may be open: then its own pause covers this one.
+void app_away(bool away) {
+    if (!g_device) return;
+    Device& d = *g_device;
+    static bool gone = false, clocks = false;
+    static host::clock::Clock::time_point since;
+    if (away == std::exchange(gone, away)) return;
+    if (d.config.input) d.config.input->pause_rumble(away);
+    if (away) {
+        clocks = !d.menu_pause;
+        if (!clocks) return;
+        since = host::clock::now();
+        host::game_clock_pause(true);
+        pause_audio(true);
+    } else if (clocks) {
+        pause_audio(false);
+        vblanks_held(d, since);
+        host::game_clock_pause(false);
+        d.last_shown = {};
+        d.frame_began = {};
+        if (d.menu) d.menu->restart_frame_times();
+    }
+}
 #endif
 
 // Long frames are logged (stderr, which the player kit keeps in run.log),
@@ -2421,7 +2552,12 @@ void swap(rt::Context& c) {
     const auto present_from = std::chrono::steady_clock::now();
     next_fsr3_frame(d);
     show_movie_shape(d);
-    d.renderer->present(!copy_swap);
+    // A loading screen's steps come faster than a display shows them: the
+    // picture is shown sixty times a second at most, never waited for.
+    d.loading = d.frame_rate != platform::Settings::FrameRate::Original && hit_and_run_loading(c);
+    const bool shown = !d.loading || present_from - d.loading_shown >= std::chrono::milliseconds(17);
+    if (shown) d.loading_shown = present_from;
+    d.renderer->present(!copy_swap, shown);
     d.back_buffer_snapshot_valid = false;
     // The flip as this build's Swap does it (0x1651A0): the surface objects
     // keep their roles and the memory moves, each object's Data and the
@@ -2445,7 +2581,8 @@ void swap(rt::Context& c) {
         d.frame_buffers[d.renderer->front_index()] = roles[1];
         if (n_fb > 2) d.frame_buffers[(back + 1) % n_fb] = roles[2];
     }
-    if (d.menu && d.config.settings && d.config.settings->performance_overlay) {
+    if (!shown) {
+    } else if (d.menu && d.config.settings && d.config.settings->performance_overlay) {
         const auto now = std::chrono::steady_clock::now();
         if (d.last_shown.time_since_epoch().count()) {
             using Rate = platform::Settings::FrameRate;
@@ -2482,7 +2619,7 @@ void swap(rt::Context& c) {
                                                 apply_settings(d, s);
                                                 d.settings_changed = true;
                                             }, d.config.game_title, d.config.boot_aspect != 0,
-                                            g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kRoadRageD3d, d.config.input);
+                                            is_hit_and_run_d3d() || g_d3d_addresses == &kRoadRageD3d, d.config.input);
         if (m->ok()) d.menu = std::move(m);
     }
     // The menu open: the game stands still under it. Its frame is shown again
@@ -2495,6 +2632,7 @@ void swap(rt::Context& c) {
         const auto paused = host::clock::now();
         host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
+        d.menu_pause = true;
         while (d.menu->open()) {
             pump_window(d);
 #if defined(QILIN_IOS)
@@ -2507,6 +2645,7 @@ void swap(rt::Context& c) {
             d.renderer->present_again();
             guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)
         }
+        d.menu_pause = false;
         if (d.config.input) {
             d.config.input->pause_rumble(false);
             d.config.input->hold_until_released();  // the press that closed the menu isn't also the game's
@@ -2954,20 +3093,22 @@ void make_requested_space_from_global(rt::Context& c) { ret(c, reserve_push_spac
 
 std::optional<uint32_t> reserve_pal_guest_push_space(rt::Context& c) {
     constexpr uint32_t kGuestPushMode = 0x04;
-    constexpr uint32_t kGuestPushBuffer = 0x760, kGuestPushBytes = 0x764;
+    const bool usa = g_d3d_addresses == &kHitAndRunUsaD3d;
+    const uint32_t push_buffer = usa ? hit_and_run_usa::kD3dGuestPushBufferOffset : hit_and_run::kD3dGuestPushBufferOffset;
+    const uint32_t push_bytes = usa ? hit_and_run_usa::kD3dGuestPushBytesOffset : hit_and_run::kD3dGuestPushBytesOffset;
     const uint32_t dev = device_storage();
     if (!(ld(c, dev + kDevFlags) & kGuestPushMode)) return std::nullopt;
 
-    // PAL 0x223A1F–0x223A42 counts the bytes already written in this
+    // PAL 0x223A1F–0x223A42 (USA 0x222783–0x2227A2) counts the bytes already written in this
     // segment, then starts again at the guest buffer's Data pointer. It
     // leaves the limit alone and ignores the two ring reservation sizes.
     constexpr const char* fn = "D3D push-buffer reservation";
     (void)device(fn);
-    const uint32_t buffer = ld(c, dev + kGuestPushBuffer);
+    const uint32_t buffer = ld(c, dev + push_buffer);
     if (!buffer) unmodelled(fn, "recording without a PAL guest push buffer");
     const uint32_t begin = ld(c, buffer + 4);
     const uint32_t segment_bytes = ld(c, dev) - begin;
-    st(c, dev + kGuestPushBytes, ld(c, dev + kGuestPushBytes) + segment_bytes);
+    st(c, dev + push_bytes, ld(c, dev + push_bytes) + segment_bytes);
     st(c, dev, begin);
     return begin;
 }
@@ -3013,13 +3154,23 @@ constexpr DrawFields kHitAndRunDrawFields{
     hit_and_run::kD3dVertexProgramOffset, hit_and_run::kD3dEnabledLightsOffset,
 };
 
+constexpr DrawFields kHitAndRunUsaDrawFields{
+    hit_and_run_usa::kD3dPixelShaderOffset, hit_and_run_usa::kD3dVertexShaderOffset,
+    hit_and_run_usa::kD3dWScaleOffset, hit_and_run_usa::kD3dZScaleOffset, hit_and_run_usa::kD3dSampleScaleOffset,
+    hit_and_run_usa::kD3dTransformsOffset, hit_and_run_usa::kD3dScreenOffset, hit_and_run_usa::kD3dMaterialOffset,
+    hit_and_run_usa::kD3dBackMaterialOffset, hit_and_run_usa::kD3dTexturesOffset, hit_and_run_usa::kD3dPalettesOffset,
+    hit_and_run_usa::kD3dVertexProgramOffset, hit_and_run_usa::kD3dEnabledLightsOffset,
+};
+
 const DrawFields& draw_fields() {
     if (g_d3d_addresses == &kHitAndRunD3d) return kHitAndRunDrawFields;
+    if (g_d3d_addresses == &kHitAndRunUsaD3d) return kHitAndRunUsaDrawFields;
     return g_d3d_addresses->newer_device ? kNewerDrawFields : kLegacyDrawFields;
 }
 
 uint32_t vertex_constant_shadow(const char* fn, uint32_t dev) {
     if (g_d3d_addresses == &kHitAndRunD3d) return hit_and_run::kD3dVertexConstantShadow;
+    if (g_d3d_addresses == &kHitAndRunUsaD3d) return hit_and_run_usa::kD3dVertexConstantShadow;
     if (g_d3d_addresses == &kScarfaceD3d) return scarface::kD3dVertexConstantShadow;
     if (g_d3d_addresses == &kCrashD3d) return crash_d3d::kD3dVertexConstantShadow;
     if (g_d3d_addresses->newer_device) unmodelled(fn, "drawing without a verified vertex constant shadow");
@@ -3935,22 +4086,29 @@ float half_pixel_offset(const rt::Context& c, uint32_t dev) {
     return 0.5f;
 }
 
-// The NV2A cuts a vertex's screen position down to sixteenths of a pixel,
-// and D3D's bias (17/32: half a pixel for its pixel centres, and half a
-// sixteenth so a whole number stays one) counts on that cut: a picture from
-// 0 to 640 covers columns 0 to 639. Taken as it is, 17/32 leaves column 0
-// and row 0 out (their centres are at 16/32) and draws one past the far
-// edge. What the cut takes from it is taken here.
-constexpr float kPositionCut = 1.0f / 32;
+// The viewport as drawn: {x, y, width, height}, Hit & Run's 3D view filled to
+// the frame (hud::filled_view).
+std::array<uint32_t, 4> drawn_viewport(rt::Context& c, uint32_t dev) {
+    const uint32_t vp = dev + boot_fields().viewport;
+    const std::array<uint32_t, 4> v = {ld(c, vp), ld(c, vp + 4), ld(c, vp + 8), ld(c, vp + 12)};
+    return is_hit_and_run_d3d() && g_device ? hud::filled_view(v, g_device->width, g_device->height) : v;
+}
+
 void viewport_constants(rt::Context& c, float scale[4], float offset[4]) {
     const uint32_t dev = device_storage();
+    const auto view = drawn_viewport(c, dev);
     auto f = [&](uint32_t a) { return std::bit_cast<float>(ld(c, a)); };
-    auto i2f = [&](uint32_t a) { return float(ld(c, a)); };  // fild of an unsigned field
     const float sx = f(dev + draw_fields().sample_scale), sy = f(dev + draw_fields().sample_scale + 4), zscale = f(dev + draw_fields().z_scale);
-    float ox = i2f(dev + boot_fields().viewport) * sx + f(dev + draw_fields().screen_offset) - kPositionCut;
-    float oy = i2f(dev + boot_fields().viewport + 4) * sy + f(dev + draw_fields().screen_offset + 4) - kPositionCut;
+    float ox = float(view[0]) * sx + f(dev + draw_fields().screen_offset);
+    float oy = float(view[1]) * sy + f(dev + draw_fields().screen_offset + 4);
     if (const float half = half_pixel_offset(c, dev)) ox -= half, oy -= half;
-    const float hw = i2f(dev + boot_fields().viewport + 8) * sx * 0.5f, hh = i2f(dev + boot_fields().viewport + 12) * sy * -0.5f;
+    // D3D's 17/32 is the half pixel and half a step of the GPU's 1/16-pixel
+    // positions, which it truncates to: 0 lands on the first pixel's centre
+    // and covers it. Untruncated, a picture from 0 left the first column and
+    // row bare (Hit & Run's films, its copies of the scene). (3/64: a little
+    // within the pixel's centre, for the rounding on the way to clip space.)
+    else if (is_hit_and_run_d3d()) ox -= 3.0f / 64, oy -= 3.0f / 64;
+    const float hw = float(view[2]) * sx * 0.5f, hh = float(view[3]) * sy * -0.5f;
     const float minz = f(dev + boot_fields().viewport + 16), maxz = f(dev + boot_fields().viewport + 20);
     scale[0] = hw, scale[1] = hh, scale[2] = (maxz - minz) * zscale, scale[3] = 0;
     offset[0] = hw + ox, offset[1] = -hh + oy, offset[2] = minz * zscale, offset[3] = 0;
@@ -5425,7 +5583,7 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
     }
     if (ortho) return true;
     if (!frame_buffer) return false;
-    if (g_d3d_addresses == &kHitAndRunD3d) {
+    if (is_hit_and_run_d3d()) {
         if (hud::gui_projection(horizontal_cotangent, aspect, ld(c, rs_slot(kRsZEnable)) != 0,
                                 ld(c, rs_slot(kRsAlphaBlendEnable)) != 0)) return true;
         if (hit_and_run_camera_projection(horizontal_cotangent, aspect)) return false;
@@ -5808,10 +5966,9 @@ void translate_state(rt::Context& c, Device& d, const char* fn, uint32_t prim, c
     }
     cmd.cull = cull == 0x900 ? gfx::Cull::Clockwise : cull == 0x901 ? gfx::Cull::CounterClockwise : gfx::Cull::None;
     // The viewport's rectangle bounds what's drawn.
-    cmd.scissor.x = int32_t(ld(c, dev + boot_fields().viewport));
-    cmd.scissor.y = int32_t(ld(c, dev + boot_fields().viewport + 4));
-    cmd.scissor.w = ld(c, dev + boot_fields().viewport + 8);
-    cmd.scissor.h = ld(c, dev + boot_fields().viewport + 12);
+    const auto view = drawn_viewport(c, dev);
+    cmd.scissor.x = int32_t(view[0]), cmd.scissor.y = int32_t(view[1]);
+    cmd.scissor.w = view[2], cmd.scissor.h = view[3];
     o.passthrough = passthrough, o.fixed_function = fixed_function;
 }
 
@@ -6108,10 +6265,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;  // the HUD's squeeze across, and the x it's about (flat_overlay)
     vsu[gfx::nv2a::kVsPixels * 4 + 2] = 0.0f;
     Squeeze inset;  // the race's map, whole (inset_squeeze)
-    const bool in_inset = (!g_d3d_addresses->newer_device || g_d3d_addresses == &kHitAndRunD3d) &&
+    const bool in_inset = (!g_d3d_addresses->newer_device || is_hit_and_run_d3d()) &&
                           inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
-    if (in_inset && fixed_function && g_d3d_addresses == &kHitAndRunD3d && std::fabs(inset.k - 1) > 1e-3f) {
+    if (in_inset && fixed_function && is_hit_and_run_d3d() && std::fabs(inset.k - 1) > 1e-3f) {
         const auto& projection = d.composite.projection;
         const float x = projection[0], y = projection[5];
         // The map's square camera was widened like the main camera. Restore
@@ -6134,7 +6291,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // anisotropic filtering (the setting is for the 3D world's textures) and,
     // on a picture wider than 4:3, placed by the HUD setting below.
     const bool hit_and_run_wide = hit_and_run_aspect_override(d);
-    const bool hit_and_run_hud = g_d3d_addresses == &kHitAndRunD3d && d.config.native_aspect > 0;
+    const bool hit_and_run_hud = is_hit_and_run_d3d() && d.config.native_aspect > 0;
     // H&R composes the scene and its GUI in a full-size texture before a
     // final screen copy. Shape flat artwork where it is drawn, and leave
     // copies of those composed images alone.
@@ -6153,6 +6310,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         vsu[gfx::nv2a::kVsPixels * 4 + 1] = d.config.native_aspect / d.aspect;
         vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
     }
+    // The front end's GUI a row up, to the frame's top (hud::gui_camera). In
+    // play it stays: the radar's ring is drawn round a viewport of its own.
+    if (native_flat && display_target && fixed_function && !d.race_now && !d.race_before && hud::gui_camera(d.composite.projection))
+        vsu[59 * 4 + 1] -= 1.0f;
     if (flat)
         for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
@@ -6177,6 +6338,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
     hud::Offset hud_offset = in_inset ? inset.offset : hud::Offset{};
+    if (in_inset && !flat && !is_hit_and_run_d3d() && std::fabs(inset.k - 1) > 1e-3f) {
+        // Seen by a camera, widened as every camera is (Krusty on the rating
+        // screen's television): he came out thin and off centre.
+        const uint32_t vp = dev + kDevViewport;
+        const float x = float(ld(c, vp)), w = float(ld(c, vp + 8));
+        hud_offset.x += hud::camera_inset_shift(x, x + w, inset.about, inset.k);
+        vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;
+    }
     if (native_flat && display_target && !in_inset) {
         std::array<hud::Vertex, 4> quad{};
         const bool sprite = hud_texture && v.count == 4 && (v.mask & (1u << 9)) && v.arena[9] == gfx::DrawCmd::kNoArena && v.attr[9].size() >= 16;
@@ -6210,7 +6379,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (!ff.lit.on && (v.mask & (1u << 3)) && v.arena[3] == gfx::DrawCmd::kNoArena && !v.attr[3].empty()) {
             bool alpha = false;
             const auto& rgba = v.attr[3];
-            bool cinematic_bar = hit_and_run_wide && fixed_function && prim == 5 && v.count == 6 &&
+            bool cinematic_bar = fixed_function && prim == 5 && v.count == 6 &&
                                  !cs.texture_modes && !cmd.depth_test &&
                                  hud::cinematic_bar_extent(bounds, float(target_w), float(target_h));
             for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
@@ -6218,12 +6387,18 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 cinematic_bar &= rgba[i] == 0 && rgba[i + 1] == 0 && rgba[i + 2] == 0 && rgba[i + 3] == 1;
             }
             // Hide the black speech bars when rendering a non-native
-            // shape. Keep full-screen fades and the separate skip prompts.
-            if (cinematic_bar) return;
+            // shape, and at any shape once they've slid away. Keep
+            // full-screen fades and the separate skip prompts.
+            if (cinematic_bar && (hit_and_run_wide || hud::cinematic_bar_away(bounds, float(target_w), float(target_h)))) return;
             visible &= alpha;
         }
         if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
+        // The front end's television frame, across the whole picture, and the
+        // pixel its artwork ends short of the right side.
+        if (fixed_function && !d.race_now && !d.race_before && hit_and_run_context(c) == kFrontEndContext &&
+            hud::full_frame_tile(bounds, float(target_w), float(target_h)) && hud::gui_camera(d.composite.projection))
+            vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
     }
     // Custom placement (road_rage_custom_hud): in the race, a line in a
     // corner moves with the rest of its corner to the insets asked for,
@@ -6253,13 +6428,18 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 on_wide |= flat_x0 >= b[0] - 1 && flat_x1 <= b[1] + 1 && flat_y0 >= b[2] - 1 && flat_y1 <= b[3] + 1;
         if (whole_width && !on_wide && flat_x1 - flat_x0 < 0.9f * w) {
             d.flat_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
-            const bool front_end = !d.race_now && !d.race_before;
+            const bool front_end = road_rage_front_end(c, d, kRoadRageInGame & ~kRoadRageLoading);
+            const float slid = front_end ? 0.0f : hud::slide_of({flat_x0, flat_x1, flat_y0, flat_y1}, d.flat_before);
             float lo = flat_x0, hi = flat_x1;
             const float gap = 0.03f * w, h = flat_y1 - flat_y0;
             for (bool grew = !front_end; grew;) {
                 grew = false;
                 for (const auto* list : {&d.flat_before, &d.flat_now})
-                    for (const auto& r : *list) {
+                    for (auto r : *list) {
+                        // Last frame's pieces of a line that slides, where they are now:
+                        // it and its last place together were a line half as wide again,
+                        // and one as wide as the frame isn't squeezed.
+                        if (list == &d.flat_before) r[0] += slid, r[1] += slid;
                         if (split == hud::Split::Columns && (r[0] + r[1] > view[0] + view[1] + w || r[0] + r[1] < view[0] + view[1] - w))
                             continue;  // the other player's
                         const float shared = std::min(r[3], flat_y1) - std::max(r[2], flat_y0);
@@ -6555,7 +6735,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             }
             d.scene.width = float(target_w), d.scene.height = float(target_h);
             d.scene.drawn = true;
-        } else if (d.scene.drawn && (flat || !cmd.depth_test)) {
+        } else if (d.scene.drawn && scene_motion::ends_scene(flat, cmd.depth_test, cmd.stencil_test)) {
             end_fsr3_scene(d);
         }
     }
@@ -7092,36 +7272,59 @@ void register_crash_tag_team_racing_d3d(const D3dConfig& config) {
     register_hle(crash_d3d::kD3dPaletteLock, "D3DPalette_Lock2", resource_lock2);
 }
 
-void register_hit_and_run_d3d(const D3dConfig& config) {
+namespace {
+
+// What one release of Hit & Run has at its own addresses; the handlers are shared.
+struct HitAndRunCall {
+    uint32_t pal, usa;
+    const char* name;
+    HleFn fn;
+};
+constexpr HitAndRunCall kHitAndRunD3dCalls[] = {
     // PDDI's display-mode search caches a widescreen bit independently of
     // Xbox EEPROM flags. Keep its IsWidescreen query at the selected boot
     // mode so SuperCam and newly created Pure3D cameras agree.
-    register_hle(hit_and_run::kDisplayIsWidescreen, "PDDI display widescreen mode", [](rt::Context& c) {
+    {hit_and_run::kDisplayIsWidescreen, hit_and_run_usa::kDisplayIsWidescreen, "PDDI display widescreen mode", [](rt::Context& c) {
         const float native = config_storage().native_aspect;
         const uint32_t wide = native > 0 ? uint32_t(native >= 1.7f) : rt::ld8(mem(c), c.ecx + 0x490, 0);
         ret(c, (c.eax & 0xFFFFFF00u) | wide, 0);
-    });
-    register_hle(hit_and_run::kD3dDeviceReset, "D3DDevice_Reset", reset);
-    register_hle(hit_and_run::kD3dDeviceRelease, "D3DDevice_Release", device_release);
+    }},
+    {hit_and_run::kD3dDeviceReset, hit_and_run_usa::kD3dDeviceReset, "D3DDevice_Reset", reset},
+    {hit_and_run::kD3dDeviceRelease, hit_and_run_usa::kD3dDeviceRelease, "D3DDevice_Release", device_release},
+    {hit_and_run::kD3dKickOffAndWait, hit_and_run_usa::kD3dKickOffAndWait, "D3D_KickOffAndWaitForIdle", kick_off_and_wait},
+    {hit_and_run::kD3dDrawVertices, hit_and_run_usa::kD3dDrawVertices, "D3DDevice_DrawVertices", draw_vertices},
+    {hit_and_run::kD3dDrawIndexed, hit_and_run_usa::kD3dDrawIndexed, "D3DDevice_DrawIndexedVertices", draw_indexed_vertices},
+    {hit_and_run::kD3dBegin, hit_and_run_usa::kD3dBegin, "D3DDevice_Begin", begin_immediate},
+    {hit_and_run::kD3dEnd, hit_and_run_usa::kD3dEnd, "D3DDevice_End", end_immediate},
+    {hit_and_run::kD3dSetVertexData2f, hit_and_run_usa::kD3dSetVertexData2f, "D3DDevice_SetVertexData2f", immediate_vertex_data_2f},
+    {hit_and_run::kD3dSetVertexData4f, hit_and_run_usa::kD3dSetVertexData4f, "D3DDevice_SetVertexData4f", immediate_vertex_data_4f},
+    {hit_and_run::kD3dSetVertexData4ub, hit_and_run_usa::kD3dSetVertexData4ub, "D3DDevice_SetVertexData4ub", immediate_vertex_data_4ub},
+    {hit_and_run::kD3dCopyRects, hit_and_run_usa::kD3dCopyRects, "D3DDevice_CopyRects", copy_rects},
+    {hit_and_run::kD3dSetGammaRamp, hit_and_run_usa::kD3dSetGammaRamp, "D3DDevice_SetGammaRamp", set_gamma_ramp},
+    {hit_and_run::kD3dVertexBufferLock, hit_and_run_usa::kD3dVertexBufferLock, "D3DVertexBuffer_Lock2", resource_lock2},
+    {hit_and_run::kD3dPaletteLock, hit_and_run_usa::kD3dPaletteLock, "D3DPalette_Lock2", resource_lock2},
+    {hit_and_run::kD3dBlockUntilVerticalBlank, hit_and_run_usa::kD3dBlockUntilVerticalBlank, "D3DDevice_BlockUntilVerticalBlank", block_until_vblank},
+    {hit_and_run::kD3dBeginVisibilityTest, hit_and_run_usa::kD3dBeginVisibilityTest, "D3DDevice_BeginVisibilityTest", begin_visibility_test},
+    {hit_and_run::kD3dEndVisibilityTest, hit_and_run_usa::kD3dEndVisibilityTest, "D3DDevice_EndVisibilityTest", end_visibility_test},
+    {hit_and_run::kD3dGetVisibilityTestResult, hit_and_run_usa::kD3dGetVisibilityTestResult, "D3DDevice_GetVisibilityTestResult", get_visibility_test_result},
+};
+
+}  // namespace
+
+void register_hit_and_run_d3d(const D3dConfig& config) {
+    hit_and_run_select_release(false);
     register_d3d_boot(config, kHitAndRunD3d, {hit_and_run::kD3dCreateDevice, hit_and_run::kD3dClear,
         hit_and_run::kD3dSetTile, hit_and_run::kD3dMakeSpace, hit_and_run::kD3dMakeRequestedSpace,
         hit_and_run::kD3dBlockOnResource, hit_and_run::kD3dSwap, make_requested_space_pal, make_space_pal});
-    register_hle(hit_and_run::kD3dKickOffAndWait, "D3D_KickOffAndWaitForIdle", kick_off_and_wait);
-    register_hle(hit_and_run::kD3dDrawVertices, "D3DDevice_DrawVertices", draw_vertices);
-    register_hle(hit_and_run::kD3dDrawIndexed, "D3DDevice_DrawIndexedVertices", draw_indexed_vertices);
-    register_hle(hit_and_run::kD3dBegin, "D3DDevice_Begin", begin_immediate);
-    register_hle(hit_and_run::kD3dEnd, "D3DDevice_End", end_immediate);
-    register_hle(hit_and_run::kD3dSetVertexData2f, "D3DDevice_SetVertexData2f", immediate_vertex_data_2f);
-    register_hle(hit_and_run::kD3dSetVertexData4f, "D3DDevice_SetVertexData4f", immediate_vertex_data_4f);
-    register_hle(hit_and_run::kD3dSetVertexData4ub, "D3DDevice_SetVertexData4ub", immediate_vertex_data_4ub);
-    register_hle(hit_and_run::kD3dCopyRects, "D3DDevice_CopyRects", copy_rects);
-    register_hle(hit_and_run::kD3dSetGammaRamp, "D3DDevice_SetGammaRamp", set_gamma_ramp);
-    register_hle(hit_and_run::kD3dVertexBufferLock, "D3DVertexBuffer_Lock2", resource_lock2);
-    register_hle(hit_and_run::kD3dPaletteLock, "D3DPalette_Lock2", resource_lock2);
-    register_hle(hit_and_run::kD3dBlockUntilVerticalBlank, "D3DDevice_BlockUntilVerticalBlank", block_until_vblank);
-    register_hle(hit_and_run::kD3dBeginVisibilityTest, "D3DDevice_BeginVisibilityTest", begin_visibility_test);
-    register_hle(hit_and_run::kD3dEndVisibilityTest, "D3DDevice_EndVisibilityTest", end_visibility_test);
-    register_hle(hit_and_run::kD3dGetVisibilityTestResult, "D3DDevice_GetVisibilityTestResult", get_visibility_test_result);
+    for (const HitAndRunCall& call : kHitAndRunD3dCalls) register_hle(call.pal, call.name, call.fn);
+}
+
+void register_hit_and_run_usa_d3d(const D3dConfig& config) {
+    hit_and_run_select_release(true);
+    register_d3d_boot(config, kHitAndRunUsaD3d, {hit_and_run_usa::kD3dCreateDevice, hit_and_run_usa::kD3dClear,
+        hit_and_run_usa::kD3dSetTile, hit_and_run_usa::kD3dMakeSpace, hit_and_run_usa::kD3dMakeRequestedSpace,
+        hit_and_run_usa::kD3dBlockOnResource, hit_and_run_usa::kD3dSwap, make_requested_space_pal, make_space_pal});
+    for (const HitAndRunCall& call : kHitAndRunD3dCalls) register_hle(call.usa, call.name, call.fn);
 }
 
 namespace {
