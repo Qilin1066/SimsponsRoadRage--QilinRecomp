@@ -42,7 +42,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage: with custom HUD placement, the clock, money and map keep their place while a passenger rides, the flag and money no longer jump under a destination's picture in a head-to-head, and the second player's map moves too.
 - Fewer hitches in Road Rage's menus, and turning SMAA or FSR off gives its video memory back.
 - Road Rage: speech, music and effects are clean: a faint rasp under every sound is gone, and engines and other looping sounds no longer tick as they repeat.
-- Road Rage: well above 60 frames a second, cars turn more nearly as they do on the console.
+- Road Rage: at 120 frames a second and above, cars handle more nearly as they do on the console, over crests above all, and traffic brakes behind other cars as it should.
+- Road Rage: **Loading...** no longer jumps after a head-to-head on a wide screen.
 - Hit & Run: levels load faster at frame rates other than **Original**: a new game's first level in about 2 seconds instead of 7.5.
 - Hit & Run: the 3D view, the films and the menus reach the picture's edges, without a line at the sides. On 21:9 screens the menu's television spans the picture and **MISSION COMPLETE!** stays in one line.
 - Hit & Run: the game no longer stops when Professor Frink's car comes into view, which kept level 7 from being finished. On ultra-wide screens the mission's clock, count and icon stay together.
