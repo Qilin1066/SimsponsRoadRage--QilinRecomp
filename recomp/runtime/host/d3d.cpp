@@ -776,9 +776,10 @@ void block_until_vblank(rt::Context& c) {
 // Debugging aids for exploring the game in scripted runs (docs/runtime.md):
 // QILIN_DUMP_RAM=frame,file writes guest memory to a file at that frame
 // (to find where the game keeps something by comparing two dumps), and
-// QILIN_POKE=frame:addr=value[,addr=value...] (hexadecimal, 32-bit words)
-// writes guest memory once at that frame (to unlock a place the script
-// can't reach yet). Neither is set in normal use.
+// QILIN_POKE=frame:addr=value[,addr=value...][;frame:...] (hexadecimal,
+// 32-bit words) writes guest memory once at each of those frames, in rising
+// order (to unlock a place the script can't reach yet). Neither is set in
+// normal use.
 void debug_memory(rt::Context& c, const Device& d) {
     static const std::string dump_value = qilin::environment_utf8("QILIN_DUMP_RAM");  // its file named in UTF-8
     static const char* dump = dump_value.empty() ? nullptr : dump_value.c_str();
@@ -787,22 +788,35 @@ void debug_memory(rt::Context& c, const Device& d) {
         const char* comma = std::strchr(dump, ',');
         if (!comma) unmodelled("QILIN_DUMP_RAM", "a value without ,file");
         FILE* f = qilin::open_file(qilin::native_path(comma + 1), "wb");
-        if (!f || std::fwrite(c.mem, 1, c.mem_size, f) != c.mem_size) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
+        // Each address at its own offset: RAM, then the title's virtual memory
+        // up to its last committed page, the uncommitted ones (no access) zero.
+        const uint32_t ram = host::memory_map().ram_size;
+        const auto& vm = host::virtual_memory();
+        const std::vector<uint8_t> none(host::VirtualMemory::kPage);
+        bool ok = f && std::fwrite(c.mem, 1, ram, f) == ram;
+        uint64_t written = ram;
+        for (auto r = vm.query(ram); ok && r; r = uint64_t(r->base) + r->size < vm.hi() ? vm.query(r->base + r->size) : std::nullopt) {
+            if (r->state != host::VirtualMemory::kMemCommit) continue;
+            for (; ok && written < r->base; written += none.size()) ok = std::fwrite(none.data(), 1, none.size(), f) == none.size();
+            ok = ok && std::fwrite(c.mem + r->base, 1, r->size, f) == r->size;
+            written += r->size;
+        }
+        if (!ok) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
         std::fclose(f);
     }
-    if (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
+    while (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
         const char* p = std::strchr(poke, ':');
         if (!p) unmodelled("QILIN_POKE", "a value without frame:");
-        for (++p; *p;) {
+        for (++p; *p && *p != ';';) {
             char* end = nullptr;
             const uint32_t addr = uint32_t(std::strtoul(p, &end, 16));
             if (*end != '=') unmodelled("QILIN_POKE", "an entry without addr=value");
             const uint32_t value = uint32_t(std::strtoul(end + 1, &end, 16));
             rt::st32(mem(c), addr, value, 0);
             p = *end == ',' ? end + 1 : end;
-            if (*end && *end != ',') unmodelled("QILIN_POKE", "entries not separated by commas");
+            if (*end && *end != ',' && *end != ';') unmodelled("QILIN_POKE", "entries not separated by commas");
         }
-        poke = nullptr;
+        poke = *p == ';' ? p + 1 : nullptr;
     }
 }
 
@@ -853,6 +867,19 @@ void frame_pacing(rt::Context& c, Device& d) {
     debug_memory(c, d);
     using Rate = platform::Settings::FrameRate;
     using Clock = std::chrono::steady_clock;
+    // QILIN_VIRTUAL_HZ=N: a repeatable run at a display's refresh rate, paced
+    // by the virtual clock as FrameRate::Display is by the host's.
+    static const double virtual_hz = [] {
+        const char* v = host::clock::is_virtual() ? std::getenv("QILIN_VIRTUAL_HZ") : nullptr;
+        return v ? std::clamp(std::strtod(v, nullptr), 24.0, 1000.0) : 0.0;
+    }();
+    if (virtual_hz > 0) {
+        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / virtual_hz));
+        d.next_frame = std::max(d.next_frame + period, host::clock::now());
+        pace_to(d.next_frame);
+        d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
+        return;
+    }
     if (d.frame_rate == Rate::Original) {
         if (!d.interval) {
             d.vblanks = vblanks_elapsed(d);
