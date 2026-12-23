@@ -6434,7 +6434,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     }
     // The coin beside the count is a model under the console's flat
     // projection, whose height comes from the last camera's shape: a widened
-    // one threw it up, half out of the frame.
+    // one threw it up, half out of the frame, and drew the films a third too
+    // tall, their top and bottom cut off.
     if (native_flat && display_target && hit_and_run_wide && fixed_function) {
         const auto& projection = d.composite.projection;
         if (projection[15] == 1 && projection[11] == 0 && projection[0] > 0)
