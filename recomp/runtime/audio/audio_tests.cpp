@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "audio.hpp"
+#include "resample.hpp"
 #include "audio_math.hpp"
 #include "../path.hpp"
 
@@ -210,6 +211,52 @@ int main() {
         CHECK(std::all_of(o.begin() + 2 * 32, o.end(), [](float x) { return near(x, 0.5f); }));
         loop.set_position(16);  // moved there, not come round
         CHECK(near(stereo(loop, 1)[0], 0.5f) && !near(stereo(loop, 1)[0], 0.5f));
+    }
+
+    // The resampler's weights by vectors (SSE2, Neon) and its sum over the
+    // eight frames: at each of the cursor's 65,536 positions the same bits
+    // as the plain definition.
+    {
+        int weights = 0, sums = 0;
+        uint32_t seed = 1;
+        for (uint32_t k = 0; k < 65536; ++k) {
+            float plain[8], fast[8], x[16], s[2] = {}, both[2];
+            audio::lagrange8(double(k) / 65536.0, plain);
+            audio::lagrange8_fast(double(k) / 65536.0, fast);
+            for (int j = 0; j < 8; ++j) weights += plain[j] != fast[j];
+            for (float& sample : x) seed = seed * 1664525u + 1013904223u, sample = float(int16_t(seed >> 16)) / 32768.0f;
+            audio::interpolate8(x, fast, both);
+            for (int j = 0; j < 8; ++j) s[0] += plain[j] * x[2 * j], s[1] += plain[j] * x[2 * j + 1];
+            sums += std::memcmp(s, both, sizeof s) != 0;
+        }
+        CHECK(weights == 0 && sums == 0);
+    }
+
+    // A loop region: the frames before it are heard once, and after the
+    // turn the interpolation behind the cursor reads the loop's end, however
+    // the block's frames are decoded (many at once).
+    for (const uint32_t block : {1u, 7u, 200u}) {
+        std::vector<uint8_t> data(200);
+        for (int i = 0; i < 100; ++i) data[size_t(i) * 2 + 1] = uint8_t(i < 40 ? 100 : i & 1 ? 0xE0 : 0x20);  // loud, then ±¼
+        audio::Voice loop;
+        audio::Format g;
+        g.rate = 31000;
+        loop.set_format(g);
+        loop.set_data(0, 200);
+        loop.set_loop_region(80, 20);  // frames 40 to 49
+        loop.pitch = audio::pitch_for_rate(g.rate);
+        loop.mix_bins = {{audio::kFrontLeft, 0}};
+        loop.play(true);
+        audio::Bins bins;
+        std::vector<float> heard;
+        while (heard.size() < 400) {
+            bins.clear(block);
+            loop.mix(data.data(), data.size(), bins, block);
+            heard.insert(heard.end(), bins.bin(0), bins.bin(0) + block);
+        }
+        float most = 0;
+        for (size_t i = 80; i < 400; ++i) most = std::max(most, std::fabs(heard[i]));
+        CHECK(most > 0.1f && most < 0.5f);  // nothing of the loud frames once the loop has turned
     }
 
     // Mix bins: a voice sent only to the front right is silent on the left.

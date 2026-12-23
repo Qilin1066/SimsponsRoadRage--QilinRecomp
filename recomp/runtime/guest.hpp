@@ -1176,7 +1176,9 @@ QILIN_COLD inline double fmul_all(uint32_t cw, double a, double b, double r) {
 QILIN_COLD inline double fdiv_all(uint32_t cw, double a, double b, double r) {
     return x87_arith(cw, a, b, r, [](double x, double y, double q) {
         const double rem = std::fma(-q, y, x);  // x - q*y, exact
-        if (rem == 0.0) return 0.0;  // exact
+        // Exact; or the divisor is an infinity (0 times it is a NaN), whose
+        // quotient is an exact zero: nudged off it, the zero lost its sign.
+        if (!(rem < 0.0) && !(rem > 0.0)) return 0.0;
         return (rem < 0.0) != (y < 0.0) ? -1.0 : 1.0;  // sign of x/y - q
     });
 }
@@ -1439,8 +1441,9 @@ inline uint32_t fxam_codes(uint32_t sw, bool empty, double a) {
     if (a != a) return sw | 0x0100u;                                       // C0: NaN
     if (std::isinf(a)) return sw | 0x0500u;                                // C2 C0: infinity
     if (a == 0) return sw | 0x4000u;                                       // C3: zero
-    if (((b >> 52) & 0x7FF) == 0) return sw | 0x4400u;                    // C3 C2: denormal
-    return sw | 0x0400u;                                                   // C2: normal
+    // C2: normal, a double's subnormals too: loaded into a register, whose
+    // exponent has 15 bits, each is an ordinary number (never C3 C2, denormal).
+    return sw | 0x0400u;
 }
 // fld m80: the nearest double (64-bit significands are rounded, like the x87's own constants).
 inline double fld80(uint64_t mant, uint16_t se) {
@@ -1575,7 +1578,9 @@ QILIN_HOT uint32_t fcom_codes(uint32_t sw, double a, double b) {
 inline double fprem(double a, double b, uint32_t& sw) {
     sw &= ~0x4700u;
     const double r = std::fmod(a, b);
-    if (r != r) return r;  // a NaN, an infinite dividend or a zero divisor
+    // A NaN, an infinite dividend or a zero divisor: the x87's NaN, whatever
+    // sign and payload the host's fmod gives its own.
+    if (r != r) return x87_nan(a, b);
     // |a| mod 8|b| less |a| mod |b| is 0 to 7 times |b| (8|b| may overflow to infinity: then |a| < 8|b| itself).
     const double r8 = std::fabs(std::fmod(a, 8.0 * b));
     const uint32_t q = uint32_t(std::llround((r8 - std::fabs(r)) / std::fabs(b))) & 7u;

@@ -2000,6 +2000,7 @@ int main(int argc, char** argv) {
             CHECK(g.call("RtlNtStatusToDosError", {0xC000004B}) == 5);
             CHECK(g.call("RtlNtStatusToDosError", {0x102}) == 1460);
             CHECK(g.call("RtlNtStatusToDosError", {0xC0000056}) == 5);
+            CHECK(g.call("RtlNtStatusToDosError", {0xC00000D4}) == 17);  // MoveFile to another drive: ERROR_NOT_SAME_DEVICE
             CHECK(g.call("RtlNtStatusToDosError", {0xD0000008}) == 6);
             CHECK(g.call("RtlNtStatusToDosError", {0x80070005}) == 5);
             CHECK(g.call("RtlNtStatusToDosError", {0xE0000001}) == 0xE0000001);

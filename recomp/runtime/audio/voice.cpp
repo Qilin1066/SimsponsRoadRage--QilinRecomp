@@ -9,6 +9,7 @@
 #include "audio.hpp"
 #include "audio_math.hpp"
 #include "path.hpp"
+#include "resample.hpp"
 
 // The mix is the same sample for sample on every platform: no maths
 // library function reaches a sample (audio_math.hpp), and no multiply-add
@@ -360,6 +361,27 @@ void Voice::decode_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, fl
     }
 }
 
+// decode_frame for `count` frames from `frame` on, of a buffer voice.
+void Voice::decode_run(const uint8_t* mem, size_t mem_size, uint64_t frame, uint32_t count, float* lr) {
+    const uint32_t ch = format_.channels, block = format_.block_bytes();
+    const uint64_t at = data_ + frame * block;
+    if (format_.codec == Format::Codec::Pcm && format_.bits == 16 && at + uint64_t(count) * block <= mem_size) {
+        const uint8_t* p = mem + at;
+        const uint32_t right = 2 * (ch - 1);
+        const auto sample = [](const uint8_t* b) { return float(int16_t(uint16_t(b[0] | (b[1] << 8)))) * (1.0f / 32768.0f); };
+        for (uint32_t i = 0; i < count; ++i, p += block) lr[2 * i] = sample(p), lr[2 * i + 1] = sample(p + right);
+        return;
+    }
+    for (uint32_t i = 0; i < count;) {
+        decode_frame(mem, mem_size, frame + i, lr + 2 * i);
+        const uint64_t f = frame + i++;
+        if (format_.codec != Format::Codec::XboxAdpcm || cached_block_ != f - f % 64) continue;
+        // The rest of its ADPCM block, decoded now.
+        for (uint32_t k = uint32_t(f % 64) + 1; k < 64 && i < count; ++k, ++i)
+            lr[2 * i] = float(block_[0][k]) * (1.0f / 32768.0f), lr[2 * i + 1] = float(block_[ch - 1][k]) * (1.0f / 32768.0f);
+    }
+}
+
 namespace {
 
 bool left_side(uint32_t bin) { return bin == kFrontLeft || bin == kBackLeft || bin == kXtlkFrontLeft || bin == kXtlkBackLeft; }
@@ -389,13 +411,12 @@ bool Voice::process(const uint8_t* mem, size_t mem_size, uint32_t frames) {
     // The source, resampled (a 3D voice's Doppler offset on its pitch).
     inter_.assign(size_t(frames) * ch, 0.0f);  // (kept from block to block: no allocation for each)
     const std::vector<float>& inter = inter_;
-    const float identity[2][2] = {{1, 0}, {0, 1}};
     uint32_t render_frames = frames;
     if (stage_ == Stage::Release) {
         const uint64_t end = eg_.release * kEnvelopeUnit;
         render_frames = static_cast<uint32_t>(std::min<uint64_t>(frames, end - std::min(end, stage_frames_)));
     }
-    if (render_frames) render(mem, mem_size, inter_.data(), ch, identity, render_frames);
+    if (render_frames) render(mem, mem_size, inter_.data(), render_frames);
     scratch_.assign(size_t(frames) * ch, 0.0f);
     // The envelope.
     for (uint32_t i = 0; i < frames; ++i) {
@@ -628,40 +649,7 @@ void Voice::feed(Voice* target, uint32_t frames) {
 }
 
 namespace {
-// std::round (halves away from zero) for |x| below 2^62 without its library
-// call, eight for every output frame: x less its whole part is exact.
-inline double round_small(double x) {
-    const int64_t whole = int64_t(x);
-    const double part = x - double(whole);
-    return double(whole + (part >= 0.5 ? 1 : 0) - (part <= -0.5 ? 1 : 0));
-}
-// The hardware's resampler (measured on a retail console, xemu pull request
-// 3105): 8-point Lagrange interpolation over the frames at −3 … +4 around
-// the cursor, the weights rounded to 1/65536; the cursor 16.16 fixed point,
-// advancing 2^(pitch/4096) a sample.
-void lagrange8(double t, float w[8]) {
-    static constexpr double kDenominator[8] = {-5040, 720, -240, 144, -144, 240, -720, 5040};  // Π (j − k), k ≠ j, nodes −3 … 4
-    double prefix[9], suffix[9];
-    prefix[0] = 1, suffix[8] = 1;
-    for (int j = 0; j < 8; ++j) prefix[j + 1] = prefix[j] * (t - double(j - 3));
-    for (int j = 7; j >= 0; --j) suffix[j] = suffix[j + 1] * (t - double(j - 3));
-    for (int j = 0; j < 8; ++j) w[j] = float(round_small(prefix[j] * suffix[j + 1] / kDenominator[j] * 65536.0) / 65536.0);
-}
 double cursor_step(int32_t pitch) { return std::round(math::exp2(double(pitch) / 4096.0) * 65536.0) / 65536.0; }
-// One output frame at frame f0 + t (t in [0, 1)): frame_at(n, lr) gives frame n.
-template <class FrameAt>
-void resample(uint64_t f0, double t, FrameAt&& frame_at, float s[2]) {
-    if (t == 0.0) return frame_at(int64_t(f0), s);
-    float w[8];
-    lagrange8(t, w);
-    s[0] = s[1] = 0;
-    for (int j = 0; j < 8; ++j) {
-        if (w[j] == 0.0f) continue;
-        float lr[2];
-        frame_at(int64_t(f0) + j - 3, lr);
-        s[0] += w[j] * lr[0], s[1] += w[j] * lr[1];
-    }
-}
 }  // namespace
 
 double Voice::resample_step() {
@@ -685,15 +673,14 @@ void Voice::recent_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, fl
     lr[0] = r.lr[0], lr[1] = r.lr[1];
 }
 
-void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst, const float to[2][2], uint32_t frames) {
+void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t frames) {
     const uint32_t ch = format_.channels;
     if (submix_) {  // its input, frame for frame
         for (uint32_t i = 0; i < frames && size_t(i) * ch < input_.size(); ++i)
-            for (uint32_t c = 0; c < ch; ++c)
-                for (uint32_t d = 0; d < dst; ++d) out[dst * i + d] += input_[size_t(i) * ch + c] * to[c][d];
+            for (uint32_t c = 0; c < ch; ++c) out[size_t(i) * ch + c] += input_[size_t(i) * ch + c];
         return;
     }
-    if (stream_) return render_stream(mem, mem_size, out, dst, to, frames);
+    if (stream_) return render_stream(mem, mem_size, out, frames);
     const double step = resample_step();
     const bool native_rate = step == 1.0 && pos_ == std::floor(pos_);
     const uint64_t end = region_end();
@@ -743,8 +730,7 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
             // frame, without staging eight samples or decoding lookahead.
             float s[2];
             frame_at(int64_t(f0), s);
-            for (uint32_t c = 0; c < ch; ++c)
-                for (uint32_t d = 0; d < dst; ++d) out[dst * i + d] += s[c] * to[c][d];
+            for (uint32_t c = 0; c < ch; ++c) out[size_t(i) * ch + c] += s[c];
             pos_ += 1.0;
             continue;
         }
@@ -752,10 +738,21 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
         // Large pitch steps can leave a gap between successive windows. Only
         // decode frames that the current interpolation window can actually use.
         if (!started || from < wlo || from >= whi) wlo = whi = from, window_.clear(), started = true;
-        for (; whi < from + 8; ++whi) {
-            float lr[2];
-            frame_at(whi, lr);
-            window_.push_back(lr[0]), window_.push_back(lr[1]);
+        while (whi < from + 8) {
+            const size_t have = size_t(whi - wlo) * 2;
+            int64_t run = 1;
+            if (whi >= int64_t(wraps && wrapped_ ? loop_start : play_start_) && whi < int64_t(limit)) {
+                // All that the rest of the block reaches at once, up to the
+                // turn or the end; a step that jumps frames, as it needs them.
+                const int64_t reach = step <= 8.0 ? int64_t(pos_ + step * double(frames - i - 1)) + 5 : from + 8;
+                run = std::min(std::max(reach, from + 8), int64_t(limit)) - whi;
+                window_.resize(have + size_t(run) * 2);
+                decode_run(mem, mem_size, uint64_t(whi), uint32_t(run), &window_[have]);
+            } else {
+                window_.resize(have + 2);
+                frame_at(whi, &window_[have]);
+            }
+            whi += run;
         }
         const float* x = &window_[size_t(from - wlo) * 2];  // frames f0 - 3 … f0 + 4
         float s[2];
@@ -766,12 +763,10 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
             // the sum (from +0, of finite samples) is never −0, so adding it
             // changes nothing, and the loop has no branch.
             float w[8];
-            lagrange8(t, w);
-            s[0] = s[1] = 0;
-            for (int j = 0; j < 8; ++j) s[0] += w[j] * x[2 * j], s[1] += w[j] * x[2 * j + 1];
+            lagrange8_fast(t, w);
+            interpolate8(x, w, s);
         }
-        for (uint32_t c = 0; c < ch; ++c)
-            for (uint32_t d = 0; d < dst; ++d) out[dst * i + d] += s[c] * to[c][d];
+        for (uint32_t c = 0; c < ch; ++c) out[size_t(i) * ch + c] += s[c];
         pos_ += step;
     }
     (void)advance_boundary();
@@ -843,7 +838,7 @@ std::vector<Voice::Done> Voice::flush() {
     return v;
 }
 
-void Voice::render_stream(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst, const float to[2][2], uint32_t frames) {
+void Voice::render_stream(const uint8_t* mem, size_t mem_size, float* out, uint32_t frames) {
     if (paused_) return;
     const uint32_t ch = format_.channels;
     const double step = resample_step();
@@ -860,9 +855,15 @@ void Voice::render_stream(const uint8_t* mem, size_t mem_size, float* out, uint3
         }
         const uint64_t f0 = uint64_t(pos_);
         float s[2];
-        resample(f0, pos_ - double(f0), frame_at, s);
-        for (uint32_t c = 0; c < ch; ++c)
-            for (uint32_t d = 0; d < dst; ++d) out[dst * i + d] += s[c] * to[c][d];
+        if (const double t = pos_ - double(f0); t == 0.0) {
+            frame_at(int64_t(f0), s);
+        } else {
+            float w[8], x[16];
+            for (int j = 0; j < 8; ++j) frame_at(int64_t(f0) + j - 3, &x[2 * j]);
+            lagrange8_fast(t, w);
+            interpolate8(x, w, s);
+        }
+        for (uint32_t c = 0; c < ch; ++c) out[size_t(i) * ch + c] += s[c];
         // The stream waits at the end of available data. A large pitch step must not consume
         // the beginning of a packet that only arrives after this one has run out.
         pos_ = std::min(pos_ + step, double(queued_end_));

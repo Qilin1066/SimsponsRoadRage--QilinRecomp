@@ -61,6 +61,12 @@ public:
     void prime();
 
     uint32_t channels() const { return channels_; }
+    // Whether the sound goes where start or select_device last said, or to the
+    // default device in its place: not while there is none, nor while the
+    // device before plays on because nothing could be opened at the change.
+    bool settled() const { return stream_ && !leftover_; }
+    // For the tests: this many more openings of a device fail.
+    static std::atomic<int> refuse_opens;
     // For the sound log: frames queued for the device (-1 if unknown), and
     // the playback-rate trim.
     int queued_frames() const;
@@ -100,6 +106,7 @@ private:
     uint64_t next_device_check_ = 0;
     uint32_t selected_device_id_ = 0;
     uint32_t rejected_device_id_ = 0;
+    bool leftover_ = false;  // stream_ is the device from before a change that opened nothing: still to be left
     bool audio_initialized_ = false;
     bool fallback_on_retry_ = false;
     bool retrying_quietly_ = false;  // a retry has failed: the next ones aren't logged until one succeeds

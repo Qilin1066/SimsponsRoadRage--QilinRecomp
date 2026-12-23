@@ -515,7 +515,7 @@ constexpr StatusMap kDosErrors[] = {
     {0xC0000002, 1},   {0xC0000008, 6},   {0xC000000D, 87},  {0xC000000F, 2},   {0xC0000010, 1},
     {0xC0000011, 38},  {0xC0000017, 8},   {0xC0000018, 487}, {0xC0000022, 5},   {0xC0000023, 122},
     {0xC0000033, 123}, {0xC0000034, 2},   {0xC0000035, 183}, {0xC000003A, 3},   {0xC0000043, 32},
-    {0xC000007F, 112}, {0xC00000A0, 487}, {0xC00000A2, 19}, {0xC00000BA, 5},   {0xC0000101, 145}, {0xC0000103, 267},
+    {0xC000007F, 112}, {0xC00000A0, 487}, {0xC00000A2, 19}, {0xC00000BA, 5},   {0xC00000D4, 17}, {0xC0000101, 145}, {0xC0000103, 267},
     {0xC0000120, 995},
     // Statuses the runtime returns only to a call made wrongly (too short a
     // buffer, a handle of another type, a mutant released by a thread that
