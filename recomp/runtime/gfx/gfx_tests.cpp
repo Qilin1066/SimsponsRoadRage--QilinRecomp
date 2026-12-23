@@ -1728,6 +1728,38 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
                   im.rgba != r->read_presented(cfg.width * 2 + 7, cfg.height * 2).rgba);
         }
         r->set_picture({});
+        // SMAA's and FSR 1's images, made when they are on, go once they are
+        // off, and turning them on again gives the same picture. FSR 3's too,
+        // where the device has it (its first scene is the frame after one).
+        gfx::Picture smoothed;
+        smoothed.smaa = smoothed.fsr = true;
+        const gfx::Image plain = r->read_shown(cfg.width * 2, cfg.height * 2);
+        CHECK(r->counts().picture_images == 0);
+        r->set_picture(smoothed);
+        const gfx::Image with = r->read_shown(cfg.width * 2, cfg.height * 2);
+        CHECK(r->counts().picture_images == 5 && with.rgba != plain.rgba);
+        r->present(false);
+        CHECK(r->counts().picture_images == 5);
+        r->set_picture({});
+        r->present(false);
+        CHECK(r->counts().picture_images == 0 && r->read_shown(cfg.width * 2, cfg.height * 2).rgba == plain.rgba);
+        r->set_picture(smoothed);
+        CHECK(r->read_shown(cfg.width * 2, cfg.height * 2).rgba == with.rgba);
+        gfx::Picture upscaled;
+        upscaled.fsr3 = true, upscaled.fsr3_ratio = 2.0f;
+        for (const bool on : {true, false, true, false}) {
+            r->set_picture(on ? upscaled : gfx::Picture{});
+            for (int k = 0; k < 4; ++k) {
+                r->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, grey, 1.0f, 0);
+                r->end_scene({});
+                r->present(true);
+            }
+            const uint32_t held = r->counts().picture_images;
+            CHECK(on ? held == 0 || held == 2 : held == 0);
+            const gfx::Image im = r->read_front_buffer();
+            CHECK(std::abs(int(im.rgba[(20 * im.width + 20) * 4]) - 128) <= 2);
+        }
+        r->set_picture({});
         std::puts("present pass drawn without a window: blocks at twice the size, bars, the CRT look and smooth scaling");
         CHECK(r->validation_errors() == 0);
     }
