@@ -751,8 +751,8 @@ void submit_dark_display_swap(rt::Context& c, Device& d) {
 
 // Hit & Run's loading screens. The game takes its loading one step a frame
 // (the main loop, 0x4FDF0, serves the file system and the loading manager
-// once each time round), thousands of steps for a level, so at a display's
-// rate the player waits most of a minute for a few seconds' work.
+// once each time round), hundreds of steps for a level: a new game's took
+// 7.5 s at 60 frames a second and 2 s at the work's own pace.
 bool hit_and_run_loading(const rt::Context& c) {
     if (g_d3d_addresses != &kHitAndRunD3d) return false;
     const uint32_t flow = ld(c, hit_and_run::kGameFlow);
@@ -3897,15 +3897,29 @@ float half_pixel_offset(const rt::Context& c, uint32_t dev) {
     return 0.5f;
 }
 
+// The viewport as drawn: {x, y, width, height}, Hit & Run's 3D view filled to
+// the frame (hud::filled_view).
+std::array<uint32_t, 4> drawn_viewport(rt::Context& c, uint32_t dev) {
+    const uint32_t vp = dev + boot_fields().viewport;
+    const std::array<uint32_t, 4> v = {ld(c, vp), ld(c, vp + 4), ld(c, vp + 8), ld(c, vp + 12)};
+    return g_d3d_addresses == &kHitAndRunD3d && g_device ? hud::filled_view(v, g_device->width, g_device->height) : v;
+}
+
 void viewport_constants(rt::Context& c, float scale[4], float offset[4]) {
     const uint32_t dev = device_storage();
+    const auto view = drawn_viewport(c, dev);
     auto f = [&](uint32_t a) { return std::bit_cast<float>(ld(c, a)); };
-    auto i2f = [&](uint32_t a) { return float(ld(c, a)); };  // fild of an unsigned field
     const float sx = f(dev + draw_fields().sample_scale), sy = f(dev + draw_fields().sample_scale + 4), zscale = f(dev + draw_fields().z_scale);
-    float ox = i2f(dev + boot_fields().viewport) * sx + f(dev + draw_fields().screen_offset);
-    float oy = i2f(dev + boot_fields().viewport + 4) * sy + f(dev + draw_fields().screen_offset + 4);
+    float ox = float(view[0]) * sx + f(dev + draw_fields().screen_offset);
+    float oy = float(view[1]) * sy + f(dev + draw_fields().screen_offset + 4);
     if (const float half = half_pixel_offset(c, dev)) ox -= half, oy -= half;
-    const float hw = i2f(dev + boot_fields().viewport + 8) * sx * 0.5f, hh = i2f(dev + boot_fields().viewport + 12) * sy * -0.5f;
+    // D3D's 17/32 is the half pixel and half a step of the GPU's 1/16-pixel
+    // positions, which it truncates to: 0 lands on the first pixel's centre
+    // and covers it. Untruncated, a picture from 0 left the first column and
+    // row bare (Hit & Run's films, its copies of the scene). (3/64: a little
+    // within the pixel's centre, for the rounding on the way to clip space.)
+    else if (g_d3d_addresses == &kHitAndRunD3d) ox -= 3.0f / 64, oy -= 3.0f / 64;
+    const float hw = float(view[2]) * sx * 0.5f, hh = float(view[3]) * sy * -0.5f;
     const float minz = f(dev + boot_fields().viewport + 16), maxz = f(dev + boot_fields().viewport + 20);
     scale[0] = hw, scale[1] = hh, scale[2] = (maxz - minz) * zscale, scale[3] = 0;
     offset[0] = hw + ox, offset[1] = -hh + oy, offset[2] = minz * zscale, offset[3] = 0;
@@ -5763,10 +5777,9 @@ void translate_state(rt::Context& c, Device& d, const char* fn, uint32_t prim, c
     }
     cmd.cull = cull == 0x900 ? gfx::Cull::Clockwise : cull == 0x901 ? gfx::Cull::CounterClockwise : gfx::Cull::None;
     // The viewport's rectangle bounds what's drawn.
-    cmd.scissor.x = int32_t(ld(c, dev + boot_fields().viewport));
-    cmd.scissor.y = int32_t(ld(c, dev + boot_fields().viewport + 4));
-    cmd.scissor.w = ld(c, dev + boot_fields().viewport + 8);
-    cmd.scissor.h = ld(c, dev + boot_fields().viewport + 12);
+    const auto view = drawn_viewport(c, dev);
+    cmd.scissor.x = int32_t(view[0]), cmd.scissor.y = int32_t(view[1]);
+    cmd.scissor.w = view[2], cmd.scissor.h = view[3];
     o.passthrough = passthrough, o.fixed_function = fixed_function;
 }
 
@@ -6102,6 +6115,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         vsu[gfx::nv2a::kVsPixels * 4 + 1] = d.config.native_aspect / d.aspect;
         vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
     }
+    // The front end's GUI a row up, to the frame's top (hud::gui_camera). In
+    // play it stays: the radar's ring is drawn round a viewport of its own.
+    if (native_flat && display_target && fixed_function && !d.race_now && !d.race_before && hud::gui_camera(d.composite.projection))
+        vsu[59 * 4 + 1] -= 1.0f;
     if (flat)
         for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
@@ -6159,7 +6176,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (!ff.lit.on && (v.mask & (1u << 3)) && v.arena[3] == gfx::DrawCmd::kNoArena && !v.attr[3].empty()) {
             bool alpha = false;
             const auto& rgba = v.attr[3];
-            bool cinematic_bar = hit_and_run_wide && fixed_function && prim == 5 && v.count == 6 &&
+            bool cinematic_bar = fixed_function && prim == 5 && v.count == 6 &&
                                  !cs.texture_modes && !cmd.depth_test &&
                                  hud::cinematic_bar_extent(bounds, float(target_w), float(target_h));
             for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
@@ -6167,8 +6184,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 cinematic_bar &= rgba[i] == 0 && rgba[i + 1] == 0 && rgba[i + 2] == 0 && rgba[i + 3] == 1;
             }
             // Hide the black speech bars when rendering a non-native
-            // shape. Keep full-screen fades and the separate skip prompts.
-            if (cinematic_bar) return;
+            // shape, and at any shape once they've slid away. Keep
+            // full-screen fades and the separate skip prompts.
+            if (cinematic_bar && (hit_and_run_wide || hud::cinematic_bar_away(bounds, float(target_w), float(target_h)))) return;
             visible &= alpha;
         }
         if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);

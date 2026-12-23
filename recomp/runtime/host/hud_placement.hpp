@@ -54,6 +54,23 @@ inline bool gui_projection(float cotangent, float aspect, bool depth_test, bool 
     return !depth_test && alpha_blend && std::fabs(cotangent - 1) < 1e-3f && std::fabs(aspect - 4.0f / 3.0f) < 1e-3f;
 }
 
+// Hit & Run's 3D view stops one column and one row short of the frame (its
+// own window ends at 639/640 across and starts at 0.5/480 up), which a TV's
+// overscan hid: a line of the clear's colour down the right side. Such a
+// view, {x, y, width, height}, fills the frame; any other is as given.
+inline std::array<uint32_t, 4> filled_view(const std::array<uint32_t, 4>& v, uint32_t width, uint32_t height) {
+    if (v[0] == 0 && v[1] == 0 && v[2] + 1 == width && v[3] + 1 == height) return {0, 0, width, height};
+    return v;
+}
+
+// Whether a row-major projection is Hit & Run's GUI camera (cotangent 1 at
+// 4:3, w from z). Its half-pixel shift has the wrong sign down the screen,
+// so all it draws lies one row low: the front end's television frame left
+// the top row bare.
+inline bool gui_camera(std::span<const float, 16> projection) {
+    return projection[11] == 1 && projection[15] == 0 && std::fabs(projection[0] - 1) < 1e-3f && std::fabs(projection[5] - 4.0f / 3.0f) < 1e-3f;
+}
+
 // A piece the layout can anchor on: finite, and not a backdrop across most
 // of the frame.
 inline bool usable(const Rect& r, float width, float height) {
@@ -145,6 +162,12 @@ inline bool cinematic_bar_extent(const Rect& r, float width, float height) {
     if (!(std::fabs(r[0]) < 0.03f * width && std::fabs(r[1] - width) < 0.03f * width)) return false;
     return (r[2] <= 1.0f && r[3] < height * 0.25f) ||
            (r[2] > height * 0.75f && r[3] >= height - 1.0f);
+}
+
+// A letterbox bar slid away: the game parks it a row short of off-screen,
+// which leaves a black line along the picture's edge.
+inline bool cinematic_bar_away(const Rect& r, float width, float height) {
+    return cinematic_bar_extent(r, width, height) && (r[3] <= 2.0f || r[2] >= height - 2.0f);
 }
 
 // Nearby pieces form one rigid group. Native inset viewports are included in

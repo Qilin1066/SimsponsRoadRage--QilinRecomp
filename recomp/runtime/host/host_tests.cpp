@@ -2316,6 +2316,22 @@ int main() {
         CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, true, true));
         CHECK(!host::hud::gui_projection(1, 16.0f / 9.0f, false, true));
         CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, false, false));
+        // Hit & Run's 3D view, short of the frame by one each way, fills it;
+        // the minimap's, a film's or a half's stays.
+        using View = std::array<uint32_t, 4>;
+        CHECK(host::hud::filled_view({0, 0, 639, 479}, 640, 480) == View{0, 0, 640, 480});
+        CHECK(host::hud::filled_view({0, 0, 640, 480}, 640, 480) == View{0, 0, 640, 480});
+        CHECK(host::hud::filled_view({0, 0, 639, 480}, 640, 480) == View{0, 0, 639, 480});
+        CHECK(host::hud::filled_view({500, 340, 100, 100}, 640, 480) == View{500, 340, 100, 100});
+        CHECK(host::hud::filled_view({0, 0, 640, 240}, 640, 480) == View{0, 0, 640, 240});
+        std::array<float, 16> gui = {1, 0, 0, 0, 0, 1.33333f, 0, 0, 0, 0, 1.0101f, 1, 0, 0, -0.101f, 0};
+        CHECK(host::hud::gui_camera(gui));
+        gui[5] = 1.77778f;  // a wide camera
+        CHECK(!host::hud::gui_camera(gui));
+        gui[5] = 1.33333f, gui[11] = 0, gui[15] = 1;  // flat
+        CHECK(!host::hud::gui_camera(gui));
+        CHECK(host::hud::cinematic_bar_away({-1, 641, -60, 1}, 640, 480) && host::hud::cinematic_bar_away({-1, 641, 479, 540}, 640, 480));
+        CHECK(!host::hud::cinematic_bar_away({-1, 641, -20, 40}, 640, 480) && !host::hud::cinematic_bar_away({0, 100, 0, 1}, 640, 480));
         const std::array<host::hud::Vertex, 4> padded = {{{0, 0, 0, 0}, {100, 0, 1, 0}, {100, 100, 1, 1}, {0, 100, 0, 1}}};
         const auto visible = host::hud::alpha_extent(padded, {0.2f, 0.8f, 0.25f, 0.75f});
         CHECK(std::fabs(visible[0] - 20) < 1e-4f && std::fabs(visible[1] - 80) < 1e-4f);
