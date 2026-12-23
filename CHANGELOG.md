@@ -11,6 +11,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: the app takes an `.iso` on the device itself, compiles several files at once, and shows why a disc is refused.
 - The settings menu can be used with a controller alone: B closes it, L1 and R1 turn its pages, and keys and buttons can be removed. Every page can go back to its defaults.
 - The Simpsons: Hit & Run's USA/Japan release (VU-021, version 1) can be built and played, beside the European one. The two share their saves. Experimental, as the European one is.
+- Android: **Back up saves** and **Restore saves** take the saves off the device and put them back, from a PC too. **Stop** ends a copy or a build, a disc image split in parts can be chosen, and **Save troubleshooting log** has the game's own messages.
 
 ### Changed
 
@@ -38,6 +39,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage: the night cheat's sky stays black with a longer draw distance.
 - Hit & Run: levels load faster at frame rates other than **Original**: a new game's first level in about 2 seconds instead of 7.5.
 - Hit & Run: the 3D view, the films and the menus reach the picture's edges, without a line at the sides. On 21:9 screens the menu's television spans the picture and **MISSION COMPLETE!** stays in one line.
+- Android: an interrupted import no longer leaves gigabytes behind, connecting a controller during a build no longer loses its progress, and a build short of memory carries on with one file at a time. Going back asks for a second press before the game ends, and uninstalling offers to keep the saves.
+- iPad: the log of a run that stopped is kept for the next start, and the disc folder is left out of the device's backup.
+- Building from a clone: a wrong disc is asked for again, a moved project folder or a removed Visual Studio no longer blocks the build, and on Linux and macOS it no longer uses up the memory.
 
 ## [0.7.5] - 2026-12-21
 
