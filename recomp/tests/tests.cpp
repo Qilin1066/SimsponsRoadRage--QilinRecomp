@@ -1203,6 +1203,33 @@ int main(int argc, char** argv) {
         }
     }
     {
+        // A declared entry right after a jump table that a weak seed (the
+        // table follows padding) decoded on through: it is owned when the
+        // declared ones are seeded, and is code again once that seed is
+        // dropped as data.
+        auto bytes = make_xbe();
+        std::memset(&bytes[0x102A], 0xCC, 0x16);  // up to 11010's table at 11040
+        const uint8_t setter[] = {
+            0x8B, 0x44, 0x24, 0x04,              // 1104C mov eax, [esp+4]
+            0x8B, 0x0D, 0x00, 0x20, 0x01, 0x00,  // 11050 mov ecx, [12000]
+            0x89, 0x41, 0x08,                    // 11056 mov [ecx+8], eax
+            0xC2, 0x04, 0x00,                    // 11059 ret 4
+        };
+        std::memcpy(&bytes[0x104C], setter, sizeof setter);
+        auto x5 = Xbe::parse(bytes);
+        CHECK(x5.has_value());
+        if (x5) {
+            Decoder d5(*x5);
+            CfgConfig declared = cc;
+            declared.entries = {0x1104C};
+            Cfg after_table(*x5, d5, declared);
+            after_table.run();
+            const auto& g = after_table.functions();
+            CHECK(!g.contains(0x11040));
+            CHECK(g.contains(0x1104C) && g.at(0x1104C).insns == (std::vector<uint32_t>{0x1104C, 0x11050, 0x11056, 0x11059}));
+        }
+    }
+    {
         // A table of pointers into unaligned library code (fmod's dispatch
         // table): an entry right after a jmp nothing owns is found only so
         // (one right after a ret already was, by the data-pointer sweep).

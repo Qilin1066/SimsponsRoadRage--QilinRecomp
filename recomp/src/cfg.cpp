@@ -1287,19 +1287,22 @@ void Cfg::run() {
     }
     imm_round();
     library_table_round();
-    {
-        // Declared entries nothing above found (no call, no pointer in a
-        // data section, no padding before them: a function right after
-        // another's ret, reached only through a table in a code section).
-        // Seeded last, so that one which is really a label of a function
-        // already found can't cut that function short: it is owned, and
-        // left for the caller to report.
+    // Declared entries nothing above found (no call, no pointer in a data
+    // section, no padding before them: a function right after another's ret,
+    // reached only through a table in a code section). Seeded last, so that
+    // one which is really a label of a function already found can't cut that
+    // function short: it is owned, and left for the caller to report.
+    // Returns whether any function was added.
+    auto seed_declared = [&] {
         std::vector<uint32_t> q;
         for (uint32_t e : declared_ | std::views::reverse)
             if (!funcs_.contains(e) && !owned_.contains(e) && xbe_.code_section_at(e)) q.push_back(e);
+        if (q.empty()) return false;
         known_.insert(q.begin(), q.end());
         run_queue(std::move(q), Origin::Reachable);
-    }
+        return true;
+    };
+    seed_declared();
 
     for (uint32_t s : strong_) evidence_.insert(s);
     evidence_.insert(declared_.begin(), declared_.end());
@@ -1385,6 +1388,10 @@ void Cfg::run() {
     // its gap (its bytes counted as owned while the gaps were seeded): seed
     // the gaps again over what survived, until that finds nothing.
     for (int pass = 0; pass < 4 && seed_gaps(); ++pass) settle();
+    // Or a declared entry: a weak seed at the jump table before one decoded
+    // on into it, and owned it until dropped as data (Hit & Run's USA
+    // release: the table at 0x229008, the entry at 0x229070).
+    for (int pass = 0; pass < 4 && seed_declared(); ++pass) settle();
     compute_gaps();
     if (!cfg_.library_tables.empty())
         for (auto& s : xbe_.sections) {
