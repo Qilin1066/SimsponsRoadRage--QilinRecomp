@@ -2,6 +2,7 @@
 // host/src/ios.cpp (ToyCommander--QilinRecomp).
 #include "ios.hpp"
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <SDL3/SDL.h>
 #include <TargetConditionals.h>
 #include <execinfo.h>
@@ -53,6 +54,7 @@ std::string g_log_location;
 // In the data folder: what stopped the game on a thread that couldn't show
 // it (show_fatal), shown at the next start.
 constexpr const char* kLastStop = "last-stop.txt";
+constexpr const char* kPreviousLog = "log-previous.txt";
 char g_last_stop_file[1024] = "";  // its path, made at the start: keep_stop may run in a fault handler
 
 [[noreturn]] void die(const char* what) {
@@ -65,6 +67,19 @@ char g_last_stop_file[1024] = "";  // its path, made at the start: keep_stop may
 std::string lower(std::string s) {
     std::ranges::transform(s, s.begin(), [](char ch) { return ch >= 'A' && ch <= 'Z' ? char(ch - 'A' + 'a') : ch; });
     return s;
+}
+
+// The device's backup (iCloud's 5 GB, by default) leaves the folder out:
+// Documents is backed up whole, and a disc folder is gigabytes the player
+// has already. The saves, in the data folder, stay in it.
+void leave_out_of_backup(const std::filesystem::path& folder) {
+    const std::string path = folder.string();
+    const CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, reinterpret_cast<const UInt8*>(path.data()),
+                                                                 CFIndex(path.size()), true);
+    if (!url) return;
+    if (!CFURLSetResourcePropertyForKey(url, kCFURLIsExcludedFromBackupKey, kCFBooleanTrue, nullptr))
+        std::fprintf(stderr, "qilin_run: the disc folder stays in the device's backup\n");
+    CFRelease(url);
 }
 }  // namespace
 
@@ -96,6 +111,7 @@ std::vector<std::filesystem::path> disc_folders() {
         for (std::filesystem::directory_iterator f(it->path(), inner), fend; !inner && f != fend; f.increment(inner))
             if (lower(qilin::utf8_path(f->path().filename())) == "default.xbe" && f->is_regular_file(inner)) {
                 found.push_back(it->path());
+                leave_out_of_backup(it->path());
                 break;
             }
     }
@@ -135,11 +151,13 @@ void start(std::string_view title, const std::filesystem::path& data) {
     }
     if (const std::string file = qilin::utf8_path(data / kLastStop); file.size() < sizeof g_last_stop_file)
         std::memcpy(g_last_stop_file, file.c_str(), file.size() + 1);
+    bool kept_log = false;
     const auto say_last_stop = [&] {
         if (last_stop.empty()) return;
         const std::string stop_title = g_title + " stopped last time";
-        // (This start's log has replaced that run's: the message is what's left of it.)
-        tell(stop_title.c_str(), (last_stop + "\n\nIf it happens again, look at the log before starting the game once more. " + g_log_location).c_str());
+        std::string text = last_stop;
+        if (kept_log) text += "\n\nThat run's log is in the game's folder in the Files app: " + qilin::utf8_path((data / kPreviousLog).lexically_relative(documents())) + ".";
+        tell(stop_title.c_str(), text.c_str());
     };
     const char* log = std::getenv("QILIN_LOG");
     if (log && std::strcmp(log, "console") == 0) {
@@ -149,6 +167,10 @@ void start(std::string_view title, const std::filesystem::path& data) {
     // Nobody sees an app's output: it goes to the data folder, which the
     // Files app shows, for a report. (The self test's too: CI reads it from
     // the Simulator's app container.) The runtime writes to both streams.
+    // The last run's is kept beside it: this start is where the player hears
+    // that it stopped, and opening the log had just emptied it.
+    std::filesystem::rename(data / "log.txt", data / kPreviousLog, ec);
+    kept_log = !ec;
     if (std::FILE* f = qilin::open_file(data / "log.txt", "w")) {
         std::fflush(nullptr);  // what's buffered from before goes where it was meant to, not into the log
         dup2(fileno(f), 1);

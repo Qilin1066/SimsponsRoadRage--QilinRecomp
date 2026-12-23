@@ -60,13 +60,14 @@ Building and installing
    data container):
    Documents/<the folder's name>/. One such folder only: with none, or more
    than one, the game says so and waits ("Check again"). The player can
-   also copy it with the Files app: On My iPad, @TITLE@.
+   also copy it with the Files app: On My iPad, @TITLE@. The game leaves that folder out of the device's
+   backup (iCloud's too); its saves are backed up.
 
 On the iPad
 -----------
 Documents/qilin/@GAME@ is the game's data folder: its hard disk (the
 saves), the settings (@GAME@.ini), the Vulkan pipeline cache, and log.txt,
-the log of the last start (the launch environment's QILIN_LOG=console keeps
+the log of the last start, with the start before's in log-previous.txt (the launch environment's QILIN_LOG=console keeps
 it on stdout and stderr instead). The game is played with a controller
 (MFi, Xbox, PlayStation); Back and Start together (or F1 or Esc on a
 keyboard) open the settings. It pauses when the app goes to the background.

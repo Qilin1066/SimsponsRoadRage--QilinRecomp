@@ -39,4 +39,4 @@ CODE_SIGN_IDENTITY[sdk=iphonesimulator*] = -
 QILIN_IOS_KIT = $(PROJECT_DIR)/..
 QILIN_LIFTED_LIB =
 QILIN_KIT_LIB = $(QILIN_IOS_KIT)/lib/lib$(QILIN_GAME)_ios_kit.a
-OTHER_LDFLAGS = -ObjC "$(QILIN_LIFTED_LIB)" "$(QILIN_KIT_LIB)" -lc++ -liconv -framework UIKit -framework Foundation -framework QuartzCore -framework Metal -framework IOSurface -framework CoreGraphics -framework CoreVideo -framework CoreMedia -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework CoreMotion -framework GameController -weak_framework CoreHaptics
+OTHER_LDFLAGS = -ObjC "$(QILIN_LIFTED_LIB)" "$(QILIN_KIT_LIB)" -lc++ -liconv -framework UIKit -framework Foundation -framework CoreFoundation -framework QuartzCore -framework Metal -framework IOSurface -framework CoreGraphics -framework CoreVideo -framework CoreMedia -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework CoreMotion -framework GameController -weak_framework CoreHaptics

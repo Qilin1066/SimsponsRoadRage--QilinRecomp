@@ -5,10 +5,12 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
@@ -82,6 +84,33 @@ final class DocumentTree {
         return found;
     }
 
+    private static void stopIfAsked() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Stopped.");
+    }
+
+    // A chosen file's size, 0 where its provider doesn't say.
+    static long size(ContentResolver resolver, Uri document) {
+        try (Cursor cursor = resolver.query(document, new String[] { OpenableColumns.SIZE }, null, null, null)) {
+            return cursor != null && cursor.moveToFirst() && !cursor.isNull(0) ? Math.max(0, cursor.getLong(0)) : 0;
+        } catch (RuntimeException e) {
+            return 0;
+        }
+    }
+
+    // A chosen file's own name, as Android's shared storage takes it: a split image's parts are known by theirs.
+    static String fileName(ContentResolver resolver, Uri document) {
+        String name = null;
+        try (Cursor cursor = resolver.query(document, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
+        } catch (RuntimeException e) {
+            name = null;
+        }
+        if (name == null) return "disc.iso";
+        name = name.replaceAll("[\\p{Cntrl}\"*/:<>?\\\\|]", "_");
+        if (name.length() > 80) name = name.substring(name.length() - 80);  // the end has the part's number
+        return name.isEmpty() || name.startsWith(".") ? "disc" + name : name;
+    }
+
     static void copyFile(ContentResolver resolver, Uri document, File target, long interval, LongConsumer progress) throws IOException {
         byte[] buffer = new byte[1024 * 1024];
         long copied = 0;
@@ -89,6 +118,7 @@ final class DocumentTree {
             if (input == null) throw new IOException("Cannot open the chosen file.");
             try (OutputStream stream = Files.newOutputStream(target.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 for (int size; (size = input.read(buffer)) != -1;) {
+                    stopIfAsked();
                     stream.write(buffer, 0, size);
                     long before = copied / interval;
                     copied += size;
@@ -119,6 +149,7 @@ final class DocumentTree {
                     if (input == null) throw new IOException("Cannot open " + entry.name + ".");
                     try (OutputStream stream = Files.newOutputStream(output.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                         for (int size; (size = input.read(buffer)) != -1;) {
+                            stopIfAsked();
                             stream.write(buffer, 0, size);
                             long before = copied / interval;
                             copied += size;

@@ -10,11 +10,13 @@ on:
     branches: ['**']
     paths:
       - 'tools/player-kit/android/**'
+      - 'tools/tests/android/**'
       - '.github/workflows/android-java.yml'
       - 'CMakeLists.txt'
   pull_request:
     paths:
       - 'tools/player-kit/android/**'
+      - 'tools/tests/android/**'
       - '.github/workflows/android-java.yml'
       - 'CMakeLists.txt'
 
@@ -52,4 +54,6 @@ jobs:
             printf ' } }\n'
           } > "$work/stubs/R.java"
           javac -encoding UTF-8 -source 17 -target 17 -nowarn -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$work/classes" \
-            $(find "$work/stubs" "$work/sdl/android-project/app/src/main/java/org" tools/player-kit/android/app/src/main/java -name '*.java')
+            $(find "$work/stubs" "$work/sdl/android-project/app/src/main/java/org" tools/player-kit/android/app/src/main/java tools/tests/android -name '*.java')
+          mkdir "$work/saves"
+          java -cp "$work/classes:$ANDROID_HOME/platforms/android-35/android.jar" $package.SaveBackupTest "$work/saves"
