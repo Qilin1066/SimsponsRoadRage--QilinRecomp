@@ -12,6 +12,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The settings menu can be used with a controller alone: B closes it, L1 and R1 turn its pages, and keys and buttons can be removed. Every page can go back to its defaults.
 - The Simpsons: Hit & Run's USA/Japan release (VU-021, version 1) can be built and played, beside the European one. The two share their saves. Experimental, as the European one is.
 - Android: **Back up saves** and **Restore saves** take the saves off the device and put them back, from a PC too. **Stop** ends a copy or a build, a disc image split in parts can be chosen, and **Save troubleshooting log** has the game's own messages.
+- Android: the one app builds and plays every supported game, not Road Rage alone. Add a disc and the app sees which game it is; several can be installed side by side, and removing one keeps its saves. A disc image needs room for one copy instead of two, copying and building go on while you use another app, a stopped build carries on where it was, and a backup holds every game's saves.
 
 ### Changed
 
