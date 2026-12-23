@@ -21,7 +21,9 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 top="$scratch/a player's fold$(printf '\303\251')r"
 mkdir "$top"
-unzip -q "$zip" -d "$top"
+# Windows' own tar reads a zip (the runners' Git bash has no unzip), from inside
+# the folder: its name needn't pass through a program's arguments.
+(cd "$top" && "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$zip")
 set -- "$top"/*
 [ $# -eq 1 ] && [ -d "$1" ] || fail "the download should hold one folder"
 # Windows' own form of the path: the compiler isn't an MSYS program.
