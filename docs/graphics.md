@@ -217,7 +217,7 @@ This replaced a test of the composite's rows being still 4:3 long at a wider pic
 
 **The starting light** grows past the frame as it goes (`hud::zoomed_past`: taller than 1.25 of it). A bar across most of the frame that far out of it is neither a board the HUD lies on nor a picture across the frame, so the light stays in shape and the clock behind it stays put.
 
-**GAME OVER** and MISSION FAILED!: the game's word says it is loading its way out and the map is gone, as at a loading page, but the clock and the money still stand there. While each frame's are where the last frame's race HUD had them (`hud::stands`), they keep the race's places.
+**GAME OVER** and MISSION FAILED!: the game's word says it is loading its way out and the map is gone, as at a loading page, but the clock and the money still stand there. While each frame's are where the last frame's race HUD had them (`hud::stands`), they keep the race's places. The page after a head-to-head has the game's word at 8, its results: the split remembered from the last frame is dropped there, or the page's "Loading..." stood at the side for its first frame.
 
 **The front end's edges:** its sky is a gradient quad in the type 1 projection whose corners the game puts at (−0.0023, 0.748) and (0.996, 0.155), a pixel or two short of the frame's top and right edges, so rows 0–1 and columns 638–639 keep the clear colour (`0xFF8FD7DE`, a light cyan) at 4:3. That is the game's own geometry, which the console draws the same (its quincunx frame covers no more), where the television's overscan hides it; it isn't changed.
 
