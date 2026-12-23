@@ -1613,7 +1613,7 @@ int main(int argc, char** argv) {
             CHECK(r->contains("{ const double v_ = fr7; fr6 = v_; rtag |= 0x40u; }"));  // fld st0
             CHECK(r->contains("fr7 = rt::fadd<3u>(fpcw, fr7, fr6);") && r->contains("rtag &= 0xBFu;"));  // both narrow (fld st0 copies)
             CHECK(r->contains("const double a_ = fr6, b_ = fr7;"));
-            CHECK(r->contains("zf = un_ || a_ == b_;") && r->contains("cf = un_ || a_ < b_;"));
+            CHECK(r->contains("k_be = !(a_ > b_);") && !r->contains("cf = !("));  // jbe fused: the compare makes its condition (unordered: taken)
             CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
             // The return value stays on the x87 stack: TOP one below the base, the tags shifted by one.
             CHECK(r->contains("esp += 4u; c.esp = esp; c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; "

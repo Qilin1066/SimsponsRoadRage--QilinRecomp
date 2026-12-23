@@ -447,7 +447,12 @@ int main() {
         SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
         SDL_Delay(1100);
         float samples[960] = {};
-        output.push(samples, 480);
+        // (The device is opened on a thread of its own, the frames dropped
+        // until it is there: pushed until one push is taken.)
+        for (int i = 0; i < 300 && output.pushed() == 0; ++i) {
+            output.push(samples, 480);
+            if (!output.pushed()) SDL_Delay(10);
+        }
         CHECK(output.channels() == 2 && output.pushed() == 480 && output.queued_frames() >= 0);
         // A one-second mixer catch-up retains its newest 60 ms, not the
         // earliest frames that happen to fill the old output queue first.
