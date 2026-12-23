@@ -1105,6 +1105,21 @@ int main(int argc, char** argv) {
         CHECK(g.call("NtQueryVolumeInformationFile", {g.u32(handle), iosb, buf, 24, 3}) == 0);
         CHECK(g.u32(buf) == 0x2EE00000 / 0x10000 && g.u32(buf + 16) == 128 && g.u32(buf + 20) == 512);
 
+        // The disc's size: its files in whole sectors and a sector for each folder, the same each time.
+        {
+            uint32_t sectors = 0;
+            for (const auto& entry : fs::recursive_directory_iterator(root / "disc"))
+                sectors += fs::is_directory(entry.path()) ? 1 : uint32_t((fs::file_size(entry.path()) + 2047) / 2048);
+            CHECK(sectors > 0);
+            CHECK(g.call("NtOpenFile", {handle, 0x80100001, g.attributes("\\Device\\CdRom0\\"), iosb, 3, 0x21}) == 0);
+            for (int k = 0; k < 2; ++k) {
+                g.put32(buf, 0);
+                CHECK(g.call("NtQueryVolumeInformationFile", {g.u32(handle), iosb, buf, 24, 3}) == 0);
+                CHECK(g.u32(buf) == sectors && g.u32(buf + 8) == 0 && g.u32(buf + 16) == 1 && g.u32(buf + 20) == 2048);
+            }
+            CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+        }
+
         // The configuration area: sectors read back what was written, and zero before.
         CHECK(g.call("NtOpenFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\partition0"), iosb, 3, 0x10}) == 0);
         const uint32_t cfg = g.u32(handle);

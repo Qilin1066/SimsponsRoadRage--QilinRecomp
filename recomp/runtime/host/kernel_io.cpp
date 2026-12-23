@@ -1470,14 +1470,28 @@ uint32_t volume_id(const Device& d) {
     return v;
 }
 // The bytes a directory tree takes, each file rounded up to whole clusters
-// and each directory taking one, as FATX allocates them.
-uint64_t tree_bytes(const fs::path& root, uint64_t cluster) {
+// and each directory taking one, as FATX allocates them. `still`: nothing is
+// writing there, so the sizes in the directory's own listing are right;
+// Windows brings a file's up to date there only as it's closed.
+uint64_t tree_bytes(const fs::path& root, uint64_t cluster, bool still) {
     uint64_t n = 0;
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (it->is_directory(ec)) n += cluster;
-        else n += (host_size(it->path()) + cluster - 1) / cluster * cluster;
+        else {
+            std::error_code gone;
+            const uint64_t size = still ? it->file_size(gone) : host_size(it->path());
+            if (!gone) n += (size + cluster - 1) / cluster * cluster;
+        }
     }
+    return n;
+}
+// The disc's bytes, added up once: it has thousands of files, asking the
+// host about each took a tenth of a second and more, and Hit & Run's file
+// thread asks for the disc's size twice as it starts, with the picture
+// waiting for it.
+std::optional<uint64_t>& disc_bytes() {
+    static std::optional<uint64_t> n;
     return n;
 }
 
@@ -1513,10 +1527,11 @@ void nt_query_volume_information_file(rt::Context& c) {
     const uint64_t cluster = cluster_bytes(d), sector = d.partition < 0 ? 2048 : 512;
     uint64_t total, avail = 0;
     if (d.partition < 0) {  // the disc: its files, in 2 KB sectors
-        total = (tree_bytes(d.root, cluster) + cluster - 1) / cluster;
+        if (!disc_bytes()) disc_bytes() = tree_bytes(d.root, cluster, true);
+        total = (*disc_bytes() + cluster - 1) / cluster;
     } else {  // a partition: its size, less what its directory holds, within what the host has free
         total = kPartitions[d.partition].size / cluster;
-        const uint64_t used = d.partition == 0 ? total : (tree_bytes(d.root, cluster) + cluster - 1) / cluster;
+        const uint64_t used = d.partition == 0 ? total : (tree_bytes(d.root, cluster, false) + cluster - 1) / cluster;
         std::error_code ec;
         const auto space = fs::space(d.partition == 0 ? d.root.parent_path() : d.root, ec);
         avail = std::min<uint64_t>(total - std::min(used, total), ec ? 0 : space.available / cluster);
@@ -1873,6 +1888,7 @@ void finish_file_work_within(std::chrono::milliseconds limit) { closer().wait_cl
 void register_kernel_io(const IoConfig& cfg) {
     if (cfg.warm_disc) warm_disc(cfg.disc);
     devices().clear();
+    disc_bytes().reset();
     made_roots().clear();
     links().clear();
     handles().clear();
