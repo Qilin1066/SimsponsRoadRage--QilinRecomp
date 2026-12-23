@@ -63,6 +63,7 @@
 #include "time.hpp"
 #include "host.hpp"
 #include "build_line.hpp"
+#include "stop_notice.hpp"
 #include "profiler.hpp"
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
@@ -1274,6 +1275,7 @@ void create_device(rt::Context& c) {
         platform::ios::show_fatal(("The game can't draw: " + error).c_str());
 #endif
         std::exit(3);
+        qilin::notify_stop(("The game can't draw: " + error).c_str());
     }
 #if defined(QILIN_IOS)
     // From here the app's going to the background waits for the game to

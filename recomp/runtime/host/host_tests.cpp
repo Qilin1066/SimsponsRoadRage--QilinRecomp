@@ -32,6 +32,7 @@
 #include "sched.hpp"
 #include "surface_memory.hpp"
 #include "texcoord_routes.hpp"
+#include "stop_notice.hpp"
 #include "strf.hpp"
 #include "time.hpp"
 #include "build_line.hpp"
@@ -1421,6 +1422,32 @@ int main() {
     }
 
 #if !defined(_WIN32)
+    // A stop over a failed driver (the renderer's notify_stop) stops the
+    // controllers' motors as rt::trap does, and only the first of the two.
+    {
+        int out[2];
+        CHECK(pipe(out) == 0);
+        const pid_t child = fork();
+        if (child == 0) {
+            dup2(out[1], 2);
+            host::at_stop([] { std::fputs("motors stopped\n", stderr); });
+            qilin::notify_stop("the driver failed");
+            std::fputs("then ", stderr);
+            rt::trap(0x1234, "a test's stop");
+        }
+        close(out[1]);
+        std::string text;
+        char buf[256];
+        for (ssize_t n; (n = read(out[0], buf, sizeof buf)) > 0;) text.append(buf, size_t(n));
+        close(out[0]);
+        int status = 0;
+        waitpid(child, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 3);
+        const size_t motors = text.find("motors stopped"), then = text.find("then ");
+        CHECK(motors != std::string::npos && then != std::string::npos && motors < then);
+        CHECK(text.find("motors stopped", then) == std::string::npos);
+        CHECK(text.find("stopped at 00001234: a test's stop") != std::string::npos);
+    }
     // An access to guest memory that isn't mapped stops the runtime, naming
     // the guest address (guest_ram.cpp's fault handler), in a child process.
     {

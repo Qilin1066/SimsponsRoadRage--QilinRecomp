@@ -194,8 +194,18 @@ void shutdown_player();
 // What a stop with an error (rt::trap) still does for the player, which
 // can't wait for that orderly end as other guest threads may be blocked:
 // the controllers' motors stopped (run.cpp), which some keep running for as
-// long as they have power.
+// long as they have power. With the action set, the files the game wrote are
+// finished and the reason is shown too (stop_notice.hpp, show_stop_reason),
+// also when the renderer ends the run over a failed driver.
 void at_stop(void (*action)());
+// The reason a run stopped, in a message box, waiting for its OK: on
+// Windows, where the game was started without the launcher and nobody sees
+// stderr (stderr_seen); nothing elsewhere (crash.cpp).
+void show_stop_reason(const char* why);
+// Whether what's written to stderr can be read after the run: it goes to a
+// file or a pipe (the launcher's), or to a console the game shares with the
+// shell it was typed in. A console of the game's own closes with it.
+bool stderr_seen();
 
 // The console's audio setting the game reads (ExQueryNonVolatileSetting):
 // surround with Dolby Digital when the output is 5.1, else stereo.

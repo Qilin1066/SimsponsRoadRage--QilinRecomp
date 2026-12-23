@@ -30,6 +30,7 @@
 
 #include "host.hpp"
 #include "build_line.hpp"
+#include "stop_notice.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -300,6 +301,11 @@ void stop_at(uintptr_t host_address) {
         WriteFile(err, "\n", 1, &written, nullptr);
     }
     WriteFile(err, line, DWORD(n), &written, nullptr);
+    // (A vectored handler runs as ordinary code of the thread that faulted,
+    // in the game's own code or a copy to its memory. Elsewhere this is a
+    // signal handler, which may only write.)
+    line[n - 1] = '\0';     // the line's end
+    notify_stop(line + 16);  // from "guest memory" or "the game wrote"
 #else
     if (qilin::g_build_line_size) {
         [[maybe_unused]] const ssize_t build = write(2, qilin::g_build_line, qilin::g_build_line_size);

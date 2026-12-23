@@ -46,6 +46,7 @@
 #include "path.hpp"
 #include "shader_cache.hpp"
 #include "spirv.hpp"
+#include "stop_notice.hpp"
 #include "texture.hpp"
 #include "vsh.hpp"
 #include "volk.h"
@@ -164,6 +165,7 @@ std::string vk_result_text(VkResult r) {
     qilin::say_build_line(stderr);
     std::fprintf(stderr, "qilin: Vulkan: %s failed: %s\n", what, vk_result_text(r).c_str());
     std::fflush(stderr);
+    qilin::notify_stop((std::string("The graphics driver failed: ") + what + ": " + vk_result_text(r)).c_str());
     // At once, without exit's destructors: they wait on the render thread
     // and the GPU, which after a lost device never answer (the window hung).
     std::_Exit(3);
@@ -173,6 +175,7 @@ std::string vk_result_text(VkResult r) {
 [[noreturn]] void give_up() {
     std::fflush(stdout);
     std::fflush(stderr);
+    qilin::notify_stop("The graphics driver or the window failed, and the game can't go on drawing.");
     std::_Exit(3);
 }
 void check(VkResult r, const char* what) {
