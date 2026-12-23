@@ -7,6 +7,23 @@
       "frames": 1500,
       "timeout": 60,
       "press": "500:start/4,500:a/5,590:start/4,590:a/5,680:start/4,680:a/5,770:start/4,770:a/5,860:start/4,860:a/5,950:start/4,950:a/5,1040:start/4,1040:a/5,1130:start/4,1130:a/5,1220:start/4,1220:a/5,1310:start/4,1310:a/5,1400:start/4,1400:a/5,1490:start/4,1490:a/5"
+    },
+    {
+      "name": "hit-and-run-pal-options",
+      "game": "hit-and-run",
+      "runner": "hit_and_run",
+      "frames": 3200,
+      "timeout": 150,
+      "press": "500:start/4,1400:start/4,2000:start/6,2100:start/6,2300:start/6,2500:right/4,2580:right/4,2660:right/4,2740:a/5,2900:a/5"
+    },
+    {
+      "name": "hit-and-run-pal-bonus-game",
+      "game": "hit-and-run",
+      "runner": "hit_and_run",
+      "frames": 4500,
+      "timeout": 150,
+      "debug_poke": "1200:2E6D88=80000",
+      "press": "500:start/4,1400:start/4,2000:start/6,2100:start/6,2300:start/6,2500:right/4,2580:right/4,2660:right/4,2740:right/4,2820:a/5,4300:a/5"
     }
   ]
 }
