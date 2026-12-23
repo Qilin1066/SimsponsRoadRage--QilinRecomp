@@ -146,7 +146,7 @@ final class DeviceBuildTest {
         device.space = 1000;
         same("no room for the disc", refused(() -> image(device, root, DiscImageTest.disc("scarface".getBytes())))
             .startsWith("The disc's files need 1 MB of free space on this device, and 1 MB are free."), true);
-        same("no room for the build", refused(() -> DeviceBuild.build(device, summit, text -> {})).startsWith("Building Dark Summit (USA) needs 400 MB"), true);
+        same("no room for the build", refused(() -> DeviceBuild.build(device, summit, text -> {})).startsWith("Building Dark Summit (USA) needs 250 MB"), true);
         device.space = 1L << 40;
 
         // How many compile at once goes by the game: the bigger ones' files take more memory.

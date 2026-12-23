@@ -15,7 +15,8 @@ final class Game {
     // of Road Rage took 269 MB, of Hit & Run 172 and of Dark Summit 145. The other two are not measured. (games.sh's
     // figures are higher: the desktops' compilers make debug information.)
     final int compileMemoryMb;
-    final int buildSpaceMb;     // what a build needs free while it runs: the generated code, its objects and the game
+    // What a build needs free while it runs, the generated code, its objects and the game: Hit & Run's took 190 MB.
+    final int buildSpaceMb;
 
     private Game(String key, String title, String titleId, String saves, int compileMemoryMb, int buildSpaceMb) {
         this.key = key;
@@ -26,14 +27,14 @@ final class Game {
         this.buildSpaceMb = buildSpaceMb;
     }
 
-    static final Game ROAD_RAGE = new Game("roadrage", "The Simpsons: Road Rage (USA)", "45410013", "roadrage", 400, 400);
+    static final Game ROAD_RAGE = new Game("roadrage", "The Simpsons: Road Rage (USA)", "45410013", "roadrage", 400, 250);
     static final List<Game> ALL = List.of(
         ROAD_RAGE,
-        new Game("hit-and-run", "The Simpsons: Hit & Run (PAL)", "56550015", "hit-and-run", 400, 600),
-        new Game("hit-and-run-usa", "The Simpsons: Hit & Run (USA, Japan)", "56550015", "hit-and-run", 400, 600),
-        new Game("crash-tag-team-racing", "Crash Tag Team Racing (USA)", "56550041", "crash-tag-team-racing", 800, 1000),
-        new Game("dark-summit", "Dark Summit (USA)", "54510004", "dark-summit", 400, 400),
-        new Game("scarface", "Scarface: The World Is Yours (USA, Europe)", "5655003F", "scarface", 800, 1000));
+        new Game("hit-and-run", "The Simpsons: Hit & Run (PAL)", "56550015", "hit-and-run", 400, 300),
+        new Game("hit-and-run-usa", "The Simpsons: Hit & Run (USA, Japan)", "56550015", "hit-and-run", 400, 300),
+        new Game("crash-tag-team-racing", "Crash Tag Team Racing (USA)", "56550041", "crash-tag-team-racing", 800, 600),
+        new Game("dark-summit", "Dark Summit (USA)", "54510004", "dark-summit", 400, 250),
+        new Game("scarface", "Scarface: The World Is Yours (USA, Europe)", "5655003F", "scarface", 800, 600));
 
     static Game find(String key) {
         for (Game game : ALL)
