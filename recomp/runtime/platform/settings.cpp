@@ -249,6 +249,8 @@ void default_controls(Settings& s) {
     s.rumble = d.rumble;
     s.rumble_strength = d.rumble_strength;
     s.stick_deadzone = d.stick_deadzone;
+    s.stick_sensitivity = d.stick_sensitivity;
+    s.keyboard_player = d.keyboard_player;
 }
 
 void default_display(Settings& s) {
@@ -285,6 +287,7 @@ void default_game(Settings& s) {
     const Settings d;
     s.draw_distance = d.draw_distance;
     s.holiday_costume = d.holiday_costume;
+    s.auto_pause = d.auto_pause;
     s.volume = d.volume;
     s.mute_unfocused = d.mute_unfocused;
     s.channels = d.channels;
@@ -457,6 +460,15 @@ std::string settings_text(const Settings& s) {
          "# How much of each stick's travel from the centre reads as the centre,\n"
          "# 0-50 percent (the rest stretched over the whole range); 0: the game's own only.\n"
          "stick_deadzone = " << s.stick_deadzone << "\n"
+         "# How fast the sticks answer: 100 as they are, up to 200 sooner, down to 50\n"
+         "# later (finer steering). Pushed fully they always read fully.\n"
+         "stick_sensitivity = " << s.stick_sensitivity << "\n"
+         "# The player the keyboard is: 1 (with controller 1), or 2, 3 or 4 for as long\n"
+         "# as controller 1 is connected.\n"
+         "keyboard_player = " << s.keyboard_player << "\n"
+         "# on: the game pauses, with the settings menu up, when another window takes\n"
+         "# the focus or controller 1 is unplugged.\n"
+         "auto_pause = " << on(s.auto_pause) << "\n"
          "# The keyboard's keys for each of the Xbox controller's controls (SDL's\n"
          "# names, several separated by commas; empty for none). A key on two\n"
          "# controls presses both.\n";
@@ -650,6 +662,12 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = number(0, 100, &s.rumble_strength);
             } else if (key == "stick_deadzone") {
                 ok = number(0, 50, &s.stick_deadzone);
+            } else if (key == "stick_sensitivity") {
+                ok = number(50, 200, &s.stick_sensitivity);
+            } else if (key == "keyboard_player") {
+                ok = number(1, 4, &s.keyboard_player);
+            } else if (key == "auto_pause") {
+                ok = flag(&s.auto_pause);
             } else if (key.starts_with("pad_")) {
                 const auto control_named = [](std::string_view name) {
                     uint32_t c = 0;
@@ -676,7 +694,12 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                             ok = false;
                             break;
                         }
-                        if (!k.empty() && !key_reserved(k) &&
+                        // (Left out without a word, the key did nothing and the
+                        // next save took it from the file.)
+                        if (key_reserved(k)) {
+                            warn("\"" + k + "\" is kept for the program (Escape, F1, F3, F9, F11), so it can't be " + control_label(Control(c)));
+                            s.dropped_lines = true;
+                        } else if (!k.empty() &&
                             std::ranges::none_of(keys, [&](const std::string& existing) { return same_key(k, existing); }))
                             keys.push_back(std::move(k));
                         if (size == std::string::npos) break;

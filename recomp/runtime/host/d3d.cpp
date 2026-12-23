@@ -2350,6 +2350,8 @@ void apply_settings(Device& d, const platform::Settings& s) {
         in->set_rumble(s.rumble);
         in->set_rumble_strength(s.rumble_strength);
         in->set_stick_deadzone(s.stick_deadzone);
+        in->set_stick_sensitivity(s.stick_sensitivity);
+        in->set_keyboard_port(s.keyboard_player - 1);
     }
 }
 
