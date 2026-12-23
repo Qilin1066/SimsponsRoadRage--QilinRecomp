@@ -85,6 +85,43 @@ int main() {
             }
         }
     }
+    // Immediate mode: registers written out only when they change give each
+    // vertex what copying all sixteen at every position gives it, through
+    // values set before Begin, between vertices, for the first time in the
+    // middle and after the last vertex, over several batches of any size.
+    {
+        host::Device t;
+        std::array<std::array<float, 4>, 16> now;
+        now.fill({0.0f, 0.0f, 0.0f, 1.0f});
+        uint32_t seed = 7, written = 0;
+        const auto next = [&](uint32_t below) { return (seed = seed * 1664525u + 1013904223u, (seed >> 8) % below); };
+        const auto set = [&](uint32_t slot) {
+            const std::array<float, 4> value = {float(next(100)), float(next(100)), float(next(100)), float(next(100))};
+            now[slot] = value, written |= 1u << slot;
+            host::set_immediate_attribute(t, "test", slot, value);
+        };
+        for (uint32_t batch = 0; batch < 12; ++batch) {
+            if (batch) set(1 + batch);  // outside Begin and End: the register alone
+            t.immediate_primitive = 5;
+            t.immediate_vertices.count = t.immediate_vertices.mask = 0;
+            t.immediate_filled.fill(0);
+            std::vector<float> expected[16];
+            const uint32_t vertices = next(90);
+            for (uint32_t i = 0; i < vertices; ++i) {
+                for (uint32_t k = next(4); k; --k) set(1 + next(batch < 6 ? 5 : 15));
+                set(0);
+                for (uint32_t reg = 0; reg < 16; ++reg) expected[reg].insert(expected[reg].end(), now[reg].begin(), now[reg].end());
+            }
+            const uint32_t mask = vertices ? written : 0;
+            set(3);  // after the last vertex: the next batch's
+            t.immediate_primitive = 0;
+            host::finish_immediate_attributes(t);
+            REQUIRE(t.immediate_vertices.count == vertices && t.immediate_vertices.mask == mask);
+            for (uint32_t reg = 0; reg < 16; ++reg)
+                if (mask & (1u << reg)) REQUIRE(t.immediate_vertices.attr[reg] == expected[reg]);
+                else REQUIRE(t.immediate_vertices.attr[reg].empty());
+        }
+    }
     host::Device d;
     // Memory another thread locked is compared once a frame until the
     // resource there is destroyed and the drawing thread locks a new one.

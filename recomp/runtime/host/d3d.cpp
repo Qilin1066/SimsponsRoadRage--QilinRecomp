@@ -344,6 +344,7 @@ struct RectPatch {
 };
 
 struct Device {
+    const uint64_t serial = [] { static std::atomic<uint64_t> made{0}; return ++made; }();  // tells a new Device from one gone at the same address
     std::unique_ptr<gfx::Renderer> renderer;
     std::unique_ptr<ui::Menu> menu;  // the settings menu, once the window has shown a frame
     gfx::Picture picture;            // how frames are shown (the settings)
@@ -467,6 +468,7 @@ struct Device {
     uint32_t attributes_written = 0;
     uint32_t immediate_primitive = 0;
     Vertices immediate_vertices;
+    std::array<uint32_t, 16> immediate_filled{};  // the vertices each register is written out for (fill_immediate_attribute)
     std::unordered_map<uint32_t, RectPatch> rect_patches;
     // Shaders made so far, by key, and textures uploaded, by their header and address.
     std::unordered_map<uint64_t, std::vector<uint32_t>, KeyHash> shaders;
@@ -6054,10 +6056,11 @@ void translate_state(rt::Context& c, Device& d, const char* fn, uint32_t prim, c
 // translation took from them, their dimensions and linear ones' sizes, is
 // compared then: StageBinding::same_shape), the enabled
 // lights and their types, the selected program's hash, the primitive and
-// the vertex inputs. The draw before's translation is this draw's when
-// they're the same.
+// the vertex inputs. An earlier draw's translation is this draw's when
+// they're the same (StateCache).
 struct StateWords {
     uint32_t vs[3], vs_flags, declaration[16], pixel_shader[2], flags, viewport[4], textures[4];
+    uint32_t frame[2];  // the frame buffer's size, which the viewport as drawn goes by (drawn_viewport)
     uint32_t lights[kMaxActiveLights][2];
     uint32_t prim, mask;
     uint64_t program;
@@ -6086,29 +6089,42 @@ void state_words(rt::Context& c, Device& d, const char* fn, uint32_t prim, uint3
         for (size_t k = 0; k < records.size(); ++k)
             if (records[k]) in.lights[k][0] = records[k], in.lights[k][1] = ld(c, records[k]);
     }
+    in.frame[0] = d.width, in.frame[1] = d.height;
     in.prim = prim, in.mask = mask;
     if (!passthrough && !fixed_function) in.program = selected_microcode(c, d, fn).hash;
 }
-// QILIN_CHECK_STATE_CACHE=1: each draw whose translation is the draw
-// before's translated again too, any difference reported.
+// QILIN_CHECK_STATE_CACHE=1: each draw whose translation is an earlier
+// draw's translated again too, any difference reported.
 bool check_state_cache() {
     static const bool on = std::getenv("QILIN_CHECK_STATE_CACHE") != nullptr;
     return on;
 }
+// The translations of the last states drawn with: a frame goes from one
+// material to the next and back, and in a race only two draws in five have
+// the state of the draw just before. Found by a hash of the inputs, then
+// compared whole, as the draw before's is.
 struct StateCache {
-    const Device* device = nullptr;  // the Device it is for
-    bool valid = false;
-    StateInputs in;
-    Translated tr;
-    uint64_t hits = 0, misses = 0, checked = 0, differed = 0;
+    static constexpr size_t kSets = 32, kWays = 4;
+    struct Entry {
+        uint64_t hash = 0;  // of `in`
+        StateInputs in;
+        Translated tr;
+    };
+    uint64_t device = 0;             // the Device it is for (Device::serial): entries point into its shaders
+    Entry* last = nullptr;           // the draw before's
+    std::array<std::unique_ptr<Entry>, kSets * kWays> entries;
+    std::array<uint8_t, kSets> next{};  // each set's entry to give up
+    uint64_t hits = 0, misses = 0, again = 0, checked = 0, differed = 0;  // again: hits not the draw before's
 };
 StateCache& state_cache(const Device& d) {
     thread_local StateCache cache;
-    if (cache.device != &d) cache.valid = false, cache.device = &d;
+    if (cache.device != d.serial) {
+        cache.last = nullptr, cache.device = d.serial;
+        for (auto& e : cache.entries) e.reset();
+    }
     return cache;
 }
-void compare_translations(const Device& d, const char* fn, StateCache& sc, const Translated& fresh) {
-    const Translated& a = sc.tr;
+void compare_translations(const Device& d, const char* fn, StateCache& sc, const Translated& a, const Translated& fresh) {
     const gfx::DrawCmd &x = a.cmd, &y = fresh.cmd;
     std::string what;
     auto differs = [&](bool same, const char* name) { if (!same) what += std::string(what.empty() ? "" : ", ") + name; };
@@ -6241,47 +6257,73 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             d.split_before = hud::Split::None, d.race_before = false;
     }
 
-    // The draw's state, translated (translate_state): the draw before's
+    // The draw's state, translated (translate_state): an earlier draw's
     // translation when all it is made from is as it was then (StateInputs;
-    // a run of draws of one material, one car's parts), else made again, as
-    // GBTGhoulies' cbac697 has it. The textures are bound at every draw: they
-    // are the same kind as before, but not necessarily the same, and their
-    // memory is tracked on its own.
+    // a run of draws of one material, one car's parts, or a material come
+    // back to), else made again, as GBTGhoulies' cbac697 has it. The textures
+    // are bound at every draw: they are the same kind as before, but not
+    // necessarily the same, and their memory is tracked on its own.
     const uint32_t offscreen = frame_buffer ? 0 : drawn_into;
     StateCache& sc = state_cache(d);
     StateWords words;
     state_words(c, d, fn, prim, v.mask, rsv, words);
     const uint32_t texture_states = g_d3d_addresses->texture_states;
-    rt::check(mem(c), texture_states, sizeof sc.in.texture_states, 0);
+    rt::check(mem(c), texture_states, sizeof(StateInputs::texture_states), 0);
     const uint8_t* stage_states = c.mem + texture_states;
-    bool hit = sc.valid && std::memcmp(&sc.in.words, &words, sizeof words) == 0 &&
-               std::memcmp(sc.in.render_states, rsv, sizeof rsv) == 0 && std::memcmp(sc.in.texture_states, stage_states, sizeof sc.in.texture_states) == 0;
-    if (hit) {
-        const StageBinding b = bind_stage_textures(c, d, fn, sc.tr.cs.texture_modes, offscreen);
-        hit = b.same_shape(sc.tr.binding);
-        if (hit) sc.tr.binding = b;
+    // Bound once: the same inputs have the same texture modes, so another
+    // entry of these inputs is told by the textures' shapes alone.
+    std::optional<StageBinding> bound;
+    const auto matches = [&](StateCache::Entry& e) {
+        if (std::memcmp(&e.in.words, &words, sizeof words) != 0 || std::memcmp(e.in.render_states, rsv, sizeof rsv) != 0 ||
+            std::memcmp(e.in.texture_states, stage_states, sizeof e.in.texture_states) != 0)
+            return false;
+        if (!bound) bound = bind_stage_textures(c, d, fn, e.tr.cs.texture_modes, offscreen);
+        if (!bound->same_shape(e.tr.binding)) return false;
+        e.tr.binding = *bound;
+        return true;
+    };
+    bool hit = sc.last && matches(*sc.last);
+    if (!hit) {
+        uint64_t hash = hash_bytes(reinterpret_cast<const uint8_t*>(&words), sizeof words);
+        hash = hash_bytes(reinterpret_cast<const uint8_t*>(rsv), sizeof rsv, hash);
+        hash = hash_bytes(stage_states, sizeof(StateInputs::texture_states), hash);
+        const size_t set = size_t(hash >> 32) % StateCache::kSets;
+        for (size_t way = 0; way < StateCache::kWays && !hit; ++way) {
+            StateCache::Entry* e = sc.entries[set * StateCache::kWays + way].get();
+            hit = e && e != sc.last && e->hash == hash && matches(*e);
+            if (hit) sc.last = e, ++sc.again;
+        }
+        if (!hit) {
+            auto& given_up = sc.entries[set * StateCache::kWays + sc.next[set]];
+            sc.next[set] = uint8_t((sc.next[set] + 1) % StateCache::kWays);
+            if (!given_up) given_up = std::make_unique<StateCache::Entry>();
+            StateCache::Entry& e = *given_up;
+            sc.last = nullptr;  // (until it's whole: a translation may stop the runtime)
+            e.hash = hash;
+            translate_state(c, d, fn, prim, v, rsv, offscreen, e.tr);
+            std::memcpy(e.in.render_states, rsv, sizeof rsv);
+            std::memcpy(e.in.texture_states, stage_states, sizeof e.in.texture_states);
+            std::memcpy(&e.in.words, &words, sizeof words);
+            sc.last = &e;
+        }
     }
     if (hit) {
         ++sc.hits;
         if (check_state_cache()) {
             Translated fresh;
             translate_state(c, d, fn, prim, v, rsv, offscreen, fresh);
-            compare_translations(d, fn, sc, fresh);
+            compare_translations(d, fn, sc, sc.last->tr, fresh);
         }
     } else {
         ++sc.misses;
-        translate_state(c, d, fn, prim, v, rsv, offscreen, sc.tr);
-        std::memcpy(sc.in.render_states, rsv, sizeof rsv);
-        std::memcpy(sc.in.texture_states, stage_states, sizeof sc.in.texture_states);
-        std::memcpy(&sc.in.words, &words, sizeof words);
-        sc.valid = true;
     }
     static const bool stats = std::getenv("QILIN_DRAW_STATS") != nullptr;
     if (stats && (sc.hits + sc.misses) % 100000 == 0)
-        std::fprintf(stderr, "qilin: state cache: %llu draws, %.1f%% translated as the one before%s\n", (unsigned long long)(sc.hits + sc.misses),
-                     100.0 * double(sc.hits) / double(sc.hits + sc.misses),
+        std::fprintf(stderr, "qilin: state cache: %llu draws, %.1f%% translated as the one before, %.1f%% as an earlier one%s\n",
+                     (unsigned long long)(sc.hits + sc.misses), 100.0 * double(sc.hits - sc.again) / double(sc.hits + sc.misses),
+                     100.0 * double(sc.again) / double(sc.hits + sc.misses),
                      check_state_cache() ? strf(" (%llu checked, %llu differed)", (unsigned long long)sc.checked, (unsigned long long)sc.differed).c_str() : "");
-    const Translated& tr = sc.tr;
+    const Translated& tr = sc.last->tr;
     gfx::DrawCmd cmd = tr.cmd;
     for (uint32_t stage = 0; stage < 4; ++stage) cmd.textures[stage] = tr.binding.textures[stage], cmd.samplers[stage] = tr.binding.samplers[stage];
     const bool passthrough = tr.passthrough, fixed_function = tr.fixed_function;
@@ -6898,6 +6940,7 @@ void begin_immediate(rt::Context& c) {
     d.immediate_primitive = primitive;
     d.immediate_vertices.count = d.immediate_vertices.mask = 0;
     for (auto& attribute : d.immediate_vertices.attr) attribute.clear();
+    d.immediate_filled.fill(0);
     // PAL PDDI selects its shader before Begin. Its FVF path initializes
     // the absent colour registers before the first immediate attribute write.
     const uint32_t vs = ld(c, device_storage() + draw_fields().vertex_shader);
@@ -6908,23 +6951,43 @@ void begin_immediate(rt::Context& c) {
     ret(c, c.eax, 4);
 }
 
+// The vertices so far have this register's value: written out for those that
+// haven't it yet (immediate_filled), as it is about to change, or at End. A
+// register nothing has written holds (0, 0, 0, 1).
+void fill_immediate_attribute(Device& d, uint32_t reg) {
+    Vertices& v = d.immediate_vertices;
+    uint32_t& filled = d.immediate_filled[reg];
+    if (filled == v.count) return;
+    std::vector<float>& to = v.attr[reg];
+    if (to.size() < size_t(v.count) * 4) to.resize(std::max(size_t(v.count) * 4, to.size() * 2));  // (cut to the count at End)
+    constexpr float initial[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float value[4];
+    std::memcpy(value, d.attributes_written & (1u << reg) ? d.attribute_values[reg] : initial, sizeof value);
+    for (float* p = to.data() + size_t(filled) * 4; filled < v.count; ++filled, p += 4) std::memcpy(p, value, sizeof value);
+}
+
+// At End: every register the vertices have, whole.
+void finish_immediate_attributes(Device& d) {
+    Vertices& v = d.immediate_vertices;
+    for (uint32_t reg = 0; reg < 16; ++reg) {
+        if (v.mask & (1u << reg)) fill_immediate_attribute(d, reg);
+        v.attr[reg].resize(v.mask & (1u << reg) ? size_t(v.count) * 4 : 0);
+    }
+}
+
 void set_immediate_attribute(Device& d, const char* fn, uint32_t slot, const std::array<float, 4>& value) {
     if (slot >= 16) unmodelled(fn, strf("vertex register %u", slot));
-    std::copy(value.begin(), value.end(), d.attribute_values[slot]);
-    d.attributes_written |= 1u << slot;
-    if (slot != 0 || !d.immediate_primitive) return;
-
     // A completed position latches the other registers for this vertex.
     // Keep their values even if the first explicit write comes later in
-    // the batch, so it cannot change vertices already submitted.
-    constexpr float initial[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    Vertices& v = d.immediate_vertices;
-    v.mask |= d.attributes_written;
-    ++v.count;
-    for (uint32_t reg = 0; reg < 16; ++reg) {
-        const float* current = d.attributes_written & (1u << reg) ? d.attribute_values[reg] : initial;
-        v.attr[reg].insert(v.attr[reg].end(), current, current + 4);
-    }
+    // the batch, so it cannot change vertices already submitted. (Each is
+    // written out only when it changes: all sixteen copied for each vertex
+    // were a twelfth of Hit & Run's game thread.)
+    if (d.immediate_primitive) fill_immediate_attribute(d, slot);
+    std::memcpy(d.attribute_values[slot], value.data(), sizeof d.attribute_values[slot]);
+    d.attributes_written |= 1u << slot;
+    if (slot != 0 || !d.immediate_primitive) return;
+    d.immediate_vertices.mask |= d.attributes_written;
+    ++d.immediate_vertices.count;
 }
 
 void immediate_vertex_data_2f(rt::Context& c) {
@@ -6958,6 +7021,7 @@ void end_immediate(rt::Context& c) {
     const uint32_t primitive = std::exchange(d.immediate_primitive, 0);
     if (!primitive) unmodelled(fn, "an immediate-mode draw without Begin");
     Vertices& v = d.immediate_vertices;
+    finish_immediate_attributes(d);
     issue_draw(c, d, fn, primitive, v, identity_sequence(v.count), false, 0, {}, true);
     st(c, device_storage() + 8, ld(c, device_storage() + 8) & ~0x1800u);
     ret(c, c.eax, 0);

@@ -20,6 +20,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The mouse cursor hides over the game after two seconds without a move.
 - The games use the PC's time zone, so save dates and Road Rage's holiday costumes follow the local date.
 - **Original** display settings use the console's draw distance too.
+- Both Simpsons games take less processor time while playing: about 2 to 4% less on the main thread in a Road Rage race, about 9% less in a Hit & Run drive.
 
 ### Fixed
 
