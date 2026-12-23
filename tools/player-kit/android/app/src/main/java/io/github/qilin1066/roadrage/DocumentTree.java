@@ -182,7 +182,8 @@ final class DocumentTree {
                 }
                 // A cloud folder's provider can end a file's stream early (the download dropped): the copy was kept short,
                 // and the game then stopped on a damaged archive with no word of why.
-                if (entry.size >= 0 && copied - start != entry.size)
+                // (A size of 0 with bytes behind it is a provider that doesn't know it, as in copyFile.)
+                if (entry.size > 0 && copied - start != entry.size)
                     throw new IOException(entry.name + " came through cut short (" + (copied - start) + " of " + entry.size
                         + " bytes). Check it is fully downloaded to this device, then try again.");
             }
