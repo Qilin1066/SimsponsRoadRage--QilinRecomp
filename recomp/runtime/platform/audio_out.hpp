@@ -76,14 +76,15 @@ private:
     bool open_device(uint32_t id, bool auto_layout);
     static ::SDL_AudioStream* make_stream(uint32_t id, bool auto_layout, uint32_t rate, uint32_t& channels, bool quiet);
     bool adopt(::SDL_AudioStream* stream, uint32_t id, uint32_t channels);
-    void retry_aside();
+    void retry_aside(bool named_only = false);
     // A device being opened on a thread of its own (retry_aside).
     struct Retry {
         std::thread thread;
         std::atomic<bool> done{false};
         std::string device;
         uint32_t rate = 0, channels = 2, id = 0, rejected = 0;
-        bool quiet = false, initialized = false, default_first = false;
+        bool initialized = false, default_first = false;
+        bool named_only = false;  // the chosen device is back, the default playing meanwhile
         ::SDL_AudioStream* stream = nullptr;
         void run();
     };
