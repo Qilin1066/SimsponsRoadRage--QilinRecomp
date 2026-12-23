@@ -666,7 +666,8 @@ int main(int argc, char** argv) {
         static std::unique_ptr<platform::Input> runner_input;
         if (!headless) {
             std::string why;
-            runner_window = platform::Window::create(std::string(kRunnerBuild.game), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why);
+            runner_window = platform::Window::create(std::string(kRunnerBuild.game), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why,
+                                                     false, player_data / "window.txt");
             // As Road Rage below: without a window there's no input and no
             // way to close it, so only a run that stops by itself goes on.
             if (!runner_window && !d3d.max_frames) {
@@ -677,7 +678,7 @@ int main(int argc, char** argv) {
         }
         if (runner_window) {
             runner_input = std::make_unique<platform::Input>();
-            runner_input->start();
+            if (runner_input->start()) runner_input->add_mappings(player_data / "gamecontrollerdb.txt");
             host::at_stop([] { runner_input->stop_rumble(); });
             runner_input->set_keys(settings.keys);
             runner_input->set_pad(settings.pad);
@@ -716,7 +717,8 @@ int main(int argc, char** argv) {
         static std::unique_ptr<platform::Window> window;
         if (!headless) {
             std::string why;
-            window = platform::Window::create(std::string(game::kTitle).c_str(), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why);
+            window = platform::Window::create(std::string(game::kTitle).c_str(), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why,
+                                              false, player_data / "window.txt");
             // Without one there's no input, menu or way to close it: the game
             // ran on unseen, with sound, until ended in the task manager. A
             // run that stops by itself (--frames) goes on as --headless does.
@@ -730,7 +732,7 @@ int main(int argc, char** argv) {
         static std::unique_ptr<platform::Input> input;
         if (window) {
             input = std::make_unique<platform::Input>();
-            input->start();
+            if (input->start()) input->add_mappings(player_data / "gamecontrollerdb.txt");
             host::at_stop([] { input->stop_rumble(); });
             input->set_keys(settings.keys);
             input->set_pad(settings.pad);

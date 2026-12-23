@@ -12,6 +12,8 @@
 #include <utility>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <ranges>
 #include <sstream>
 
@@ -764,6 +766,31 @@ std::filesystem::path default_data_folder() {
 
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "roadrage.ini"; }
 
+namespace {
+// The text of each settings file as last read or written here: what is
+// found there instead at a save was written by someone else.
+std::map<std::filesystem::path, std::string>& last_seen() {
+    static std::map<std::filesystem::path, std::string> texts;
+    return texts;
+}
+std::mutex g_seen_mutex;  // (the menu saves on the game's thread, a test may load on another)
+void seen(const std::filesystem::path& path, const std::string& text) {
+    const std::lock_guard lock(g_seen_mutex);
+    last_seen()[path] = text;
+}
+
+// Zeros in it, or nothing but blanks: no hand edit makes the one and hardly
+// any the other; a power cut before the bytes reached the disk makes both.
+bool damaged_text(const std::string& text) {
+    const std::string plain = normalized_text(text);
+    return plain.find('\0') != std::string::npos || trim(plain).empty();
+}
+
+// A file's name for the log: its folder (the account's name in it) is said
+// once at the start, and a log posted with a report shouldn't carry it twice.
+std::string named(const std::filesystem::path& path) { return qilin::utf8_path(path.filename()); }
+}  // namespace
+
 Settings load_settings(const std::filesystem::path& folder) {
     const std::filesystem::path path = settings_file(folder);
     std::string text;
@@ -774,7 +801,8 @@ Settings load_settings(const std::filesystem::path& folder) {
         const auto status = std::filesystem::symlink_status(path, ec);
         if (status.type() == std::filesystem::file_type::not_found) {
             std::filesystem::create_directories(folder, ec);
-            if (!ec && atomic_create(path, settings_text(defaults))) {
+            if (text = settings_text(defaults); !ec && atomic_create(path, text)) {
+                seen(path, text);
                 defaults.first_start = true;
                 return defaults;
             }
@@ -783,22 +811,40 @@ Settings load_settings(const std::filesystem::path& folder) {
         if (!read_file(path, text)) {
             Settings unread = defaults;
             unread.unread = std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
-            std::printf("qilin_run: can't read or initialize the settings at %s; using defaults%s\n", qilin::utf8_path(path).c_str(),
+            std::printf("qilin_run: can't read or initialize the settings in %s; using defaults%s\n", named(path).c_str(),
                         unread.unread ? " (the file is left as it is: changes made in this run aren't saved to it)" : "");
             return unread;
         }
     }
+    seen(path, text);
+    // Damaged (a power cut as it was written: zeros, or nothing), every
+    // setting was at its default, the keys and buttons too: the file as it
+    // was at the last good start instead, the damaged one kept aside.
+    std::filesystem::path good = path;
+    good += ".last";
+    const bool damaged = damaged_text(text);
+    if (std::string last; damaged && read_file(good, last) && !damaged_text(last)) {
+        std::filesystem::path aside = path;
+        aside += ".damaged";
+        const bool kept = atomic_write(aside, text);
+        std::printf("qilin_run: %s was damaged%s; the settings of the last start are used\n", named(path).c_str(),
+                    kept ? (" (kept as " + named(aside) + ")").c_str() : "");
+        text = std::move(last);
+        if (atomic_write(path, text)) seen(path, text);
+    }
     std::vector<std::string> warnings;
     Settings s = parse_settings(text, warnings);
-    for (const std::string& w : warnings) std::printf("qilin_run: %s, %s\n", qilin::utf8_path(path).c_str(), w.c_str());
-    for (const std::string& k : shared_keys(s)) std::printf("qilin_run: %s: the keyboard's %s\n", qilin::utf8_path(path).c_str(), k.c_str());
+    for (const std::string& w : warnings) std::printf("qilin_run: %s, %s\n", named(path).c_str(), w.c_str());
+    for (const std::string& k : shared_keys(s)) std::printf("qilin_run: %s: the keyboard's %s\n", named(path).c_str(), k.c_str());
     // The lines that couldn't be read go when the menu next writes the file:
     // the file as it was is kept beside it, so a hand edit isn't lost.
     if (s.dropped_lines) {
         std::filesystem::path backup = path;
         backup += ".bak";
         if (atomic_write(backup, text))
-            std::printf("qilin_run: the settings file as it was is kept in %s\n", qilin::utf8_path(backup).c_str());
+            std::printf("qilin_run: the settings file as it was is kept in %s\n", named(backup).c_str());
+    } else if (std::string last; !damaged && (!read_file(good, last) || last != text)) {
+        atomic_write(good, text);  // (a good start's, for the next damaged one)
     }
     return s;
 }
@@ -808,20 +854,48 @@ bool save_settings(const std::filesystem::path& folder, const Settings& s) {
     // replaced the player's settings (the menu saves as it closes, F3 and
     // F11 at once).
     if (s.unread) return false;
+    const std::filesystem::path file = settings_file(folder);
+    const std::string text = settings_text(s);
+    if (std::string there; read_file(file, there)) {
+        // Nothing changed: not written again each time the menu closes (a
+        // synced folder sent it anew, and a read-only file was reported as
+        // unsaved with nothing to save).
+        if (there == text) {
+            seen(file, text);
+            return true;
+        }
+        // Changed by someone else since it was read: a player editing the
+        // file with the game open lost the edit, without a word, at the next
+        // F3 or visit to the menu. It is kept beside it.
+        bool edited = false;
+        {
+            const std::lock_guard lock(g_seen_mutex);
+            const auto at = last_seen().find(file);
+            edited = at != last_seen().end() && at->second != there;
+        }
+        if (edited) {
+            std::filesystem::path aside = file;
+            aside += ".edited";
+            if (atomic_write(aside, there))
+                std::printf("qilin_run: %s was changed while the game ran; that copy is kept as %s\n", named(file).c_str(), named(aside).c_str());
+        }
+    }
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
     if (ec) return false;
     // A settings file that is a link (to a copy kept in a synced or shared
     // folder) is written where it points: replacing the link itself with a
     // file cut the player's copy off without a word.
-    std::filesystem::path path = settings_file(folder);
+    std::filesystem::path path = file;
     if (std::filesystem::is_symlink(std::filesystem::symlink_status(path, ec)) && !ec) {
         const std::filesystem::path target = std::filesystem::canonical(path, ec);
         if (!ec) path = target;
     }
     // Replaced whole through a checked, synced temporary (file_store.hpp): a
     // full disk or a crash leaves the settings that were there.
-    return atomic_write(path, settings_text(s));
+    if (!atomic_write(path, text)) return false;
+    seen(file, text);
+    return true;
 }
 
 }  // namespace qilin::platform

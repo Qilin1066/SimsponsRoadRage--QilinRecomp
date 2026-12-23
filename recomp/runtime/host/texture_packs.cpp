@@ -16,6 +16,7 @@
 #include <new>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "../platform/file_store.hpp"
 #include "path.hpp"
@@ -259,12 +260,14 @@ void TexturePacks::configure(const std::filesystem::path& load, const std::files
         dump_config_changed_ = true;
         idle_.notify_all();
     }
+    if (load != asked_load_) reread_ = true;
     asked_load_ = load, asked_dump_ = dump, asked_ = true;
 }
 
 void TexturePacks::reload() {
     const std::lock_guard lock(asked_m_);
     asked_ = true;
+    reread_ = true;
     retry_failed_dumps_ = true;
 }
 
@@ -277,8 +280,14 @@ bool TexturePacks::update() {
                 dumped_.clear();
                 dump_config_changed_ = false;
             }
+            // Dumping switched on or off alone keeps the replacements read so
+            // far: they were all read again, the game's own textures drawn
+            // meanwhile. (Every texture is decoded again either way, to be
+            // dumped or replaced.)
+            const bool reread = std::exchange(reread_, false) || load_ != asked_load_;
             load_ = asked_load_, dump_ = asked_dump_;
             ++generation_;
+            if (reread) ++load_generation_;
             // A reload makes pending replacements obsolete. Keep queued saves for the current dump folder.
             // Stop spending I/O and decode time on the old load generation.
             {
@@ -288,16 +297,15 @@ bool TexturePacks::update() {
                     failed_dumps_.clear();
                     retry_failed_dumps_ = false;
                 }
-                std::erase_if(queue_, [generation = generation_](const Job& job) { return !job.save && job.generation != generation; });
+                std::erase_if(queue_, [generation = load_generation_](const Job& job) { return !job.save && job.generation != generation; });
                 if (queue_.empty() && !busy_) idle_.notify_all();
             }
 
-            index_.clear(), ready_.clear(), requested_.clear();
-            ready_bytes_ = 0;
+            if (reread) index_.clear(), ready_.clear(), requested_.clear(), ready_bytes_ = 0;
             // Index regular files recursively. For duplicate names, use a
             // stable relative-path order independent of directory enumeration.
             std::error_code ec;
-            if (!load_.empty() && std::filesystem::is_directory(load_, ec)) {
+            if (reread && !load_.empty() && std::filesystem::is_directory(load_, ec)) {
                 for (auto it = std::filesystem::recursive_directory_iterator(load_, std::filesystem::directory_options::skip_permission_denied, ec);
                      !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
                     std::error_code entry_error;
@@ -339,7 +347,7 @@ bool TexturePacks::update() {
         done.swap(done_), generations.swap(done_generation_);
     }
     for (size_t i = 0; i < done.size(); ++i)
-        if (generations[i] == generation_ && done[i].second) {
+        if (generations[i] == load_generation_ && done[i].second) {
             Ready& kept = ready_[done[i].first];
             kept = {std::move(done[i].second), 0};
             ready_bytes_ += kept.bytes();
@@ -367,7 +375,10 @@ const PackImage* TexturePacks::replacement(const std::string& name, bool mipmapp
     if (file == index_.end() || !requested_.insert(name).second) return nullptr;
     {
         const std::lock_guard lock(m_);
-        queue_.push_back(Job{generation_, name, file->second, mipmapped, false, 0, 0, {}});
+        // Ahead of the dumps waiting: those can wait, a texture on the screen
+        // shouldn't (64 MB of pictures to encode stood before it).
+        const auto first_save = std::find_if(queue_.begin(), queue_.end(), [](const Job& job) { return job.save; });
+        queue_.insert(first_save, Job{load_generation_, name, file->second, mipmapped, false, 0, 0, {}});
     }
     work_.notify_one();
     return nullptr;

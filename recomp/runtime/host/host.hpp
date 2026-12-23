@@ -253,6 +253,11 @@ bool camera_aspect(float aspect);
 // (the settings menu): nothing is mixed and the audio clock stands still.
 void set_output_volume(float volume);
 void pause_audio(bool paused);
+// The sound settings changed while the game runs: the output opened again on
+// the device named (empty: the system's default), or with 2 or 6 channels
+// (0: the device's own). Nothing without sound output.
+void set_audio_device(const std::string& device);
+void set_audio_channels(uint32_t channels);
 
 // DirectSound (dsound.cpp), over the software mixer; dump_wav non-empty
 // writes everything mixed there (--dump-audio).
@@ -278,6 +283,7 @@ uint64_t tsc_now(std::chrono::nanoseconds work = {});
 // its frames) leave out the time from game_clock_pause(true) to (false), so
 // neither the game's frame timer nor anything else reading them sees a jump.
 void game_clock_pause(bool on);
+bool game_clock_paused();  // between the two
 // The scheduler's clock is running, at `now`: called every millisecond or
 // so. A gap of seconds is the PC's sleep, left out as a pause is.
 void game_clock_beat(std::chrono::steady_clock::time_point now);

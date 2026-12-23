@@ -1,6 +1,8 @@
 // The settings file: what is written reads back the same, every key is
 // there, and a line that can't be read is named and left at its default.
 // No window, no game files.
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -497,7 +499,10 @@ int main() {
         CHECK(load_settings(folder).volume == (first ? s.volume : other.volume));
         CHECK(!atomic_create(entry, "[sound]\nvolume = 99\n"));
         CHECK(fs::directory_iterator(folder) != fs::directory_iterator());
-        CHECK(std::distance(fs::directory_iterator(folder), fs::directory_iterator()) == 1);
+        // (One file and the last good start's copy, roadrage.ini.last: no temporary left.)
+        CHECK(std::ranges::count_if(fs::directory_iterator(folder), fs::directory_iterator(), [](const fs::directory_entry& e) {
+                  return e.path().filename() != "roadrage.ini.last";
+              }) == 1);
         const auto missing_target = folder / "missing_target";
         const auto linked_folder = folder / "linked";
         fs::create_directories(linked_folder, ec);
@@ -524,6 +529,45 @@ int main() {
             CHECK(line == "a log line");
         }
         CHECK(fs::exists(base, ec));
+        fs::remove_all(base, ec);
+    }
+
+    // A settings file a power cut left as zeros (or empty): the last good
+    // start's settings, the damaged file kept aside; a save with nothing
+    // changed writes nothing; a file edited by hand while the game ran is
+    // kept as .edited before the menu's save replaces it.
+    {
+        namespace fs = std::filesystem;
+        const fs::path base = fs::temp_directory_path() / ("qilin-roadrage-settings-damaged-" + std::to_string(std::random_device{}()));
+        std::error_code ec;
+        fs::remove_all(base, ec);
+        Settings s = load_settings(base);
+        s.volume = 33;
+        CHECK(save_settings(base, s));
+        CHECK(load_settings(base).volume == 33);  // (the good start: kept as roadrage.ini.last)
+        fs::path last = settings_file(base);
+        last += ".last";
+        CHECK(fs::is_regular_file(last, ec));
+        CHECK(atomic_write(settings_file(base), std::string(4096, '\0')));
+        const Settings restored = load_settings(base);
+        CHECK(restored.volume == 33 && !restored.dropped_lines);
+        fs::path damaged = settings_file(base);
+        damaged += ".damaged";
+        CHECK(fs::is_regular_file(damaged, ec));
+        // Unchanged: the file isn't written again (its time stays).
+        const auto before = fs::last_write_time(settings_file(base), ec);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(save_settings(base, restored) && fs::last_write_time(settings_file(base), ec) == before);
+        // Edited by hand meanwhile: kept beside it.
+        CHECK(atomic_write(settings_file(base), "[sound]\nvolume = 7\n"));
+        Settings mine = restored;
+        mine.volume = 44;
+        CHECK(save_settings(base, mine));
+        fs::path edited = settings_file(base);
+        edited += ".edited";
+        std::string kept;
+        CHECK(read_file(edited, kept) && kept == "[sound]\nvolume = 7\n");
+        CHECK(load_settings(base).volume == 44);
         fs::remove_all(base, ec);
     }
 

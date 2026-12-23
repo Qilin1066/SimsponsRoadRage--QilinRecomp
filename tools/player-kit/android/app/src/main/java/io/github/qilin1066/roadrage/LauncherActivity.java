@@ -325,13 +325,15 @@ public final class LauncherActivity extends Activity {
     private void importGame(Work add) { start("Copying the game…", true, "Could not add the game", add); }
 
     private void message(String title, String text) {
+        // (A copy or build that ends after the player has left the app: a dialog on the closed window ended the app.)
+        if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
     // What went wrong, for the player: a full device said as that.
     private static String reason(Exception e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             String text = String.valueOf(t.getMessage());
-            if (text.contains("ENOSPC") || text.contains("No space left"))
+            if (text.contains("ENOSPC") || text.contains("No space left") || text.contains("EDQUOT") || text.contains("quota exceeded"))
                 return "There isn't enough free space on this device. Free some, then try again.";
         }
         String text = e.getMessage();

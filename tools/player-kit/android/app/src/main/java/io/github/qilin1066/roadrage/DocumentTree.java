@@ -24,7 +24,7 @@ final class DocumentTree {
     static final class Entry {
         final String id, name;
         final boolean folder;
-        final long size;  // 0 where the provider doesn't say
+        final long size;  // as the provider says, or -1 when it doesn't
 
         Entry(String id, String name, boolean folder, long size) {
             this.id = id;
@@ -49,9 +49,11 @@ final class DocumentTree {
                 if (id == null || id.isEmpty() || mime == null || mime.isEmpty() || name == null || name.isEmpty() ||
                     name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\"))
                     throw new IOException("The chosen folder contains an invalid file or directory entry.");
-                if (!names.add(name)) throw new IOException("The chosen folder contains duplicate entries named " + name + ".");
-                entries.add(new Entry(id, name, Document.MIME_TYPE_DIR.equals(mime),
-                    cursor.getColumnCount() > 3 && !cursor.isNull(3) ? Math.max(0, cursor.getLong(3)) : 0));
+                // (This device's storage doesn't tell capitals apart: "Art" and "art" would be one folder.)
+                if (!names.add(name.toLowerCase(java.util.Locale.ROOT)))
+                    throw new IOException("The chosen folder contains two entries named " + name + " (in capitals or not), which this device can't keep apart.");
+                long size = cursor.getColumnCount() < 4 || cursor.isNull(3) ? -1 : cursor.getLong(3);
+                entries.add(new Entry(id, name, Document.MIME_TYPE_DIR.equals(mime), size));
             }
         }
         return entries;
@@ -110,7 +112,7 @@ final class DocumentTree {
         stopIfAsked();
         long all = 0;
         for (Entry entry : children(resolver, tree, folder, true))
-            all += entry.folder ? size(resolver, tree, entry.id, seen) : entry.size;
+            all += entry.folder ? size(resolver, tree, entry.id, seen) : Math.max(entry.size, 0);
         return all;
     }
 
@@ -130,7 +132,7 @@ final class DocumentTree {
 
     static void copyFile(ContentResolver resolver, Uri document, File target, long interval, LongConsumer progress) throws IOException {
         byte[] buffer = new byte[1024 * 1024];
-        long copied = 0;
+        long copied = 0, expected = size(resolver, document);
         try (InputStream input = resolver.openInputStream(document)) {
             if (input == null) throw new IOException("Cannot open the chosen file.");
             try (OutputStream stream = Files.newOutputStream(target.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
@@ -143,6 +145,9 @@ final class DocumentTree {
                 }
             }
         }
+        if (expected > 0 && copied != expected)
+            throw new IOException("The chosen file came through cut short (" + (copied >> 20) + " of " + (expected >> 20)
+                + " MB). Check it is fully downloaded to this device, then try again.");
     }
 
     static long copy(ContentResolver resolver, Uri tree, String parent, File target, long copied, boolean ignoreHidden,
@@ -162,6 +167,7 @@ final class DocumentTree {
                     continue;
                 }
                 Uri document = DocumentsContract.buildDocumentUriUsingTree(tree, entry.id);
+                long start = copied;
                 try (InputStream input = resolver.openInputStream(document)) {
                     if (input == null) throw new IOException("Cannot open " + entry.name + ".");
                     try (OutputStream stream = Files.newOutputStream(output.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
@@ -174,6 +180,11 @@ final class DocumentTree {
                         }
                     }
                 }
+                // A cloud folder's provider can end a file's stream early (the download dropped): the copy was kept short,
+                // and the game then stopped on a damaged archive with no word of why.
+                if (entry.size >= 0 && copied - start != entry.size)
+                    throw new IOException(entry.name + " came through cut short (" + (copied - start) + " of " + entry.size
+                        + " bytes). Check it is fully downloaded to this device, then try again.");
             }
             return copied;
         } finally {

@@ -9,12 +9,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "cursor_timer.hpp"
+#include "window_place.hpp"
 
 struct SDL_Window;
 union SDL_Event;
@@ -28,9 +30,12 @@ public:
     // A window for a picture of the given dimensions, scaled to fit the
     // main display, ready for a Vulkan surface. Returns null on failure.
     // `hidden`: never shown (nor focused), for checks run without a person:
-    // it is drawn and presented to all the same.
+    // it is drawn and presented to all the same. `place_file` (window.txt in
+    // the data folder; empty: none): where the window was left, restored
+    // as far as the screens there are now allow, and kept as it moves.
+    // On Android the window is always the whole screen.
     static std::unique_ptr<Window> create(const std::string& title, uint32_t width, uint32_t height, bool fullscreen,
-                                          std::string* error, bool hidden = false);
+                                          std::string* error, bool hidden = false, const std::filesystem::path& place_file = {});
     ~Window();
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
@@ -98,6 +103,15 @@ private:
     std::atomic<bool> cursor_wanted_{false};
     CursorTimer cursor_;
     bool cursor_shown_ = true;
+    bool hidden_ = false;         // made hidden (create's `hidden`): never focused
+    bool focus_checked_ = false;  // pump's one look at whether it opened without the focus
+    // The window's place (note_place), kept in place_file_.
+    std::filesystem::path place_file_;
+    WindowPlace place_, seen_;
+    uint64_t seen_at_ = 0;
+    uint32_t place_display_ = 0;  // (SDL_DisplayID) the screen a maximised or full-screen window's place was brought to
+    bool place_kept_ = false, place_failed_ = false;
+    void note_place();
     std::atomic<bool> fullscreen_{false};
     std::atomic<FullscreenChange> fullscreen_requested_{FullscreenChange::None};
     std::atomic<FullscreenChange> fullscreen_accepted_{FullscreenChange::None};

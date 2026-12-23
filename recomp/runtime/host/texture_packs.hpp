@@ -90,6 +90,7 @@ private:
     std::mutex asked_m_;
     std::filesystem::path asked_load_, asked_dump_;
     bool asked_ = false, dump_config_changed_ = false, retry_failed_dumps_ = false;
+    bool reread_ = false;  // the load folder changed or a reload was asked: the replacements read again
     // Direct3D's thread's.
     std::filesystem::path load_, dump_;
     std::unordered_map<std::string, std::filesystem::path> index_;
@@ -103,6 +104,7 @@ private:
     uint64_t draws_ = 0;
     std::unordered_set<std::string> requested_, dumped_;
     uint64_t generation_ = 0;
+    uint64_t load_generation_ = 0;  // the replacements' reads (a dump switched on or off keeps them)
     uint32_t replaced_ = 0;
     // The worker: jobs in, replacements out.
     struct Job {

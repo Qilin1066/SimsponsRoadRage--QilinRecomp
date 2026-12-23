@@ -145,6 +145,17 @@ void frame_times() {
         t.clear();
         CHECK(t.size() == 0 && t.recent(5).empty());
     }
+    // The summary is of the last 20 s by time, not a count of frames: at
+    // 120 fps a slow frame 25 s ago is out of it, one 15 s ago in.
+    {
+        FrameTimes t;
+        const double frame = 1000.0 / 120.0;
+        for (int i = 0; i < 120 * 30; ++i) t.add(i == 120 * 5 ? 50.0 : i == 120 * 15 ? 30.0 : frame);
+        CHECK(t.size() == 120 * 30);
+        const auto s = t.summary();
+        CHECK(s.frames >= 120 * 20 - 10 && s.frames <= 120 * 20);
+        CHECK(close_to(s.worst_ms, 30));
+    }
 }
 
 }  // namespace

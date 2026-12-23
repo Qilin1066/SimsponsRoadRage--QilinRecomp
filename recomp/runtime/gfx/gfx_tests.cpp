@@ -1746,8 +1746,8 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         pic.scaling = gfx::Picture::Scaling::Fit;
         r->set_picture(pic);
         const gfx::Image wide = r->read_presented(cfg.width * 2 + 40, cfg.height * 2);
-        CHECK(wide.width == cfg.width * 2 + 40 && pixel_is(wide, 19, 10, 0, 0, 0, 0) && pixel_is(wide, 147, 10, 0, 0, 0, 0) &&
-              pixel_is(wide, 20, 10, 0, 25, 15, 255) && pixel_is(wide, 146, 10, 252, 25, 200, 255));
+        CHECK(wide.width == cfg.width * 2 + 40 && pixel_is(wide, 19, 10, 0, 0, 0, 0) && pixel_is(wide, 148, 10, 0, 0, 0, 0) &&
+              pixel_is(wide, 20, 10, 0, 25, 15, 255) && pixel_is(wide, 147, 10, 252, 25, 200, 255));  // twice the frame exactly: 128 of 168
         pic.scaling = gfx::Picture::Scaling::Stretch;
         for (int change = 0; change < 2; ++change) {
             gfx::Picture other = pic;

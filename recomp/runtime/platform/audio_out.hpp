@@ -9,8 +9,11 @@
 // drift between the device's clock and the host's.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct SDL_AudioStream;
@@ -32,6 +35,11 @@ public:
     // follows changes to that default. Retries keep the mixer's layout.
     // An active stream accepts repeated requests only for the same configuration.
     bool start(uint32_t rate, uint32_t channels, const std::string& device = {});
+    // Another device or layout (as start's) from now on, for the settings
+    // menu: opened at once, the old one playing until it has; retried during
+    // mixing if it can't be. Not while a push is under way on another thread.
+    void select_device(const std::string& device);
+    void select_channels(uint32_t channels);
     // The playback devices' names, for the settings menu.
     static std::vector<std::string> playback_devices();
     // The names as listed, from the system's: two devices of one name (two
@@ -64,7 +72,27 @@ public:
 
 private:
     bool open(bool auto_layout);
+    void reopen();
     bool open_device(uint32_t id, bool auto_layout);
+    static ::SDL_AudioStream* make_stream(uint32_t id, bool auto_layout, uint32_t rate, uint32_t& channels, bool quiet);
+    bool adopt(::SDL_AudioStream* stream, uint32_t id, uint32_t channels);
+    void retry_aside();
+    // A device being opened on a thread of its own (retry_aside).
+    struct Retry {
+        std::thread thread;
+        std::atomic<bool> done{false};
+        std::string device;
+        uint32_t rate = 0, channels = 2, id = 0, rejected = 0;
+        bool quiet = false, initialized = false, default_first = false;
+        ::SDL_AudioStream* stream = nullptr;
+        void run();
+    };
+    std::unique_ptr<Retry> retry_;
+    uint32_t fade_in_ = 0;           // frames still to fade in, after a device opened
+    std::vector<float> faded_;
+    bool flowing_ = false;           // frames have gone to this stream: an empty queue now is a dry device
+    uint64_t dry_since_ = 0;
+    uint32_t dries_ = 0, grown_ms_ = 0;
     void close_device();
     void failed();
     uint64_t retry_at_ = 0, full_since_ = 0;
@@ -77,6 +105,7 @@ private:
     std::string device_;
     ::SDL_AudioStream* stream_ = nullptr;
     uint32_t rate_ = 0, channels_ = 0;
+    uint32_t asked_channels_ = 0;  // 0: the device's own
     uint32_t target_frames_ = 0;  // the cushion held queued
     float ratio_ = 1.0f;
     uint64_t pushed_ = 0, dropped_ = 0;

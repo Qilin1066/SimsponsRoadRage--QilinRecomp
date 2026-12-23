@@ -113,13 +113,14 @@ int main(int argc, char** argv) {
     const float aspect = platform::aspect_ratio(settings, platform::Window::main_screen_aspect());
     std::string why;
     std::unique_ptr<platform::Window> window = platform::Window::create(
-        "The Simpsons: Road Rage", uint32_t(480.0f * (aspect > 0 ? aspect : 4.0f / 3.0f) + 0.5f), 480, settings.fullscreen, &why, hidden);
+        "The Simpsons: Road Rage", uint32_t(480.0f * (aspect > 0 ? aspect : 4.0f / 3.0f) + 0.5f), 480, settings.fullscreen, &why, hidden,
+        folder / "window.txt");
     if (!window) {
         std::fprintf(stderr, "qilin_menu_preview: no window: %s\n", why.c_str());
         return 77;  // nothing to show it on: skipped, not failed
     }
     platform::Input input;
-    input.start();
+    if (input.start()) input.add_mappings(folder / "gamecontrollerdb.txt");
 
     gfx::Config gc;
     gc.width = kWidth;

@@ -16,6 +16,7 @@
 // Runtime code: no std::format.
 #include <algorithm>
 #include <atomic>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -155,8 +156,22 @@ void crashed(int sig, siginfo_t* info, void*) {
         std::fprintf(stderr, "qilin: std::terminate was called\n");
     }
     std::fflush(nullptr);
+#if defined(_MSC_VER)
+    std::signal(SIGABRT, SIG_DFL);  // (said already: not again by aborted)
+#endif
     std::abort();
 }
+
+#if defined(_MSC_VER)
+// Microsoft's runtime keeps std::set_terminate's handler for each thread by
+// itself, so an exception nobody caught on any thread but the first (the
+// renderer's, the mixer's, a guest thread's) ended the program without a
+// word in the log. Its std::terminate aborts, and that signal is the whole
+// program's. An abort without an exception has had its line said.
+void aborted(int) {
+    if (std::current_exception()) terminated();
+}
+#endif
 
 }  // namespace
 
@@ -169,6 +184,14 @@ void announce_build(const char* title) {
     // Said once, by platform::ios::start, after it has put stdout where it
     // stays (log.txt, or the console with QILIN_LOG=console).
 #else
+    // Each line to the log as it's said: into a file stdout is written 4 KB
+    // at a time, and a game ended from the task manager (or by a driver that
+    // took the process with it) lost the lines a report needs, the last.
+#if defined(_WIN32)
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // (line buffering is full buffering there)
+#else
+    std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
+#endif
     std::printf("%s\n", g_build_line);
     std::fflush(stdout);
     say_build_line(stderr);
@@ -177,6 +200,9 @@ void announce_build(const char* title) {
 
 void report_crashes() {
     std::set_terminate(terminated);
+#if defined(_MSC_VER)
+    std::signal(SIGABRT, aborted);
+#endif
 #if defined(_WIN32)
     const LPTOP_LEVEL_EXCEPTION_FILTER before = SetUnhandledExceptionFilter(crashed);
     if (before != crashed) g_runtime_filter = before;

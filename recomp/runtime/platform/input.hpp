@@ -22,6 +22,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,11 @@ public:
     bool start();
     ~Input();
 
+    // Mappings for controllers SDL doesn't know, from a file in SDL's
+    // gamecontrollerdb.txt form (the data folder's): how many it took for
+    // this system, or -1 when there is no such file or it can't be read.
+    // A joystick already connected that it makes a gamepad is taken at once.
+    int add_mappings(const std::filesystem::path& file);
     void on_event(const SDL_Event& e);  // connections, removals and the window's focus; the window forwards relevant events
 
     PadState state(uint32_t port) const;  // as of the last events handled
@@ -127,6 +133,10 @@ private:
     std::array<std::vector<int>, kControlCount> keys_;  // SDL scancodes
     PadMap pad_ = default_pad_map();
     std::vector<uint32_t> unused_;  // controllers past the fourth, already said so in the log
+    std::vector<uint32_t> unknown_;  // joysticks without a gamepad mapping, already said so in the log
+    mutable std::array<std::atomic<uint16_t>, kPorts> pad_held_{};  // each port's remapped buttons last read (remap_pad's held)
+    mutable std::atomic<bool> alt_enter_{false};  // Enter went down with Alt (the full screen's) and isn't let go yet
+    void say_unknown(uint32_t id);
     void attach(uint32_t id);
     void detach(uint32_t id);
     bool any_sdl_pad() const;  // a gamepad is open through SDL (Windows' XInput is read directly only when none is)
@@ -139,9 +149,11 @@ bool hold_key(const std::string& name, bool down);
 
 // A controller's state with its controls moved as `map` has them: control c
 // reads the controller's own control map[c] (none: idle). A button pressed
-// by a stick direction or trigger needs it pushed a quarter of the way; a
-// stick direction or trigger pressed by a button is pushed fully.
-PadState remap_pad(const PadState& raw, const PadMap& map);
+// by a stick direction or trigger needs it pushed a quarter of the way, and
+// is let go below three sixteenths (`held`: the buttons pressed at the last
+// read), so one resting at the line doesn't chatter; a stick direction or
+// trigger pressed by a button is pushed fully.
+PadState remap_pad(const PadState& raw, const PadMap& map, uint16_t held = 0);
 // A controller's state as the controls it presses (bit c: Control c): a
 // button, a stick pushed most of the way one way, an analog button or
 // trigger pressed most of the way. What the settings menu binds.

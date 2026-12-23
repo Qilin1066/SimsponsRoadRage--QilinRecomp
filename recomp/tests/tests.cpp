@@ -356,6 +356,21 @@ std::vector<uint8_t> make_xbe() {
         0xC3,                          // 12147 ret
     };
     std::memcpy(&d[0x1520], leafcalls, sizeof leafcalls);
+    // 12150: float compares' conditions (plan_fusion), and the 32-bit divides.
+    const uint8_t floats[] = {
+        0x0F, 0x2E, 0xC1,  // 12150 ucomiss xmm0, xmm1
+        0x76, 0x01,        // 12153 jbe 12156         !(a > b), unordered too
+        0x40,              // 12155 inc eax
+        0x0F, 0x2E, 0xC1,  // 12156 ucomiss xmm0, xmm1
+        0x9F,              // 12159 lahf
+        0xF6, 0xC4, 0x44,  // 1215A test ah, 0x44     the compilers' float equality
+        0x7A, 0x01,        // 1215D jp 12160
+        0x42,              // 1215F inc edx
+        0xF7, 0xF1,        // 12160 div ecx
+        0xF7, 0xF9,        // 12162 idiv ecx
+        0xC3,              // 12164 ret
+    };
+    std::memcpy(&d[0x1550], floats, sizeof floats);
     return d;
 }
 
@@ -1613,7 +1628,7 @@ int main(int argc, char** argv) {
             CHECK(r->contains("{ const double v_ = fr7; fr6 = v_; rtag |= 0x40u; }"));  // fld st0
             CHECK(r->contains("fr7 = rt::fadd<3u>(fpcw, fr7, fr6);") && r->contains("rtag &= 0xBFu;"));  // both narrow (fld st0 copies)
             CHECK(r->contains("const double a_ = fr6, b_ = fr7;"));
-            CHECK(r->contains("zf = un_ || a_ == b_;") && r->contains("cf = un_ || a_ < b_;"));
+            CHECK(r->contains("k_be = !(a_ > b_);") && !r->contains("cf = !("));  // jbe fused: the compare makes its condition (unordered: taken)
             CHECK(r->contains("fr7 = rt::dfrom(rt::dbits(fr7) ^ 0x8000000000000000ull);"));
             // The return value stays on the x87 stack: TOP one below the base, the tags shifted by one.
             CHECK(r->contains("esp += 4u; c.esp = esp; c.st[(fb + 6u) & 7u] = fr6; c.st[(fb + 7u) & 7u] = fr7; "
@@ -1951,6 +1966,18 @@ int main(int argc, char** argv) {
         }
     }
     {
+        Function fl;
+        fl.start = 0x12150;
+        fl.insns = {0x12150, 0x12153, 0x12155, 0x12156, 0x12159, 0x1215A, 0x1215D, 0x1215F, 0x12160, 0x12162, 0x12164};
+        auto r = lifter.lift(fl);
+        CHECK(r.has_value());
+        if (r) {
+            CHECK(r->contains("k_be = !(a > b);") && r->contains("if (k_be) { goto L_00012156; }"));  // ucomiss; jbe
+            CHECK(r->contains("k_feq = a == b;") && r->contains("pf = !k_feq;"));  // ucomiss; lahf; test ah, 0x44
+            CHECK(r->contains("rt::div32(eax, edx, ecx, 0x12160u);") && r->contains("rt::idiv32(eax, edx, ecx, 0x12162u);"));
+        }
+    }
+    {
         // Lifter::close: a function's registers with its callees', transitively;
         // a callee with no lifted body, or one calling through dispatch: all.
         std::unordered_map<uint32_t, Lifter::Refs> refs;
@@ -2148,6 +2175,37 @@ int main(int argc, char** argv) {
     CHECK(rt::cvtt_f32_i32(3e9f) == 0x80000000u);
     CHECK(rt::cvtt_f32_i32(-2147483648.0f) == 0x80000000u);  // exactly INT_MIN: representable
     CHECK(rt::cvt_f32_i32(2.5f) == 2 && rt::cvt_f32_i32(3.5f) == 4);  // round half to even
+    {
+        // div and idiv r/m32: the 32-bit fast path (edx the extension of eax)
+        // and the 64-bit dividend agree with the CPU, and #DE where it traps.
+        auto traps = [](auto&& divide) {
+            try {
+                divide();
+            } catch (const std::runtime_error&) {
+                return true;
+            }
+            return false;
+        };
+        uint32_t eax = 100, edx = 0;
+        rt::div32(eax, edx, 7, 0);
+        CHECK(eax == 14 && edx == 2);
+        eax = 0, edx = 1;  // 2^32 / 3
+        rt::div32(eax, edx, 3, 0);
+        CHECK(eax == 0x55555555u && edx == 1);
+        CHECK(traps([] { uint32_t a = 1, d = 0; rt::div32(a, d, 0, 0); }));
+        CHECK(traps([] { uint32_t a = 0, d = 5; rt::div32(a, d, 5, 0); }));  // quotient past 32 bits
+        eax = uint32_t(-100), edx = UINT32_MAX;
+        rt::idiv32(eax, edx, 7, 0);
+        CHECK(int32_t(eax) == -14 && int32_t(edx) == -2);  // truncated, the remainder takes the dividend's sign
+        eax = 0, edx = UINT32_MAX;  // -2^32 / 2
+        rt::idiv32(eax, edx, 2, 0);
+        CHECK(eax == 0x80000000u && edx == 0);
+        CHECK(traps([] { uint32_t a = 0x80000000u, d = UINT32_MAX; rt::idiv32(a, d, UINT32_MAX, 0); }));  // INT_MIN / -1
+        CHECK(traps([] { uint32_t a = 0, d = 1; rt::idiv32(a, d, 1, 0); }));  // 2^32: past int32
+        CHECK(traps([] { uint32_t a = 0, d = 0; rt::idiv32(a, d, 0, 0); }));
+        // The host's square root, x86's default NaN for a negative operand.
+        CHECK(rt::sqrtss(rt::u32(-4.0f)) == 0xFFC00000u && rt::sqrtss(rt::u32(16.0f)) == rt::u32(4.0f));
+    }
     {
         const uint32_t one = rt::u32(1.0f), nan = 0x7FC00000u, pz = 0, nz = 0x80000000u;
         CHECK(rt::cmpss<0>(pz, nz) == UINT32_MAX && rt::cmpss<1>(pz, one) == UINT32_MAX &&

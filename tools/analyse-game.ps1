@@ -135,6 +135,19 @@ if ($onWindows) {
 
 if ($Pull) {
     Write-Host "== Getting the latest code" -ForegroundColor Cyan
+    # Each reason a pull can't be done, said as it is (git's own words to a
+    # redirected error stream would end the script in Windows PowerShell).
+    $ErrorActionPreference = "Continue"
+    $said = ((& git -C $root rev-parse --is-inside-work-tree 2>&1 | ForEach-Object { "$_" }) -join "`n")
+    $inside = $LASTEXITCODE
+    & git -C $root rev-parse --abbrev-ref --symbolic-full-name "@{u}" 2>&1 | Out-Null
+    $upstream = $LASTEXITCODE
+    $ErrorActionPreference = "Stop"
+    if ($inside -ne 0 -and $said -match "dubious ownership") {
+        throw "Git won't use this folder, because another Windows account owns it. To allow it, run: git config --global --add safe.directory `"$($root.Replace('\', '/'))`""
+    }
+    if ($inside -ne 0) { throw "this folder isn't a git clone (a downloaded .zip, say), so it can't update itself: get the project with 'git clone', or download the latest again." }
+    if ($upstream -ne 0) { throw "this clone's branch follows no branch on GitHub, so there's nothing to pull: 'git checkout main' first." }
     & git -C $root pull --ff-only
     if ($LASTEXITCODE -ne 0) { throw "git pull failed (exit code $LASTEXITCODE). If you changed files in the project folder, that's why." }
 }

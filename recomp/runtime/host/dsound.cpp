@@ -340,7 +340,8 @@ uint64_t audio_now() {
 void mix_block(DirectSound& d, uint32_t n) {
     d.bins.clear(n);
     for (auto& [addr, b] : d.buffers) b->voice.mix(d.mem, d.mem_size, d.bins, n);
-    audio::saturate(d.bins, 0, audio::kMixBinCount);  // the voice processor's 24-bit mix buffer
+    for (uint32_t used = d.bins.used; used; used &= used - 1)
+        audio::saturate(d.bins, uint32_t(std::countr_zero(used)), 1);  // the voice processor's 24-bit mix buffer (zeros stay as they are)
     static constexpr uint32_t kXtlkTo[4] = {audio::kFrontLeft, audio::kBackLeft, audio::kFrontRight, audio::kBackRight};
     // PAL's 3D table at 0x256544 lists the left pair before the right as
     // 6, 8, 7, 9, followed by the room send on bin 10.
@@ -384,11 +385,14 @@ void mix_block(DirectSound& d, uint32_t n) {
     }
 }
 
-// Brings the mix up to now (the lock held).
+// Brings the mix up to now (the lock held), in the APU's own steps of 32
+// frames (0.67 ms): what a call changes is heard from the next one. Each of
+// the game's calls mixed the frame or two since the last, a block at nearly
+// the cost of 32 frames for every voice, on the game's own thread.
 void catch_up() {
     DirectSound& d = ds();
     if (!d.object) return;
-    uint64_t target = audio_now();
+    uint64_t target = audio_now() & ~uint64_t(31);
     // The PC slept: the sound goes on from where it was. Mixing the hours it
     // was away held the lock, and with it the game, for minutes.
     if (const auto gap = std::chrono::duration<double>(double(target > d.mixed ? target - d.mixed : 0) / audio::kOutputRate);
@@ -1472,13 +1476,26 @@ void pause_audio(bool paused) {
         catch_up();
         d.paused_at = host::clock::now();
         d.paused = true;
-        if (d.out)  // down to silence, not cut off
-            if (const std::vector<float>& tail = d.gain.stop(); !tail.empty()) d.out->push(tail.data(), audio::OutputGain::kRamp);
+        if (d.out)  // down to silence, not cut off (a tail of the layout playing: it may have changed since)
+            if (const std::vector<float>& tail = d.gain.stop(); tail.size() == size_t(audio::OutputGain::kRamp) * d.out->channels())
+                d.out->push(tail.data(), audio::OutputGain::kRamp);
     } else {
         d.epoch += host::clock::now() - d.paused_at;
         d.paused = false;
         if (d.out) d.out->prime();
     }
+}
+
+// The sound's device or layout changed in the settings menu: opened again at
+// once (under the mixer's lock: a block is mixed whole for one layout). They
+// took effect only at the next start.
+void set_audio_device(const std::string& device) {
+    Lock lock_(ds().m);
+    if (ds().out) ds().out->select_device(device);
+}
+void set_audio_channels(uint32_t channels) {
+    Lock lock_(ds().m);
+    if (ds().out) ds().out->select_channels(channels);
 }
 
 void pump_audio(rt::Context&) {

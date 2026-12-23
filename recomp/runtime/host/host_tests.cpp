@@ -821,6 +821,21 @@ int main(int argc, char** argv) {
         const uint32_t fresh = g.u32(handle);
         CHECK(g.call("NtQueryDirectoryFile", {fresh, 0, 0, 0, iosb, buf, 0x200, 1, none, 0}) == 0xC000000F);
         CHECK(g.call("NtClose", {fresh}) == 0);
+        // The host's own files and names no FATX disk holds aren't listed:
+        // Finder's, Explorer's, the runtime's temporaries, over 42 characters.
+        for (const char* junk : {".DS_Store", "._Common.dat", "desktop.ini", "Thumbs.db", ".qilin.tmp.write.1.2"})
+            std::ofstream(root / "disc" / "Bundles" / junk, std::ios::binary) << "x";
+        std::ofstream(root / "disc" / "Bundles" / std::string(43, 'n'), std::ios::binary) << "x";
+        {
+            CHECK(g.call("NtOpenFile", {handle, 0x80100001, g.attributes("\\Device\\CdRom0\\bundles"), iosb, 3, 0x21}) == 0);
+            const uint32_t listing = g.u32(handle), all = g.object_string("*");
+            std::vector<std::string> names;
+            for (uint32_t restart = 1; g.call("NtQueryDirectoryFile", {listing, 0, 0, 0, iosb, buf, 0x200, 1, restart ? all : 0, restart}) == 0; restart = 0)
+                names.emplace_back(reinterpret_cast<const char*>(g.ram.get() + buf + 64), g.u32(buf + 60));
+            CHECK(std::ranges::find(names, "Common.dat") != names.end());
+            CHECK(std::ranges::none_of(names, [](const std::string& n) { return n.starts_with('.') || n == "desktop.ini" || n == "Thumbs.db" || n.size() > 42; }));
+            CHECK(g.call("NtClose", {listing}) == 0);
+        }
 
         // The hard disk: create, write, close, and the file is on the host.
         CHECK(g.call("NtCreateFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition1\\save.dat"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
@@ -850,6 +865,38 @@ int main(int argc, char** argv) {
         }
         CHECK(g.call("NtQueryFullAttributesFile", {g.attributes("\\Device\\Harddisk0\\Partition1\\nosave.dat"), buf}) == 0xC0000034);
         CHECK(g.call("NtQueryFullAttributesFile", {g.attributes("\\Device\\Harddisk0\\Partition1\\save.dat\\x"), buf}) == 0xC0000103);
+
+        // MoveFile (FileRenameInformation): to a free name; onto another only
+        // with ReplaceIfExists; never to another partition.
+        {
+            const auto rename_info = [&](const std::string& to, bool replace) {
+                const uint32_t info = g.alloc(16), name = g.object_string(to);
+                g.put32(info, replace ? 1 : 0);
+                g.put32(info + 4, 0);
+                g.put32(info + 8, g.u32(name));
+                g.put32(info + 12, g.u32(name + 4));
+                return info;
+            };
+            CHECK(g.call("NtCreateFile", {handle, 0xC0110000, g.attributes("\\Device\\Harddisk0\\Partition1\\move.dat"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+            const uint32_t mv = g.u32(handle);
+            CHECK(g.call("NtWriteFile", {mv, 0, 0, 0, iosb, text, 3, 0}) == 0);
+            CHECK(g.call("NtSetInformationFile", {mv, iosb, rename_info("\\Device\\Harddisk0\\Partition1\\save.dat", false), 16, 10}) == 0xC0000035);
+            CHECK(g.call("NtSetInformationFile", {mv, iosb, rename_info("\\Device\\Harddisk0\\Partition2\\moved.dat", false), 16, 10}) == 0xC00000D4);
+            CHECK(g.call("NtSetInformationFile", {mv, iosb, rename_info("\\Device\\Harddisk0\\Partition1\\moved.dat", false), 16, 10}) == 0);
+            CHECK(g.call("NtWriteFile", {mv, 0, 0, 0, iosb, text, 3, 0}) == 0);  // still writes, to the file under its new name
+            CHECK(g.call("NtClose", {mv}) == 0);
+            host::finish_file_work();
+            CHECK(!fs::exists(root / "hdd" / "partition1" / "move.dat"));
+            std::string moved;
+            std::getline(std::ifstream(root / "hdd" / "partition1" / "moved.dat", std::ios::binary), moved);
+            CHECK(moved == "abcabc");
+            CHECK(g.call("NtOpenFile", {handle, 0x00110000, g.attributes("\\Device\\Harddisk0\\Partition1\\moved.dat"), iosb, 7, 0x60}) == 0);
+            const uint32_t to_rename = g.u32(handle);
+            CHECK(g.call("NtSetInformationFile", {to_rename, iosb, rename_info("\\Device\\Harddisk0\\Partition1\\gone.dat", true), 16, 10}) == 0);
+            CHECK(g.call("NtClose", {to_rename}) == 0);
+            CHECK(fs::exists(root / "hdd" / "partition1" / "gone.dat") && !fs::exists(root / "hdd" / "partition1" / "moved.dat"));
+            fs::remove(root / "hdd" / "partition1" / "gone.dat");
+        }
 
         // The save history: five copies from before each change, one per
         // handle however many writes it makes, the newest 1.bin.
@@ -1614,9 +1661,13 @@ int main(int argc, char** argv) {
             const host::PackImage* p = packs.replacement(name, true);
             CHECK(p && p->width == 4 && p->height == 2 && p->levels == 3 && p->pixels == px);
             CHECK(packs.replaced() == 1);
+            // Dumping switched on alone: the textures are decoded again (a new
+            // generation), the replacements read so far kept.
+            packs.configure(dir / "load", dir / "dump2");
+            CHECK(packs.update() && packs.dumping() && packs.has(name) && packs.ready(name) && packs.generation() == 3);
             // Reload: what was read is dropped, the folder read again.
             packs.reload();
-            CHECK(packs.update() && packs.has(name) && !packs.ready(name) && packs.generation() == 3);
+            CHECK(packs.update() && packs.has(name) && !packs.ready(name) && packs.generation() == 4);
             // A file that isn't a PNG: said in the log, the game's own texture stays.
             std::filesystem::remove(dir / "load" / "sub" / name, ec);
             if (std::FILE* f = qilin::open_file(dir / "load" / name, "wb")) {
