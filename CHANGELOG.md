@@ -13,6 +13,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The Simpsons: Hit & Run's USA/Japan release (VU-021, version 1) can be built and played, beside the European one. The two share their saves. Experimental, as the European one is.
 - Android: **Back up saves** and **Restore saves** take the saves off the device and put them back, from a PC too. **Stop** ends a copy or a build, a disc image split in parts can be chosen, and **Save troubleshooting log** has the game's own messages.
 - Android: the one app builds and plays every supported game, not Road Rage alone. Add a disc and the app sees which game it is; several can be installed side by side, and removing one keeps its saves. A disc image needs room for one copy instead of two, copying and building go on while you use another app, a stopped build carries on where it was, and a backup holds every game's saves.
+- **F12**, or a button on the **Display** page, saves a screenshot in the data folder's `screenshots`, without the menu.
+- **Controls**: the keyboard can be player 2, 3 or 4 while controller 1 is connected, the sticks have a sensitivity, and **Try it** lets the rumble's strength be felt.
+- **Game → Pause when I leave the window**, off by default, pauses the game when another window takes the focus or controller 1 is unplugged.
 
 ### Changed
 
@@ -62,6 +65,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: leaving the app during a game no longer risks ending it, and the game's clocks, sound and rumble stand still until you come back.
 - A controller connected as controller 1 while the game holds a rumble takes it up.
 - A **Sound device** chosen while no device can be opened is no longer forgotten: the game keeps trying it.
+- Opening a list in the settings menu no longer ends the game on some graphics cards with vsync and low latency on, as they are by default.
+- Alt+Enter with the settings menu open changes only full screen, and no longer presses the item chosen too. A key in `roadrage.ini` that the program keeps for itself is named in the log.
 
 - Graphics: the game no longer quits when the screen is switched off, the driver restarts or a remote session takes over (it waits up to 30 seconds for the window to come back). The picture fills 16:9 and other screens to the exact pixel, and thin lines no longer flicker when the render resolution is above the window's. Textures stay sharp under FSR 3 and use the game's own anisotropic filtering. Decals and shadows no longer fight with the surfaces under them on high-precision depth buffers. A minimised game drops to 30 fps instead of running flat out. Video memory is freed when SMAA, FSR or frame generation is turned off and after a screenshot, and running low on it no longer ends the run in several more places. On NVIDIA, quitting right after starting no longer crashes, and the pipeline cache is written only when it has changed.
 - Texture packs: large replacements no longer shimmer in the distance, turning texture dumping on or off no longer reloads the whole pack, and a scene with many replacements no longer hitches.
