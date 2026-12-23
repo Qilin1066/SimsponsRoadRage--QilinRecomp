@@ -9,6 +9,7 @@
 #include "crash_tag_team_racing_build.hpp"
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
+#include "hit_and_run_usa_build.hpp"
 #include "scarface_build.hpp"
 #include "xapi_startup.hpp"
 
@@ -82,6 +83,11 @@ void register_crash_tag_team_racing_natives() {
 
 void register_hit_and_run_bink() {
     using namespace hit_and_run;
+    register_hle(kBinkMmxProbe, "Bink MMX probe", cached_bink_probe<kBinkHasMmx, kBinkUseMmx>);
+}
+
+void register_hit_and_run_usa_bink() {
+    using namespace hit_and_run_usa;
     register_hle(kBinkMmxProbe, "Bink MMX probe", cached_bink_probe<kBinkHasMmx, kBinkUseMmx>);
 }
 

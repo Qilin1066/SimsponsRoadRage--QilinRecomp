@@ -512,6 +512,27 @@ void test_identify() {
     hit_and_run.back() ^= 1;
     CHECK(id_xbe(hit_and_run, "", profile).code == 3);
 
+    // Its USA/Japan release: the same title ID, told apart by the hash, and
+    // by the build date where the executable is neither recorded copy.
+    CHECK(find_game_build("hit-and-run-usa") == &kHitAndRunUsa);
+    CHECK(find_game_hash(kHitAndRunUsa.sha256) == &kHitAndRunUsa);
+    CHECK(find_game_hash(kHitAndRunUsa.alternate_sha256) == &kHitAndRunUsa);
+    CHECK(!kHitAndRun.matches_hash(kHitAndRunUsa.sha256) && !kHitAndRunUsa.matches_hash(kHitAndRun.sha256));
+    CHECK(is_hit_and_run(kHitAndRun) && is_hit_and_run(kHitAndRunUsa) && !is_hit_and_run(kRoadRage));
+    const auto hit_and_run_usa = with(kHitAndRunUsa.title_id, kHitAndRunUsa.timestamp, 3);
+    CHECK(&detect_build(hit_and_run_usa) == &kHitAndRunUsa);
+    CHECK(&detect_build(hit_and_run) == &kHitAndRun);
+    CHECK(&detect_build(with(kHitAndRun.title_id, 1, 4)) == &kHitAndRun);
+    i = id_xbe(hit_and_run_usa, "", kHitAndRun);
+    CHECK(i.code == 3 && i.message.contains("but another release of it") && i.message.contains("24 July 2003"));
+    i = id_xbe(hit_and_run_usa, "", kHitAndRunUsa);
+    CHECK(i.code == 3 && i.message.contains(std::string("Expected SHA-256: ") + std::string(kHitAndRunUsa.sha256)));
+    profile = kHitAndRunUsa;
+    profile.sha256 = "";
+    const auto usa_hash = sha256_hex(hit_and_run_usa);
+    profile.alternate_sha256 = usa_hash;
+    CHECK(id_xbe(hit_and_run_usa, "", profile).ok);
+
     // Another game, named from its certificate.
     i = id_xbe(with(0x4D530053u, b.timestamp, 1), "");
     CHECK(i.code == 3 && !i.ok && i.id == "MS-083" && i.title == "T\xF0\x9F\x98\x80 (USA)");

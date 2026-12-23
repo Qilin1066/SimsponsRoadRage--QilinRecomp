@@ -25,8 +25,6 @@ namespace qilin {
 
 namespace fs = std::filesystem;
 
-const SupportedBuild& detect_build(const std::vector<uint8_t>& bytes);
-
 namespace {
 
 constexpr std::string_view kExtract =
@@ -355,9 +353,13 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, 
 
 const SupportedBuild& detect_build(const std::vector<uint8_t>& bytes) {
     if (const SupportedBuild* build = find_game_hash(sha256_hex(bytes))) return *build;
-    if (const auto xbe = Xbe::parse(bytes))
+    if (const auto xbe = Xbe::parse(bytes)) {
+        // Releases of one game share its title ID: the one built at that time, else the game's first.
+        for (const SupportedBuild* candidate : kGameBuilds)
+            if (candidate->title_id == xbe->cert.title_id && candidate->timestamp == xbe->timestamp) return *candidate;
         for (const SupportedBuild* candidate : kGameBuilds)
             if (candidate->title_id == xbe->cert.title_id) return *candidate;
+    }
     return kRoadRage;
 }
 

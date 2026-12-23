@@ -27,6 +27,8 @@
 #include <string>
 #include <unordered_map>
 
+#include "hit_and_run_build.hpp"
+#include "hit_and_run_usa_build.hpp"
 #include "host.hpp"
 #include "input.hpp"
 #include "sched.hpp"
@@ -261,19 +263,37 @@ void register_crash_tag_team_racing_xinput(platform::Input* input) {
 }
 
 void register_hit_and_run_xinput(platform::Input* input) {
+    using namespace hit_and_run;
     g_input = input;
-    g_gamepad = 0x269714;
-    g_set_last_error = 0x1260CD;
-    register_hle(0x26A79C, "XInitDevices", x_init_devices);  // jump to the public entry
-    register_hle(0x269BD3, "XInitDevices", x_init_devices);
-    register_hle(0x26A7A1, "XGetDevices", x_get_devices);
-    register_hle(0x26A7C3, "XGetDeviceChanges", x_get_device_changes);
-    register_hle(0x26A672, "XInputOpen", x_input_open);
-    register_hle(0x26A6C8, "XInputClose", x_input_close);
-    register_hle(0x26A6D4, "XInputGetState", x_input_get_state);
-    register_hle(0x26A747, "XInputSetState", x_input_set_state);
-    register_hle(0x26ACE5, "XMountMUA", x_mount_mu);
-    register_hle(0x26AE17, "XUnmountMU", x_unmount_mu);
+    g_gamepad = kXppGamepad;
+    g_set_last_error = kXapiSetLastError;
+    register_hle(kXInitDevicesJump, "XInitDevices", x_init_devices);
+    register_hle(kXInitDevices, "XInitDevices", x_init_devices);
+    register_hle(kXGetDevices, "XGetDevices", x_get_devices);
+    register_hle(kXGetDeviceChanges, "XGetDeviceChanges", x_get_device_changes);
+    register_hle(kXInputOpen, "XInputOpen", x_input_open);
+    register_hle(kXInputClose, "XInputClose", x_input_close);
+    register_hle(kXInputGetState, "XInputGetState", x_input_get_state);
+    register_hle(kXInputSetState, "XInputSetState", x_input_set_state);
+    register_hle(kXMountMuA, "XMountMUA", x_mount_mu);
+    register_hle(kXUnmountMu, "XUnmountMU", x_unmount_mu);
+}
+
+void register_hit_and_run_usa_xinput(platform::Input* input) {
+    using namespace hit_and_run_usa;
+    g_input = input;
+    g_gamepad = kXppGamepad;
+    g_set_last_error = kXapiSetLastError;
+    register_hle(kXInitDevicesJump, "XInitDevices", x_init_devices);
+    register_hle(kXInitDevices, "XInitDevices", x_init_devices);
+    register_hle(kXGetDevices, "XGetDevices", x_get_devices);
+    register_hle(kXGetDeviceChanges, "XGetDeviceChanges", x_get_device_changes);
+    register_hle(kXInputOpen, "XInputOpen", x_input_open);
+    register_hle(kXInputClose, "XInputClose", x_input_close);
+    register_hle(kXInputGetState, "XInputGetState", x_input_get_state);
+    register_hle(kXInputSetState, "XInputSetState", x_input_set_state);
+    register_hle(kXMountMuA, "XMountMUA", x_mount_mu);
+    register_hle(kXUnmountMu, "XUnmountMU", x_unmount_mu);
 }
 
 void register_dark_summit_xinput(platform::Input* input) {

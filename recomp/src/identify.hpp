@@ -67,6 +67,11 @@ Identity identify(const std::filesystem::path& input, std::string_view want = {}
 Identity identify_xbe(std::span<const uint8_t> xbe, std::string_view missing, const SupportedBuild& build = kRoadRage,
                       std::string_view kind = {}, std::span<const game::BuildDescription> releases = game::kBuilds);
 
+// The registered build an XBE is by its SHA-256; else the game its title ID
+// names, in the release built at its timestamp or that game's first; else
+// Road Rage.
+const SupportedBuild& detect_build(const std::vector<uint8_t>& bytes);
+
 std::string to_json(const Identity& identity);
 
 struct DiscMatch {

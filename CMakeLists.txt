@@ -622,6 +622,7 @@ endfunction()
 qilin_bringup_runner(dark_summit dark-summit "Dark Summit")
 qilin_bringup_runner(crash_tag_team_racing crash-tag-team-racing "Crash Tag Team Racing")
 qilin_bringup_runner(hit_and_run hit-and-run "The Simpsons: Hit & Run")
+qilin_bringup_runner(hit_and_run_usa hit-and-run-usa "The Simpsons: Hit & Run (USA, Japan)")
 if(Python3_Interpreter_FOUND AND TARGET hit_and_run)
     add_test(NAME qilin_runner_command_validation COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/command_validation_test.py runner $<TARGET_FILE:hit_and_run>)

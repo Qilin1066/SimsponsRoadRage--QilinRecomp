@@ -172,6 +172,7 @@ void register_d3d(const D3dConfig& config);
 void register_dark_summit_d3d(const D3dConfig& config);
 void register_crash_tag_team_racing_d3d(const D3dConfig& config);
 void register_hit_and_run_d3d(const D3dConfig& config);
+void register_hit_and_run_usa_d3d(const D3dConfig& config);
 void register_scarface_d3d(const D3dConfig& config);
 const D3dConfig& d3d_config();
 // The Direct3D device destroyed (the menu, then the renderer: its worker
@@ -213,6 +214,7 @@ void set_game_aspect(const rt::Mem& m, float aspect, bool running);
 // Before the cameras' SetFOV (game_hooks.cpp): widens its field of view.
 void projection_built(rt::Context& c);
 // H&R's Pure3D camera setter computes projection and culling together.
+void hit_and_run_select_release(bool usa);  // whose world layer the view hooks below look for: the USA/Japan release's, or PAL's
 void hit_and_run_projection_built(rt::Context& c);
 void hit_and_run_projection_finished(rt::Context& c);
 void hit_and_run_camera_apply(rt::Context& c);
@@ -244,6 +246,7 @@ void shutdown_dsound();
 void register_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_dark_summit_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_hit_and_run_dsound(const std::string& dump_wav, platform::AudioOut* out);
+void register_hit_and_run_usa_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_crash_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_scarface_dsound(const std::string& dump_wav, platform::AudioOut* out);
 // Brings the mix up to now (DirectSound calls do this too); Swap calls it, so
@@ -273,6 +276,7 @@ void register_game_natives();
 void register_debug_output(uint32_t address);
 void register_dark_summit_natives();
 void register_hit_and_run_bink();
+void register_hit_and_run_usa_bink();
 void register_scarface_bink();
 void register_crash_tag_team_racing_natives();
 // A file the game may ask for that the disc doesn't have, and the one in
@@ -284,6 +288,7 @@ void register_xinput(platform::Input* input);
 void register_crash_tag_team_racing_xinput(platform::Input* input);
 void register_dark_summit_xinput(platform::Input* input);
 void register_hit_and_run_xinput(platform::Input* input);
+void register_hit_and_run_usa_xinput(platform::Input* input);
 void register_scarface_xinput(platform::Input* input);
 
 // Scripted controller presses (qilin_run --press), on port 1 over whatever

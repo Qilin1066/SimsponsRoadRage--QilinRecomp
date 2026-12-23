@@ -38,6 +38,7 @@
 #include "gfx.hpp"
 #include "host.hpp"
 #include "hit_and_run_build.hpp"
+#include "hit_and_run_usa_build.hpp"
 #include "xapi_startup.hpp"
 #include "input.hpp"
 #include "sched.hpp"
@@ -97,7 +98,12 @@ constexpr RunnerProfile kRunnerProfiles[] = {
      host::register_crash_tag_team_racing_xinput, host::register_crash_dsound},
     {kHitAndRun, host::register_hit_and_run_bink, host::register_hit_and_run_d3d,
      host::register_hit_and_run_xinput, host::register_hit_and_run_dsound,
-     0x126B7A, host::xapi_flat_startup<0x35DAE0>, 0x20B17E, hit_and_run::kXapiVerifyMedia},
+     hit_and_run::kXapiStartup, host::xapi_flat_startup<hit_and_run::kXapiStartupState>, hit_and_run::kOutputDebugString,
+     hit_and_run::kXapiVerifyMedia},
+    {kHitAndRunUsa, host::register_hit_and_run_usa_bink, host::register_hit_and_run_usa_d3d,
+     host::register_hit_and_run_usa_xinput, host::register_hit_and_run_usa_dsound,
+     hit_and_run_usa::kXapiStartup, host::xapi_flat_startup<hit_and_run_usa::kXapiStartupState>, hit_and_run_usa::kOutputDebugString,
+     hit_and_run_usa::kXapiVerifyMedia},
     {kScarface, host::register_scarface_bink, host::register_scarface_d3d,
      host::register_scarface_xinput, host::register_scarface_dsound,
      0x235B8C, host::xapi_flat_startup<0x4C5ED8>, 0x309380},
@@ -119,6 +125,13 @@ struct ShaderWarmup {
 // Each route is tied to the exact executable checked before running it.
 // Change the revision when the routes change so existing installs can warm them once.
 constexpr std::string_view kShaderWarmupRevision = "1";
+// Both releases reach the opening scene at the same frames.
+constexpr const char* kHitAndRunWarmup =
+    "500:start+a/5,590:start+a/5,680:start+a/5,770:start+a/5,860:start+a/5,950:start+a/5,"
+    "1040:start+a/5,1130:start+a/5,1220:start+a/5,1310:start+a/5,1400:start+a/5,1490:start+a/5,"
+    "1580:start+a/5,1670:start+a/5,1760:start+a/5,1850:start+a/5,1940:start+a/5,2030:start+a/5,"
+    "2120:start+a/5,2210:start+a/5,2300:start+a/5,2390:start+a/5,2480:start+a/5,2570:start+a/5,"
+    "2660:start+a/5,2750:start+a/5,2840:start+a/5,2930:start+a/5,3020:start+a/5,3110:start+a/5";
 constexpr ShaderWarmup kShaderWarmups[] = {
     {kRoadRage, 4200, "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,"
                      "2400:a,2700:a,3000:a,3300:a,3400:a/700", true},
@@ -126,11 +139,8 @@ constexpr ShaderWarmup kShaderWarmups[] = {
                        "360:a+start,405:a+start,460:a/20,510:a/20,560:a/20,610:a/20,650:start/30,710:start/15,"
                        "760:a/20,810:a/20", false},
     {kCrashTagTeamRacing, 400, "", false},
-    {kHitAndRun, 3200, "500:start+a/5,590:start+a/5,680:start+a/5,770:start+a/5,860:start+a/5,950:start+a/5,"
-                       "1040:start+a/5,1130:start+a/5,1220:start+a/5,1310:start+a/5,1400:start+a/5,1490:start+a/5,"
-                       "1580:start+a/5,1670:start+a/5,1760:start+a/5,1850:start+a/5,1940:start+a/5,2030:start+a/5,"
-                       "2120:start+a/5,2210:start+a/5,2300:start+a/5,2390:start+a/5,2480:start+a/5,2570:start+a/5,"
-                       "2660:start+a/5,2750:start+a/5,2840:start+a/5,2930:start+a/5,3020:start+a/5,3110:start+a/5", true},
+    {kHitAndRun, 3200, kHitAndRunWarmup, true},
+    {kHitAndRunUsa, 3200, kHitAndRunWarmup, true},
     {kScarface, 525, "80:a/15,150:a/15,225:a/15,300:a+start/15,415:a/15,520:a/15", false},
 };
 
@@ -143,11 +153,14 @@ constexpr ShaderWarmup shader_warmup(std::string_view sha256) {
 // The data folder: QILIN_SAVE_DIR as it is (the launcher passes the game's
 // own folder there, its name already added; a player's D:\Saves\RR was
 // made D:\Saves\roadrage, the launcher's crash report and the game then
-// looking in different folders), else qilin/<the build's key>.
+// looking in different folders), else qilin/<the build's key>. The two
+// releases of Hit & Run are one game with one title ID, whose saves a
+// console keeps together: both use the PAL release's folder.
 std::filesystem::path runner_data_folder() {
     const char* save_dir = std::getenv("QILIN_SAVE_DIR");
     if (save_dir && *save_dir) return platform::default_data_folder();
-    return platform::default_data_folder().parent_path() / native_path(kRunnerBuild.key);
+    constexpr std::string_view folder = is_hit_and_run(kRunnerBuild) ? kHitAndRun.key : kRunnerBuild.key;
+    return platform::default_data_folder().parent_path() / native_path(folder);
 }
 
 void push(rt::Context& c, uint32_t v) {
@@ -617,7 +630,7 @@ int main(int argc, char** argv) {
     host::register_kernel();
     if (!shader_disk && !claim_data_folder(player_data, headless)) return 5;
     if (const auto* profile = runner_profile()) {
-        constexpr bool hit_and_run_runner = kRunnerBuild.key == kHitAndRun.key;
+        constexpr bool hit_and_run_runner = is_hit_and_run(kRunnerBuild);
         static platform::Settings settings = hit_and_run_runner && !shader_disk ? platform::load_settings(player_data)
                                                                                  : platform::default_settings();
         fullscreen = fullscreen || settings.fullscreen;

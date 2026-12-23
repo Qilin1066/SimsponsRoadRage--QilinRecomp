@@ -53,6 +53,19 @@ inline constexpr SupportedBuild kHitAndRun{
     // changed from 0x7D to 0xEB. Keep existing installs working, but prefer retail.
     "7fdc528054d78dc47bf67b435563cf3f9b91f841074a872b6ee9bb3c7d7117e9",
 };
+// The same game under the same title ID, another executable. The copy at hand
+// has the media-check branch at file offset 0x115A26 changed from 0x7D to
+// 0xEB; the first hash is that copy with the byte put back, which makes its
+// .text match the SHA-1 the XBE records for it (docs/multi-game.md).
+inline constexpr SupportedBuild kHitAndRunUsa{
+    "The Simpsons: Hit & Run (USA, Japan)", "The Simpsons: Hit & Run", "VU-021", 0x56550015u, 1059018292u,
+    "hit-and-run-usa", "8524f4c650cb29f75286ae997fc83c06113ce6564ed5f58ed98f56ae5674e130", false, {"art", "scripts", "sound"},
+    "8f24bd1694298f45ae0929e32a007f6ac3eb65043f575af5cc72753ef0337ab2",
+};
+
+// Whether a build is a release of Hit & Run: they share the host's code, the
+// settings and the data folder.
+inline constexpr bool is_hit_and_run(const SupportedBuild& build) { return build.title_id == kHitAndRun.title_id; }
 
 inline constexpr std::array kGameBuilds{
     &kRoadRage,
@@ -61,6 +74,7 @@ inline constexpr std::array kGameBuilds{
     &kDarkSummit,
     &kScarface,
     &kHitAndRun,
+    &kHitAndRunUsa,
 };
 
 inline const SupportedBuild* find_game_build(std::string_view key) {

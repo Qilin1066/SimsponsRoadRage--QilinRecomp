@@ -63,6 +63,7 @@
 #include "dark_summit.hpp"
 #include "crash_tag_team_racing.hpp"
 #include "hit_and_run.hpp"
+#include "hit_and_run_usa.hpp"
 #include "scarface.hpp"
 #include "json.hpp"
 #include "lifter.hpp"
@@ -92,6 +93,7 @@ const std::vector<T>& only_supported(const std::vector<T>& v) {
 const std::vector<Range>& libraries() {
     if (g_build == &kDarkSummit) return dark_summit::kLibraries;
     if (g_build == &kHitAndRun) return hit_and_run::kLibraries;
+    if (g_build == &kHitAndRunUsa) return hit_and_run_usa::kLibraries;
     if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kLibraries;
     if (g_build == &kScarface) return scarface::kLibraries;
     return only_supported(game::kLibraries);
@@ -100,6 +102,7 @@ const std::vector<Range>& libraries() {
 std::string_view bink_data_section() {
     if (g_build == &kDarkSummit) return dark_summit::kBinkDataSection;
     if (g_build == &kHitAndRun) return hit_and_run::kBinkDataSection;
+    if (g_build == &kHitAndRunUsa) return hit_and_run_usa::kBinkDataSection;
     if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kBinkDataSection;
     if (g_build == &kScarface) return scarface::kBinkDataSection;
     return {};
@@ -107,6 +110,7 @@ std::string_view bink_data_section() {
 const std::vector<Replaced>& natives() {
     if (g_build == &kDarkSummit) return dark_summit::kNative;
     if (g_build == &kHitAndRun) return hit_and_run::kNative;
+    if (g_build == &kHitAndRunUsa) return hit_and_run_usa::kNative;
     if (g_build == &kScarface) return scarface::kNative;
     if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kNative;
     return only_supported(game::kNative);
@@ -119,6 +123,7 @@ const std::vector<uint32_t>& profile_roots() {
     if (g_build == &kDarkSummit) return dark_summit::kLiftedLibraryFunctions;
     if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::kLiftedLibraryFunctions;
     if (g_build == &kHitAndRun) return hit_and_run::kStartupRoots;
+    if (g_build == &kHitAndRunUsa) return hit_and_run_usa::kStartupRoots;
     if (g_build == &kScarface) return scarface::kLiftedLibraryFunctions;
     static const std::vector<uint32_t> none;
     return none;
@@ -135,6 +140,7 @@ Conventions conventions() {
     if (is_road_rage()) return game::conventions();
     if (g_build == &kDarkSummit) return dark_summit::conventions();
     if (g_build == &kHitAndRun) return hit_and_run::conventions();
+    if (g_build == &kHitAndRunUsa) return hit_and_run_usa::conventions();
     if (g_build == &kScarface) return scarface::conventions();
     if (g_build == &kCrashTagTeamRacing) return crash_tag_team_racing::conventions();
     return {};
@@ -158,6 +164,12 @@ CfgConfig cfg_config(const Xbe& xbe) {
         config.data_pointer_exclusions = hit_and_run::kDataPointerExclusions;
         config.early_entries = {hit_and_run::kArrayEntryDestructor};
         config.secondary_entries = hit_and_run::kSecondaryEntries;
+    }
+    if (g_build == &kHitAndRunUsa) {
+        configure_bink_callbacks(config, hit_and_run_usa::kBinkCode, hit_and_run_usa::kBinkDataSection);
+        config.data_pointer_exclusions = hit_and_run_usa::kDataPointerExclusions;
+        config.early_entries = {hit_and_run_usa::kArrayEntryDestructor};
+        config.secondary_entries = hit_and_run_usa::kSecondaryEntries;
     }
     if (g_build == &kCrashTagTeamRacing) {
         configure_bink_callbacks(config, crash_tag_team_racing::kBinkCode, crash_tag_team_racing::kBinkDataSection);
