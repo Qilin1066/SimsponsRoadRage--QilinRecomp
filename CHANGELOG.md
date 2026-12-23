@@ -38,6 +38,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage: with FSR 3 upscaling, the car's shadow is where it belongs and the pickup rings are whole.
 - Road Rage: on wide screens, Krusty is inside his television on the rating screen, messages slide in and out without a jump, and the HUD stays put when a cheat hides the map. With custom HUD placement, the destination's caption no longer appears before its picture.
 - Road Rage: the night cheat's sky stays black with a longer draw distance.
+- Road Rage: on wide screens, the clock and money stay put at GO, as their digits change, and when **GAME OVER** or **MISSION COMPLETED!** comes up, and the trip's stopwatch flies smoothly into the money.
+- Road Rage: with custom HUD placement, the clock, money and map keep their place while a passenger rides, the flag and money no longer jump under a destination's picture in a head-to-head, and the second player's map moves too.
+- Fewer hitches in Road Rage's menus, and turning SMAA or FSR off gives its video memory back.
 - Hit & Run: levels load faster at frame rates other than **Original**: a new game's first level in about 2 seconds instead of 7.5.
 - Hit & Run: the 3D view, the films and the menus reach the picture's edges, without a line at the sides. On 21:9 screens the menu's television spans the picture and **MISSION COMPLETE!** stays in one line.
 - Android: an interrupted import no longer leaves gigabytes behind, connecting a controller during a build no longer loses its progress, and a build short of memory carries on with one file at a time. Going back asks for a second press before the game ends, and uninstalling offers to keep the saves.
