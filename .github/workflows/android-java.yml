@@ -1,10 +1,11 @@
 name: Android app
 
-# Compiles the Android app's Java (tools/player-kit/android) when it changes:
-# the APK itself is only built for a release (android-apk.yml), so a mistake
-# there showed first when a release failed. The app's sources, with SDL's
-# (the release CMakeLists.txt pins) and stand-ins for the two classes Gradle
-# generates, against the platform the app is built for.
+# Compiles the Android app's Java (tools/player-kit/android) when it changes,
+# runs its tests (tools/tests/android), and links each game's library as the
+# app does: the APK itself is only built for a release (android-apk.yml), so a
+# mistake there showed first when a release failed. The app's sources, with
+# SDL's (the release CMakeLists.txt pins) and stand-ins for the two classes
+# Gradle generates, against the platform the app is built for.
 on:
   push:
     branches: ['**']
@@ -13,12 +14,22 @@ on:
       - 'tools/tests/android/**'
       - '.github/workflows/android-java.yml'
       - 'CMakeLists.txt'
+      - 'recomp/runtime/host/run.cpp'
+      - 'recomp/src/game_builds.hpp'
+      - 'tools/player-kit/games.sh'
+      - 'tools/player-kit/link_check.cpp'
+      - 'tools/player-kit/check-android-libs.py'
   pull_request:
     paths:
       - 'tools/player-kit/android/**'
       - 'tools/tests/android/**'
       - '.github/workflows/android-java.yml'
       - 'CMakeLists.txt'
+      - 'recomp/runtime/host/run.cpp'
+      - 'recomp/src/game_builds.hpp'
+      - 'tools/player-kit/games.sh'
+      - 'tools/player-kit/link_check.cpp'
+      - 'tools/player-kit/check-android-libs.py'
 
 permissions:
   contents: read
@@ -37,23 +48,41 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Compile the app's Java
+      - name: Compile and test the app's Java
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
           url="$(sed -nE 's/^ *URL (https:.*SDL3-[0-9.]+\.tar\.gz)$/\1/p' CMakeLists.txt)"
           sum="$(sed -n "/SDL3-[0-9.]*\.tar\.gz/{n;s/.*SHA256=\([0-9a-f]*\).*/\1/p;}" CMakeLists.txt)"
-          work="$RUNNER_TEMP/java" && mkdir -p "$work/sdl" "$work/stubs" "$work/classes"
+          work="$RUNNER_TEMP/java" && mkdir -p "$work/sdl"
           curl -sSfL --retry 3 --retry-all-errors -o "$work/sdl.tar.gz" "$url"
           echo "$sum  $work/sdl.tar.gz" | sha256sum -c
           tar xzf "$work/sdl.tar.gz" -C "$work/sdl" --strip-components 1
-          package=io.github.qilin1066.roadrage
-          printf 'package %s;\nfinal class BuildConfig { static final boolean DEBUG = Boolean.parseBoolean("true"); }\n' "$package" > "$work/stubs/BuildConfig.java"
-          {
-            printf 'package %s;\nfinal class R { static final class string {' "$package"
-            sed -nE "s/^ *resValue 'string', '([a-z_]+)'.*/ static final int \1 = 0;/p" tools/player-kit/android/app/build.gradle
-            printf ' } }\n'
-          } > "$work/stubs/R.java"
-          javac -encoding UTF-8 -source 17 -target 17 -nowarn -cp "$ANDROID_HOME/platforms/android-35/android.jar" -d "$work/classes" \
-            $(find "$work/stubs" "$work/sdl/android-project/app/src/main/java/org" tools/player-kit/android/app/src/main/java tools/tests/android -name '*.java')
-          mkdir "$work/saves"
-          java -cp "$work/classes:$ANDROID_HOME/platforms/android-35/android.jar" $package.SaveBackupTest "$work/saves"
+          tools/tests/android/run.sh "$work/sdl" "$ANDROID_HOME/platforms/android-35/android.jar" "$work/tests"
+          # The manifest: a permission or an attribute Android doesn't know failed only a release's build.
+          printf '<resources><string name="app_name">app</string></resources>\n' > "$work/values.xml"
+          mkdir -p "$work/res/values" && mv "$work/values.xml" "$work/res/values/strings.xml"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt2" compile --dir "$work/res" -o "$work/res.zip"
+          sed "s/<manifest /<manifest package=\"io.github.qilin1066.roadrage\" /" tools/player-kit/android/app/src/main/AndroidManifest.xml > "$work/AndroidManifest.xml"
+          "$tools/aapt2" link --manifest "$work/AndroidManifest.xml" -I "$ANDROID_HOME/platforms/android-35/android.jar" \
+            --min-sdk-version 33 --target-sdk-version 35 -o "$work/app.apk" "$work/res.zip"
+
+  # Each game's start-up with the runtime they share, built with the NDK the
+  # APK is built with and linked with a stand-in for the game's code into the
+  # library the app loads (CMakeLists.txt's roadrage_kit_link_check).
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and check each game's library
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+          ndk="$(sed -nE 's/^ *NDK_VERSION: ([0-9.]+)$/\1/p' .github/workflows/android-apk.yml)"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
+          cmake -S . -B build-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/$ndk/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static \
+            -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON
+          cmake --build build-android --target roadrage_kit_link_check qilin --parallel "$(nproc)"
+          python3 tools/player-kit/check-android-libs.py --ndk "$ANDROID_HOME/ndk/$ndk" build-android/lib*_runner_link_check.so
