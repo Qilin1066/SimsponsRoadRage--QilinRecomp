@@ -2940,6 +2940,8 @@ int main(int argc, char** argv) {
         CHECK(host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 1.0f) == 0 && host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.75f) == 1 &&
               host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.375f) == 4 && host::hud::lorry_copies({500, 915, 105, 480}, 640, 480, 0.75f) == 0 &&
               host::hud::lorry_copies({41, 616, 61, 370}, 640, 480, 0.75f) == 0);
+        CHECK(host::hud::cloud_round({462, 601, 97, 124}, 640, 480) == 779 && host::hud::cloud_round({-339, -2, 61, 130}, 640, 480) == 977 &&
+              host::hud::cloud_round({342, 594, 36, 119}, 640, 480) == 0 && host::hud::cloud_round({462, 601, 197, 224}, 640, 480) == 0);
         CHECK(host::hud::lorry_slide({265, 680, 105, 480}, 640, 480, 0.375f) == 0 && host::hud::lorry_slide({640, 1055, 105, 480}, 640, 480, 1.0f) == 0 &&
               std::fabs(640 + host::hud::lorry_slide({640, 1055, 105, 480}, 640, 480, 0.5f) - 960) < 0.01f &&
               std::fabs(645 + host::hud::lorry_slide({645, 656, 108, 355}, 640, 480, 0.5f) - 965) < 0.01f &&

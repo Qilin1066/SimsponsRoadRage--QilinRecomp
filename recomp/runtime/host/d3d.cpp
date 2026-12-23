@@ -6965,6 +6965,15 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             vsu[59 * 4] += stretch;
             d.renderer->draw(cmd);
         }
+        // Its clouds, wherever else on their round the picture shows.
+        if (const float round = hud::cloud_round({flat_x0, flat_x1, flat_y0, flat_y1}, float(target_w), float(target_h)); round > 0) {
+            const float left = about - about / k, side = about + (float(target_w) - about) / k, at = vsu[59 * 4];
+            for (float x = round * std::ceil((left - flat_x1) / round); flat_x0 + x < side; x += round) {
+                if (x == 0) continue;
+                vsu[59 * 4] = at + x;
+                d.renderer->draw(cmd);
+            }
+        }
     }
     if (cmd.write_mask) {
         if (frame_buffer) d.back_buffer_snapshot_valid = false;

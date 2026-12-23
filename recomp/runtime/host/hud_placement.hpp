@@ -370,6 +370,20 @@ inline float lorry_slide(const Rect& r, float width, float height, float squeeze
     return r[0] > rest + s ? (r[0] - rest) * (side - width) / (width - 265 * s) : 0.0f;
 }
 
+// The ten clouds of the front end's sky, each at a height of its own, drift
+// across the 4:3 frame, and once out of it begin again at the other side: in
+// a wider picture they vanished and appeared in the open sky. How far a cloud
+// goes before it begins again (the frame and its own width), or 0 for any
+// other piece: drawn at every such distance as well, it is always on its way.
+inline float cloud_round(const Rect& r, float width, float height) {
+    static constexpr std::array<std::array<float, 3>, 10> clouds = {{{139, 97, 124}, {131, 140, 182}, {180, 210, 254}, {84, 155, 182}, {54, 125, 142},
+                                                                    {227, 152, 203}, {143, 100, 141}, {285, -1, 45}, {322, 16, 81}, {337, 61, 130}}};
+    const float s = height / 480;
+    return std::ranges::any_of(clouds, [&](const auto& c) {
+        return std::fabs(r[1] - r[0] - c[0] * s) < 2 * s && std::fabs(r[2] - c[1] * s) < 2 * s && std::fabs(r[3] - c[2] * s) < 2 * s;
+    }) ? width + r[1] - r[0] : 0.0f;
+}
+
 // Whether a piece is a tile of artwork as large as the frame, as the game's
 // tools cut it: 254, 254, 126 and 30 units across and 254, 126, 62, 30 and 30
 // down, from the top-left corner, in its 640x480. The front end's television
