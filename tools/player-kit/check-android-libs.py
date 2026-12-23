@@ -51,7 +51,7 @@ def check(readelf, library, machine, soname):
     symbols = {}
     for line in text.splitlines():
         words = line.split()
-        if len(words) == 8 and words[0][:-1].isdigit() and words[6] != "UND":
+        if len(words) == 8 and re.fullmatch(r"\d+:", words[0]) and words[6] != "UND":
             symbols[words[7]] = (int(words[1], 16), int(words[2]))
     for name in ("SDL_main", "JNI_OnLoad", "qilin_runner_game"):
         want(name in symbols, f"has no {name}")
@@ -85,6 +85,7 @@ def main():
         found.add(game)
         print(f"{Path(library).name}: {game or 'no game'}: {'; '.join(problems) or 'ok'}")
         failed |= bool(problems)
+    found.discard("")
     known = games()
     wrong = found - known if args.any else found ^ known
     if wrong:

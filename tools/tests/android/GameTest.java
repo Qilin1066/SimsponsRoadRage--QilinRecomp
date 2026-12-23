@@ -20,11 +20,8 @@ final class GameTest {
         SaveBackupTest.same("the recompiler's games", ours, theirs);
 
         String kit = Files.readString(root.resolve("tools/player-kit/games.sh"));
-        for (Game game : Game.ALL) {
+        for (Game game : Game.ALL)
             SaveBackupTest.same(game + " in games.sh", kit.contains("'" + game.title + "'") || kit.contains("\"" + game.title + "\""), true);
-            String memory = game == Game.ROAD_RAGE ? "compile_memory_mb=800\\n" : "compile_memory_mb=1200\\n";
-            SaveBackupTest.same(game + "'s memory", kit.contains(memory) && memory.contains("=" + game.compileMemoryMb + "\\n"), true);
-        }
         Identity disc = new Identity("{\"ok\": true, \"game\": \"scarface\", \"title\": \"x\", \"message\": \"a \\\"game\\\": \\\"b\\\" \\u00e9\"}");
         SaveBackupTest.same("identify's game", disc.game.key, "scarface");
         SaveBackupTest.same("identify's message", disc.message, "a \"game\": \"b\" \u00e9");

@@ -142,14 +142,14 @@ final class DeviceBuildTest {
         device.space = 1000;
         same("no room for the disc", refused(() -> image(device, root, DiscImageTest.disc("scarface".getBytes())))
             .startsWith("The disc's files need 1 MB of free space on this device, and 1 MB are free."), true);
-        same("no room for the build", refused(() -> DeviceBuild.build(device, summit, text -> {})).startsWith("Building Dark Summit (USA) needs 1000 MB"), true);
+        same("no room for the build", refused(() -> DeviceBuild.build(device, summit, text -> {})).startsWith("Building Dark Summit (USA) needs 400 MB"), true);
         device.space = 1L << 40;
 
         // How many compile at once goes by the game: the bigger ones' files take more memory.
-        device.memory = 2500L << 20;
+        device.memory = 900L << 20;
         int cores = Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
-        same("Road Rage's compiles", DeviceBuild.compileJobs(device, rage, 60), Math.min(3, cores));
-        same("Hit & Run's", DeviceBuild.compileJobs(device, pal, 60), Math.min(2, cores));
+        same("Road Rage's compiles", DeviceBuild.compileJobs(device, rage, 60), Math.min(2, cores));
+        same("Scarface's", DeviceBuild.compileJobs(device, Game.find("scarface"), 60), 1);
 
         Files.writeString(DeviceBuild.disc(device, usa).toPath().resolve("bad"), "");
         same("why a build failed", refused(() -> DeviceBuild.build(device, usa, text -> {})), "it can't be lifted");

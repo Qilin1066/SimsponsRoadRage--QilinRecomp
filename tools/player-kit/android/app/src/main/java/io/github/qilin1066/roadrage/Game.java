@@ -11,7 +11,10 @@ final class Game {
     final String title;
     final String titleId;   // the console keeps a game's saves under it
     final String saves;     // the data folder's name: Hit & Run's two releases are one game and share theirs
-    final int compileMemoryMb;  // what compiling one file takes at most (games.sh's compile_memory_mb)
+    // What compiling one file is given: with this compiler and these flags for ARM64, run on a PC, the largest files
+    // of Road Rage took 269 MB, of Hit & Run 172 and of Dark Summit 145. The other two are not measured. (games.sh's
+    // figures are higher: the desktops' compilers make debug information.)
+    final int compileMemoryMb;
     final int buildSpaceMb;     // what a build needs free while it runs: the generated code, its objects and the game
 
     private Game(String key, String title, String titleId, String saves, int compileMemoryMb, int buildSpaceMb) {
@@ -23,14 +26,14 @@ final class Game {
         this.buildSpaceMb = buildSpaceMb;
     }
 
-    static final Game ROAD_RAGE = new Game("roadrage", "The Simpsons: Road Rage (USA)", "45410013", "roadrage", 800, 400);
+    static final Game ROAD_RAGE = new Game("roadrage", "The Simpsons: Road Rage (USA)", "45410013", "roadrage", 400, 400);
     static final List<Game> ALL = List.of(
         ROAD_RAGE,
-        new Game("hit-and-run", "The Simpsons: Hit & Run (PAL)", "56550015", "hit-and-run", 1200, 600),
-        new Game("hit-and-run-usa", "The Simpsons: Hit & Run (USA, Japan)", "56550015", "hit-and-run", 1200, 600),
-        new Game("crash-tag-team-racing", "Crash Tag Team Racing (USA)", "56550041", "crash-tag-team-racing", 1200, 1000),
-        new Game("dark-summit", "Dark Summit (USA)", "54510004", "dark-summit", 1200, 1000),
-        new Game("scarface", "Scarface: The World Is Yours (USA, Europe)", "5655003F", "scarface", 1200, 1000));
+        new Game("hit-and-run", "The Simpsons: Hit & Run (PAL)", "56550015", "hit-and-run", 400, 600),
+        new Game("hit-and-run-usa", "The Simpsons: Hit & Run (USA, Japan)", "56550015", "hit-and-run", 400, 600),
+        new Game("crash-tag-team-racing", "Crash Tag Team Racing (USA)", "56550041", "crash-tag-team-racing", 800, 1000),
+        new Game("dark-summit", "Dark Summit (USA)", "54510004", "dark-summit", 400, 400),
+        new Game("scarface", "Scarface: The World Is Yours (USA, Europe)", "5655003F", "scarface", 800, 1000));
 
     static Game find(String key) {
         for (Game game : ALL)
