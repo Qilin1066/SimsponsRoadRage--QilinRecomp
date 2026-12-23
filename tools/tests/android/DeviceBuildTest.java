@@ -25,7 +25,7 @@ final class DeviceBuildTest {
             super(Files.createDirectories(root.resolve("files")).toFile(), root.resolve("recompile"), root.resolve("shared"));
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
-                List<String> names = new ArrayList<>(List.of("runtime.a", "builtins.a", "sysroot/usr/lib/aarch64-linux-android/33/crtbegin_so.o",
+                List<String> names = new ArrayList<>(List.of("runtime.a", "builtins.a", "compiler-id", "sysroot/usr/lib/aarch64-linux-android/33/crtbegin_so.o",
                     "sysroot/usr/include/c++/v1/vector", "clang/include/x.h", "include/guest.hpp"));
                 for (Game game : Game.ALL) names.add("runners/" + game.key + ".a");
                 for (String name : names) {
@@ -76,6 +76,10 @@ final class DeviceBuildTest {
         try (FileChannel channel = FileChannel.open(file)) {
             return Importer.image(device, List.of(channel), text -> {});
         }
+    }
+
+    private static int compiled(Device device) throws IOException {
+        return Files.readString(device.log().toPath()).split("Native compilation", -1).length - 1;
     }
 
     private static void same(String what, Object got, Object want) { SaveBackupTest.same(what, got, want); }
@@ -150,6 +154,23 @@ final class DeviceBuildTest {
         int cores = Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
         same("Road Rage's compiles", DeviceBuild.compileJobs(device, rage, 60), Math.min(2, cores));
         same("Scarface's", DeviceBuild.compileJobs(device, Game.find("scarface"), 60), 1);
+
+        // What was compiled is kept: a build that was stopped goes on, and after an update only the link is new.
+        DeviceBuild.build(device, summit, text -> {});
+        same("compiled", compiled(device), 2);
+        device.version = "3";
+        DeviceBuild.library(device, summit).setWritable(true);  // (Windows keeps a read-only file)
+        DeviceBuild.build(device, summit, text -> {});
+        same("built by the new version", DeviceBuild.ready(device, summit), true);
+        same("nothing compiled again", compiled(device), 0);
+        Path objects = summit.work(device.recompile).resolve("objects");
+        try (java.util.stream.Stream<Path> files = Files.list(objects)) { Files.delete(files.findFirst().get()); }
+        Files.writeString(objects.resolve("old.o"), "of code that has changed");
+        device.version = "4";
+        DeviceBuild.library(device, summit).setWritable(true);
+        DeviceBuild.build(device, summit, text -> {});
+        same("only the one missing", compiled(device), 1);
+        same("those no longer used gone", objects.toFile().list().length, 2);
 
         Files.writeString(DeviceBuild.disc(device, usa).toPath().resolve("bad"), "");
         same("why a build failed", refused(() -> DeviceBuild.build(device, usa, text -> {})), "it can't be lifted");

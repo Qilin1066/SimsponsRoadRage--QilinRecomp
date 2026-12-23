@@ -4,6 +4,7 @@ import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.math.BigInteger;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -17,6 +18,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -37,11 +40,13 @@ final class DeviceBuild {
     private static final String IMAGE_COPY = "disc.importing.image";
     private static final String STAGED_GAME = "disc.importing";
 
+    private static final String FULL = "No space left on device";
+
     // A program Android ended (SIGKILL), which it does when memory runs short.
     private static final class KilledException extends IOException {
         private static final long serialVersionUID = 1;
         KilledException() {
-            super("Android stopped the compiler, which it does when memory runs short. Close your other apps, then tap Build game again.");
+            super("Android stopped the compiler, which it does when memory runs short. Close your other apps, then tap Build game again: what is compiled already is kept.");
         }
     }
 
@@ -140,7 +145,7 @@ final class DeviceBuild {
         int code = exec(device, directory, stage, args);
         if (code == 0) return;
         // (The compiler says why in the log only: a full device looked like a fault in the game.)
-        if (logTail(device).contains("No space left on device")) throw new IOException("No space left on device");
+        if (logTail(device).contains(FULL)) throw new IOException(FULL);
         throw new IOException(stage + " failed (" + code + "). See the build log.");
     }
 
@@ -331,7 +336,7 @@ final class DeviceBuild {
             // The disc's gigabytes under a name of what is left over first: ended here, the rest goes at the next start.
             clearTree(going);
             if (Files.exists(disc)) Files.move(disc, going, StandardCopyOption.ATOMIC_MOVE);
-            for (Path file : List.of(work.resolve("complete"), work.resolve("libmain.so"), going,
+            for (Path file : List.of(work.resolve("complete"), work.resolve("libmain.so"), work.resolve("objects"), going,
                     discPath(device, game, other(selection)), work.resolve("image-selection")))
                 clearTree(file);
         });
@@ -430,27 +435,40 @@ final class DeviceBuild {
         return (int) Math.max(1, Math.min(room, files));
     }
 
+    private static final class Compile {
+        final List<String> command;
+        final Path made, object;  // where the compiler writes it, and where it is kept once whole
+
+        Compile(List<String> command, Path made, Path object) {
+            this.command = command;
+            this.made = made;
+            this.object = object;
+        }
+    }
+
     // Runs every compile, several at once; the first that fails stops the rest. Those Android ended for want of
     // memory run again, one at a time.
-    private static void compileAll(Device device, Game game, Path stage, List<List<String>> compiles, Consumer<String> progress)
+    private static void compileAll(Device device, Game game, Path stage, List<Compile> compiles, int total, Consumer<String> progress)
             throws IOException, InterruptedException {
+        if (compiles.isEmpty()) return;
         int jobs = compileJobs(device, game, compiles.size());
-        List<List<String>> killed = compilePass(device, stage, compiles, jobs, compiles.size(), progress);
-        if (!killed.isEmpty() && jobs > 1) killed = compilePass(device, stage, killed, 1, compiles.size(), progress);
+        List<Compile> killed = compilePass(device, stage, compiles, jobs, total, progress);
+        if (!killed.isEmpty() && jobs > 1) killed = compilePass(device, stage, killed, 1, total, progress);
         if (!killed.isEmpty()) throw new KilledException();
     }
 
     // The compiles in `compiles` that were ended by Android; `total` files in all, the others done.
-    private static List<List<String>> compilePass(Device device, Path stage, List<List<String>> compiles, int jobs, int total,
+    private static List<Compile> compilePass(Device device, Path stage, List<Compile> compiles, int jobs, int total,
             Consumer<String> progress) throws IOException, InterruptedException {
-        List<List<String>> killed = new ArrayList<>();
+        List<Compile> killed = new ArrayList<>();
         ExecutorService pool = Executors.newFixedThreadPool(jobs);
         try {
-            ExecutorCompletionService<List<String>> finished = new ExecutorCompletionService<>(pool);
-            for (List<String> compile : compiles) {
+            ExecutorCompletionService<Compile> finished = new ExecutorCompletionService<>(pool);
+            for (Compile compile : compiles) {
                 finished.submit(() -> {
                     try {
-                        run(device, stage, "Native compilation", compile);
+                        run(device, stage, "Native compilation", compile.command);
+                        Files.move(compile.made, compile.object, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                         return null;
                     } catch (KilledException e) {
                         return compile;
@@ -460,7 +478,7 @@ final class DeviceBuild {
             for (int done = 0; done < compiles.size(); ++done) {
                 progress.accept("Compiling: " + (total - compiles.size() + done - killed.size()) + " of " + total + " files done…");
                 try {
-                    List<String> again = finished.take().get();
+                    Compile again = finished.take().get();
                     if (again != null) killed.add(again);
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause();
@@ -516,15 +534,56 @@ final class DeviceBuild {
         return link;
     }
 
-    private static List<Path> compile(Device device, Game game, Path kit, Path stage, Path generated, List<Path> sources,
-            Consumer<String> progress) throws IOException, InterruptedException {
-        List<Path> objects = new ArrayList<>();
-        List<List<String>> compiles = new ArrayList<>();
-        for (Path source : sources) {
-            objects.add(stage.resolve("chunk-" + objects.size() + ".o"));
-            compiles.add(compileCommand(device, kit, generated, source, objects.get(objects.size() - 1)));
+    // An object by what it is made from: the source, every header it may include, the compiler and its flags. One
+    // made before (by a build that was stopped, or by an earlier version of the app) is used again.
+    private static String objectName(MessageDigest common, Path source) throws IOException {
+        try {
+            MessageDigest all = (MessageDigest) common.clone();
+            all.update(Files.readAllBytes(source));
+            return String.format("%064x.o", new BigInteger(1, all.digest()));
+        } catch (CloneNotSupportedException e) {
+            throw new IOException(e);
         }
-        compileAll(device, game, stage, compiles, progress);
+    }
+
+    private static MessageDigest common(Device device, Path kit, Path generated) throws IOException {
+        MessageDigest all;
+        try {
+            all = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+        Path compiler = kit.resolve("compiler-id");  // package-android.py's
+        all.update((presentFile(compiler) ? readText(compiler) : device.appId()).getBytes(StandardCharsets.UTF_8));
+        Path none = new File("").toPath();
+        List<String> flags = compileCommand(device, none, none, none, none);
+        all.update(String.join("\n", flags.subList(device.clang().size(), flags.size())).getBytes(StandardCharsets.UTF_8));
+        for (Path folder : List.of(kit.resolve("include"), generated)) {
+            List<Path> headers;
+            try (Stream<Path> entries = Files.walk(folder)) {
+                headers = entries.filter(file -> file.toString().endsWith(".hpp")).sorted().collect(Collectors.toList());
+            }
+            for (Path header : headers) {
+                all.update((folder.relativize(header) + ":" + Files.size(header) + "\n").getBytes(StandardCharsets.UTF_8));
+                all.update(Files.readAllBytes(header));
+            }
+        }
+        return all;
+    }
+
+    private static List<Path> compile(Device device, Game game, Path kit, Path stage, Path generated, List<Path> sources, Path kept,
+            Consumer<String> progress) throws IOException, InterruptedException {
+        MessageDigest common = common(device, kit, generated);
+        Files.createDirectories(kept);
+        List<Path> objects = new ArrayList<>();
+        List<Compile> compiles = new ArrayList<>();
+        for (Path source : sources) {
+            Path made = stage.resolve("chunk-" + objects.size() + ".o"), object = kept.resolve(objectName(common, source));
+            // (Two sources the same, which the link would refuse, aren't made: each holds its own functions.)
+            objects.add(object);
+            if (!presentFile(object)) compiles.add(new Compile(compileCommand(device, kit, generated, source, made), made, object));
+        }
+        compileAll(device, game, stage, compiles, sources.size(), progress);
         return objects;
     }
 
@@ -547,7 +606,7 @@ final class DeviceBuild {
                 Path generated = Files.createDirectory(job.stage.resolve("generated"));
                 Path source = generated.resolve("link_check.cpp");
                 Files.copy(kit.resolve("selftest/link_check.cpp"), source);
-                List<Path> objects = compile(device, Game.ROAD_RAGE, kit, job.stage, generated, List.of(source), progress);
+                List<Path> objects = compile(device, Game.ROAD_RAGE, kit, job.stage, generated, List.of(source), job.stage.resolve("objects"), progress);
                 for (Game game : Game.ALL) {
                     Path output = job.stage.resolve(game.key + ".so");
                     run(device, job.stage, "Self-test link: " + game, linkCommand(device, game, kit, objects, output));
@@ -583,10 +642,17 @@ final class DeviceBuild {
                     .collect(Collectors.toList());
             }
             if (sources.size() < 2) throw new IOException("The recompiler did not generate game code.");
-            List<Path> objects = compile(device, game, kit, stage, generated, sources, progress);
+            Path kept = work.resolve("objects");
+            List<Path> objects = compile(device, game, kit, stage, generated, sources, kept, progress);
             progress.accept("Linking the game runtime…");
             Path output = stage.resolve("libmain.so");
-            run(device, stage, "Native linker", linkCommand(device, game, kit, objects, output));
+            try {
+                run(device, stage, "Native linker", linkCommand(device, game, kit, objects, output));
+            } catch (IOException e) {
+                // One of them may be damaged: the next build makes them all again. (Not for want of memory or room.)
+                if (!(e instanceof KilledException) && !FULL.equals(e.getMessage())) clearTree(kept);
+                throw e;
+            }
             if (!input.equals(inputId(device, game))) throw new IOException("The game image changed during compilation.");
             if (Files.size(output) == 0 || !output.toFile().setReadOnly())
                 throw new IOException("Could not make the game runtime read-only.");
@@ -596,6 +662,9 @@ final class DeviceBuild {
             Files.move(output, library(work).toPath(), StandardCopyOption.REPLACE_EXISTING,
                 StandardCopyOption.ATOMIC_MOVE);
             Files.move(receipt, done, StandardCopyOption.ATOMIC_MOVE);
+            try (Stream<Path> entries = Files.list(kept)) {
+                for (Path object : entries.filter(file -> !objects.contains(file)).collect(Collectors.toList())) Files.delete(object);
+            }
         }
     }
 }

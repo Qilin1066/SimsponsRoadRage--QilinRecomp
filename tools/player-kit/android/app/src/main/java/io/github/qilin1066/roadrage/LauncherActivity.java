@@ -175,7 +175,8 @@ public final class LauncherActivity extends Activity {
         for (Game game : Game.ALL) text.append("\n• ").append(game);
         return text.append("\n\nThe Simpsons: Road Rage is the furthest along; the others are experimental. Other releases of these games "
             + "can't be built yet.\n\nEach game keeps its own disc files here, so it needs that much free space. You can go to another app "
-            + "while one is copied or built, but it is quickest with this one open. After an update of the app, each game is built again.\n\n"
+            + "while one is copied or built, but it is quickest with this one open. A build that was stopped goes on where it was. After an update of the app, each game is built again, quickly where its "
+            + "code hasn't changed.\n\n"
             + "Connect a game controller to play.\n\nYour saves stay in this app: use Back up saves before you uninstall it or change phones. "
             + "It takes every game's.").toString();
     }

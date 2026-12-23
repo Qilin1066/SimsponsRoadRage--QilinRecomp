@@ -66,6 +66,9 @@ def package_device_builder(kit, build, compiler, ndk, abi="arm64-v8a"):
                 if path.is_file():
                     archive.write(path, prefix + "/" + path.relative_to(source).as_posix())
         archive.write(build / "kit/libroadrage_kit.a", "runtime.a")
+        # What the game's objects are made with, besides the lifted code and include/: another one, and the app
+        # compiles them all again (DeviceBuild.common).
+        archive.writestr("compiler-id", f"zig {spec['zig']}, NDK 29.0.14206865, {abi}\n")
         for key in games():  # each game's start-up (CMakeLists.txt's qilin_add_game_runner)
             archive.write(build / f"lib{key.replace('-', '_')}_runner.a", f"runners/{key}.a")
         # The self-test's stand-in for the generated code (DeviceBuild.selfTest).

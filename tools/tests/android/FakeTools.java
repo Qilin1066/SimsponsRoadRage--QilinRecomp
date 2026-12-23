@@ -35,7 +35,7 @@ final class FakeTools {
                 System.err.println("qilin: error: it can't be lifted");
                 System.exit(1);
             }
-            for (String name : List.of("a.cpp", "b.cpp")) Files.writeString(Path.of(after(arguments, "--out"), name), String.join(" ", all));
+            for (String name : List.of("a.cpp", "b.cpp")) Files.writeString(Path.of(after(arguments, "--out"), name), name + " " + String.join(" ", all));
             break;
         case "clang":
             Files.writeString(Path.of(after(arguments, "-o")), "object");
