@@ -50,7 +50,12 @@ namespace {
 [[noreturn]] void start();
 
 #if defined(_WIN32)
-void WINAPI windows_start(void*) { start(); }
+void WINAPI windows_start(void*) {
+    // The room a stack overflow's report needs belongs to the fiber, not to
+    // its thread: a new one has none, and ended the program unsaid.
+    guard_thread_stack();
+    start();
+}
 
 struct NativeContext {
     void* handle = nullptr;
