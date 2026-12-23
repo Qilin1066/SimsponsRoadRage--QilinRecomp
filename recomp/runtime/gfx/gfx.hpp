@@ -39,6 +39,11 @@ struct Config {
     // of textures and samplers, made in pools of an eighth of it (16 to
     // 1024); small for the tests, so the map is emptied and its sets reused.
     uint32_t descriptor_sets = 8192;
+    // The vertex attributes whose planes are made ahead, on a thread of their
+    // own (attribute n for bit n): those the game is known to draw with. The
+    // others are made at the first draw that has them, tens of milliseconds
+    // each in the middle of its frame.
+    uint32_t vertex_planes = 0;
 
     // A window to show frames in; without one (create empty) frames are
     // only kept, to read back. The renderer stays free of any windowing

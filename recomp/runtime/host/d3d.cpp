@@ -1259,6 +1259,9 @@ void create_device(rt::Context& c) {
     gc.quincunx_resolve = gc.packed_2x_back_buffer && multisample == 0x1121;
     gc.gpu = d->config.gpu;
     gc.pipeline_cache = d->config.pipeline_cache;
+    // Hit & Run draws with these from its first 3D scene on. Three of them
+    // were made in that scene's first frame, which took 78 to 142 ms.
+    if (is_hit_and_run_d3d()) gc.vertex_planes = 0x839F;  // 0 to 4, 7 to 9 and 15
     if (platform::Window* w = d->config.window) {
         gc.surface.instance_extensions = w->vulkan_instance_extensions();
         gc.surface.loader = w->vulkan_loader();
