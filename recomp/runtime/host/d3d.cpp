@@ -862,6 +862,47 @@ void debug_memory(rt::Context& c, const Device& d) {
     }
 }
 
+// QILIN_SETTINGS=frame:key=value[,key=value...][;frame:...]: settings changed
+// in the run, as the menu changes them (not saved), in rising order of
+// frames. The keys and values are roadrage.ini's; original=on and off are the
+// menu's comparison with the console's picture.
+void scripted_settings(Device& d) {
+    static const std::string script = qilin::environment_utf8("QILIN_SETTINGS");
+    static std::string_view rest = script;
+    if (rest.empty() || !d.config.settings) return;
+    const auto wrong = [](std::string_view what) { unmodelled("QILIN_SETTINGS", strf("\"%.*s\" isn't frame:key=value", int(what.size()), what.data())); };
+    while (!rest.empty()) {
+        const size_t end = std::min(rest.find(';'), rest.size()), colon = rest.find(':');
+        if (colon >= end) wrong(rest.substr(0, end));
+        if (d.frames_shown < std::strtoull(std::string(rest.substr(0, colon)).c_str(), nullptr, 10)) return;
+        std::string_view changes = rest.substr(colon + 1, end - colon - 1);
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+        while (!changes.empty()) {
+            const size_t comma = std::min(changes.find(','), changes.size());
+            const std::string_view change = changes.substr(0, comma);
+            changes.remove_prefix(std::min(comma + 1, changes.size()));
+            const size_t equals = change.find('=');
+            if (equals == std::string_view::npos) wrong(change);
+            const std::string key(change.substr(0, equals)), value(change.substr(equals + 1));
+            platform::Settings& s = *d.config.settings;
+            if (key == "original") {
+                platform::set_original_display(s, value == "on");
+                continue;
+            }
+            std::string text = platform::settings_text(s);
+            const size_t line = text.find("\n" + key + " =");
+            if (line == std::string::npos) wrong(change);
+            text.replace(line + 1, text.find('\n', line + 1) - line - 1, key + " = " + value);
+            std::vector<std::string> warnings;
+            platform::Settings changed = platform::parse_settings(text, warnings);
+            if (!warnings.empty()) unmodelled("QILIN_SETTINGS", warnings.front());
+            s = std::move(changed);
+        }
+        apply_settings(d, *d.config.settings);
+        d.settings_changed = true;
+    }
+}
+
 // Waiting for the next frame, at the end of Swap. Original: the console's
 // vblank after the game's presentation interval, by the clock, as the
 // console's Swap waits. 60: sixty frames a second by the clock (fewer on a
@@ -2609,6 +2650,7 @@ void swap(rt::Context& c) {
         d.menu->restart_frame_times();
         d.frame_began = {};
     }
+    scripted_settings(d);
     update_aspect(c, d, std::exchange(d.settings_changed, false));
     d.flat_before.swap(d.flat_now);
     d.flat_now.clear();
@@ -6442,8 +6484,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                  rsv[kRsAlphaBlendEnable], rsv[kRsSrcBlend], rsv[kRsDestBlend], rsv[kRsBlendOp], zenable, rsv[kRsZWriteEnable], rsv[kRsZFunc],
                  rsv[kRsStencilEnable], ld(c, rs_slot(kRsZBias)), cw, rsv[kRsAlphaTestEnable], rsv[kRsAlphaRef], cull, cs.texture_modes,
                  rsv[kRsPsRgbInputs], rsv[kRsPsRgbOutputs], ld(c, dev + draw_fields().vertex_shader),
-                 flat ? strf(" flat=%.0f..%.0f y=%.0f..%.0f hud=%g,%g", double(flat_x0), double(flat_x1),
-                             double(flat_y0), double(flat_y1), double(hud_offset.x), double(hud_offset.y)).c_str() : "");
+                 flat ? strf(" flat=%.0f..%.0f y=%.0f..%.0f hud=%g,%g squeeze=%g,%g", double(flat_x0), double(flat_x1),
+                             double(flat_y0), double(flat_y1), double(hud_offset.x), double(hud_offset.y),
+                             double(vsu[gfx::nv2a::kVsPixels * 4 + 1]), double(vsu[gfx::nv2a::kVsPixels * 4 + 2])).c_str() : "");
         // A capture (F9) has every draw of its first frame, and of the others
         // those that draw into a texture, sample one the game draws into, or
         // have a depth bias (the shadows, the effects), with their details: a
