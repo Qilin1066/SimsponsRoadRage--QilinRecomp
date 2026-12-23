@@ -53,6 +53,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Building from a clone: a wrong disc is asked for again, a moved project folder or a removed Visual Studio no longer blocks the build, and on Linux and macOS it no longer uses up the memory.
 - Windows: a game started without the launcher that stops with an error says why in a box, instead of disappearing. A failed graphics driver no longer leaves a controller rumbling or a save's older copy unwritten.
 - Windows: a game that ends because the computer has run out of memory says so, with what to do, whichever part of it ran out.
+- Sound: **Sound output** takes effect as soon as it is chosen, and 5.1 carries the game's 3D sound behind you without a restart. Plugging a chosen headset back in no longer holds the picture. A disc drive that drops out more than once is waited for each time.
+- Android: a disc folder whose storage doesn't tell its files' sizes is no longer refused as cut short.
 - With more than one graphics device, the next best is used when the best one's driver doesn't start.
 - Android: leaving the app during a game no longer risks ending it, and the game's clocks, sound and rumble stand still until you come back.
 - A controller connected as controller 1 while the game holds a rumble takes it up.
