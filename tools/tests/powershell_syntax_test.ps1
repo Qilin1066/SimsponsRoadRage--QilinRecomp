@@ -44,7 +44,8 @@ $tokens = $null
 $parseErrors = $null
 $script = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $root "tools/build-roadrage.ps1"), [ref]$tokens, [ref]$parseErrors)
-foreach ($name in @("Quote-GamePath", "Get-VsGenerator", "Read-DiscFolder", "Remove-LastSeparator", "Find-DiscImage")) {
+foreach ($name in @("Quote-GamePath", "Get-VsGenerator", "Read-DiscFolder", "Remove-LastSeparator", "Find-DiscImage",
+                  "Invoke-Quietly", "Get-FailureHint", "Get-FirstErrors", "Get-PullFailure")) {
     $definition = $script.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     if (-not $definition) { throw "build-roadrage.ps1 has no function $name" }
     . ([scriptblock]::Create($definition.Extent.Text))
@@ -65,6 +66,19 @@ Assert-Same "Remove-LastSeparator Unix root" (Remove-LastSeparator '/') '/'
 Assert-Same "Get-VsGenerator 2022" (Get-VsGenerator "2022") "Visual Studio 17 2022"
 Assert-Same "Get-VsGenerator 2026" (Get-VsGenerator "2026") "Visual Studio 18 2026"
 Assert-Same "Get-VsGenerator unknown" (Get-VsGenerator "2019") ""
+# A failed step is told by its cause, and by its first error among other files' progress.
+$output = @("  lifted_01.cpp", "D:\g\lifted_07.cpp(12,3): fatal error C1060: compiler is out of heap space [D:\g\qilin_run.vcxproj]", "  lifted_08.cpp", "  0 errors: none")
+if (-not (Get-FailureHint ($output -join "`n")).Contains("memory")) { throw "Get-FailureHint: out of memory isn't told" }
+if (-not (Get-FailureHint "LINK : fatal error LNK1104: cannot open file 'D:\g\Release\qilin_run.exe'").Contains("in use")) { throw "Get-FailureHint: a file in use isn't told" }
+Assert-Same "Get-FailureHint unknown" (Get-FailureHint "lifted.cpp(1): error C2065: undeclared") ""
+Assert-Same "Get-FirstErrors" ((Get-FirstErrors $output 5) -join "|") $output[1]
+if (-not (Get-PullFailure "fatal: unable to access 'https://github.com/': Could not resolve host: github.com").Contains("internet")) { throw "Get-PullFailure: no connection isn't told" }
+if (-not (Get-PullFailure "error: Your local changes to the following files would be overwritten by merge:").Contains("changed")) { throw "Get-PullFailure: changed files aren't told" }
+if (-not (Get-PullFailure "fatal: Not possible to fast-forward, aborting.").Contains("commits")) { throw "Get-PullFailure: own commits aren't told" }
+# A program that fails with a message ends neither the script nor silently.
+$said = Invoke-Quietly (Get-Process -Id $PID).Path @("-NoProfile", "-Command", "[Console]::Error.WriteLine('fatal: said so'); exit 3")
+Assert-Same "Invoke-Quietly exit code" $LASTEXITCODE 3
+if (-not $said.Contains("fatal: said so")) { throw "Invoke-Quietly: got [$said]" }
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("qilin-ps-test-" + [guid]::NewGuid().ToString("N") + " [1]")
 [IO.Directory]::CreateDirectory($scratch) | Out-Null
 try {

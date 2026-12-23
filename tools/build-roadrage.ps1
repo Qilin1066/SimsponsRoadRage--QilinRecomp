@@ -32,8 +32,18 @@ $build = Join-Path $root "build-game"
 $gen = Join-Path $build "gen"
 $discFile = Join-Path $build "disc-folder.txt"
 $log = Join-Path $build "run.log"
+$buildLog = Join-Path $build "build.log"
 $onWindows = ($PSVersionTable.PSEdition -eq "Desktop") -or $IsWindows   # Windows PowerShell 5.1 has no $IsWindows
 $exe = if ($onWindows) { ".exe" } else { "" }
+
+# Runs a program for its exit code ($LASTEXITCODE) and returns what it said.
+# Windows PowerShell makes an error of each line written to a redirected
+# error stream, which "Stop" ended the script with (git's own "not a git
+# repository" came out in place of the explanation below it).
+function Invoke-Quietly([string]$program, [string[]]$arguments) {
+    $ErrorActionPreference = "Continue"
+    return ((& $program @arguments 2>&1 | ForEach-Object { "$_" }) -join "`n").Trim()
+}
 
 function Find-Built([string]$name) {
     @((Join-Path $build "Release/$name$exe"), (Join-Path $build "$name$exe")) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
@@ -134,10 +144,83 @@ if ($Play) {
     $Run = $true
 }
 
+# What to do about a failed step, from its messages, or nothing.
+function Get-FailureHint([string]$text) {
+    if ($text -match 'fatal error C1060|fatal error C1002|fatal error C1076|LNK1102|bad allocation|error C3859|virtual memory exhausted|Killed signal terminated') {
+        return "The compiler ran out of memory. Close other programs (browsers above all) and start this again: it goes on from the files already compiled."
+    }
+    if ($text -match 'No space left on device|not enough space on the disk|LNK1180|not enough free space') {
+        return "The disk is full. Free some space on it and start this again: it goes on from the files already compiled."
+    }
+    if ($text -match 'Could not resolve host|Couldn''t resolve host|Failed to connect|Timeout was reached|SSL connect error') {
+        return "A download failed (the first build fetches SDL and other parts from GitHub). Check the internet connection, then start this again."
+    }
+    if ($text -match 'LNK1168|LNK1104: cannot open file ''[^'']*qilin_run\.exe') {
+        return "The game's program file is in use: close the game (and wait for an antivirus scan of it to end), then start this again."
+    }
+    if ($text -match 'fatal error C1001') {
+        return "The compiler itself failed. Update Visual Studio in the Visual Studio Installer, then start this again."
+    }
+    return ""
+}
+
+# The first lines of a failed step's output that name an error: the end of a
+# build that compiles files side by side is mostly other files' progress.
+function Get-FirstErrors([string[]]$lines, [int]$most) {
+    @($lines | Where-Object { $_ -match '(^|[\s:])(fatal )?error( [A-Z]+[0-9]+)?\s*:|CMake Error' } | Select-Object -Unique -First $most)
+}
+
+# Why `git pull --ff-only` failed, from what it said.
+function Get-PullFailure([string]$said) {
+    if ($said -match 'Could not resolve host|unable to access|Failed to connect|Connection (was|timed)|early EOF') {
+        return "GitHub can't be reached: check the internet connection, then start this again. (Play Road Rage.bat starts the game you have.)"
+    }
+    if ($said -match 'would be overwritten by merge|local changes') {
+        return "files in the project folder were changed, and the update changes them too. 'git stash' in the project folder puts your changes aside ('git stash pop' brings them back)."
+    }
+    if ($said -match 'Not possible to fast-forward|[Dd]iverg') {
+        return "this copy has commits of its own that GitHub's doesn't: 'git pull --rebase' puts them on top of the latest."
+    }
+    if ($said -match 'index\.lock') {
+        return "another git is at work in this folder (or one that crashed left .git\index.lock behind: delete that file if none is)."
+    }
+    return "git pull failed: the message above says why. If you changed files in the project folder, that's why ('git status' lists them)."
+}
+
+# A step, its messages shown and kept in build-game\build.log; a failure
+# names its first errors and what to do (it said only "exit code 1" under
+# hundreds of lines of other files' progress).
 function Invoke-Step([string]$what, [string]$program, [string[]]$arguments) {
     Write-Host "== $what" -ForegroundColor Cyan
-    & $program @arguments
-    if ($LASTEXITCODE -ne 0) { throw "$what failed (exit code $LASTEXITCODE)" }
+    [System.IO.Directory]::CreateDirectory($build) | Out-Null
+    $lines = New-Object System.Collections.Generic.List[string]
+    $writer = New-Object System.IO.StreamWriter($buildLog, $true, (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        $writer.WriteLine("== $what")
+        $ErrorActionPreference = "Continue"   # as in Invoke-Quietly
+        & $program @arguments 2>&1 | ForEach-Object { Write-Host "$_"; $writer.WriteLine("$_"); $lines.Add("$_") }
+        $code = $LASTEXITCODE
+    } finally {
+        $writer.Dispose()
+        $ErrorActionPreference = "Stop"
+    }
+    if ($code -eq 0) { return }
+    $first = Get-FirstErrors $lines 5
+    if ($first) { Write-Host ("`nThe first errors:`n" + ($first -join "`n")) -ForegroundColor Red }
+    $hint = Get-FailureHint ($lines -join "`n")
+    throw ("$what failed (exit code $code). " + "$hint All its messages are in $buildLog".TrimStart())
+}
+
+# Keeps Windows from going to sleep in the middle of a build (the first one
+# takes up to 40 minutes, and a sleep part way stopped it); the screen may
+# still go dark. Ends with this script.
+function Disable-Sleep {
+    if (-not $onWindows) { return }
+    try {
+        $power = Add-Type -PassThru -Name Power -Namespace Qilin -MemberDefinition `
+            '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint state);'
+        $null = $power::SetThreadExecutionState([uint32]2147483649)   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    } catch { Write-Verbose "sleep left as it is: $_" }   # a machine that forbids it builds all the same
 }
 
 # CMake and Git: on the PATH, else the ones Visual Studio installs, else the usual places.
@@ -195,13 +278,18 @@ if ($Pull) {
     Write-Host "== Getting the latest code" -ForegroundColor Cyan
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "Git isn't installed, so the code can't be updated." }
     # Each reason a pull can't be done, said as it is.
-    & git -C $root rev-parse --is-inside-work-tree 2>$null | Out-Null
+    $said = Invoke-Quietly "git" @("-C", $root, "rev-parse", "--is-inside-work-tree")
+    if ($LASTEXITCODE -ne 0 -and $said -match "dubious ownership") {
+        throw "Git won't use this folder, because another Windows account owns it. To allow it, run: git config --global --add safe.directory `"$($root.Replace('\', '/'))`""
+    }
     if ($LASTEXITCODE -ne 0) { throw "this folder isn't a git clone (a downloaded .zip, say), so it can't update itself: get the project with 'git clone', or download the latest again." }
-    & git -C $root rev-parse --abbrev-ref --symbolic-full-name "@{u}" 2>$null | Out-Null
+    Invoke-Quietly "git" @("-C", $root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}") | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "this clone's branch follows no branch on GitHub, so there's nothing to pull: 'git checkout main' first." }
     $before = & git -C $root rev-parse HEAD
-    & git -C $root pull --ff-only
-    if ($LASTEXITCODE -ne 0) { throw "git pull failed (exit code $LASTEXITCODE). If you changed files in the project folder, that's why ('git status' lists them)." }
+    $said = Invoke-Quietly "git" @("-C", $root, "pull", "--ff-only")
+    $code = $LASTEXITCODE
+    if ($said) { Write-Host $said }
+    if ($code -ne 0) { throw (Get-PullFailure $said) }
     $after = & git -C $root rev-parse HEAD
     if ($before -ne $after) {
         # This copy of the script was read before the pull: the new one builds the new code.
@@ -245,6 +333,9 @@ if ($onWindows -and -not (Test-Path -LiteralPath (Join-Path $build "CMakeCache.t
 }
 if (-not $onWindows) { $configure += "-DCMAKE_BUILD_TYPE=Release" }
 New-Item -ItemType Directory -Force -Path $gen | Out-Null
+# This run's messages only.
+if (Test-Path -LiteralPath $buildLog -PathType Leaf) { Remove-Item -LiteralPath $buildLog -Force }
+Disable-Sleep
 Invoke-Step "Configuring" "cmake" $configure
 if (-not $image) { Set-Content -LiteralPath $discFile -Value $Disc -Encoding UTF8 }
 Invoke-Step "Building the recompiler" "cmake" @("--build", $build, "--config", "Release", "--target", "qilin", "--parallel")

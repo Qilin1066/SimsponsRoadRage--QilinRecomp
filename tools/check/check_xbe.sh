@@ -7,7 +7,8 @@
 # 1. unit tests
 # 2. function discovery / CFG summary
 # 3. Zydis vs LLVM cross-check on every reachable instruction (strict) and on a
-#    linear sweep of every code section (known-benign classes reported)
+#    linear sweep of every code section (known-benign classes reported;
+#    skipped if there is no libLLVM)
 # 4. differential test of the lifted C++ against the original x86 under
 #    Unicorn (skipped if the unicorn or mpmath Python package is missing)
 #
@@ -26,7 +27,13 @@ PYTHON=${PYTHON:-python3}
 "$BUILD/qilin" cfg "$XBE"
 "$BUILD/qilin" insns "$XBE" -o "$OUT/reach.txt"
 "$BUILD/qilin" insns "$XBE" --linear -o "$OUT/linear.txt"
-"$PYTHON" "$HERE/verify_decoder.py" --reachable "$OUT/reach.txt" --linear "$OUT/linear.txt"
+decoder=0
+"$PYTHON" "$HERE/verify_decoder.py" --reachable "$OUT/reach.txt" --linear "$OUT/linear.txt" || decoder=$?
+if [ "$decoder" -eq 3 ]; then
+    echo "skipping the decoder cross-check: no libLLVM (set LIBLLVM)"
+elif [ "$decoder" -ne 0 ]; then
+    exit "$decoder"
+fi
 if "$PYTHON" -c "import unicorn, mpmath" 2>/dev/null; then
     "$PYTHON" "$HERE/../difftest/difftest.py" --qilin "$BUILD/qilin" --xbe "$XBE" --work "$OUT/difftest" \
         --cxx "${CXX:-c++}" --trials 8 --variants 2
