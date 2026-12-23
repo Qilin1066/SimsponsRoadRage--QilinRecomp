@@ -1693,6 +1693,25 @@ void yield_until(Clock::time_point t) {
     me->yielding = false;  // (its deadline may have ended it first)
 }
 
+void off_processor(const std::function<void()>& work) {
+    Thread* me = t_self;
+    if (!me || !started() || clock::is_virtual() || irql() >= kDispatchLevel) return work();
+    std::unique_lock lk(s().mu);
+    me->exception_list = ld(mc(), kpcr());
+    me->irql = irql();
+    me->running = false;
+    s().current = nullptr;
+    dispatch();
+    s().clock_cv.notify_one();
+    lk.unlock();
+    work();
+    lk.lock();
+    boost(me, 1);  // the disc's and the hard disk's increment
+    make_ready(me);
+    me->cv.wait(lk, [&] { return me->running; });
+    set_current(&(me == s().threads.front().get() ? mc() : me->ctx));
+}
+
 void set_event(uint32_t event, int increment) {
     std::lock_guard lk(s().mu);
     set_event_locked(event, increment);

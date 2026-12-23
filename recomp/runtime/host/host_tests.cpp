@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -148,9 +149,40 @@ void fake_create_file(rt::Context& c) {  // stdcall, two arguments: returns thei
     g_seen = host::arg(c, 0) + host::arg(c, 1);
     host::ret(c, g_seen, 8);
 }
+
+// By the real clock, in a run of its own (--real-time: the other tests turn
+// virtual time on, for good): while a thread's file is being read off the
+// processor, the game's others run, and the reader comes back by itself.
+int real_time_tests() {
+    host::use_test_build_tables();
+    host::register_kernel();
+    Guest g;
+    const host::MemoryMap map{uint32_t(g.c.mem_size)};
+    host::set_memory_map(map);
+    host::vm().init(g.ram.get(), 0x10000, 0x80000);
+    host::init_main_thread(g.c, map.kpcr(), map.kthread(), map.stack_top(), 0x10000, 0);
+    static std::atomic<int> ran{0};
+    host::sched::init_main(g.c, map.kthread(), [](rt::Context&, uint32_t, std::initializer_list<uint32_t>) { ++ran; });
+    const uint32_t out = g.alloc(4);
+    CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 0, 0, 0x12340000, 0, 0, 0, 0}) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(ran == 0);  // one processor, and this thread has it
+    int seen = -1;
+    host::sched::off_processor([&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!ran && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        seen = ran;
+    });
+    CHECK(seen == 1);
+    CHECK(ran == 1);
+    if (!failures) std::printf("real-time scheduler tests passed\n");
+    std::fflush(stdout);
+    std::_Exit(failures != 0);  // (the clock's thread is still running)
+}
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--real-time") return real_time_tests();
     // No lifted build here: the replacements find made-up addresses for what they look up.
     host::use_test_build_tables();
     // The build's line (build_line.hpp), the log's first: the game, the
@@ -2692,6 +2724,17 @@ int main() {
             CHECK(l.y == 0 && r.y == 0);
         }
         CHECK(host::hud::native_margin_offset({200, 520, 340, 460}, 720, 480, 0.75f).x == 0);
+        // A film on a wide screen leaves its sides bare; a fade and a panel don't count.
+        float left = 0, right = 0;
+        CHECK(host::hud::bare_sides({76, 644.9f, -74.5f, 555.5f}, 720, 480, 1.0f, &left, &right) && left == 76 && std::fabs(right - 644.9f) < 0.01f);
+        CHECK(host::hud::bare_sides({76, 644.9f, -74.5f, 555.5f}, 720, 480, 0.75f, &left, &right) && left == 147 && std::fabs(right - 573.675f) < 0.01f);
+        CHECK(!host::hud::bare_sides({0.5f, 720.5f, 0.5f, 480.5f}, 720, 480, 1.0f, &left, &right));
+        CHECK(!host::hud::bare_sides({76, 644.9f, 40, 555.5f}, 720, 480, 1.0f, &left, &right) &&
+              !host::hud::bare_sides({76, 300, -74.5f, 555.5f}, 720, 480, 1.0f, &left, &right));
+        // A fade, and the two halves of the dark behind a mission's card.
+        CHECK(host::hud::covers_frame({0.5f, 720.5f, -179.5f, 660.5f}, 720, 480) && host::hud::covers_frame({0, 639, 0, 479}, 640, 480));
+        CHECK(host::hud::covers_frame({-0.1f, 731.2f, -10, 240}, 720, 480) && host::hud::covers_frame({-0.1f, 731.2f, 240, 480}, 720, 480));
+        CHECK(!host::hud::covers_frame({0, 720, 200, 280}, 720, 480) && !host::hud::covers_frame({95, 625, 0, 480}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, -179, 71}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, 411, 651}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, -249, 1}, 720, 480));

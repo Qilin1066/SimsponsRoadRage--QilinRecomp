@@ -311,6 +311,7 @@ public:
     void arena_free(uint32_t first, uint32_t vertices) override;
     Counts counts() const override {
         Counts c = counts_;
+        for (const auto& made : plane_made_) c.planes += made.load(std::memory_order_relaxed);
         for (const Target* t : {&fsr_images_[0], &fsr_images_[1], &smaa_images_[0], &smaa_images_[1], &smaa_images_[2], &fg_hudless_, &fg_with_hud_, &fg_out_})
             c.picture_images += t->image != VK_NULL_HANDLE;
         c.picture_images += (fsr3_.motion_image() != VK_NULL_HANDLE) + (fsr3_.output_image() != VK_NULL_HANDLE);
@@ -780,7 +781,7 @@ private:
         std::atomic<bool> done{false};  // made is set
     };
     struct Builder {
-        std::thread worker;
+        std::vector<std::thread> workers;  // a scene's first frame wants a dozen or more pipelines at once
         std::mutex lock;
         std::condition_variable wake, done;
         std::deque<std::shared_ptr<Build>> queue;
@@ -1032,6 +1033,8 @@ private:
     std::unordered_map<uint32_t, std::shared_ptr<VisibilityTest>> completed_visibility_;
     struct Slot {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkCommandBuffer uploads = VK_NULL_HANDLE;  // new textures' texels: runs before cmd (upload_texels)
+        bool uploads_open = false;                 // it's being recorded
         VkFence fence = VK_NULL_HANDLE;
         VkDescriptorPool pool = VK_NULL_HANDLE;  // the presentation passes' sets, this submission
         VkDescriptorSet uniform_set = VK_NULL_HANDLE;  // set 0 over this slot's ring
@@ -1080,9 +1083,13 @@ private:
     // A plane is made by whichever thread first wants it: the render thread
     // drawing, or the game's writing a run into the arena (gfx::make_threaded).
     std::atomic<bool> plane_made_[16] = {};
-    std::mutex plane_lock_;
+    std::mutex plane_locks_[16];  // held while its plane is made
+    std::thread plane_maker_;     // Config::vertex_planes
     Plane& plane(uint32_t attribute) { return plane_made_[attribute].load(std::memory_order_acquire) ? planes_[attribute] : make_plane(attribute); }
-    Plane& make_plane(uint32_t attribute);
+    Plane& make_plane(uint32_t attribute, bool ahead = false);
+    static void touch_pages(const uint8_t* at, size_t bytes) {
+        for (size_t i = 0; i < bytes; i += 4096) (void)static_cast<const volatile uint8_t*>(at)[i];
+    }
     uint32_t arena_vertices_ = 0;  // the arena's size, by the GPU's memory (create_draw_objects)
     std::map<uint32_t, uint32_t> arena_free_;  // first vertex → vertices, merged with neighbours
     // Vertices given back while this submission is recorded: its slot's at
@@ -1440,6 +1447,7 @@ VkResult VulkanRenderer::create_device() {
     const VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     for (Slot& sl : slots_) {
         check(vkAllocateCommandBuffers(device_, &alloc, &sl.cmd), "vkAllocateCommandBuffers");
+        check(vkAllocateCommandBuffers(device_, &alloc, &sl.uploads), "vkAllocateCommandBuffers");
         check(vkCreateFence(device_, &fence, nullptr, &sl.fence), "vkCreateFence");
     }
     cmd_ = slots_[0].cmd, fence_ = slots_[0].fence;
@@ -1694,6 +1702,11 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
     submit();
     start_library();
     start_builder();
+    if (config_.vertex_planes)
+        plane_maker_ = std::thread([this, wanted = config_.vertex_planes] {
+            for (uint32_t a = 0; a < 16; ++a)
+                if (wanted >> a & 1) make_plane(a, true);
+        });
     return true;
 }
 
@@ -1716,6 +1729,7 @@ void VulkanRenderer::destroy() {
     if (device_) {
         stop_library();
         stop_builder();
+        if (plane_maker_.joinable()) plane_maker_.join();
         vkDeviceWaitIdle(device_);
         for (const Target& t : color_) destroy_target(t);
         destroy_target(packed_back_);
@@ -2071,11 +2085,17 @@ void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
     check(vkEndCommandBuffer(cmd_), "vkEndCommandBuffer");
     recording_ = false;
     ++submissions_;
-    VkCommandBufferSubmitInfo cb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-    cb.commandBuffer = cmd_;
+    VkCommandBufferSubmitInfo cb[2] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
+    uint32_t buffers = 0;
+    if (Slot& sl = slots_[slot_]; sl.uploads_open) {
+        check(vkEndCommandBuffer(sl.uploads), "vkEndCommandBuffer");
+        sl.uploads_open = false;
+        cb[buffers++].commandBuffer = sl.uploads;
+    }
+    cb[buffers++].commandBuffer = cmd_;
     VkSubmitInfo2 info{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    info.commandBufferInfoCount = 1;
-    info.pCommandBufferInfos = &cb;
+    info.commandBufferInfoCount = buffers;
+    info.pCommandBufferInfos = cb;
     VkSemaphoreSubmitInfo w{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}, sg{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     if (wait) {
         w.semaphore = wait;
@@ -4178,8 +4198,8 @@ void VulkanRenderer::create_draw_objects() {
 // CPU can write where the GPU has it (integrated GPUs, Apple's, the
 // Raspberry Pi's, resizable BAR), else host memory, which the GPU reads as
 // it reads the ring.
-VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute) {
-    std::lock_guard<std::mutex> hold(plane_lock_);
+VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute, bool ahead) {
+    std::unique_lock<std::mutex> hold(plane_locks_[attribute]);
     Plane& p = planes_[attribute];
     if (plane_made_[attribute].load(std::memory_order_relaxed)) return p;  // by the other thread meanwhile
     const VkDeviceSize bytes = VkDeviceSize(arena_vertices_ + kSlots * kSlotVertices) * 16;
@@ -4217,12 +4237,12 @@ VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute) {
     // go in, else, mid-frame), on a thread of their own: clearing the whole
     // plane here held the frame that first wanted it for tens of
     // milliseconds, one plane after another on the way into a race. Read,
-    // not written: vertices are going in meanwhile.
-    p.toucher = std::thread([at = static_cast<const volatile uint8_t*>(p.mapped), bytes] {
-        for (VkDeviceSize i = 0; i < bytes; i += 4096) (void)at[i];
-    });
-    ++counts_.planes;
+    // not written: vertices are going in meanwhile. (Those made ahead are
+    // read by the thread that makes them.)
+    if (!ahead) p.toucher = std::thread(touch_pages, p.mapped, size_t(bytes));
     plane_made_[attribute].store(true, std::memory_order_release);
+    hold.unlock();
+    if (ahead) touch_pages(p.mapped, size_t(bytes));
     return p;
 }
 
@@ -4694,7 +4714,7 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pe
         }
         library_.claimed.insert(k);
     }
-    if (builder_.worker.joinable()) {  // made on the builder's thread; this draw waits for it, in order
+    if (!builder_.workers.empty()) {  // made on a builder's thread; this draw waits for it, in order
         auto b = std::make_shared<Build>();
         b->key = k, b->vs = shader(c.vs_key, c.vs_code), b->fs = shader(c.fs_key, c.fs_code);
         building_[k] = b;
@@ -4723,7 +4743,10 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pe
 
 void VulkanRenderer::start_builder() {
     if (const char* e = std::getenv("QILIN_SYNC_PIPELINES"); e && *e == '1') return;
-    builder_.worker = std::thread([this] {
+    // Half the processors at most, so that the game, the sound and the
+    // recording keep theirs.
+    const uint32_t count = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+    for (uint32_t i = 0; i < count; ++i) builder_.workers.emplace_back([this] {
         for (;;) {
             std::shared_ptr<Build> b;
             {
@@ -4744,13 +4767,14 @@ void VulkanRenderer::start_builder() {
 }
 
 void VulkanRenderer::stop_builder() {
-    if (!builder_.worker.joinable()) return;
+    if (builder_.workers.empty()) return;
     {
         std::lock_guard<std::mutex> hold(builder_.lock);
         builder_.stop = true;
     }
     builder_.wake.notify_all();
-    builder_.worker.join();
+    for (std::thread& t : builder_.workers) t.join();
+    builder_.workers.clear();
     for (auto& [k, b] : building_)
         if (b->done && b->made) vkDestroyPipeline(device_, b->made, nullptr);
     building_.clear();
@@ -5310,9 +5334,15 @@ bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
 }
 
 void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fresh, const std::vector<uint8_t>& texels, uint32_t texel_bytes) {
-    // Let the next draw reopen rendering. Consecutive uploads need no
-    // attachment loads, stores, or empty visibility-query segments between them.
-    end_pass(EndWhy::Upload);
+    // A texture that's being written again waits for the draws before it:
+    // let the next draw reopen rendering. (Consecutive uploads need no
+    // attachment loads, stores, or empty visibility-query segments between
+    // them.) No draw has a new one yet, so its texels go in a command buffer
+    // that runs ahead of the frame's: the pass stays open, and the draws kept
+    // back for a pipeline stay kept. A scene's first frame brings a texture
+    // with nearly every draw, and each one used to wait for the pipeline
+    // before it, so they were made one after another.
+    if (!fresh) end_pass(EndWhy::Upload);
     record();
     if (stats_.on) ++stats_.uploads, stats_.upload_bytes += texels.size();
     // Where the texels come from: the ring, else a buffer freed after the submission.
@@ -5339,6 +5369,17 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
         staging_.emplace_back(from, staging_memory);
     }
     record();
+    VkCommandBuffer cmd = cmd_;
+    if (fresh) {
+        Slot& sl = slots_[slot_];
+        cmd = sl.uploads;
+        if (!sl.uploads_open) {
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            check(vkBeginCommandBuffer(cmd, &begin), "vkBeginCommandBuffer");
+            sl.uploads_open = true;
+        }
+    }
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     if (!fresh) {  // after every earlier draw's sampling, in this submission or one before
         b.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -5354,7 +5395,7 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.imageMemoryBarrierCount = 1;
     dep.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd_, &dep);
+    vkCmdPipelineBarrier2(cmd, &dep);
     const uint32_t region_count = t.faces * t.levels;
     VkBufferImageCopy single{};
     std::vector<VkBufferImageCopy> multiple;
@@ -5370,14 +5411,14 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
             r.imageExtent = {t.level_width(l), t.level_height(l), t.level_depth(l)};
             offset += t.level_bytes(l);
         }
-    vkCmdCopyBufferToImage(cmd_, from, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(regions.size()), regions.data());
+    vkCmdCopyBufferToImage(cmd, from, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, uint32_t(regions.size()), regions.data());
     b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vkCmdPipelineBarrier2(cmd_, &dep);
+    vkCmdPipelineBarrier2(cmd, &dep);
 }
 
 void VulkanRenderer::destroy_texture(uint32_t id) {

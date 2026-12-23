@@ -258,6 +258,25 @@ inline bool cinematic_bar_extent(const Rect& r, float width, float height) {
            (r[2] > height * 0.75f && r[3] >= height - 1.0f);
 }
 
+// Whether a piece reaches from side to side of the frame, from its top or its
+// bottom: a fade, or half of the curtain that closes behind a mission's card
+// (the letterbox bars, grown until they meet). It hides whatever is there, so
+// it must cover a wider picture too. (A pixel short counts: the game's frame
+// ends there.)
+inline bool covers_frame(const Rect& r, float width, float height) {
+    const float x = 0.004f * width, y = 0.004f * height;
+    return r[0] <= x && r[1] >= width - x && (r[2] <= y || r[3] >= height - y);
+}
+
+// A picture from the frame's top to its bottom that leaves its sides bare (a
+// film on a wide screen), drawn `squeeze` as wide about the middle: where its
+// left and right edges are then. False for anything else.
+inline bool bare_sides(const Rect& r, float width, float height, float squeeze, float* left, float* right) {
+    const float middle = 0.5f * width;
+    *left = middle + (r[0] - middle) * squeeze, *right = middle + (r[1] - middle) * squeeze;
+    return r[2] <= 0.004f * height && r[3] >= 0.996f * height && r[1] - r[0] >= 0.5f * width && (*left >= 1.0f || *right <= width - 1.0f);
+}
+
 // Whether a piece is a tile of artwork as large as the frame, as the game's
 // tools cut it: 254, 254, 126 and 30 units across and 254, 126, 62, 30 and 30
 // down, from the top-left corner, in its 640x480. The front end's television

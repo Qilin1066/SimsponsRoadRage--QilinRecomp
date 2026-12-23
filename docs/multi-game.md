@@ -92,6 +92,8 @@ The five host profiles implement the XDK's empty-slot mount and unmount results 
 
 The shared file bindings return stable 100-nanosecond timestamps and apply explicit last-write times on writable Xbox drives. Road Rage uses these timestamps to validate utility-drive cache copies. An open RCF archive can keep two read-ahead windows for interleaved audio headers. A payload can span adjacent or overlapping windows without rereading covered bytes; at a gap or the end of cached data, the runtime reads the remainder from the disc stream.
 
+A read that has to go to the file is made with its guest thread off the processor (`sched::off_processor`), as the console's thread sleeps until the disc answers: the game's other threads run meanwhile, and the reader comes back with the I/O increment. Hit & Run streams its music, ambience and speech with plain synchronous `ReadFile`s from a thread of its own; while they held the one guest processor, a slow disc stopped the picture for each read. One handle's requests still go one at a time. Under virtual time a read takes no guest time and is made in place, so a run stays the same frame for frame.
+
 Regular-file stream access follows the mapped Xbox data-write rights independently of create or delete intent. Read-only opens on writable drives use host read access, append-only writes resolve the current end of file, and allocation/end-of-file changes require `FILE_WRITE_DATA`. Delete permission alone does not grant data writes.
 
 On a read-only disc, `FILE_OPEN_IF` with read access can open an existing file, directory, or device. An absent file or directory still requires creation and is refused, as are data-write and overwrite requests.

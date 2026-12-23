@@ -428,6 +428,33 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
         check(cs, one.rgba[0], one.rgba[1], one.rgba[2], 255);  // the same set again
         r.destroy_texture(t);
     }
+
+    // New textures' texels go ahead of the frame's draws, a texture written
+    // again in its place among them: each draw shows what its texture held
+    // when it was drawn, all in one frame.
+    {
+        gfx::TextureData one; one.width = one.height = 1;
+        r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
+        uint32_t made[3] = {};
+        const auto paint = [&](uint32_t t, int32_t x) {
+            d.textures[0] = t, d.scissor = {x, 5, 1, 1};
+            draw(cs);  // (a pipeline of its own: still being made as the next texture comes)
+        };
+        for (uint32_t i = 0; i < 3; ++i) {
+            one.rgba = {uint8_t(i == 0 ? 255 : 0), uint8_t(i == 1 ? 255 : 0), uint8_t(i == 2 ? 255 : 0), 255};
+            made[i] = r.create_texture(one);
+            paint(made[i], int32_t(i));
+        }
+        one.rgba = {255, 0, 255, 255};
+        CHECK(r.update_texture(made[1], one) == (made[1] != 0));
+        paint(made[1], 3);
+        const auto shown = r.read_back_buffer();
+        const int want[4][3] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 0, 255}};
+        for (uint32_t x = 0; x < 4; ++x)
+            for (uint32_t ch = 0; ch < 3; ++ch) CHECK(int(shown.rgba[(5 * shown.width + x) * 4 + ch]) == want[x][ch]);
+        for (const uint32_t t : made) r.destroy_texture(t);
+        d.scissor = {0, 0, cfg.width, cfg.height};
+    }
     d.textures[0] = 0;
 
     // The vertex block is put in the ring again only when a constant the
@@ -1287,6 +1314,7 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
     cfg.height = 48;
     cfg.validation = true;  // if the layers are installed
     cfg.descriptor_sets = 32;  // a small pool, so the regressions roll over
+    cfg.vertex_planes = 1u << 14;  // one no test draws with: made ahead all the same
     std::string error;
     auto r = gfx::Renderer::create(cfg, &error);
     // QILIN_TEST_THREADED=1: every check again through the render thread (make_threaded).
@@ -1295,6 +1323,10 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
     if (r && threaded) {
         r = gfx::make_threaded(std::move(r));
         std::printf("through the render thread\n");
+    }
+    if (r) {
+        for (int i = 0; i < 1000 && !r->counts().planes; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(r->counts().planes == 1);
     }
     if (!r) {
         if (failures) {  // the GPU-free checks above still count

@@ -9,8 +9,10 @@
 //
 // Every Nt* function here follows the kernel's documented behaviour on the
 // guest's own structures (OBJECT_ATTRIBUTES, IO_STATUS_BLOCK, the
-// information classes), and I/O completes synchronously. Anything the game
-// asks for that isn't modelled yet stops the runtime with its name.
+// information classes), and I/O completes before the call returns: a file's
+// read with the calling thread off the processor (sched::off_processor), the
+// rest with it held. Anything the game asks for that isn't modelled yet stops
+// the runtime with its name.
 #include <set>
 #include <algorithm>
 #include <array>
@@ -36,6 +38,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "host.hpp"
@@ -57,7 +60,7 @@
 namespace qilin::host {
 namespace fs = std::filesystem;
 namespace {
-std::atomic<uint64_t> g_io_ns{0};  // time spent reading the game's files, for the long-frame log
+thread_local uint64_t t_io_ns = 0;  // the time this guest thread has waited for the game's files, for the long-frame log
 std::atomic<int> g_game_reads{0};                                 // reads of the game's in progress
 std::atomic<std::chrono::steady_clock::rep> g_last_game_read{0};  // when its last one ended
 
@@ -381,6 +384,9 @@ struct Handle {
     std::optional<uint64_t> fixed_size;
     uint64_t disc_stream_position = 0;
     std::optional<file_io::ArchiveReadAhead> archive_read_ahead;
+    // A read of it is under way with its thread off the processor (transfer):
+    // other guest threads wait to use the handle (idle_handle).
+    bool reading = false;
     bool writable = false, write_attributes = false, delete_on_close = false;
     // delete_requested: the file is delete-pending now (FileDispositionInformation,
     // or a FILE_DELETE_ON_CLOSE handle to it has closed). FILE_DELETE_ON_CLOSE
@@ -411,6 +417,16 @@ uint32_t new_handle(Handle h) {
 Handle* find(uint32_t h) {
     auto it = handles().find(h);
     return it == handles().end() ? nullptr : &it->second;
+}
+// The handle once no other guest thread is reading through it: the kernel
+// too takes a synchronous file's requests one at a time.
+Handle* idle_handle(uint32_t h) {
+    Handle* found = find(h);
+    while (found && found->reading) {
+        sched::sleep_until(sched::Clock::now() + std::chrono::milliseconds(1));
+        found = find(h);
+    }
+    return found;
 }
 
 bool delete_pending(const fs::path& path) {
@@ -629,8 +645,7 @@ uint32_t preserve_save(const Device& device, const fs::path& path, bool deleting
     struct HistoryTime {  // the history's reads count as file time in the long-frame log
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         ~HistoryTime() {
-            g_io_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()),
-                              std::memory_order_relaxed);
+            t_io_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
         }
     } measured;
     std::error_code ec;
@@ -938,6 +953,7 @@ void nt_open_file(rt::Context& c) {
 // NTSTATUS NtClose(HANDLE) (187)
 void nt_close(rt::Context& c) {
     if (sched::close_handle(arg(c, 0))) return ret(c, kSuccess, 4);  // a kernel object's (sched.cpp)
+    idle_handle(arg(c, 0));
     auto it = handles().find(arg(c, 0));
     if (it == handles().end()) {
         ret(c, kInvalidHandle, 4);
@@ -1093,7 +1109,7 @@ bool failed_at_once(uint32_t status) { return (status >> 30) == 3; }
 // NtReadFile / NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext,
 //     PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset) (219, 236)
 void transfer(rt::Context& c, bool write, const char* fn) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t event = arg(c, 1), apc = arg(c, 2), apc_context = arg(c, 3),
                    iosb = arg(c, 4), buf = arg(c, 5), len = arg(c, 6), poff = arg(c, 7);
     // The transfer completes before the call returns; the event (reset as it
@@ -1169,27 +1185,44 @@ void transfer(rt::Context& c, bool write, const char* fn) {
             const auto io0 = std::chrono::steady_clock::now();
             g_game_reads.fetch_add(1, std::memory_order_relaxed);  // the warm-up stands aside
             char* const data = reinterpret_cast<char*>(c.mem + buf);
-            if (h->archive_read_ahead) done = h->archive_read_ahead->read(*h->file, h->disc_stream_position, off, size, data, len);
-            const uint64_t tail = off + done;
-            if (done < len && tail < size) {
-                // Keep buffered input across consecutive disc reads. A writable
-                // stream can also be repositioned by a write or flush. A
-                // payload that spans a read-ahead window resumes at its end.
-                if (h->device->writable || h->disc_stream_position != tail || !h->file->good()) {
-                    h->file->clear();
-                    h->file->seekg(std::streamoff(tail));
+            auto read = [&] {
+                if (h->archive_read_ahead) done = h->archive_read_ahead->read(*h->file, h->disc_stream_position, off, size, data, len);
+                const uint64_t tail = off + done;
+                if (done < len && tail < size) {
+                    // Keep buffered input across consecutive disc reads. A writable
+                    // stream can also be repositioned by a write or flush. A
+                    // payload that spans a read-ahead window resumes at its end.
+                    if (h->device->writable || h->disc_stream_position != tail || !h->file->good()) {
+                        h->file->clear();
+                        h->file->seekg(std::streamoff(tail));
+                    }
+                    h->file->read(data + done, len - done);
+                    done += uint32_t(h->file->gcount());
+                    h->disc_stream_position = off + done;
+                    if (h->file->bad() || (h->file->fail() && !h->file->eof())) status = kAccessDenied, done = 0;
                 }
-                h->file->read(data + done, len - done);
-                done += uint32_t(h->file->gcount());
-                h->disc_stream_position = off + done;
-                if (h->file->bad() || (h->file->fail() && !h->file->eof())) status = kAccessDenied, done = 0;
+            };
+            // The console's thread sleeps until the disc has answered and the
+            // others run. Held here instead, a slow disc held them all: Hit &
+            // Run streams its music and sounds from a thread of their own,
+            // and the frame stood still for each read (344 ms for one, on a
+            // busy PC). Bytes already at hand aren't worth the two switches.
+            if (h->archive_read_ahead && h->archive_read_ahead->holds(off, len)) {
+                read();
+            } else {
+                h->reading = true;
+                sched::off_processor(read);
+                h->reading = false;
+                // (Another thread may have closed the event meanwhile.)
+                uint32_t ignored = 0;
+                if (event) event_object = completion_event(event, &ignored);
             }
             if (status == kSuccess && !done && len) status = kEndOfFile;
             const auto io1 = std::chrono::steady_clock::now();
             g_last_game_read.store(io1.time_since_epoch().count(), std::memory_order_relaxed);
             g_game_reads.fetch_sub(1, std::memory_order_relaxed);
             const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(io1 - io0).count());
-            g_io_ns += ns;
+            t_io_ns += ns;
             // Slow reads are logged (the first 300): a stutter while a scene
             // loads is often the disk. Slow is over 3 ms plus the time the
             // bytes take at 50 MB/s, so a large read at an ordinary disk's
@@ -1211,7 +1244,7 @@ void nt_write_file(rt::Context& c) { transfer(c, true, "NtWriteFile"); }
 
 // NTSTATUS NtFlushBuffersFile(HANDLE, PIO_STATUS_BLOCK) (198)
 void nt_flush_buffers_file(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     uint32_t status = h ? h->write_error : kInvalidHandle;
     if (!status && h->file) {
         errno = 0;
@@ -1227,7 +1260,7 @@ void nt_flush_buffers_file(rt::Context& c) {
 // NTSTATUS NtQueryInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG Length,
 //     FILE_INFORMATION_CLASS) (211)
 void nt_query_information_file(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t iosb = arg(c, 1), out = arg(c, 2), len = arg(c, 3), cls = arg(c, 4);
     if (!h || h->kind == Handle::Kind::Device || h->kind == Handle::Kind::Link) {
         const uint32_t status = h ? kInvalidParameter : kInvalidHandle;
@@ -1296,7 +1329,7 @@ void nt_query_information_file(rt::Context& c) {
 // NTSTATUS NtSetInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG Length,
 //     FILE_INFORMATION_CLASS) (226)
 void nt_set_information_file(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t iosb = arg(c, 1), in = arg(c, 2), cls = arg(c, 4);
     if (!h || h->kind == Handle::Kind::Device || h->kind == Handle::Kind::Link) {
         const uint32_t status = h ? kInvalidParameter : kInvalidHandle;
@@ -1440,7 +1473,7 @@ uint64_t tree_bytes(const fs::path& root, uint64_t cluster) {
 // NTSTATUS NtQueryVolumeInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG Length,
 //     FS_INFORMATION_CLASS) (218)
 void nt_query_volume_information_file(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t iosb = arg(c, 1), out = arg(c, 2), len = arg(c, 3), cls = arg(c, 4);
     if (!h || !h->device) {
         const uint32_t status = h ? kInvalidParameter : kInvalidHandle;
@@ -1559,7 +1592,7 @@ void complete_io(rt::Context& c, uint32_t event_object, uint32_t status, uint32_
 // times, EndOfFile, AllocationSize, FileAttributes, FileNameLength, then the
 // name in ANSI (the Xbox's form). One entry per call, as XAPI asks.
 void nt_query_directory_file(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t out = arg(c, 5), len = arg(c, 6), cls = arg(c, 7),
                    mask = arg(c, 8);
     const bool restart = (arg(c, 9) & 0xFF) != 0;
@@ -1633,7 +1666,7 @@ void nt_query_directory_file(rt::Context& c) {
 // The hard disk's partitions answer the two disk queries XAPI's formatter
 // makes, from the retail partition table.
 void nt_device_io_control_file(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t code = arg(c, 5), out = arg(c, 8), out_len = arg(c, 9);
     if (!h) {
         ret(c, kInvalidHandle, 40);
@@ -1682,7 +1715,7 @@ void nt_device_io_control_file(rt::Context& c) {
 // FSCTL_DISMOUNT_VOLUME, which XAPI's formatter sends when it's done: there's
 // no cached volume state to drop.
 void nt_fs_control_file(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t code = arg(c, 5);
     if (!h) {
         ret(c, kInvalidHandle, 40);
@@ -1728,7 +1761,7 @@ void nt_open_symbolic_link_object(rt::Context& c) {
 }
 // NTSTATUS NtQuerySymbolicLinkObject(HANDLE, POBJECT_STRING LinkTarget, PULONG ReturnedLength) (215)
 void nt_query_symbolic_link_object(rt::Context& c) {
-    Handle* h = find(arg(c, 0));
+    Handle* h = idle_handle(arg(c, 0));
     const uint32_t target = arg(c, 1), plen = arg(c, 2);
     if (!h || h->kind != Handle::Kind::Link) {
         ret(c, kInvalidHandle, 12);
@@ -1822,7 +1855,7 @@ void warm_disc(fs::path disc) {
     }).detach();
 }
 
-uint64_t take_file_read_ns() { return g_io_ns.exchange(0); }
+uint64_t take_file_read_ns() { return std::exchange(t_io_ns, 0); }
 void finish_file_work() { closer().wait_closed({}); }
 
 void register_kernel_io(const IoConfig& cfg) {

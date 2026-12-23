@@ -82,6 +82,10 @@ inline bool write(std::iostream& stream, uint64_t& offset, const char* bytes, ui
 // payload. Keep a second window for another voice's header on the same file.
 class ArchiveReadAhead {
 public:
+    // Whether a read is answered whole from one window, without the file.
+    bool holds(uint64_t offset, uint32_t length) const {
+        return std::ranges::any_of(windows_, [&](const Window& w) { return w.available(offset, length) == length; });
+    }
     uint32_t read(std::istream& stream, uint64_t& stream_position, uint64_t offset, uint64_t size,
                   char* output, uint32_t length) {
         if (!output || !length || offset >= size || offset > uint64_t(std::numeric_limits<std::streamoff>::max())) return 0;
