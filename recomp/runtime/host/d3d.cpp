@@ -365,6 +365,8 @@ struct Device {
     std::chrono::steady_clock::time_point next_frame{};    // the next frame's time, pacing without vsync
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
+    bool loading = false;  // Hit & Run shows a loading screen, paced by its work (hit_and_run_loading)
+    std::chrono::steady_clock::time_point loading_shown{};  // when one of its frames was last presented
     // The flat draws' extents in the frame buffer (x0, x1, y0, y1, the
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
@@ -772,6 +774,32 @@ void submit_dark_display_swap(rt::Context& c, Device& d) {
     call_dark_display_callback(c, callback, data);
 }
 
+// Hit & Run's game context (its GameFlow's table: 2 the front end, 3, 6 and 8
+// loading the demo, the bonus game and the level), or 0.
+constexpr uint32_t kFrontEndContext = 2;
+uint32_t hit_and_run_context(const rt::Context& c) {
+    if (!is_hit_and_run_d3d()) return 0;
+    const uint32_t flow = ld(c, g_d3d_addresses == &kHitAndRunD3d ? hit_and_run::kGameFlow : hit_and_run_usa::kGameFlow);
+    return flow ? ld(c, flow + 8) : 0;
+}
+
+// Hit & Run's loading screens. The game takes its loading one step a frame
+// (the main loop, 0x4FDF0, serves the file system and the loading manager
+// once each time round), hundreds of steps for a level: a new game's took
+// 7.5 s at 60 frames a second and 2 s at the work's own pace.
+bool hit_and_run_loading(const rt::Context& c) {
+    const uint32_t context = hit_and_run_context(c);
+    if (context == 3 || context == 6 || context == 8) return true;
+    if (context != 1) return false;
+    // Start-up: its loading, not the films before it.
+    const bool pal = g_d3d_addresses == &kHitAndRunD3d;
+    const uint32_t manager = ld(c, pal ? hit_and_run::kLoadingManager : hit_and_run_usa::kLoadingManager);
+    const uint32_t presentation = ld(c, pal ? hit_and_run::kPresentation : hit_and_run_usa::kPresentation);
+    if (!manager || !(ld(c, manager + 0x73AC) & 0xFF)) return false;
+    const uint32_t film = presentation ? ld(c, presentation + 0x54) : 0, state = film ? ld(c, film + 4) : 0;
+    return state == 0 || state == 4;
+}
+
 void block_until_vblank(rt::Context& c) {
     Device& d = device("D3DDevice_BlockUntilVerticalBlank");
     // PDDI adds its own optional vblank wait before Swap. Host frame pacing
@@ -813,20 +841,7 @@ void debug_memory(rt::Context& c, const Device& d) {
         const char* comma = std::strchr(dump, ',');
         if (!comma) unmodelled("QILIN_DUMP_RAM", "a value without ,file");
         FILE* f = qilin::open_file(qilin::native_path(comma + 1), "wb");
-        // Each address at its own offset: RAM, then the title's virtual memory
-        // up to its last committed page, the uncommitted ones (no access) zero.
-        const uint32_t ram = host::memory_map().ram_size;
-        const auto& vm = host::virtual_memory();
-        const std::vector<uint8_t> none(host::VirtualMemory::kPage);
-        bool ok = f && std::fwrite(c.mem, 1, ram, f) == ram;
-        uint64_t written = ram;
-        for (auto r = vm.query(ram); ok && r; r = uint64_t(r->base) + r->size < vm.hi() ? vm.query(r->base + r->size) : std::nullopt) {
-            if (r->state != host::VirtualMemory::kMemCommit) continue;
-            for (; ok && written < r->base; written += none.size()) ok = std::fwrite(none.data(), 1, none.size(), f) == none.size();
-            ok = ok && std::fwrite(c.mem + r->base, 1, r->size, f) == r->size;
-            written += r->size;
-        }
-        if (!ok) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
+        if (!f || !write_guest_memory(f)) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
         std::fclose(f);
     }
     while (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
@@ -918,6 +933,16 @@ void frame_pacing(rt::Context& c, Device& d) {
     }
     if (is_hit_and_run_d3d() && d.frame_rate == Rate::Unlimited && !d.picture.vsync) {
         host::sched::yield_ready();
+        d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
+        return;
+    }
+    if (d.loading) {
+        // A millisecond a step, so the game's clock moves in each, and the
+        // threads that read the disc and mix the sound have their turns.
+        const auto next = Clock::now() + std::chrono::milliseconds(1);
+        host::sched::yield_until(next);
+        host::sched::precise_wait_until(next);
+        d.next_frame = Clock::now();
         d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
         return;
     }
@@ -1980,7 +2005,7 @@ hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t
         // same bounds, regardless of which piece is drawn first.
         if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4) group = map;
     }
-    group = hud::grown(group, d.flat_before, float(width), float(height));
+    group = hud::text_line(hud::grown(group, d.flat_before, float(width), float(height)), d.flat_before, float(width), float(height));
     const float squeeze = d.config.native_aspect / d.aspect;
     if (s && s->hud_placement == platform::Settings::HudPlacement::Custom)
         return hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
@@ -2442,7 +2467,12 @@ void swap(rt::Context& c) {
     const auto present_from = std::chrono::steady_clock::now();
     next_fsr3_frame(d);
     show_movie_shape(d);
-    d.renderer->present(!copy_swap);
+    // A loading screen's steps come faster than a display shows them: the
+    // picture is shown sixty times a second at most, never waited for.
+    d.loading = d.frame_rate != platform::Settings::FrameRate::Original && hit_and_run_loading(c);
+    const bool shown = !d.loading || present_from - d.loading_shown >= std::chrono::milliseconds(17);
+    if (shown) d.loading_shown = present_from;
+    d.renderer->present(!copy_swap, shown);
     d.back_buffer_snapshot_valid = false;
     // The flip as this build's Swap does it (0x1651A0): the surface objects
     // keep their roles and the memory moves, each object's Data and the
@@ -2466,7 +2496,8 @@ void swap(rt::Context& c) {
         d.frame_buffers[d.renderer->front_index()] = roles[1];
         if (n_fb > 2) d.frame_buffers[(back + 1) % n_fb] = roles[2];
     }
-    if (d.menu && d.config.settings && d.config.settings->performance_overlay) {
+    if (!shown) {
+    } else if (d.menu && d.config.settings && d.config.settings->performance_overlay) {
         const auto now = std::chrono::steady_clock::now();
         if (d.last_shown.time_since_epoch().count()) {
             using Rate = platform::Settings::FrameRate;
@@ -3941,15 +3972,29 @@ float half_pixel_offset(const rt::Context& c, uint32_t dev) {
     return 0.5f;
 }
 
+// The viewport as drawn: {x, y, width, height}, Hit & Run's 3D view filled to
+// the frame (hud::filled_view).
+std::array<uint32_t, 4> drawn_viewport(rt::Context& c, uint32_t dev) {
+    const uint32_t vp = dev + boot_fields().viewport;
+    const std::array<uint32_t, 4> v = {ld(c, vp), ld(c, vp + 4), ld(c, vp + 8), ld(c, vp + 12)};
+    return is_hit_and_run_d3d() && g_device ? hud::filled_view(v, g_device->width, g_device->height) : v;
+}
+
 void viewport_constants(rt::Context& c, float scale[4], float offset[4]) {
     const uint32_t dev = device_storage();
+    const auto view = drawn_viewport(c, dev);
     auto f = [&](uint32_t a) { return std::bit_cast<float>(ld(c, a)); };
-    auto i2f = [&](uint32_t a) { return float(ld(c, a)); };  // fild of an unsigned field
     const float sx = f(dev + draw_fields().sample_scale), sy = f(dev + draw_fields().sample_scale + 4), zscale = f(dev + draw_fields().z_scale);
-    float ox = i2f(dev + boot_fields().viewport) * sx + f(dev + draw_fields().screen_offset);
-    float oy = i2f(dev + boot_fields().viewport + 4) * sy + f(dev + draw_fields().screen_offset + 4);
+    float ox = float(view[0]) * sx + f(dev + draw_fields().screen_offset);
+    float oy = float(view[1]) * sy + f(dev + draw_fields().screen_offset + 4);
     if (const float half = half_pixel_offset(c, dev)) ox -= half, oy -= half;
-    const float hw = i2f(dev + boot_fields().viewport + 8) * sx * 0.5f, hh = i2f(dev + boot_fields().viewport + 12) * sy * -0.5f;
+    // D3D's 17/32 is the half pixel and half a step of the GPU's 1/16-pixel
+    // positions, which it truncates to: 0 lands on the first pixel's centre
+    // and covers it. Untruncated, a picture from 0 left the first column and
+    // row bare (Hit & Run's films, its copies of the scene). (3/64: a little
+    // within the pixel's centre, for the rounding on the way to clip space.)
+    else if (is_hit_and_run_d3d()) ox -= 3.0f / 64, oy -= 3.0f / 64;
+    const float hw = float(view[2]) * sx * 0.5f, hh = float(view[3]) * sy * -0.5f;
     const float minz = f(dev + boot_fields().viewport + 16), maxz = f(dev + boot_fields().viewport + 20);
     scale[0] = hw, scale[1] = hh, scale[2] = (maxz - minz) * zscale, scale[3] = 0;
     offset[0] = hw + ox, offset[1] = -hh + oy, offset[2] = minz * zscale, offset[3] = 0;
@@ -5807,10 +5852,9 @@ void translate_state(rt::Context& c, Device& d, const char* fn, uint32_t prim, c
     }
     cmd.cull = cull == 0x900 ? gfx::Cull::Clockwise : cull == 0x901 ? gfx::Cull::CounterClockwise : gfx::Cull::None;
     // The viewport's rectangle bounds what's drawn.
-    cmd.scissor.x = int32_t(ld(c, dev + boot_fields().viewport));
-    cmd.scissor.y = int32_t(ld(c, dev + boot_fields().viewport + 4));
-    cmd.scissor.w = ld(c, dev + boot_fields().viewport + 8);
-    cmd.scissor.h = ld(c, dev + boot_fields().viewport + 12);
+    const auto view = drawn_viewport(c, dev);
+    cmd.scissor.x = int32_t(view[0]), cmd.scissor.y = int32_t(view[1]);
+    cmd.scissor.w = view[2], cmd.scissor.h = view[3];
     o.passthrough = passthrough, o.fixed_function = fixed_function;
 }
 
@@ -6146,6 +6190,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         vsu[gfx::nv2a::kVsPixels * 4 + 1] = d.config.native_aspect / d.aspect;
         vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
     }
+    // The front end's GUI a row up, to the frame's top (hud::gui_camera). In
+    // play it stays: the radar's ring is drawn round a viewport of its own.
+    if (native_flat && display_target && fixed_function && !d.race_now && !d.race_before && hud::gui_camera(d.composite.projection))
+        vsu[59 * 4 + 1] -= 1.0f;
     if (flat)
         for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
@@ -6170,7 +6218,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
     hud::Offset hud_offset = in_inset ? inset.offset : hud::Offset{};
-    if (in_inset && !flat && g_d3d_addresses != &kHitAndRunD3d && std::fabs(inset.k - 1) > 1e-3f) {
+    if (in_inset && !flat && !is_hit_and_run_d3d() && std::fabs(inset.k - 1) > 1e-3f) {
         // Seen by a camera, widened as every camera is (Krusty on the rating
         // screen's television): he came out thin and off centre.
         const uint32_t vp = dev + kDevViewport;
@@ -6211,7 +6259,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (!ff.lit.on && (v.mask & (1u << 3)) && v.arena[3] == gfx::DrawCmd::kNoArena && !v.attr[3].empty()) {
             bool alpha = false;
             const auto& rgba = v.attr[3];
-            bool cinematic_bar = hit_and_run_wide && fixed_function && prim == 5 && v.count == 6 &&
+            bool cinematic_bar = fixed_function && prim == 5 && v.count == 6 &&
                                  !cs.texture_modes && !cmd.depth_test &&
                                  hud::cinematic_bar_extent(bounds, float(target_w), float(target_h));
             for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
@@ -6219,12 +6267,18 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 cinematic_bar &= rgba[i] == 0 && rgba[i + 1] == 0 && rgba[i + 2] == 0 && rgba[i + 3] == 1;
             }
             // Hide the black speech bars when rendering a non-native
-            // shape. Keep full-screen fades and the separate skip prompts.
-            if (cinematic_bar) return;
+            // shape, and at any shape once they've slid away. Keep
+            // full-screen fades and the separate skip prompts.
+            if (cinematic_bar && (hit_and_run_wide || hud::cinematic_bar_away(bounds, float(target_w), float(target_h)))) return;
             visible &= alpha;
         }
         if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
+        // The front end's television frame, across the whole picture, and the
+        // pixel its artwork ends short of the right side.
+        if (fixed_function && !d.race_now && !d.race_before && hit_and_run_context(c) == kFrontEndContext &&
+            hud::full_frame_tile(bounds, float(target_w), float(target_h)) && hud::gui_camera(d.composite.projection))
+            vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
     }
     // Custom placement (road_rage_custom_hud): in the race, a line in a
     // corner moves with the rest of its corner to the insets asked for,

@@ -452,6 +452,21 @@ void free_guest_pages(uint32_t at, uint32_t size) {
     });
 }
 
+// RAM, then the virtual memory in use up to its last page; a page not in use
+// has no access, so it is written as zeros.
+bool write_guest_memory(std::FILE* f) {
+    if (!g_base) return false;
+    const size_t page = host_page();
+    const Pages& p = pages();
+    if (std::fwrite(g_base, 1, rt::g_ram_size, f) != rt::g_ram_size) return false;
+    size_t end = p.committed.size();
+    while (end && (!p.committed[end - 1] || p.kept[end - 1])) --end;
+    const std::vector<uint8_t> none(page);
+    for (size_t k = rt::g_ram_size / page; k < end; ++k)
+        if (std::fwrite(p.committed[k] && !p.kept[k] ? g_base + k * page : none.data(), 1, page, f) != page) return false;
+    return true;
+}
+
 // Only whole host pages (16 KB on Apple's ARM): a page the range shares with
 // a writable neighbour stays writable. Pages in RAM's first 64 KB are made
 // read-only in the wrap view at 4 GB too, so a wrapped write faults as the

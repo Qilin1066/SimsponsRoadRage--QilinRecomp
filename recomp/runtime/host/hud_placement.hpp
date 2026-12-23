@@ -54,6 +54,23 @@ inline bool gui_projection(float cotangent, float aspect, bool depth_test, bool 
     return !depth_test && alpha_blend && std::fabs(cotangent - 1) < 1e-3f && std::fabs(aspect - 4.0f / 3.0f) < 1e-3f;
 }
 
+// Hit & Run's 3D view stops a column (two of 720) and a row short of the
+// frame (its own window ends at 639/640 across and starts at 0.5/480 up),
+// which a TV's overscan hid: a line of the clear's colour down the right side.
+// Such a view, {x, y, width, height}, fills the frame; any other is as given.
+inline std::array<uint32_t, 4> filled_view(const std::array<uint32_t, 4>& v, uint32_t width, uint32_t height) {
+    if (v[0] == 0 && v[1] == 0 && v[2] < width && v[2] + 2 >= width && v[3] + 1 == height) return {0, 0, width, height};
+    return v;
+}
+
+// Whether a row-major projection is Hit & Run's GUI camera (cotangent 1 at
+// 4:3, w from z). Its half-pixel shift has the wrong sign down the screen,
+// so all it draws lies one row low: the front end's television frame left
+// the top row bare.
+inline bool gui_camera(std::span<const float, 16> projection) {
+    return projection[11] == 1 && projection[15] == 0 && std::fabs(projection[0] - 1) < 1e-3f && std::fabs(projection[5] - 4.0f / 3.0f) < 1e-3f;
+}
+
 // A piece the layout can anchor on: finite, and not a backdrop across most
 // of the frame.
 inline bool usable(const Rect& r, float width, float height) {
@@ -159,6 +176,28 @@ inline Rect grown(Rect group, std::span<const Rect> layout, float width, float h
     return group;
 }
 
+// A line of text is one group too, though the space between its words can be
+// wider than `grown` allows (Hit & Run's MISSION COMPLETE! spreads as it
+// fades): `group`, if no higher than text, with the pieces on its rows up to
+// one and a half of its heights away.
+inline Rect text_line(Rect group, std::span<const Rect> layout, float width, float height) {
+    const auto high = [](const Rect& r) { return r[3] - r[2]; };
+    for (bool grew = true; grew;) {
+        grew = false;
+        if (high(group) > 0.12f * height) return group;
+        const float gap = 1.5f * high(group);
+        for (const Rect& r : layout) {
+            const float shared = std::min(group[3], r[3]) - std::max(group[2], r[2]), tallest = std::max(high(group), high(r));
+            if (!usable(r, width, height) || high(r) > 0.12f * height || shared < 0.5f * tallest ||
+                r[0] > group[1] + gap || r[1] < group[0] - gap) continue;
+            const Rect joined = {std::min(group[0], r[0]), std::max(group[1], r[1]),
+                                 std::min(group[2], r[2]), std::max(group[3], r[3])};
+            if (joined != group) group = joined, grew = true;
+        }
+    }
+    return group;
+}
+
 // Keep the original outer edge of each HUD group at its native screen
 // coordinate while preserving the artwork's aspect ratio.
 inline Offset native_margin_offset(const Rect& group, float width, float height, float squeeze) {
@@ -175,6 +214,28 @@ inline bool cinematic_bar_extent(const Rect& r, float width, float height) {
     if (!(std::fabs(r[0]) < 0.03f * width && std::fabs(r[1] - width) < 0.03f * width)) return false;
     return (r[2] <= 1.0f && r[3] < height * 0.25f) ||
            (r[2] > height * 0.75f && r[3] >= height - 1.0f);
+}
+
+// Whether a piece is a tile of artwork as large as the frame, as the game's
+// tools cut it: 254, 254, 126 and 30 units across and 254, 126, 62, 30 and 30
+// down, from the top-left corner, in its 640x480. The front end's television
+// frame is; the game stretches it with the picture (its 16:9), so a wider
+// picture does too, or the room shows on both sides of the set.
+inline bool full_frame_tile(const Rect& r, float width, float height) {
+    static constexpr std::array<std::array<float, 2>, 4> across = {{{0, 254}, {254, 254}, {508, 126}, {634, 30}}};
+    static constexpr std::array<std::array<float, 2>, 5> down = {{{0, 254}, {254, 126}, {380, 62}, {442, 30}, {472, 30}}};
+    const auto one = [](const auto& cuts, float from, float to, float scale) {
+        return std::ranges::any_of(cuts, [&](const auto& c) {
+            return std::fabs(from / scale - c[0]) < 1.5f && std::fabs((to - from) / scale - c[1]) < 0.75f;
+        });
+    };
+    return one(across, r[0], r[1], width / 640) && one(down, r[2], r[3], height / 480);
+}
+
+// A letterbox bar slid away: the game parks it a row short of off-screen,
+// which leaves a black line along the picture's edge.
+inline bool cinematic_bar_away(const Rect& r, float width, float height) {
+    return cinematic_bar_extent(r, width, height) && (r[3] <= 2.0f || r[2] >= height - 2.0f);
 }
 
 // Nearby pieces form one rigid group. Native inset viewports are included in

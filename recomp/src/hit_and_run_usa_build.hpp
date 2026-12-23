@@ -29,6 +29,8 @@ inline constexpr uint32_t kWorldVisibilityReturn = 0x0B6F80;
 inline constexpr uint32_t kDisplayIsWidescreen = 0x16D160;
 // Optional PDDI frame throttle immediately before Swap, not a game wait.
 inline constexpr uint32_t kPddiVblankReturn = 0x16D57F;
+// The game flow, the loading manager and the film player's owner, as PAL's.
+inline constexpr uint32_t kGameFlow = 0x2E4D50, kLoadingManager = 0x2E4FAC, kPresentation = 0x2E5988;
 
 inline constexpr uint32_t kBinkMmxProbe = 0x1FA8B0;
 inline constexpr uint32_t kBinkHasMmx = 0x2E1010;

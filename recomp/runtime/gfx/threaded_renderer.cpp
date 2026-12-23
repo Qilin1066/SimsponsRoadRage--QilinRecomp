@@ -184,8 +184,8 @@ public:
     }
 
     void copy_back_to_front() override { cur_->cmds.push_back({Op::CopyBackToFront}); }
-    void present(bool flip) override {
-        cur_->cmds.push_back({Op::Present, flip ? 1u : 0u});
+    void present(bool flip, bool shown) override {
+        cur_->cmds.push_back({Op::Present, (flip ? 1u : 0u) | (shown ? 2u : 0u)});
         if (flip) front_ = back_, back_ = (back_ + 1) % buffers_;
         ++frames_;
         queue_present();
@@ -650,7 +650,7 @@ private:
                 break;
             }
             case Op::CopyBackToFront: r_->copy_back_to_front(); break;
-            case Op::Present: r_->present(k.a != 0); break;
+            case Op::Present: r_->present((k.a & 1) != 0, (k.a & 2) != 0); break;
             case Op::PresentAgain: r_->present_again(); break;
             case Op::ShowFront: r_->show_front(); break;
             case Op::RotatePackedDisplay: r_->rotate_packed_display(); break;

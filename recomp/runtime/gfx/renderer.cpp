@@ -257,7 +257,7 @@ public:
     std::vector<uint32_t> fragment_shader(const nv2a::CombinerSetup& setup) override;
     void clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) override;
     void copy_back_to_front() override;
-    void present(bool flip) override;
+    void present(bool flip, bool shown) override;
     uint64_t frames_presented() const override { return frames_; }
     uint32_t back_index() const override { return back_; }
     uint32_t front_index() const override { return front_; }
@@ -2380,7 +2380,7 @@ void VulkanRenderer::rotate_packed_display() {
     }
 }
 
-void VulkanRenderer::present(bool flip) {
+void VulkanRenderer::present(bool flip, bool shown) {
     if (saver_.failed.exchange(false)) ++unsaved_pipelines_;
     if (unsaved_pipelines_ && std::chrono::steady_clock::now() - last_pipeline_ > std::chrono::seconds(5)) {
         if (saver_.worker.joinable()) {  // on the saver's thread
@@ -2398,8 +2398,8 @@ void VulkanRenderer::present(bool flip) {
     if (flip && scene_.active && !scene_.ended) finish_scene(nullptr);  // the game's side said nothing: no motion known
     end_pass(EndWhy::Present);
     if (flip && packed_back_.image) resolve_back_buffer(color_[back_]);
-    if (flip && std::exchange(fg_due_, false) && surface_) make_frame_between();
-    if (surface_) show(color_[flip ? back_ : front_]);
+    if (flip && std::exchange(fg_due_, false) && surface_ && shown) make_frame_between();
+    if (surface_ && shown) show(color_[flip ? back_ : front_]);
     else submit();
     if (flip) {
         front_ = back_;
