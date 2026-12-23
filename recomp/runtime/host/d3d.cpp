@@ -6482,11 +6482,16 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (fixed_function && !d.race_now && !d.race_before && hit_and_run_context(c) == kFrontEndContext &&
             hud::full_frame_tile(bounds, float(target_w), float(target_h)) && hud::gui_camera(d.composite.projection))
             vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
-        // A plain colour over the whole frame, or a half of it, covers a wider
-        // picture from side to side: the street showed on both sides of a
-        // mission's card at 21:9.
-        if (hit_and_run_wide && !cs.texture_modes && hud::covers_frame(bounds, float(target_w), float(target_h)))
+        // A plain colour from side to side of the frame covers a wider
+        // picture too: the street showed on both sides of a mission's card at
+        // 21:9, and the bonus game's blue beside its dimmed page.
+        if (hit_and_run_wide && !cs.texture_modes && hud::covers_frame(bounds, float(target_w)))
             vsu[gfx::nv2a::kVsPixels * 4 + 1] = std::max(1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 1]);
+        // The ends of a phone booth's page: the street showed beside it.
+        if (hit_and_run_wide && !cs.texture_modes && prim == 5 && v.count == 6 && hud::gui_camera(d.composite.projection)) {
+            const auto [scale, about] = hud::backdrop_end(bounds, float(target_w), float(target_h), d.config.native_aspect / d.aspect);
+            if (scale != 0) vsu[gfx::nv2a::kVsPixels * 4 + 1] = scale, vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
+        }
         // The game plays its films without a clear, and what the two back
         // buffers last held stayed beside them: the end of a fade in one and
         // black in the other, flickering for the whole film.

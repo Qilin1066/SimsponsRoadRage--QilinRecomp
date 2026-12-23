@@ -2537,8 +2537,6 @@ int main(int argc, char** argv) {
         host::hit_and_run_camera_applied(g.c);
         CHECK(g.u32(0x6010) == std::bit_cast<uint32_t>(0.8f));
     }
-
-    // A portrait's icon and text move as one group; centred messages and
     {
         // Work the game does once a frame drawn (Hit & Run's smoke) is done 60 times a second at most.
         const auto count = [](double rate, double jitter) {
@@ -2559,6 +2557,8 @@ int main(int argc, char** argv) {
         CHECK(share.due(3, 0.018));
         CHECK(!share.due(4, 0.022));
     }
+
+    // A portrait's icon and text move as one group; centred messages and
     // screen fills do not move. Insets operate after aspect correction.
     {
         using host::hud::Rect;
@@ -2572,6 +2572,8 @@ int main(int argc, char** argv) {
         CHECK((host::hud::filled_view({0, 0, 639, 479}, 640, 480) == View{0, 0, 640, 480}));
         CHECK((host::hud::filled_view({0, 0, 718, 479}, 720, 480) == View{0, 0, 720, 480}));
         CHECK((host::hud::filled_view({0, 0, 640, 480}, 640, 480) == View{0, 0, 640, 480}));
+        CHECK((host::hud::filled_view({0, 0, 720, 479}, 720, 480) == View{0, 0, 720, 480}));  // the closing circle's
+        CHECK((host::hud::filled_view({0, 0, 720, 478}, 720, 480) == View{0, 0, 720, 478}));
         CHECK((host::hud::filled_view({0, 0, 639, 480}, 640, 480) == View{0, 0, 639, 480}));
         CHECK((host::hud::filled_view({500, 340, 100, 100}, 640, 480) == View{500, 340, 100, 100}));
         CHECK((host::hud::filled_view({0, 0, 640, 240}, 640, 480) == View{0, 0, 640, 240}));
@@ -2872,9 +2874,20 @@ int main(int argc, char** argv) {
         CHECK(!host::hud::bare_sides({76, 644.9f, 40, 555.5f}, 720, 480, 1.0f, &left, &right) &&
               !host::hud::bare_sides({76, 300, -74.5f, 555.5f}, 720, 480, 1.0f, &left, &right));
         // A fade, and the two halves of the dark behind a mission's card.
-        CHECK(host::hud::covers_frame({0.5f, 720.5f, -179.5f, 660.5f}, 720, 480) && host::hud::covers_frame({0, 639, 0, 479}, 640, 480));
-        CHECK(host::hud::covers_frame({-0.1f, 731.2f, -10, 240}, 720, 480) && host::hud::covers_frame({-0.1f, 731.2f, 240, 480}, 720, 480));
-        CHECK(!host::hud::covers_frame({0, 720, 200, 280}, 720, 480) && !host::hud::covers_frame({95, 625, 0, 480}, 720, 480));
+        CHECK(host::hud::covers_frame({0.5f, 720.5f, -179.5f, 660.5f}, 720) && host::hud::covers_frame({0, 639, 0, 479}, 640));
+        CHECK(host::hud::covers_frame({-0.1f, 731.2f, -10, 240}, 720) && host::hud::covers_frame({-0.1f, 731.2f, 240, 480}, 720));
+        CHECK(host::hud::covers_frame({-11, 731, 130, 370}, 720));  // the bonus game's page, dimmed in three bands
+        CHECK(!host::hud::covers_frame({95, 625, 0, 480}, 720) && !host::hud::covers_frame({0, 700, 130, 370}, 720));
+        // A phone booth's page at 21:9: each end meets the squeezed middle and
+        // reaches the picture's side; the middle and shorter pieces are left.
+        const auto placed = [](float x, const std::array<float, 2>& by) { return by[1] + by[0] * (x - by[1]); };
+        const auto end_l = host::hud::backdrop_end({-11, 90, -50, 480}, 720, 480, 0.761905f);
+        const auto end_r = host::hud::backdrop_end({630, 731, -50, 480}, 720, 480, 0.761905f);
+        CHECK(std::fabs(placed(90, end_l) - (360 - 270 * 0.761905f)) < 0.01f && placed(-11, end_l) < 0);
+        CHECK(std::fabs(placed(630, end_r) - (360 + 270 * 0.761905f)) < 0.01f && placed(731, end_r) > 720);
+        CHECK(host::hud::backdrop_end({90, 630, -50, 480}, 720, 480, 0.761905f)[0] == 0);
+        CHECK(host::hud::backdrop_end({-11, 731, -50, 480}, 720, 480, 0.761905f)[0] == 0);
+        CHECK(host::hud::backdrop_end({-11, 90, 80, 340}, 720, 480, 0.761905f)[0] == 0);
         CHECK(host::hud::cinematic_bar_extent({0, 731, -179, 71}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, 411, 651}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, -249, 1}, 720, 480));
