@@ -6570,6 +6570,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         const hud::Rect bounds = {flat_x0, flat_x1, flat_y0, flat_y1};
         const auto [scale, about] = hud::short_sky(bounds, float(target_w), float(target_h));
+        hud_offset.y -= hud::row_low(bounds, float(target_w), float(target_h));
         if (scale != 0 && v.attr[3][3] == 1 && road_rage_front_end(c, d, kRoadRageInGame)) {
             const float* m = &vsu[size_t(d.position_matrix.find(vs_key)->second) * 4];
             const auto down = [&](size_t i) {  // how far down the picture, the frame's scale left out
@@ -6678,6 +6679,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
             }
         }
+    }
+    float lorry_shift = 0;
+    const bool front_end_picture = vsu[gfx::nv2a::kVsPixels * 4 + 1] < 1 && flat && !native_flat && frame_buffer && fixed_function && prim == 6 && v.count == 4 &&
+                                   cs.texture_modes && g_d3d_addresses == &kRoadRageD3d && road_rage_front_end(c, d, kRoadRageInGame);
+    if (front_end_picture) {
+        const float k = vsu[gfx::nv2a::kVsPixels * 4 + 1];
+        lorry_shift = hud::lorry_slide({flat_x0, flat_x1, flat_y0, flat_y1}, float(target_w), float(target_h), k);
+        hud_offset.x += lorry_shift * k;
     }
     if (hud_offset.x != 0 || hud_offset.y != 0) {
         // The stock programs apply c-37 after projection; XYZRHW uses c-95.
@@ -6945,6 +6954,18 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
     }
     d.renderer->draw(cmd);
+    if (front_end_picture) {
+        // The options' lorry, on to the picture's side.
+        const float k = vsu[gfx::nv2a::kVsPixels * 4 + 1], about = vsu[gfx::nv2a::kVsPixels * 4 + 2];
+        const float stretch = hud::kLorryStretch * float(target_h) / 480, right = flat_x1 + lorry_shift;
+        const uint32_t copies = hud::lorry_copies({flat_x0 + lorry_shift, right, flat_y0, flat_y1}, float(target_w), float(target_h), k);
+        for (uint32_t i = 0; i < copies; ++i) {
+            const float edge = about + (right + stretch * float(i) - 2 - about) * k;  // (2: its picture ends in a line)
+            cmd.scissor.x = std::max(int32_t(edge), 0), cmd.scissor.w = target_w - uint32_t(cmd.scissor.x);
+            vsu[59 * 4] += stretch;
+            d.renderer->draw(cmd);
+        }
+    }
     if (cmd.write_mask) {
         if (frame_buffer) d.back_buffer_snapshot_valid = false;
         else if (auto target = d.targets.find(ld(c, drawn_into + 4)); target != d.targets.end()) target->second.guest_current = false;

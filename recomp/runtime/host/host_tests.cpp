@@ -2934,6 +2934,16 @@ int main(int argc, char** argv) {
         CHECK(sky[0] > 1 && sky[1] + (-1 - sky[1]) * sky[0] <= 0 && sky[1] + (638 - sky[1]) * sky[0] >= 640);
         CHECK(host::hud::short_sky({-1, 639, 10, 47}, 640, 480)[0] == 0 && host::hud::short_sky({0, 640, 0, 480}, 640, 480)[0] == 0 &&
               host::hud::short_sky({-4, 458, 2, 382}, 640, 480)[0] == 0);
+        CHECK(host::hud::row_low({0, 640, 1, 481}, 640, 480) == 1 && host::hud::row_low({0, 640, 0, 480}, 640, 480) == 0 &&
+              host::hud::row_low({-1, 638, 2, 381}, 640, 480) == 0 && host::hud::row_low({0, 640, 40, 480}, 640, 480) == 0);
+        // The options' lorry, at rest and sliding in; none at 4:3 or for another piece.
+        CHECK(host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 1.0f) == 0 && host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.75f) == 1 &&
+              host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.375f) == 4 && host::hud::lorry_copies({500, 915, 105, 480}, 640, 480, 0.75f) == 0 &&
+              host::hud::lorry_copies({41, 616, 61, 370}, 640, 480, 0.75f) == 0);
+        CHECK(host::hud::lorry_slide({265, 680, 105, 480}, 640, 480, 0.375f) == 0 && host::hud::lorry_slide({640, 1055, 105, 480}, 640, 480, 1.0f) == 0 &&
+              std::fabs(640 + host::hud::lorry_slide({640, 1055, 105, 480}, 640, 480, 0.5f) - 960) < 0.01f &&
+              std::fabs(645 + host::hud::lorry_slide({645, 656, 108, 355}, 640, 480, 0.5f) - 965) < 0.01f &&
+              host::hud::lorry_slide({645, 700, 108, 355}, 640, 480, 0.5f) == 0);
         CHECK(!host::hud::covers_frame({95, 625, 0, 480}, 720) && !host::hud::covers_frame({0, 700, 130, 370}, 720));
         // A phone booth's page at 21:9: each end meets the squeezed middle and
         // reaches the picture's side; the middle and shorter pieces are left.

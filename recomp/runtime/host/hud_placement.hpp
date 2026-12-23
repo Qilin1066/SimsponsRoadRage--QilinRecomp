@@ -339,6 +339,37 @@ inline std::array<float, 2> short_sky(const Rect& r, float width, float height) 
     return {scale, (-2 - r[0] * scale) / (1 - scale)};
 }
 
+// Road Rage's plain pages and fades, over the whole frame but a row lower: how
+// far down they start, or 0 for any other piece.
+inline float row_low(const Rect& r, float width, float height) {
+    return covers_frame(r, width) && r[2] > 0.5f && r[2] <= 0.005f * height && r[3] >= height ? r[2] : 0.0f;
+}
+
+// The lorry the options are listed on, one picture of 415x375 that ends past
+// the 4:3 frame's right side: a wider picture showed it cut off there. Its
+// ribs repeat every 27, and right of its wheel and clamps every stretch of 135
+// is like the next, so it goes on by copies of itself, each 135 on and only
+// the part past the one before. How many reach the wider picture's side when
+// the frame is squeezed by `squeeze` about its middle.
+inline constexpr float kLorryStretch = 135;
+inline uint32_t lorry_copies(const Rect& r, float width, float height, float squeeze) {
+    const float s = height / 480, side = 0.5f * width + 0.5f * width / squeeze;
+    if (std::fabs(r[1] - r[0] - 415 * s) > 2 * s || std::fabs(r[2] - 105 * s) > 2 * s || std::fabs(r[3] - 480 * s) > 2 * s || r[1] >= side) return 0;
+    return uint32_t(std::ceil((side - r[1]) / (kLorryStretch * s)));
+}
+
+// It drives in from just past the 4:3 frame's side, where a wider picture saw
+// it appear out of nothing. How much farther right it, or the door on its back,
+// is to be on the way, so as to come from past the wider side; 0 where it stops.
+inline float lorry_slide(const Rect& r, float width, float height, float squeeze) {
+    const float s = height / 480, side = 0.5f * width + 0.5f * width / squeeze;
+    const auto is = [&](float wide, float top, float bottom) {
+        return std::fabs(r[1] - r[0] - wide * s) < 2 * s && std::fabs(r[2] - top * s) < 2 * s && std::fabs(r[3] - bottom * s) < 2 * s;
+    };
+    const float rest = is(415, 105, 480) ? 265 * s : is(11, 108, 355) ? 270 * s : INFINITY;
+    return r[0] > rest + s ? (r[0] - rest) * (side - width) / (width - 265 * s) : 0.0f;
+}
+
 // Whether a piece is a tile of artwork as large as the frame, as the game's
 // tools cut it: 254, 254, 126 and 30 units across and 254, 126, 62, 30 and 30
 // down, from the top-left corner, in its 640x480. The front end's television
