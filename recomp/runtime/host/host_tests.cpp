@@ -2450,6 +2450,54 @@ int main() {
             CHECK(host::hud::player_view(Split::Columns, {280, 360, 20, 40}, 640, 480) == whole);
             CHECK(host::hud::squeeze_about(whole, 40, 80, false) == 0 && host::hud::squeeze_about(whole, 560, 600, false) == 640);
             CHECK(host::hud::squeeze_about(whole, 40, 80, true) == 320 && host::hud::squeeze_about(whole, 300, 340, false) == 320);
+            {
+                // A message (0.86 of the frame wide) sliding out to the right:
+                // it is in one place at every step, without a jump, and gone
+                // from the picture when the game's has gone.
+                const auto shown = [&](float lo, float x) {
+                    const float about = host::hud::squeeze_about(whole, lo, lo + 550, false);
+                    return about + (x - about) * 0.75f;
+                };
+                CHECK(host::hud::squeeze_about(whole, 45, 595, false) == 320);
+                bool smooth = true;
+                for (float lo = 45; lo < 640; lo += 1) {
+                    const float step = shown(lo + 1, lo + 1) - shown(lo, lo);
+                    smooth &= step > 0 && step < 2;
+                }
+                CHECK(smooth && std::fabs(shown(640, 640) - 640) < 1e-3f && std::fabs(shown(-550, 0)) < 1e-3f);
+                // Its pieces of the last frame are found where they were; a new one hasn't moved.
+                const std::array<Rect, 2> before = {Rect{40, 80, 20, 40}, Rect{45, 595, 400, 420}};
+                CHECK(host::hud::slide_of({75, 625, 400, 420}, before) == 30 && host::hud::slide_of({40, 80, 20, 40}, before) == 0 &&
+                      host::hud::slide_of({75, 600, 400, 420}, before) == 0);
+                // Custom placement: one passing a corner leaves the corner's pieces alone.
+                host::hud::Placement alone, passed;
+                const Rect corner = {45, 170, 315, 440};
+                const std::array<Rect, 2> with = {corner, Rect{-300, 100, 400, 420}};
+                CHECK(host::hud::corner_placement(corner, std::span(with).first(1), 640, 480, 0.75f, 3, 3, &alone) &&
+                      host::hud::corner_placement(corner, with, 640, 480, 0.75f, 3, 3, &passed) && alone.offset.x == passed.offset.x &&
+                      alone.offset.y == passed.offset.y);
+                CHECK(!host::hud::corner_placement(with[1], with, 640, 480, 0.75f, 3, 3, &passed));
+                // The destination's picture and its caption sliding in from the
+                // right of the upper player's view: the caption, low in the view,
+                // isn't pulled into the corner ahead of the picture, nor on its own.
+                const Rect upper = {0, 640, 0, 240};
+                bool pulled = false;
+                for (float x = 700; x > 480; x -= 5) {
+                    const std::array<Rect, 2> sliding = {Rect{x, x + 110, 80, 190}, Rect{x + 10, x + 100, 195, 210}};
+                    pulled |= host::hud::corner_placement_in(upper, sliding[1], sliding, 0.75f, 3, 3, &passed);
+                }
+                CHECK(!pulled);
+            }
+            {
+                // The rating screen's television at 16:9: a camera's picture,
+                // widened by 4/3 already, keeps its shape in the squeezed viewport.
+                const float k = 0.75f, about = 320, lo = 100, hi = 260;
+                const float shift = host::hud::camera_inset_shift(lo, hi, about, k);
+                const auto squeezed = [&](float x) { return about + (x - about) * k; };
+                const auto camera = [&](float x) { return 180 + (x - 180) * k + shift; };  // x as the 4:3 camera has it
+                CHECK(std::fabs(camera(lo) - squeezed(lo)) < 1e-3f && std::fabs(camera(hi) - squeezed(hi)) < 1e-3f);
+                CHECK(host::hud::camera_inset_shift(lo, hi, about, 1.0f) == 0);
+            }
             CHECK(host::hud::squeeze_about(right_view, 330, 370, false) == 320 && host::hud::squeeze_about(right_view, 460, 500, false) == 480);
             // The same timer in both players' corners lands alike in each.
             const std::array<Rect, 2> timers = {{{40, 80, 30, 50}, {40, 80, 270, 290}}};
