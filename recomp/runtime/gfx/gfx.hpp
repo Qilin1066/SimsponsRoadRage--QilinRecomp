@@ -308,8 +308,12 @@ public:
     virtual Image read_shown(uint32_t width, uint32_t height) = 0;
     // The front buffer as the present pass shows it in a window of width ×
     // height, without one: read_shown's SMAA and FSR, then the scaling, the
-    // CRT look and the gamma ramp, with the bars around it.
-    virtual Image read_presented(uint32_t width, uint32_t height) { return read_shown(width, height); }
+    // CRT look and the gamma ramp, with the bars around it. `with_overlay`:
+    // what set_overlay draws over it too (laid out for the window's size).
+    virtual Image read_presented(uint32_t width, uint32_t height, bool with_overlay = false) {
+        (void)with_overlay;
+        return read_shown(width, height);
+    }
     // Frame buffer `index` (0 … back_buffers, as back_index and front_index
     // number them), read back or written from the CPU: on the Xbox they're
     // memory the title can lock and write. show_front shows the front

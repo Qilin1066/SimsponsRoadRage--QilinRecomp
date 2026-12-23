@@ -310,8 +310,8 @@ public:
     Image read_shown(uint32_t width, uint32_t height) override {
         return answer("read_shown", [&] { return r_->read_shown(width, height); });
     }
-    Image read_presented(uint32_t width, uint32_t height) override {
-        return answer("read_presented", [&] { return r_->read_presented(width, height); });
+    Image read_presented(uint32_t width, uint32_t height, bool with_overlay) override {
+        return answer("read_presented", [&] { return r_->read_presented(width, height, with_overlay); });
     }
     Image read_frame_buffer(uint32_t index) override { return answer("read_frame_buffer", [&] { return r_->read_frame_buffer(index); }); }
     void write_frame_buffer(uint32_t index, const Image& image) override {
