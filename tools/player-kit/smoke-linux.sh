@@ -124,6 +124,25 @@ set -e
 [ "$code" -eq 2 ] && grep -q '^usage: ' run.txt || { cat run.txt; fail "the stand-in game ended with $code, not its usage"; }
 echo "kit link: ok ($(du -h "$exe" | cut -f1))"
 
+# The other games: each profile's runner, linked ahead of the kit as the
+# launcher does, starts and says its usage too.
+. "$here/games.sh"
+for key in $extra_games; do
+    profile="$kit/games/$key.txt"
+    [ -f "$profile" ] || fail "no kit/games/$key.txt"
+    grep -Eq "^games=(.*; )?$key(;.*)?\$" "$kit/game.txt" || fail "game.txt's games don't name $key"
+    runner=$(smoke_flag_value runner_lib "$profile") || fail "$key has no runner_lib"
+    [ -f "$kit/$runner" ] || fail "no kit/$runner"
+    link_cc '' -o "game-$key" link_check.o "$kit/$runner"
+    set +e
+    "./game-$key" > run.txt 2>&1
+    code=$?
+    set -e
+    [ "$code" -eq 2 ] && grep -q '^usage: ' run.txt || { cat run.txt; fail "$key's stand-in ended with $code, not its usage"; }
+    rm "game-$key"
+    echo "$key: ok"
+done
+
 # The recompiler starts, and keeps the launcher's identify contract (JSON on
 # standard output): a stand-in default.xbe in a folder is unreadable (exit
 # 2), and a file isn't a folder (exit 2).
