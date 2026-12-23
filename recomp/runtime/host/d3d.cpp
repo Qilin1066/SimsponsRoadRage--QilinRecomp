@@ -6478,10 +6478,13 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
         // The front end's television frame, across the whole picture, and the
-        // pixel its artwork ends short of the right side.
+        // pixel its artwork ends short of the right side. A row up, it ended
+        // one short of the bottom too, where the credits' names flickered by.
         if (fixed_function && !d.race_now && !d.race_before && hit_and_run_context(c) == kFrontEndContext &&
-            hud::full_frame_tile(bounds, float(target_w), float(target_h)) && hud::gui_camera(d.composite.projection))
+            hud::full_frame_tile(bounds, float(target_w), float(target_h)) && hud::gui_camera(d.composite.projection)) {
             vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
+            vsu[58 * 4 + 1] *= 1.004f, vsu[59 * 4 + 1] *= 1.004f;  // from the top down
+        }
         // A plain colour from side to side of the frame covers a wider
         // picture too: the street showed on both sides of a mission's card at
         // 21:9, and the bonus game's blue beside its dimmed page.
