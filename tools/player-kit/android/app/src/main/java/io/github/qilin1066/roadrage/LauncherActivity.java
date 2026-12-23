@@ -1,11 +1,11 @@
 package io.github.qilin1066.roadrage;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.FeatureInfo;
@@ -14,24 +14,29 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.DocumentsContract;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
 import android.widget.TextView;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
-// Import the player's extracted Xbox disc and build the game on the device.
+// The games made here, each from the player's own Xbox disc: add one, build it on the device, choose which to play.
 public final class LauncherActivity extends Activity {
-    private static final int IMPORT = 1, EXPORT_LOG = 2, IMPORT_IMAGE = 3, BACK_UP = 4, RESTORE = 5;
+    private static final int IMPORT = 1, EXPORT_LOG = 2, IMPORT_IMAGE = 3, BACK_UP = 4, RESTORE = 5, NOTIFY = 6;
 
     // The copy or build under way belongs to the process, not to one activity: Android makes a new activity for
     // some changes (the language, the display's size, a controller connected), which knew nothing of the work and
@@ -42,31 +47,28 @@ public final class LauncherActivity extends Activity {
     private static boolean stoppable, stopping;
     private static String progress = "", outcome;
     private static String[] unseen;  // a message (title, text) no activity was there to show
+    private static Runnable next;    // what to ask once the work is done, by whichever activity is there
 
-    private Button play, stop, choose, chooseImage, log, backUp, restore;
+    private Device device;
+    private Button play, stop, choose, chooseImage, log, backUp, restore, remove;
+    private LinearLayout list;
     private TextView status;
+    private boolean starting;  // Play is waiting for the last game to end
 
-    static File gameFolder(Context context) {
-        return DeviceBuild.importedImage(context, importDestination(context));
+    // The game the buttons are for, by its key; the last one added or chosen.
+    private static android.content.SharedPreferences settings(Context context) {
+        return context.getSharedPreferences("launcher", MODE_PRIVATE);
     }
-    private static File importDestination(Context context) {
-        File directory = context.getExternalFilesDir(null);
-        return new File(directory != null ? directory : context.getFilesDir(), "disc");
+    private static void choose(Context context, Game game) {
+        settings(context).edit().putString("game", game.key).apply();
     }
-    // The runtime's data folder (GameActivity's XDG_DATA_HOME, with settings.cpp's default_data_folder).
-    static File dataFolder(Context context) {
-        return new File(context.getFilesDir(), "qilin/" + context.getString(R.string.qilin_game));
+    // null: no game is here yet.
+    private Game chosen(List<Game> games) {
+        Game last = Game.find(settings(this).getString("game", ""));
+        return games.contains(last) ? last : games.isEmpty() ? null : games.get(0);
     }
-    static File gameLog(Context context) {
-        return new File(dataFolder(context), context.getString(R.string.qilin_game) + ".log");
-    }
-    static File previousGameLog(Context context) {
-        return new File(dataFolder(context), context.getString(R.string.qilin_game) + "-previous.log");
-    }
+    private Game chosen() { return chosen(DeviceBuild.games(device)); }
 
-    private static boolean complete(File folder) {
-        return new File(folder, "default.xbe").isFile();
-    }
     private boolean hasVulkan13() {
         for (FeatureInfo f : getPackageManager().getSystemAvailableFeatures())
             if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name) && f.version >= 0x00403000) return true;
@@ -90,6 +92,7 @@ public final class LauncherActivity extends Activity {
     }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        device = Device.of(this);
         LinearLayout view = new LinearLayout(this);
         view.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(20 * getResources().getDisplayMetrics().density);
@@ -102,19 +105,13 @@ public final class LauncherActivity extends Activity {
         notice.setTextSize(14); notice.setPadding(0, 8, 0, pad); view.addView(notice);
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
-        TextView instruction = new TextView(this);
-        instruction.setText("Choose the folder containing default.xbe and the files from your own USA Xbox disc. "
-            + "Or choose its disc image (.iso), which is copied and extracted here: that needs free space for both. "
-            + "If the image is split in parts, select all of them together. "
-            + "The game builds on this Android device.");
-        instruction.setPadding(0, 8, 0, 12); view.addView(instruction);
-        choose = button(view, "Choose game folder", v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT));
-        chooseImage = button(view, "Choose disc image", v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), IMPORT_IMAGE));
+        list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL); view.addView(list);
         play = button(view, "Play", v -> {
-            if (work != null) return;
-            if (DeviceBuild.ready(this)) startActivity(new Intent(this, GameActivity.class));
-            else buildGame();
+            Game game = chosen();
+            if (work != null || game == null) return;
+            if (DeviceBuild.ready(device, game)) play(game, 25);
+            else buildGame(game);
         });
         stop = button(view, "Stop", v -> {
             if (work == null || !stoppable || stopping) return;
@@ -123,20 +120,35 @@ public final class LauncherActivity extends Activity {
             work.interrupt();
             update();
         });
-        button(view, "Setup help", v -> message(getString(R.string.app_name),
-            "Import the extracted files or the disc image of your own USA Xbox disc. Keep the app open while it copies and builds. "
-            + "Connect a game controller to play.\n\nYour saves stay in this app: use Back up saves before you uninstall it or change phones."));
+        TextView instruction = new TextView(this);
+        instruction.setText("Add a game from your own Xbox disc: its disc image (.iso), or the folder it was extracted to, the one "
+            + "holding default.xbe. The app sees which game it is. If an image is split in parts, select all of them together.");
+        instruction.setPadding(0, pad, 0, 12); view.addView(instruction);
+        chooseImage = button(view, "Add a game from a disc image", v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), IMPORT_IMAGE));
+        choose = button(view, "Add a game from a folder", v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT));
+        button(view, "Setup help", v -> message(getString(R.string.app_name), help()));
         backUp = button(view, "Back up saves", v -> {
-            if (!SaveBackup.exists(dataFolder(this))) { message("No saves yet", "The game hasn't saved anything on this device."); return; }
+            if (SaveBackup.saved(getFilesDir()).isEmpty()) { message("No saves yet", "No game has saved anything on this device."); return; }
             pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE)
-                .putExtra(Intent.EXTRA_TITLE, getString(R.string.qilin_game) + "-saves.zip"), BACK_UP);
+                .putExtra(Intent.EXTRA_TITLE, "qilin-saves.zip"), BACK_UP);
         });
         restore = button(view, "Restore saves", v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), RESTORE));
         log = button(view, "Save troubleshooting log", v -> {
-            if (!DeviceBuild.log(this).isFile() && !gameLog(this).isFile()) { message("No log yet", "Build or start the game first."); return; }
+            if (!hasLog()) { message("No log yet", "Build or start a game first."); return; }
             pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE)
-                .putExtra(Intent.EXTRA_TITLE, getString(R.string.qilin_game) + "-log.txt"), EXPORT_LOG);
+                .putExtra(Intent.EXTRA_TITLE, "qilin-log.txt"), EXPORT_LOG);
+        });
+        remove = button(view, "Remove this game", v -> {
+            Game game = chosen();
+            if (work != null || game == null) return;
+            if (gameRunning()) { message("A game is running", "Leave the game first, then remove it."); return; }
+            new AlertDialog.Builder(this).setTitle("Remove " + game + "?")
+                .setMessage("This frees the space of its disc files and its build. Its saves stay. To play it again, add its disc again.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove", (dialog, which) -> start("Removing " + game + "…", false, "Could not remove the game",
+                    app -> DeviceBuild.removeGame(Device.of(app), game))).show();
         });
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
@@ -147,6 +159,7 @@ public final class LauncherActivity extends Activity {
             unseen = null;
             message(text[0], text[1]);
         }
+        goOn();
         // CI's check of the toolchain in an emulator (a debug APK only): see DeviceBuild.selfTest.
         // Once per launch: not again when the activity is recreated (a rotation, say).
         if (BuildConfig.DEBUG && state == null && getIntent().getBooleanExtra("qilin.selftest", false)) selfTest();
@@ -155,6 +168,32 @@ public final class LauncherActivity extends Activity {
     @Override protected void onDestroy() {
         if (current == this) current = null;
         super.onDestroy();
+    }
+
+    private static String help() {
+        StringBuilder text = new StringBuilder("The games this app can build, each from its own disc:\n");
+        for (Game game : Game.ALL) text.append("\n• ").append(game);
+        return text.append("\n\nThe Simpsons: Road Rage is the furthest along; the others are experimental. Other releases of these games "
+            + "can't be built yet.\n\nEach game keeps its own disc files here, so it needs that much free space. You can go to another app "
+            + "while one is copied or built, but it is quickest with this one open. After an update of the app, each game is built again.\n\n"
+            + "Connect a game controller to play.\n\nYour saves stay in this app: use Back up saves before you uninstall it or change phones. "
+            + "It takes every game's.").toString();
+    }
+
+    // A game in a process of its own, which ends with it. One just left may still be ending: a second game's code
+    // can't be loaded beside the first's, so this waits for it, and after five seconds ends what is left of it.
+    private void play(Game game, int tries) {
+        ActivityManager.RunningAppProcessInfo old = gameProcess();
+        starting = old != null && tries > 0;
+        if (starting) {
+            status.setText("Closing the last game…");
+            play.setEnabled(false);
+            MAIN.postDelayed(() -> { if (current == this && work == null) play(game, tries - 1); else starting = false; }, 200);
+            return;
+        }
+        if (old != null) android.os.Process.killProcess(old.pid);
+        update();
+        startActivity(new Intent(this, GameActivity.class).putExtra(GameActivity.GAME, game.key));
     }
 
     interface Work {
@@ -179,12 +218,19 @@ public final class LauncherActivity extends Activity {
             MAIN.post(() -> finished(failure, failed));
         }, "launcher-work");
         update();
+        // A copy or a build goes on while the player is in another app (WorkService), and says so.
+        if (canStop) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, NOTIFY);
+            WorkService.begin(app, first);
+        }
         work.start();
     }
     private static void finished(String failure, Exception failed) {
         boolean stopped = stopping;
         work = null;
         stopping = false;
+        WorkService.end();
         if (failed != null) android.util.Log.w("QilinLauncher", failure, failed);
         String[] text = failed == null || stopped ? null : new String[] { failure, reason(failed) };
         if (current == null || current.isFinishing()) {
@@ -193,11 +239,19 @@ public final class LauncherActivity extends Activity {
         }
         current.update();
         if (text != null) current.message(text[0], text[1]);
+        current.goOn();
+    }
+    private void goOn() {
+        Runnable question = work == null ? next : null;
+        if (question == null) return;
+        next = null;
+        question.run();
     }
     private static void say(String value) {
         MAIN.post(() -> {
             if (work == null || stopping) return;
             progress = value;
+            WorkService.say(value);
             if (current != null) current.status.setText(value);
         });
     }
@@ -206,23 +260,27 @@ public final class LauncherActivity extends Activity {
     // and stayed until the next image was imported.
     private void tidy() {
         if (work != null) return;
-        File data = dataFolder(this);
-        if (!DeviceBuild.hasLeftovers(this, importDestination(this)) && !SaveBackup.interrupted(data)) return;
+        List<File> saves = new ArrayList<>();
+        for (String name : SaveBackup.folders()) {
+            File data = SaveBackup.data(getFilesDir(), name);
+            if (SaveBackup.interrupted(data)) saves.add(data);
+        }
+        if (!DeviceBuild.hasLeftovers(device) && saves.isEmpty()) return;
         start("Removing an unfinished copy…", false, "Could not remove an unfinished copy", app -> {
-            SaveBackup.recover(data);
-            DeviceBuild.removeLeftovers(app, importDestination(app));
+            for (File data : saves) SaveBackup.recover(data);
+            DeviceBuild.removeLeftovers(Device.of(app));
         });
     }
     private void selfTest() {
         start("Self-test…", false, "Self-test", app -> {
             String result;
             try {
-                DeviceBuild.selfTest(app, LauncherActivity::say);
+                DeviceBuild.selfTest(Device.of(app), LauncherActivity::say);
                 result = "SELFTEST OK\n";
             } catch (Exception e) {
                 result = "SELFTEST FAILED: " + e + "\n";
             }
-            Files.write(DeviceBuild.log(app).toPath(), result.getBytes(StandardCharsets.UTF_8),
+            Files.write(Device.of(app).log().toPath(), result.getBytes(StandardCharsets.UTF_8),
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             String shown = result.trim();
             MAIN.post(() -> outcome = shown);
@@ -230,7 +288,23 @@ public final class LauncherActivity extends Activity {
     }
     private void update() {
         boolean busy = work != null;
+        List<Game> games = DeviceBuild.games(device);
+        Game game = chosen(games);
+        boolean focused = list.hasFocus();  // (a controller moves between the choices)
+        list.removeAllViews();
+        for (Game each : games) {
+            RadioButton choice = new RadioButton(this);
+            choice.setText(each.title);
+            choice.setTextSize(16);
+            choice.setChecked(each == game);
+            choice.setEnabled(!busy);
+            choice.setOnClickListener(v -> { choose(this, each); outcome = null; update(); });
+            list.addView(choice);
+            if (focused && each == game) choice.requestFocus();
+        }
         for (Button button : new Button[] { choose, chooseImage, log, backUp, restore }) button.setEnabled(!busy);
+        remove.setVisibility(game != null ? View.VISIBLE : View.GONE);
+        remove.setEnabled(!busy);
         stop.setVisibility(busy && stoppable ? View.VISIBLE : View.GONE);
         stop.setEnabled(!stopping);
         // The screen stays on meanwhile: once it is off, Android slows or stops the app and its compilers.
@@ -238,17 +312,16 @@ public final class LauncherActivity extends Activity {
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (busy) { status.setText(progress); play.setEnabled(false); return; }
         boolean supported = hasVulkan13();
-        boolean imported = complete(gameFolder(this));
-        boolean ready = imported && DeviceBuild.ready(this);
+        boolean ready = game != null && DeviceBuild.ready(device, game);
         status.setText(outcome != null ? outcome : !supported ? "This device needs a Vulkan 1.3 driver to play."
-            : ready ? "Ready to play" : imported ? "Ready to build on this device" : "Choose your disc folder to get started");
-        choose.setText(imported ? "Change game folder" : "Choose game folder");
+            : game == null ? "Add a game to get started" : ready ? "Ready to play" : "Ready to build on this device");
         play.setText(ready ? "Play" : "Build game");
-        play.setEnabled(supported && imported);
+        play.setEnabled(supported && game != null && !starting);
     }
-    private void buildGame() {
-        start("Preparing…", true, "Could not build the game", app -> DeviceBuild.build(app, LauncherActivity::say));
+    private void buildGame(Game game) {
+        start("Preparing…", true, "Could not build " + game, app -> DeviceBuild.build(Device.of(app), game, LauncherActivity::say));
     }
+    private void importGame(Work add) { start("Copying the game…", true, "Could not add the game", add); }
 
     private void message(String title, String text) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
@@ -263,46 +336,15 @@ public final class LauncherActivity extends Activity {
         String text = e.getMessage();
         return text == null || text.isEmpty() ? e.toString() : text;
     }
-    // The image copied beside the folder it is extracted to (the extractor needs a file it can open by name), then
-    // removed. A split image's parts go into one folder under their own names, which is how the extractor finds them.
-    private static void importDiscImage(Context app, List<Uri> parts, File folder) throws IOException, InterruptedException {
-        ContentResolver resolver = app.getContentResolver();
-        File images = new File(folder.getParentFile(), DeviceBuild.IMAGE_COPY);
-        try {
-            DeviceBuild.emptyFolder(images);
-            long size = 0;
-            for (Uri part : parts) size += DocumentTree.size(resolver, part);
-            long free = images.getUsableSpace();
-            if (free > 0 && size > free)  // (found out after copying gigabytes)
-                throw new IOException("The disc image needs " + megabytes(size) + " here while it is extracted, and " + megabytes(free)
-                    + " are free. Free some, or extract the disc on a PC and use \"Choose game folder\".");
-            File first = null;
-            long copied = 0;
-            for (Uri part : parts) {
-                File image = new File(images, DocumentTree.fileName(resolver, part));
-                if (image.exists()) throw new IOException("Two of the chosen files are named " + image.getName() + ". Choose one disc image, or the parts of one.");
-                long before = copied;
-                DocumentTree.copyFile(resolver, part, image, 64L << 20,
-                    total -> say("Copying the disc image… " + ((before + total) >> 20) + " MB copied"));
-                copied += image.length();
-                if (first == null || image.getName().compareToIgnoreCase(first.getName()) < 0) first = image;
-            }
-            say("Extracting the disc image…");
-            DeviceBuild.extractDisc(app, first, folder);
-        } finally {
-            DeviceBuild.remove(images);
-        }
+    private List<File> gameLogs() {
+        List<File> logs = new ArrayList<>();
+        for (Game game : Game.ALL) logs.addAll(List.of(game.log(getFilesDir()), game.previousLog(getFilesDir())));
+        logs.removeIf(file -> !file.isFile());
+        return logs;
     }
-    private static String megabytes(long bytes) { return ((bytes + (1 << 20) - 1) >> 20) + " MB"; }
-
-    private static void copyTree(Context app, Uri tree, File into) throws IOException {
-        ContentResolver resolver = app.getContentResolver();
-        String disc = DocumentTree.discFolder(resolver, tree, DocumentsContract.getTreeDocumentId(tree));
-        DocumentTree.copy(resolver, tree, disc, into, 0, true, 64L << 20,
-            total -> say("Preparing your game… " + (total >> 20) + " MB copied"));
-    }
-    private static void exportLog(Context app, OutputStream out) throws IOException {
-        for (File file : new File[] { DeviceBuild.log(app), gameLog(app), previousGameLog(app) }) {
+    private boolean hasLog() { return device.log().isFile() || !gameLogs().isEmpty(); }
+    private static void exportLogs(List<File> logs, OutputStream out) throws IOException {
+        for (File file : logs) {
             if (!file.isFile()) continue;
             out.write(("==== " + file.getName() + "\n").getBytes(StandardCharsets.UTF_8));
             Files.copy(file.toPath(), out);
@@ -315,12 +357,51 @@ public final class LauncherActivity extends Activity {
         if (out == null) throw new IOException("Cannot write the chosen file.");
         return out;
     }
-    private boolean gameRunning() {
+    private ActivityManager.RunningAppProcessInfo gameProcess() {
         List<ActivityManager.RunningAppProcessInfo> all = getSystemService(ActivityManager.class).getRunningAppProcesses();
-        if (all == null) return false;
+        if (all == null) return null;
         for (ActivityManager.RunningAppProcessInfo process : all)
-            if (process.processName.endsWith(":game")) return true;
-        return false;
+            if (process.processName.endsWith(":game")) return process;
+        return null;
+    }
+    private boolean gameRunning() { return gameProcess() != null; }
+
+    private static InputStream openInput(Context app, Uri uri) throws IOException {
+        InputStream in = app.getContentResolver().openInputStream(uri);
+        if (in == null) throw new IOException("Cannot open the chosen file.");
+        return in;
+    }
+    // A backup may hold several games' saves: which of them to put back is asked once it is known.
+    private void lookAtBackup(Uri uri) {
+        start("Looking at the backup…", false, "Could not restore the saves", app -> {
+            Set<String> found;
+            try (InputStream in = openInput(app, uri)) { found = SaveBackup.contents(in); }
+            next = () -> current.askRestore(uri, found);
+        });
+    }
+    private void askRestore(Uri uri, Set<String> found) {
+        Game game = chosen();
+        // (Saves the zip doesn't say the game of are the chosen game's.)
+        Map<String, String> places = new LinkedHashMap<>();
+        for (String owner : found) places.put(owner, !owner.isEmpty() ? owner : game != null ? game.saves : Game.ROAD_RAGE.saves);
+        List<String> folders = new ArrayList<>(new LinkedHashSet<>(places.values()));
+        CharSequence[] names = new CharSequence[folders.size()];
+        boolean[] wanted = new boolean[folders.size()];
+        for (int i = 0; i < names.length; ++i) {
+            names[i] = SaveBackup.title(folders.get(i));
+            wanted[i] = true;
+        }
+        new AlertDialog.Builder(this).setTitle("Replace the saves of:")
+            .setMultiChoiceItems(names, wanted, (dialog, which, on) -> wanted[which] = on)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Restore", (dialog, which) -> {
+                places.values().removeIf(folder -> !wanted[folders.indexOf(folder)]);
+                if (places.isEmpty()) return;
+                if (gameRunning()) { message("A game is running", "Leave the game first, then restore your saves."); return; }
+                start("Restoring your saves…", false, "Could not restore the saves", app -> {
+                    try (InputStream in = openInput(app, uri)) { SaveBackup.restore(app.getFilesDir(), in, places); }
+                });
+            }).show();
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
@@ -336,35 +417,26 @@ public final class LauncherActivity extends Activity {
         if (work != null) { message("Still busy", "Wait until the current work is done, then choose again."); return; }
         switch (request) {
         case IMPORT:
+            importGame(app -> choose(app, Importer.folder(Device.of(app), app.getContentResolver(), uri, LauncherActivity::say)));
+            break;
         case IMPORT_IMAGE:
-            start("Copying the game…", true, "Could not complete the copy", app ->
-                DeviceBuild.importImage(app, importDestination(app), temporary -> {
-                    if (request == IMPORT_IMAGE) importDiscImage(app, chosen, temporary);
-                    else copyTree(app, uri, temporary);
-                    if (!complete(temporary))
-                        throw new IOException("Choose the extracted Xbox disc folder containing default.xbe.");
-                    say("Checking the disc…");
-                    DeviceBuild.checkDisc(app, temporary);
-                }));
+            importGame(app -> choose(app, Importer.image(Device.of(app), app.getContentResolver(), chosen, LauncherActivity::say)));
             break;
         case EXPORT_LOG:
+            List<File> logs = gameLogs();
+            logs.add(0, device.log());
             start("Saving the log…", false, "Could not save the log", app -> {
-                try (OutputStream out = openOutput(app, uri)) { exportLog(app, out); }
+                try (OutputStream out = openOutput(app, uri)) { exportLogs(logs, out); }
             });
             break;
         case BACK_UP:
             start("Backing up your saves…", false, "Could not back up the saves", app -> {
-                try (OutputStream out = openOutput(app, uri)) { SaveBackup.write(dataFolder(app), out); }
+                try (OutputStream out = openOutput(app, uri)) { SaveBackup.write(app.getFilesDir(), out); }
             });
             break;
         case RESTORE:
-            if (gameRunning()) { message("The game is running", "Leave the game first, then restore your saves."); return; }
-            start("Restoring your saves…", false, "Could not restore the saves", app -> {
-                try (java.io.InputStream in = app.getContentResolver().openInputStream(uri)) {
-                    if (in == null) throw new IOException("Cannot open the chosen file.");
-                    SaveBackup.restore(dataFolder(app), in);
-                }
-            });
+            if (gameRunning()) { message("A game is running", "Leave the game first, then restore your saves."); return; }
+            lookAtBackup(uri);
             break;
         default:
             break;

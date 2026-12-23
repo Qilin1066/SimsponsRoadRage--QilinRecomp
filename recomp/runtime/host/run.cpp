@@ -65,11 +65,20 @@ int qilin_run_main(int argc, char** argv);
 
 using namespace qilin;
 
-namespace {
-
 #ifndef QILIN_RUNNER_KEY
 #define QILIN_RUNNER_KEY "roadrage"
 #endif
+
+#if defined(__ANDROID__)
+// Which game a libmain.so was linked for, readable from the file itself: the
+// app builds one per game, and tools/player-kit/check-android-libs.py looks.
+extern "C" {
+extern const char qilin_runner_game[];
+[[gnu::used, gnu::visibility("default")]] const char qilin_runner_game[] = QILIN_RUNNER_KEY;
+}
+#endif
+
+namespace {
 
 constexpr const SupportedBuild* selected_build() {
     for (const auto* build : kGameBuilds)

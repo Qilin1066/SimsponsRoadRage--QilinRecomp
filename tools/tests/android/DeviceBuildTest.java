@@ -1,0 +1,172 @@
+package io.github.qilin1066.roadrage;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+// The Android app's imports and builds, on a PC with no Android: DeviceBuildTest <empty folder>
+// (tools/tests/android/run.sh). The recompiler and the compiler are FakeTools.
+final class DeviceBuildTest {
+    private static final class Pc extends Device {
+        String version = "1";
+        long memory = 8L << 30, space = 1L << 40;
+        private final byte[] kit;
+
+        Pc(Path root) throws IOException {
+            super(Files.createDirectories(root.resolve("files")).toFile(), root.resolve("recompile"), root.resolve("shared"));
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+                List<String> names = new ArrayList<>(List.of("runtime.a", "builtins.a", "sysroot/usr/lib/aarch64-linux-android/33/crtbegin_so.o",
+                    "sysroot/usr/include/c++/v1/vector", "clang/include/x.h", "include/guest.hpp"));
+                for (Game game : Game.ALL) names.add("runners/" + game.key + ".a");
+                for (String name : names) {
+                    zip.putNextEntry(new ZipEntry(name));
+                    zip.write(1);
+                    zip.closeEntry();
+                }
+            }
+            kit = bytes.toByteArray();
+        }
+
+        private List<String> tool() {
+            return List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:auto", "-XX:TieredStopAtLevel=1",
+                "-cp", System.getProperty("java.class.path"), "io.github.qilin1066.roadrage.FakeTools");
+        }
+        @Override String appId() { return version; }
+        @Override List<String> clang() { return tool(); }
+        @Override List<String> qilin() { return tool(); }
+        @Override InputStream openKit() { return new ByteArrayInputStream(kit); }
+        @Override long freeMemory() { return memory; }
+        @Override long freeSpace(Path folder) { return space; }
+    }
+
+    private interface Doing {
+        void run() throws Exception;
+    }
+    private static String refused(Doing doing) throws Exception {
+        try {
+            doing.run();
+            return "";
+        } catch (IOException e) {
+            return e.getMessage();
+        }
+    }
+
+    private static Path disc(Path folder, String game) throws IOException {
+        Files.createDirectories(folder.resolve("art"));
+        Files.writeString(folder.resolve("default.xbe"), game);
+        return folder;
+    }
+
+    private static Game add(Device device, String game) throws Exception {
+        return DeviceBuild.importDisc(device, (staged, probe) -> disc(staged.toPath(), game), text -> {});
+    }
+
+    private static Game image(Device device, Path root, byte[] bytes) throws Exception {
+        Path file = Files.write(root.resolve("chosen.bin"), bytes);
+        try (FileChannel channel = FileChannel.open(file)) {
+            return Importer.image(device, List.of(channel), text -> {});
+        }
+    }
+
+    private static void same(String what, Object got, Object want) { SaveBackupTest.same(what, got, want); }
+
+    public static void main(String[] arguments) throws Exception {
+        Path root = Files.createDirectories(Path.of(arguments[0]));
+        Game rage = Game.ROAD_RAGE, pal = Game.find("hit-and-run"), usa = Game.find("hit-and-run-usa"), summit = Game.find("dark-summit");
+
+        // The app as it was with Road Rage alone: its disc, its build and its saves are where they were.
+        Pc device = new Pc(root);
+        String selection = "1:01234567-89ab-cdef-0123-456789abcdef";
+        Path old = disc(root.resolve("shared/.qilin-alternate/disc"), "roadrage");
+        Files.createDirectories(device.recompile);
+        Files.writeString(device.recompile.resolve("image-selection"), selection);
+        Files.writeString(device.recompile.resolve("libmain.so"), "built before");
+        File xbe = old.resolve("default.xbe").toFile();
+        Files.writeString(device.recompile.resolve("complete"), "1:" + selection + ":" + xbe.length() + ":" + xbe.lastModified());
+        same("Road Rage found after the update", DeviceBuild.games(device), List.of(rage));
+        same("its disc", DeviceBuild.disc(device, rage), old.toFile());
+        same("the same version's build", DeviceBuild.ready(device, rage), true);
+        same("its saves", rage.data(device.files), new File(device.files, "qilin/roadrage"));
+        device.version = "2";
+        same("the new version builds it again", DeviceBuild.ready(device, rage), false);
+        Files.createDirectories(root.resolve("shared/.qilin-alternate/disc.importing.image"));
+        same("an old version's unfinished copy", DeviceBuild.hasLeftovers(device), true);
+        DeviceBuild.removeLeftovers(device);
+        same("removed", DeviceBuild.hasLeftovers(device), false);
+        DeviceBuild.build(device, rage, text -> {});
+        same("built again", DeviceBuild.ready(device, rage), true);
+
+        // Others beside it, each from its disc alone, and each linked with its own start-up.
+        same("Hit & Run PAL", add(device, "hit-and-run"), pal);
+        same("Hit & Run USA", add(device, "hit-and-run-usa"), usa);
+        same("all three", DeviceBuild.games(device), List.of(rage, pal, usa));
+        same("one releases' saves for both", pal.data(device.files), usa.data(device.files));
+        same("a log each", pal.log(device.files).equals(usa.log(device.files)), false);
+        DeviceBuild.build(device, pal, text -> {});
+        same("built", DeviceBuild.ready(device, pal), true);
+        same("the other release isn't", DeviceBuild.ready(device, usa), false);
+        same("Road Rage still is", DeviceBuild.ready(device, rage), true);
+        String linked = Files.readString(DeviceBuild.library(device, pal).toPath()).replace('\\', '/');
+        same("its own start-up", linked.contains("/runners/hit-and-run.a") && !linked.contains("/runners/roadrage.a"), true);
+        same("Road Rage's", Files.readString(DeviceBuild.library(device, rage).toPath()).replace('\\', '/').contains("/runners/roadrage.a"), true);
+
+        // The same game again: the build is out of date, and the first copy is gone.
+        File before = DeviceBuild.disc(device, pal);
+        add(device, "hit-and-run");
+        same("one copy of its disc", before.exists() || !DeviceBuild.disc(device, pal).exists(), false);
+        same("to be built again", DeviceBuild.ready(device, pal), false);
+
+        // Discs that can't be used: said in the recompiler's words, nothing left, the games here untouched.
+        same("another game", refused(() -> add(device, "Halo")), "This is Halo, not a game that can be built here.");
+        same("an incomplete one", refused(() -> DeviceBuild.importDisc(device, (staged, probe) ->
+            Files.writeString(Files.createDirectories(staged.toPath()).resolve("default.xbe"), "scarface"), text -> {})), "no art folder");
+        same("nothing left", DeviceBuild.hasLeftovers(device), false);
+        same("the games stay", DeviceBuild.games(device), List.of(rage, pal, usa));
+
+        // From an image: which game, and whether there's room, before anything of it is copied.
+        same("an image", image(device, root, DiscImageTest.disc("dark-summit".getBytes())), summit);
+        same("its default.xbe, in the disc's own capitals", DeviceBuild.imported(device, summit), true);
+        same("another game's image", refused(() -> image(device, root, DiscImageTest.disc("Halo".getBytes()))),
+            "This is Halo, not a game that can be built here.");
+        same("not a disc", refused(() -> image(device, root, "PK".getBytes())), "a zip archive: unpack it");
+        device.space = 1000;
+        same("no room for the disc", refused(() -> image(device, root, DiscImageTest.disc("scarface".getBytes())))
+            .startsWith("The disc's files need 1 MB of free space on this device, and 1 MB are free."), true);
+        same("no room for the build", refused(() -> DeviceBuild.build(device, summit, text -> {})).startsWith("Building Dark Summit (USA) needs 1000 MB"), true);
+        device.space = 1L << 40;
+
+        // How many compile at once goes by the game: the bigger ones' files take more memory.
+        device.memory = 2500L << 20;
+        int cores = Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
+        same("Road Rage's compiles", DeviceBuild.compileJobs(device, rage, 60), Math.min(3, cores));
+        same("Hit & Run's", DeviceBuild.compileJobs(device, pal, 60), Math.min(2, cores));
+
+        Files.writeString(DeviceBuild.disc(device, usa).toPath().resolve("bad"), "");
+        same("why a build failed", refused(() -> DeviceBuild.build(device, usa, text -> {})), "it can't be lifted");
+
+        // Removing one: its files go, its saves and the other games stay.
+        Path save = rage.data(device.files).toPath().resolve("partition1/x");
+        Files.createDirectories(save.getParent());
+        Files.writeString(save, "saved");
+        for (Game game : List.of(rage, pal)) DeviceBuild.library(device, game).setWritable(true);  // (Windows keeps a read-only file)
+        DeviceBuild.removeGame(device, rage);
+        same("removed", DeviceBuild.games(device), List.of(pal, usa, summit));
+        same("its disc gone", old.toFile().exists() || DeviceBuild.disc(device, rage).exists(), false);
+        same("its build gone", DeviceBuild.library(device, rage).exists(), false);
+        same("its saves stay", Files.readString(save), "saved");
+        DeviceBuild.build(device, pal, text -> {});
+        same("the others can be built", DeviceBuild.ready(device, pal), true);
+        same("and it can come back", add(device, "roadrage"), rage);
+        System.out.println("DeviceBuild: ok");
+    }
+}

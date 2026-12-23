@@ -24,11 +24,13 @@ final class DocumentTree {
     static final class Entry {
         final String id, name;
         final boolean folder;
+        final long size;  // 0 where the provider doesn't say
 
-        Entry(String id, String name, boolean folder) {
+        Entry(String id, String name, boolean folder, long size) {
             this.id = id;
             this.name = name;
             this.folder = folder;
+            this.size = size;
         }
     }
 
@@ -38,7 +40,7 @@ final class DocumentTree {
         List<Entry> entries = new ArrayList<>();
         Set<String> names = new HashSet<>();
         Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
-        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE };
+        String[] columns = { Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE };
         try (Cursor cursor = resolver.query(children, columns, null, null, null)) {
             if (cursor == null) throw new IOException("Cannot read the chosen folder.");
             while (cursor.moveToNext()) {
@@ -48,7 +50,8 @@ final class DocumentTree {
                     name.equals(".") || name.equals("..") || name.contains("/") || name.contains("\\"))
                     throw new IOException("The chosen folder contains an invalid file or directory entry.");
                 if (!names.add(name)) throw new IOException("The chosen folder contains duplicate entries named " + name + ".");
-                entries.add(new Entry(id, name, Document.MIME_TYPE_DIR.equals(mime)));
+                entries.add(new Entry(id, name, Document.MIME_TYPE_DIR.equals(mime),
+                    cursor.getColumnCount() > 3 && !cursor.isNull(3) ? Math.max(0, cursor.getLong(3)) : 0));
             }
         }
         return entries;
@@ -75,12 +78,12 @@ final class DocumentTree {
                 continue;  // one this app can't list isn't the disc
             }
             if (disc && found != null)
-                throw new IOException("Several folders in this one hold a default.xbe. Choose the one that is this game's disc.");
+                throw new IOException("Several folders in this one hold a default.xbe. Choose one of them: games are added one at a time.");
             if (disc) found = entry.id;
         }
         if (found == null)
             throw new IOException("There's no default.xbe in this folder. Choose the folder your Xbox disc was extracted to, "
-                + "or use \"Choose disc image\" for an .iso file.");
+                + "or use \"Add a game from a disc image\" for an .iso file.");
         return found;
     }
 
@@ -95,6 +98,20 @@ final class DocumentTree {
         } catch (RuntimeException e) {
             return 0;
         }
+    }
+
+    // A folder's files, all together.
+    static long size(ContentResolver resolver, Uri tree, String folder) throws IOException {
+        return size(resolver, tree, folder, new HashSet<>());
+    }
+
+    private static long size(ContentResolver resolver, Uri tree, String folder, Set<String> seen) throws IOException {
+        if (!seen.add(folder)) throw new IOException("The chosen folder contains a directory loop.");
+        stopIfAsked();
+        long all = 0;
+        for (Entry entry : children(resolver, tree, folder, true))
+            all += entry.folder ? size(resolver, tree, entry.id, seen) : entry.size;
+        return all;
     }
 
     // A chosen file's own name, as Android's shared storage takes it: a split image's parts are known by theirs.

@@ -682,9 +682,12 @@ if(QILIN_PLAYER_KIT)
         message(FATAL_ERROR "the player kit needs SDL3 built statically (-DQILIN_SYSTEM_SDL=OFF)")
     endif()
     # The start-up (run.cpp, with main) and the dispatch, as a library of
-    # their own: the player's link takes them from the archive.
+    # their own: the player's link takes them from the archive. On iOS and
+    # Android the start-up is in each game's own archive, Road Rage's too:
+    # their links take every object of the shared one, where a second game's
+    # main would clash with Road Rage's.
     add_library(roadrage_kit_main STATIC recomp/runtime/dispatch.cpp)
-    if(NOT QILIN_IOS)
+    if(NOT QILIN_IOS AND NOT ANDROID)
         target_sources(roadrage_kit_main PRIVATE recomp/runtime/host/run.cpp)
     endif()
     target_include_directories(roadrage_kit_main PRIVATE recomp/src)
@@ -767,15 +770,28 @@ if(QILIN_PLAYER_KIT)
             "libs = $kit/lib/libroadrage_kit.a${kit_icon} ${kit_system_text}\n")
         # Linked with stand-ins for the lifted code: the kit is complete.
         if(ANDROID)
-            add_library(roadrage_kit_link_check SHARED tools/player-kit/link_check.cpp)
-            target_link_libraries(roadrage_kit_link_check PRIVATE "-Wl,--whole-archive" "${kit_archive}"
-                                  "-Wl,--no-whole-archive" ${kit_system_libraries})
+            # Each game's start-up beside the shared archive (package-android.py
+            # puts them in the app's kit), linked as the app links it: a library
+            # it can load, with every object of both archives.
+            add_custom_target(roadrage_kit_link_check)
+            foreach(game IN ITEMS roadrage ${extra_games})
+                set(runner "${game}_runner")
+                qilin_add_game_runner("${game}")
+                set(check "${runner}_link_check")
+                add_library(${check} SHARED tools/player-kit/link_check.cpp)
+                target_include_directories(${check} PRIVATE recomp/runtime)
+                target_link_libraries(${check} PRIVATE "-Wl,--whole-archive" "$<TARGET_FILE:${runner}>" "${kit_archive}"
+                                      "-Wl,--no-whole-archive" ${kit_system_libraries})
+                target_link_options(${check} PRIVATE ${kit_link_options})
+                add_dependencies(${check} roadrage_kit ${runner})
+                add_dependencies(roadrage_kit_link_check ${check})
+            endforeach()
         else()
             add_executable(roadrage_kit_link_check tools/player-kit/link_check.cpp)
             target_link_libraries(roadrage_kit_link_check PRIVATE "${kit_archive}" ${kit_system_libraries})
+            target_include_directories(roadrage_kit_link_check PRIVATE recomp/runtime)
+            target_link_options(roadrage_kit_link_check PRIVATE ${kit_link_options})
         endif()
-        target_include_directories(roadrage_kit_link_check PRIVATE recomp/runtime)
-        target_link_options(roadrage_kit_link_check PRIVATE ${kit_link_options})
         add_dependencies(roadrage_kit_link_check roadrage_kit)
         if(WIN32)
             # The game's icon (the launcher's), linked into it on the player's PC.
@@ -783,7 +799,7 @@ if(QILIN_PLAYER_KIT)
             install(FILES $<TARGET_OBJECTS:qilin_game_icon> DESTINATION kit/lib RENAME icon.o COMPONENT player)
         endif()
     endif()
-    if(NOT QILIN_IOS AND NOT ANDROID)  # Optional profiles use the desktop launcher.
+    if(NOT QILIN_IOS AND NOT ANDROID)
         get_target_property(runner_shared_libraries roadrage_kit_link_check LINK_LIBRARIES)
         get_target_property(runner_link_options roadrage_kit_link_check LINK_OPTIONS)
         # Each optional profile links its own entry point ahead of the

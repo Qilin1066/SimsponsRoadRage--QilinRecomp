@@ -8,8 +8,9 @@ android {
     if (providers.gradleProperty('qilinNdk').isPresent()) ndkPath providers.gradleProperty('qilinNdk').get()
     defaultConfig {
         applicationId 'io.github.qilin1066.roadrage.device'
-        resValue 'string', 'app_name', 'The Simpsons: Road Rage'
-        resValue 'string', 'qilin_game', 'roadrage'
+        // One app for every game the project builds; the id above stays Road Rage's, so an update installs over the
+        // app that had only that game and keeps its disc and saves.
+        resValue 'string', 'app_name', 'Road Rage and More'
         minSdk 33
         targetSdk 35
         // From the release's version, x.y.z as x*1000000 + y*1000 + z: each release
