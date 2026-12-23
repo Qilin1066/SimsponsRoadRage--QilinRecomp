@@ -6,6 +6,7 @@ import android.util.Log;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
@@ -36,6 +37,18 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 final class DeviceBuild {
+    // Beside the imported game while it is made: the copy of the player's disc image, and the new game folder.
+    static final String IMAGE_COPY = "disc.importing.image";
+    private static final String STAGED_GAME = "disc.importing";
+
+    // A program Android ended (SIGKILL), which it does when memory runs short.
+    private static final class KilledException extends IOException {
+        private static final long serialVersionUID = 1;
+        KilledException() {
+            super("Android stopped the compiler, which it does when memory runs short. Close your other apps, then tap Build game again.");
+        }
+    }
+
     // The CPU the app's libraries were installed for: ARM64 on a phone, x86_64 in CI's emulator
     // (the self-test APK). Everything the build compiles and links is for that CPU.
     private static final boolean X86_64 = System.getProperty("os.arch", "").contains("x86_64");
@@ -155,7 +168,12 @@ final class DeviceBuild {
         }
         try {
             int code = child.waitFor();
-            if (code != 0) throw new IOException(stage + " failed (" + code + "). See the build log.");
+            if (code == 128 + 9) throw new KilledException();
+            if (code != 0) {
+                // (The compiler says why in the log only: a full device looked like a fault in the game.)
+                if (logTail(context).contains("No space left on device")) throw new IOException("No space left on device");
+                throw new IOException(stage + " failed (" + code + "). See the build log.");
+            }
         } catch (InterruptedException e) {
             child.destroyForcibly();
             // Keep the job directory and lock until the native process has actually stopped.
@@ -169,6 +187,17 @@ final class DeviceBuild {
             }
             Thread.currentThread().interrupt();
             throw e;
+        }
+    }
+
+    private static String logTail(Context context) {
+        try (RandomAccessFile file = new RandomAccessFile(log(context), "r")) {
+            byte[] end = new byte[(int) Math.min(file.length(), 16384)];
+            file.seek(file.length() - end.length);
+            file.readFully(end);
+            return new String(end, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return "";
         }
     }
 
@@ -249,7 +278,41 @@ final class DeviceBuild {
         void copy(File temporary) throws IOException, InterruptedException;
     }
 
-    static void importImage(Context context, File original, String stagingName, ImportCopy copy)
+    static void remove(File file) throws IOException { clearTree(file.toPath()); }
+
+    static void emptyFolder(File folder) throws IOException {
+        remove(folder);
+        Files.createDirectories(folder.toPath());
+    }
+
+    // What an import or a build that Android ended with the app left behind.
+    private static List<Path> leftovers(Context context, File original) throws IOException {
+        Path root = work(context);
+        String selection = imageSelection(context);
+        Path unused = imagePath(original, (selection.startsWith("1:") ? "0:" : "1:"));
+        List<Path> all = new ArrayList<>(List.of(root.resolve("job"), root.resolve("selftest"), root.resolve("image-selection.pending"), unused));
+        for (Path side : List.of(unused, imagePath(original, selection)))
+            for (String name : List.of(STAGED_GAME, IMAGE_COPY, "disc.importing.iso"))  // (the last: an older version's)
+                all.add(side.resolveSibling(name));
+        all.removeIf(file -> Files.notExists(file, LinkOption.NOFOLLOW_LINKS));
+        return all;
+    }
+
+    static boolean hasLeftovers(Context context, File original) {
+        try {
+            return !leftovers(context, original).isEmpty();
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    static void removeLeftovers(Context context, File original) throws IOException, InterruptedException {
+        withBuildLock(work(context), () -> {
+            for (Path file : leftovers(context, original)) clearTree(file);
+        });
+    }
+
+    static void importImage(Context context, File original, ImportCopy copy)
             throws IOException, InterruptedException {
         Path root = work(context);
         withBuildLock(root, () -> {
@@ -257,11 +320,12 @@ final class DeviceBuild {
             Path active = imagePath(original, selection);
             String nextSelection = (selection.startsWith("1:") ? "0:" : "1:") + UUID.randomUUID();
             Path next = imagePath(original, nextSelection);
-            Path staged = next.resolveSibling(stagingName);
+            Path staged = next.resolveSibling(STAGED_GAME);
             Path receipt = root.resolve("image-selection.pending");
             Files.createDirectories(next.getParent());
             clearTree(staged);
             clearTree(next);
+            writeText(log(context).toPath(), "Importing the game\n");
 
             boolean copied = false;
             try {
@@ -339,22 +403,38 @@ final class DeviceBuild {
         return (int) Math.max(1, Math.min(room, files));
     }
 
-    // Runs every compile, several at once; the first that fails stops the rest.
+    // Runs every compile, several at once; the first that fails stops the rest. Those Android ended for want of
+    // memory run again, one at a time.
     private static void compileAll(Context context, Path stage, List<List<String>> compiles, Consumer<String> progress)
             throws IOException, InterruptedException {
-        ExecutorService pool = Executors.newFixedThreadPool(compileJobs(context, compiles.size()));
+        int jobs = compileJobs(context, compiles.size());
+        List<List<String>> killed = compilePass(context, stage, compiles, jobs, compiles.size(), progress);
+        if (!killed.isEmpty() && jobs > 1) killed = compilePass(context, stage, killed, 1, compiles.size(), progress);
+        if (!killed.isEmpty()) throw new KilledException();
+    }
+
+    // The compiles in `compiles` that were ended by Android; `total` files in all, the others done.
+    private static List<List<String>> compilePass(Context context, Path stage, List<List<String>> compiles, int jobs, int total,
+            Consumer<String> progress) throws IOException, InterruptedException {
+        List<List<String>> killed = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(jobs);
         try {
-            ExecutorCompletionService<Void> finished = new ExecutorCompletionService<>(pool);
+            ExecutorCompletionService<List<String>> finished = new ExecutorCompletionService<>(pool);
             for (List<String> compile : compiles) {
                 finished.submit(() -> {
-                    run(context, stage, "Native compilation", compile);
-                    return null;
+                    try {
+                        run(context, stage, "Native compilation", compile);
+                        return null;
+                    } catch (KilledException e) {
+                        return compile;
+                    }
                 });
             }
             for (int done = 0; done < compiles.size(); ++done) {
-                progress.accept("Compiling: " + done + " of " + compiles.size() + " files done…");
+                progress.accept("Compiling: " + (total - compiles.size() + done - killed.size()) + " of " + total + " files done…");
                 try {
-                    finished.take().get();
+                    List<String> again = finished.take().get();
+                    if (again != null) killed.add(again);
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause();
                     if (cause instanceof IOException) throw (IOException) cause;
@@ -375,6 +455,7 @@ final class DeviceBuild {
             }
             if (interrupted) Thread.currentThread().interrupt();
         }
+        return killed;
     }
 
     // The sources compiled and linked with the runtime into libmain.so in the stage folder: the same
