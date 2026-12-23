@@ -1489,13 +1489,38 @@ void pause_audio(bool paused) {
 // The sound's device or layout changed in the settings menu: opened again at
 // once (under the mixer's lock: a block is mixed whole for one layout). They
 // took effect only at the next start.
+// The game's 3D calculator follows (the lock held): it silences the back
+// speakers for stereo, and the setting was read only as the sound started, so
+// 5.1 chosen in the menu had no 3D sound behind the player until a restart.
+static void speakers_changed() {
+    DirectSound& d = ds();
+    const bool surround = d.out->channels() == 6;
+    if (surround == audio_surround()) return;
+    set_audio_surround(surround);
+    if (!d.mem) return;  // (no device yet: make_listener reads the setting)
+    const rt::Mem guest{d.mem, d.mem_size};
+    rt::st32(guest, d.apu + kApuSpeakerBlock + 8, surround ? 0x00010002u : 0u, 0);
+    for (const auto& [addr, b] : d.buffers) {
+        if (!b->block3d) continue;
+        if (is_hit_and_run_layout()) {
+            const uint32_t flags = rt::ld32(guest, b->block3d + 0x58, 0);
+            rt::st32(guest, b->block3d + 0x58, (flags & ~1u) | (surround ? 1u : 0u), 0);
+        } else {
+            rt::st32(guest, b->block3d + kVoiceFlags, 0xFF, 0);  // worked out anew at the next commit
+        }
+    }
+}
 void set_audio_device(const std::string& device) {
     Lock lock_(ds().m);
-    if (ds().out) ds().out->select_device(device);
+    if (!ds().out) return;
+    ds().out->select_device(device);
+    speakers_changed();
 }
 void set_audio_channels(uint32_t channels) {
     Lock lock_(ds().m);
-    if (ds().out) ds().out->select_channels(channels);
+    if (!ds().out) return;
+    ds().out->select_channels(channels);
+    speakers_changed();
 }
 
 void pump_audio(rt::Context&) {

@@ -64,7 +64,7 @@ The same menu as the other recomps, and on this console the same as GBTGhoulies-
 - **Game:**
   - *Enhancements:* aspect ratio (auto, 4:3 the original, and wider up to 4:1, Hor+); the HUD on wide pictures (at the screen's edges, in the middle 4:3, or stretched); the HUD's placement (original, or custom: its corners moved to insets of 0–25% from the screen's edges); render resolution (auto, or 1× to 4× the game's 480 lines); anisotropic filtering (1, 2, 4, 8, 16).
   - *Graphics device.*
-  - *Sound and language:* volume; mute while another window has the focus; sound output (the device's own, stereo, 5.1: from the next start); the console's language (from the next start).
+  - *Sound and language:* volume; mute while another window has the focus; sound output (the device's own, stereo, 5.1) and the device it goes to; the console's language (from the next start).
   - *About.*
 - **Conventions around it:** the window is named after the game and opens at three quarters of the screen's usable area, in the game's shape; the mouse's cursor hides over it after two seconds without a move; every gamepad is opened and their buttons added up; the data folder is `<per-user data>/qilin/roadrage`.
 
