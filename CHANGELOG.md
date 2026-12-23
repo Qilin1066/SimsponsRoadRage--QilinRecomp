@@ -21,6 +21,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The games use the PC's time zone, so save dates and Road Rage's holiday costumes follow the local date.
 - **Original** display settings use the console's draw distance too.
 - Both Simpsons games take less processor time while playing: about 2 to 4% less on the main thread in a Road Rage race, about 9% less in a Hit & Run drive.
+- Mixing the games' sound takes about half the time it did.
 
 ### Fixed
 
@@ -60,6 +61,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - With more than one graphics device, the next best is used when the best one's driver doesn't start.
 - Android: leaving the app during a game no longer risks ending it, and the game's clocks, sound and rumble stand still until you come back.
 - A controller connected as controller 1 while the game holds a rumble takes it up.
+- A **Sound device** chosen while no device can be opened is no longer forgotten: the game keeps trying it.
 
 - Graphics: the game no longer quits when the screen is switched off, the driver restarts or a remote session takes over (it waits up to 30 seconds for the window to come back). The picture fills 16:9 and other screens to the exact pixel, and thin lines no longer flicker when the render resolution is above the window's. Textures stay sharp under FSR 3 and use the game's own anisotropic filtering. Decals and shadows no longer fight with the surfaces under them on high-precision depth buffers. A minimised game drops to 30 fps instead of running flat out. Video memory is freed when SMAA, FSR or frame generation is turned off and after a screenshot, and running low on it no longer ends the run in several more places. On NVIDIA, quitting right after starting no longer crashes, and the pipeline cache is written only when it has changed.
 - Texture packs: large replacements no longer shimmer in the distance, turning texture dumping on or off no longer reloads the whole pack, and a scene with many replacements no longer hitches.
