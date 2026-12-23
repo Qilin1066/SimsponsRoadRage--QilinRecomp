@@ -45,11 +45,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage: well above 60 frames a second, cars turn more nearly as they do on the console.
 - Hit & Run: levels load faster at frame rates other than **Original**: a new game's first level in about 2 seconds instead of 7.5.
 - Hit & Run: the 3D view, the films and the menus reach the picture's edges, without a line at the sides. On 21:9 screens the menu's television spans the picture and **MISSION COMPLETE!** stays in one line.
+- Hit & Run: the game no longer stops when Professor Frink's car comes into view, which kept level 7 from being finished. On ultra-wide screens the mission's clock, count and icon stay together.
 - Hit & Run: the game no longer stands still while it reads music and sounds from a slow or busy disk, and its scenes start with a shorter pause. On ultra-wide screens, mission cards are on black, and nothing flickers beside the films.
 - Android: an interrupted import no longer leaves gigabytes behind, connecting a controller during a build no longer loses its progress, and a build short of memory carries on with one file at a time. Going back asks for a second press before the game ends, and uninstalling offers to keep the saves.
 - iPad: the log of a run that stopped is kept for the next start, and the disc folder is left out of the device's backup.
 - Building from a clone: a wrong disc is asked for again, a moved project folder or a removed Visual Studio no longer blocks the build, and on Linux and macOS it no longer uses up the memory.
 - Windows: a game started without the launcher that stops with an error says why in a box, instead of disappearing. A failed graphics driver no longer leaves a controller rumbling or a save's older copy unwritten.
+- Windows: a game that ends because the computer has run out of memory says so, with what to do, whichever part of it ran out.
 - With more than one graphics device, the next best is used when the best one's driver doesn't start.
 - Android: leaving the app during a game no longer risks ending it, and the game's clocks, sound and rumble stand still until you come back.
 - A controller connected as controller 1 while the game holds a rumble takes it up.

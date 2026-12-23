@@ -16,13 +16,17 @@
 // Runtime code: no std::format.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <initializer_list>
+#include <new>
 #include <string>
+#include <system_error>
+#include <thread>
 
 #include "build_line.hpp"
 #include "host.hpp"
@@ -98,10 +102,12 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
                           reinterpret_cast<void*>(e->ExceptionRecord->ExceptionInformation[1]));
         }
         say_build_line(stderr);
-        std::fprintf(stderr, "qilin: crashed: exception %08lX%s at %p (%s+0x%llX), thread %lu\n", static_cast<unsigned long>(code),
-                     access, at, name, offset,
-                     static_cast<unsigned long>(GetCurrentThreadId()));
+        static char why[600];  // (not on what is left of the stack)
+        std::snprintf(why, sizeof why, "crashed: exception %08lX%s at %p (%s+0x%llX), thread %lu", static_cast<unsigned long>(code), access,
+                      at, name, offset, static_cast<unsigned long>(GetCurrentThreadId()));
+        std::fprintf(stderr, "qilin: %s\n", why);
         std::fflush(stderr);
+        show_stop_reason(why);
     }
     return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
@@ -140,37 +146,55 @@ void crashed(int sig, siginfo_t* info, void*) {
 }
 #endif
 
-// An exception nobody caught (a std::filesystem error, no memory): what it
-// says, before the program ends as it would have.
-[[noreturn]] void terminated() {
-    say_build_line(stderr);
+// What to do about the exceptions a PC short of memory brings.
+const char* advice(const std::exception& x) {
+    if (dynamic_cast<const std::bad_alloc*>(&x)) return ": the computer has no memory left for the game. Close other programs, then start it again";
+    if (const auto* s = dynamic_cast<const std::system_error*>(&x); s && s->code() == std::errc::resource_unavailable_try_again)
+        return ": the system can't start another thread, usually for want of memory. Close other programs, then start the game again";
+    return "";
+}
+
+// The last words of a program about to abort: the exception nobody caught (a
+// std::filesystem error, no memory), if there is one. No allocation here:
+// there may be no memory. The files the game wrote get two seconds to finish,
+// not more: the thread that finishes them may be the one that ends.
+void last_words() {
+    static std::atomic<std::thread::id> ending{};
+    std::thread::id nobody{};
+    if (!ending.compare_exchange_strong(nobody, std::this_thread::get_id())) {
+        if (nobody == std::this_thread::get_id()) return;  // said already (terminated's abort, or a second failure here)
+        for (;;) std::this_thread::sleep_for(std::chrono::hours(1));  // the first ends the process, perhaps after its box
+    }
+    static char why[512] = "an abort: the program ended itself";
     if (const std::exception_ptr e = std::current_exception()) {
         try {
             std::rethrow_exception(e);
         } catch (const std::exception& x) {
-            std::fprintf(stderr, "qilin: stopped by an exception nobody caught: %s\n", x.what());
+            std::snprintf(why, sizeof why, "an exception nobody caught: %s%s", x.what(), advice(x));
         } catch (...) {
-            std::fprintf(stderr, "qilin: stopped by an exception nobody caught\n");
+            std::snprintf(why, sizeof why, "an exception nobody caught");
         }
-    } else {
-        std::fprintf(stderr, "qilin: std::terminate was called\n");
     }
-    std::fflush(nullptr);
-#if defined(_MSC_VER)
-    std::signal(SIGABRT, SIG_DFL);  // (said already: not again by aborted)
-#endif
+    say_build_line(stderr);
+    std::fprintf(stderr, "qilin: stopped by %s\n", why);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    finish_file_work_within(std::chrono::seconds(2));
+    show_stop_reason(why);
+}
+
+[[noreturn]] void terminated() {
+    last_words();
     std::abort();
 }
 
-#if defined(_MSC_VER)
-// Microsoft's runtime keeps std::set_terminate's handler for each thread by
-// itself, so an exception nobody caught on any thread but the first (the
-// renderer's, the mixer's, a guest thread's) ended the program without a
-// word in the log. Its std::terminate aborts, and that signal is the whole
-// program's. An abort without an exception has had its line said.
-void aborted(int) {
-    if (std::current_exception()) terminated();
-}
+#if defined(_WIN32)
+// Microsoft's runtime keeps std::set_terminate's function for each thread by
+// itself, so an exception on any thread but the first (a pipeline's, the
+// mixer's, a file's, every guest thread's but the first) went to the default
+// one and the program ended with nothing said. That one aborts, and abort's
+// signal is the whole process's.
+void aborted(int) { last_words(); }
 #endif
 
 }  // namespace
@@ -200,10 +224,8 @@ void announce_build(const char* title) {
 
 void report_crashes() {
     std::set_terminate(terminated);
-#if defined(_MSC_VER)
-    std::signal(SIGABRT, aborted);
-#endif
 #if defined(_WIN32)
+    std::signal(SIGABRT, aborted);
     const LPTOP_LEVEL_EXCEPTION_FILTER before = SetUnhandledExceptionFilter(crashed);
     if (before != crashed) g_runtime_filter = before;
 #else
@@ -233,7 +255,9 @@ bool stderr_seen() {
 
 #if defined(_WIN32)
 namespace {
+std::atomic<bool> g_box_up{false};
 DWORD WINAPI stop_box(void* why) {
+    g_box_up = true;
     // Not owned by the game's window, whose thread may be the one stopping
     // or be waiting for it; above it, as it may fill the screen.
     const auto wide = [](const std::string& s) {
@@ -260,7 +284,9 @@ void show_stop_reason(const char* why) {
     // On a thread of its own: a box on the window's thread would run the
     // window's messages, and with them the renderer that has just failed.
     if (const HANDLE box = CreateThread(nullptr, 0, stop_box, const_cast<char*>(why), 0, nullptr)) {
-        WaitForSingleObject(box, INFINITE);
+        // (A thread can't start while the one that failed holds the system's
+        // loader lock: then there's no box, and the game ends without it.)
+        if (WaitForSingleObject(box, 5000) == WAIT_TIMEOUT && g_box_up) WaitForSingleObject(box, INFINITE);
         CloseHandle(box);
     }
 #else

@@ -511,6 +511,17 @@ public:
             return std::none_of(queue_.begin(), queue_.end(), [&](const auto& q) { return same_host_path(q.first, path); });
         });
     }
+    // The same for every file, for a program that is ending badly: not past
+    // `limit`, as the closer's thread may be the one that failed, or this one
+    // may have failed while it held the lock.
+    void wait_closed_within(std::chrono::milliseconds limit) {
+        const auto until = std::chrono::steady_clock::now() + limit;
+        for (;;) {
+            if (const std::unique_lock lock(mutex_, std::try_to_lock); lock && queue_.empty() && closing_.empty()) return;
+            if (std::chrono::steady_clock::now() >= until) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
     ~Closer() {
         {
             std::lock_guard lock(mutex_);
@@ -2096,6 +2107,7 @@ void warm_disc(fs::path disc) {
 
 uint64_t take_file_read_ns() { return std::exchange(t_io_ns, 0); }
 void finish_file_work() { closer().wait_closed({}); }
+void finish_file_work_within(std::chrono::milliseconds limit) { closer().wait_closed_within(limit); }
 
 void register_kernel_io(const IoConfig& cfg) {
     if (cfg.warm_disc) warm_disc(cfg.disc);

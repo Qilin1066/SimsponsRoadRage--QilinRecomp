@@ -131,7 +131,8 @@ std::string vk_result_text(VkResult r) {
         case VK_ERROR_OUT_OF_HOST_MEMORY: name = "VK_ERROR_OUT_OF_HOST_MEMORY"; hint = "the computer ran out of memory: close other programs"; break;
         case VK_ERROR_OUT_OF_DEVICE_MEMORY:
             name = "VK_ERROR_OUT_OF_DEVICE_MEMORY";
-            hint = "the graphics card ran out of memory: lower the render resolution in the settings menu";
+            // (Windows says this too when the computer's own memory is used up.)
+            hint = "the graphics card or the computer ran out of memory: close other programs, or lower the render resolution in the settings menu";
             break;
         case VK_ERROR_INITIALIZATION_FAILED: name = "VK_ERROR_INITIALIZATION_FAILED"; hint = "update the graphics driver"; break;
         case VK_ERROR_DEVICE_LOST:

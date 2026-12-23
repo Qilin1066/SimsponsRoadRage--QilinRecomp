@@ -2108,9 +2108,15 @@ hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t
     }
     group = hud::text_line(hud::grown(group, d.flat_before, float(width), float(height)), d.flat_before, float(width), float(height));
     const float squeeze = d.config.native_aspect / d.aspect;
+    const float share = hud::mission_corner_share(r, group, d.flat_before, float(width), float(height));
+    if (share >= 0.0f) group = hud::mission_corner(float(width), float(height));
+    hud::Offset offset;
     if (s && s->hud_placement == platform::Settings::HudPlacement::Custom)
-        return hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
-    return hud::native_margin_offset(group, float(width), float(height), squeeze);
+        offset = hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
+    else
+        offset = hud::native_margin_offset(group, float(width), float(height), squeeze);
+    if (share >= 0.0f) offset.x *= share, offset.y *= share;
+    return offset;
 }
 
 // The HUD placement "custom" (the settings menu's HUD section): Road Rage's
@@ -2871,8 +2877,13 @@ void copy_rects(rt::Context& c) {
     const bool packed_source = sampled_source && packed;
     const uint32_t src_samples_x = sampled_source ? d.samples_x : 1, src_samples_y = sampled_source ? d.samples_y : 1;
     const uint32_t from_w = supplied_samples ? from.width : from.width * src_samples_x, from_h = from.height * src_samples_y;
-    if (from.frame_buffer >= 0 && !separate_resolve && (d.samples_x != 1 || d.samples_y != 1))
-        unmodelled(fn, "a copy out of a multisampled frame buffer");
+    // The whole of a multisampled frame into a texture made to its size: its
+    // pixels, each the mean of its samples (Hit & Run lays the last frame over
+    // the next one). A part of it would be named in samples.
+    if (from.frame_buffer >= 0 && !separate_resolve && (d.samples_x != 1 || d.samples_y != 1) &&
+        (rects || to.frame_buffer >= 0 || to.width != from.width || to.height != from.height))
+        unmodelled(fn, strf("%u rectangles out of a multisampled frame buffer (%ux%u to %ux%u)", rects ? count : 0u, from.width, from.height,
+                            to.width, to.height));
     // The rectangles: source (left, top, right, bottom) and where each goes.
     struct Move {
         int32_t l, t, r, b, x, y;

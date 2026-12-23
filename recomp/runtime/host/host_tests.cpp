@@ -181,8 +181,41 @@ int real_time_tests() {
 }
 }  // namespace
 
+// The program main's test below runs: it ends by an exception on a thread of
+// its own, which report_crashes says something about on every system.
+[[noreturn]] void end_on_a_thread() {
+#if defined(_WIN32)
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);  // no error report for a test's own end
+#endif
+    host::report_crashes();
+    std::thread([] { throw std::bad_alloc(); }).join();
+    std::_Exit(0);  // not reached
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--real-time") return real_time_tests();
+    if (argc > 1 && std::string_view(argv[1]) == "--end-on-a-thread") end_on_a_thread();
+    // No memory on a thread that isn't the program's first ends it with a
+    // reason (on Windows the terminate handler belongs to one thread alone).
+    {
+#if defined(_WIN32)
+        std::FILE* f = _popen((std::string("\"\"") + argv[0] + "\" --end-on-a-thread 2>&1\"").c_str(), "r");
+#else
+        std::FILE* f = popen((std::string("\"") + argv[0] + "\" --end-on-a-thread 2>&1").c_str(), "r");
+#endif
+        CHECK(f != nullptr);
+        std::string text;
+        char buf[256];
+        while (f && std::fgets(buf, sizeof buf, f)) text += buf;
+#if defined(_WIN32)
+        if (f) CHECK(_pclose(f) != 0);
+#else
+        if (f) CHECK(pclose(f) != 0);
+#endif
+        const size_t said = text.find("qilin: stopped by an exception nobody caught: ");
+        CHECK(said != std::string::npos && text.find("no memory left", said) != std::string::npos);
+        CHECK(text.find("qilin: stopped", said + 1) == std::string::npos);  // once
+    }
     // No lifted build here: the replacements find made-up addresses for what they look up.
     host::use_test_build_tables();
     // The build's line (build_line.hpp), the log's first: the game, the
@@ -1118,6 +1151,21 @@ int main(int argc, char** argv) {
         CHECK(g.call("NtOpenFile", {handle, 0x80100001, g.attributes("\\Device\\Harddisk0\\Partition3\\"), iosb, 3, 0x21}) == 0);
         CHECK(g.call("NtQueryVolumeInformationFile", {g.u32(handle), iosb, buf, 24, 3}) == 0);
         CHECK(g.u32(buf) == 0x2EE00000 / 0x10000 && g.u32(buf + 16) == 128 && g.u32(buf + 20) == 512);
+
+        // The disc's size: its files in whole sectors and a sector for each folder, the same each time.
+        {
+            uint32_t sectors = 0;
+            for (const auto& entry : fs::recursive_directory_iterator(root / "disc"))
+                sectors += fs::is_directory(entry.path()) ? 1 : uint32_t((fs::file_size(entry.path()) + 2047) / 2048);
+            CHECK(sectors > 0);
+            CHECK(g.call("NtOpenFile", {handle, 0x80100001, g.attributes("\\Device\\CdRom0\\"), iosb, 3, 0x21}) == 0);
+            for (int k = 0; k < 2; ++k) {
+                g.put32(buf, 0);
+                CHECK(g.call("NtQueryVolumeInformationFile", {g.u32(handle), iosb, buf, 24, 3}) == 0);
+                CHECK(g.u32(buf) == sectors && g.u32(buf + 8) == 0 && g.u32(buf + 16) == 1 && g.u32(buf + 20) == 2048);
+            }
+            CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+        }
 
         // The configuration area: sectors read back what was written, and zero before.
         CHECK(g.call("NtOpenFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\partition0"), iosb, 3, 0x10}) == 0);
@@ -2529,6 +2577,24 @@ int main(int argc, char** argv) {
         const Rect line = host::hud::text_line(hud_pieces[0], hud_pieces, 720, 480);
         CHECK((line == Rect{55, 675, 224, 260}));
         CHECK(host::hud::text_line(hud_pieces[2], hud_pieces, 720, 480) == hud_pieces[2] && host::hud::text_line(hud_pieces[3], hud_pieces, 720, 480) == hud_pieces[3]);
+        // Hit & Run's mission corner: the icon, the count and the clock move as
+        // one, and the icon on its way from the message's box moves over evenly,
+        // its tiles together.
+        const auto share = [](const Rect& r, std::span<const Rect> before) {
+            const Rect group = host::hud::text_line(host::hud::grown(r, before, 720, 480), before, 720, 480);
+            return host::hud::mission_corner_share(r, group, before, 720, 480);
+        };
+        const std::array<Rect, 4> at_top = {{{122, 185, 30, 84}, {122, 185, 84, 120}, {208, 283, 46, 91}, {207, 283, 107, 135}}};
+        for (const Rect& r : at_top) CHECK(share(r, at_top) == 1.0f && share(r, {}) == 1.0f);
+        const std::array<Rect, 4> flying = {{{122, 185, 232, 286}, {122, 185, 286, 322}, {208, 283, 46, 91}, {207, 283, 107, 135}}};
+        CHECK((share({122, 185, 205, 259}, flying) == share({122, 185, 259, 295}, flying) && share({122, 185, 205, 259}, flying) > 0.4f &&
+               share({122, 185, 205, 259}, flying) < 0.7f && share(flying[2], flying) == 1.0f));
+        CHECK((share({122, 185, 348, 402}, {}) == 0.0f && share({122, 185, 402, 438}, {}) == 0.0f));
+        CHECK((share(hud_pieces[0], hud_pieces) < 0 && share(hud_pieces[1], hud_pieces) < 0 && share(hud_pieces[3], hud_pieces) < 0));
+        const std::array<Rect, 2> under = {{{137, 175, 161, 186}, {137, 221, 186, 212}}};  // two lines under the icon
+        CHECK(share(under[0], under) == 1.0f && share(under[1], under) == 1.0f);
+        const std::array<Rect, 2> failed = {{{190, 330, 50, 80}, {345, 530, 50, 80}}};  // a line across the middle, at the top
+        CHECK(share(failed[0], failed) < 0);
         const std::array<Rect, 2> portrait = {{{123, 160, 38, 110}, {160, 185, 38, 110}}};
         for (const float k : {1.0f, 0.75f, 0.5f}) {
             const auto a = host::hud::corner_inset(portrait[0], portrait, 720, 480, k, 5, 5);
