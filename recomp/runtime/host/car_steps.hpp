@@ -35,4 +35,11 @@ inline float following(float before, float after, uint32_t step) {
     return before * std::pow(after / before, float(step) / 16.0f);
 }
 
+// Whether a skidding wheel's mark may get its next piece in this frame of
+// `step` ms, at the game's time `now`: its last was at `last`. The console's
+// frames always may; shorter ones about every 16 ms, on the nearest frame.
+inline bool mark_due(uint32_t now, uint32_t last, uint32_t step) {
+    return step >= kShortestConsoleStep || now - last + step / 2 >= 16;
+}
+
 }  // namespace qilin::host::car_steps

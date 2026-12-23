@@ -254,6 +254,18 @@ int main(int argc, char** argv) {
         float speed = 10.0f;
         for (int i = 0; i < 4; ++i) speed = steps::following(speed, speed * 0.5f, 4);
         CHECK(std::fabs(speed - 5.0f) < 1e-4f);
+        // A skid mark gets as many pieces in a second whatever the frame rate,
+        // and one every frame at the console's; a clock put back doesn't stop it.
+        for (const int hz : {120, 240, 480}) {
+            uint32_t pieces = 0, last = 0, before = 0;
+            for (int i = 1; i <= hz; ++i) {
+                const uint32_t now = uint32_t(i * 1000 / hz);
+                if (steps::mark_due(now, last, now - before)) ++pieces, last = now;
+                before = now;
+            }
+            CHECK(pieces >= 58 && pieces <= 64);
+        }
+        CHECK(steps::mark_due(100, 85, 15) && steps::mark_due(100, 100, 16) && steps::mark_due(4, 90000, 4) && !steps::mark_due(100, 92, 8));
     }
     // Destination texture stages select source UV sets independently of TEXn.
     {
@@ -2821,6 +2833,11 @@ int main(int argc, char** argv) {
                 CHECK(host::hud::camera_inset_shift(lo, hi, about, 1.0f) == 0);
             }
             CHECK(host::hud::squeeze_about(right_view, 330, 370, false) == 320 && host::hud::squeeze_about(right_view, 460, 500, false) == 480);
+            // Side by side, each player's map is by its half's side (too wide for
+            // its middle to say so), and one in the middle is not.
+            const host::hud::Rect left_view = {0, 320, 0, 480};
+            CHECK(host::hud::squeeze_about(left_view, 21, 146, false) == 0 && host::hud::squeeze_about(right_view, 351, 476, false) == 320 &&
+                  host::hud::squeeze_about(left_view, 100, 220, false) == 160 && host::hud::squeeze_about(whole, 100, 260, false) > 0);
             // The same timer in both players' corners lands alike in each.
             const std::array<Rect, 2> timers = {{{40, 80, 30, 50}, {40, 80, 270, 290}}};
             CHECK(host::hud::corner_placement_in({0, 640, 0, 240}, timers[0], timers, 0.75f, 5, 10, &placed));
@@ -2918,6 +2935,23 @@ int main(int argc, char** argv) {
         CHECK(host::hud::covers_frame({0.5f, 720.5f, -179.5f, 660.5f}, 720) && host::hud::covers_frame({0, 639, 0, 479}, 640));
         CHECK(host::hud::covers_frame({-0.1f, 731.2f, -10, 240}, 720) && host::hud::covers_frame({-0.1f, 731.2f, 240, 480}, 720));
         CHECK(host::hud::covers_frame({-11, 731, 130, 370}, 720));  // the bonus game's page, dimmed in three bands
+        // Road Rage's front end's sky, short of the right side: past both, and no other piece.
+        const auto sky = host::hud::short_sky({-1, 638, 2, 381}, 640, 480);
+        CHECK(sky[0] > 1 && sky[1] + (-1 - sky[1]) * sky[0] <= 0 && sky[1] + (638 - sky[1]) * sky[0] >= 640);
+        CHECK(host::hud::short_sky({-1, 639, 10, 47}, 640, 480)[0] == 0 && host::hud::short_sky({0, 640, 0, 480}, 640, 480)[0] == 0 &&
+              host::hud::short_sky({-4, 458, 2, 382}, 640, 480)[0] == 0);
+        CHECK(host::hud::row_low({0, 640, 1, 481}, 640, 480) == 1 && host::hud::row_low({0, 640, 0, 480}, 640, 480) == 0 &&
+              host::hud::row_low({-1, 638, 2, 381}, 640, 480) == 0 && host::hud::row_low({0, 640, 40, 480}, 640, 480) == 0);
+        // The options' lorry, at rest and sliding in; none at 4:3 or for another piece.
+        CHECK(host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 1.0f) == 0 && host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.75f) == 1 &&
+              host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.375f) == 4 && host::hud::lorry_copies({500, 915, 105, 480}, 640, 480, 0.75f) == 0 &&
+              host::hud::lorry_copies({41, 616, 61, 370}, 640, 480, 0.75f) == 0);
+        CHECK(host::hud::cloud_round({462, 601, 97, 124}, 640, 480) == 779 && host::hud::cloud_round({-339, -2, 61, 130}, 640, 480) == 977 &&
+              host::hud::cloud_round({342, 594, 36, 119}, 640, 480) == 0 && host::hud::cloud_round({462, 601, 197, 224}, 640, 480) == 0);
+        CHECK(host::hud::lorry_slide({265, 680, 105, 480}, 640, 480, 0.375f) == 0 && host::hud::lorry_slide({640, 1055, 105, 480}, 640, 480, 1.0f) == 0 &&
+              std::fabs(640 + host::hud::lorry_slide({640, 1055, 105, 480}, 640, 480, 0.5f) - 960) < 0.01f &&
+              std::fabs(645 + host::hud::lorry_slide({645, 656, 108, 355}, 640, 480, 0.5f) - 965) < 0.01f &&
+              host::hud::lorry_slide({645, 700, 108, 355}, 640, 480, 0.5f) == 0);
         CHECK(!host::hud::covers_frame({95, 625, 0, 480}, 720) && !host::hud::covers_frame({0, 700, 130, 370}, 720));
         // A phone booth's page at 21:9: each end meets the squeezed middle and
         // reaches the picture's side; the middle and shorter pieces are left.

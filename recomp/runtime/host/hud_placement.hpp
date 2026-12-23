@@ -176,9 +176,15 @@ inline bool zoomed_past(const Rect& r, float height) { return r[3] - r[2] > 1.25
 // third, and evenly from the one to the other between them. The trip's
 // stopwatch and tip, which fly from the middle into the money at a drop-off,
 // jumped an eighth of the picture on the way.
+// In a view higher than wide (two players side by side) a piece can be too wide
+// for its middle to come into the outer quarter: the players' maps stood 5 and
+// 32 pixels too far in at 21:9. There one resting by a side is at it too.
 inline float side_share(const Rect& view, float lo, float hi) {
     const float width = view[1] - view[0], centre = (lo + hi) * 0.5f - view[0];
-    return std::clamp((width / 3 - std::min(centre, width - centre)) / (width / 3 - width / 4), 0.0f, 1.0f);
+    const float share = std::clamp((width / 3 - std::min(centre, width - centre)) / (width / 3 - width / 4), 0.0f, 1.0f);
+    if (width >= view[3] - view[2] || message(lo, hi, width)) return share;
+    const float gap = std::min(lo - view[0], view[1] - hi) / width;
+    return std::max(share, std::clamp((0.2f - gap) / 0.08f, 0.0f, 1.0f));
 }
 
 // The x a piece from `lo` to `hi` is squeezed about in its view: the side
@@ -324,6 +330,64 @@ inline bool bare_sides(const Rect& r, float width, float height, float squeeze, 
     const float middle = 0.5f * width;
     *left = middle + (r[0] - middle) * squeeze, *right = middle + (r[1] - middle) * squeeze;
     return r[2] <= 0.004f * height && r[3] >= 0.996f * height && r[1] - r[0] >= 0.5f * width && (*left >= 1.0f || *right <= width - 1.0f);
+}
+
+// Road Rage's front end draws its sky over the frame but for two rows at the
+// top, two columns at the right, and all below y 381, where the console's
+// picture has its set: a wider one looks past the set's sides, at the clear's
+// colour. The sky's own {scale, centre} across that takes it past both sides,
+// or a scale of 0 for any other piece.
+inline std::array<float, 2> short_sky(const Rect& r, float width, float height) {
+    const float x = 0.01f * width, y = 0.01f * height;
+    if (!(r[0] <= 0 && r[0] > -x && r[1] > width - x && r[1] < width + x && r[2] > -y && r[2] < y && r[3] > 0.7f * height && r[3] < height - y))
+        return {0, 0};
+    const float scale = (width + 4) / (r[1] - r[0]);
+    return {scale, (-2 - r[0] * scale) / (1 - scale)};
+}
+
+// Road Rage's plain pages and fades, over the whole frame but a row lower: how
+// far down they start, or 0 for any other piece.
+inline float row_low(const Rect& r, float width, float height) {
+    return covers_frame(r, width) && r[2] > 0.5f && r[2] <= 0.005f * height && r[3] >= height ? r[2] : 0.0f;
+}
+
+// The lorry the options are listed on, one picture of 415x375 that ends past
+// the 4:3 frame's right side: a wider picture showed it cut off there. Its
+// ribs repeat every 27, and right of its wheel and clamps every stretch of 135
+// is like the next, so it goes on by copies of itself, each 135 on and only
+// the part past the one before. How many reach the wider picture's side when
+// the frame is squeezed by `squeeze` about its middle.
+inline constexpr float kLorryStretch = 135;
+inline uint32_t lorry_copies(const Rect& r, float width, float height, float squeeze) {
+    const float s = height / 480, side = 0.5f * width + 0.5f * width / squeeze;
+    if (std::fabs(r[1] - r[0] - 415 * s) > 2 * s || std::fabs(r[2] - 105 * s) > 2 * s || std::fabs(r[3] - 480 * s) > 2 * s || r[1] >= side) return 0;
+    return uint32_t(std::ceil((side - r[1]) / (kLorryStretch * s)));
+}
+
+// It drives in from just past the 4:3 frame's side, where a wider picture saw
+// it appear out of nothing. How much farther right it, or the door on its back,
+// is to be on the way, so as to come from past the wider side; 0 where it stops.
+inline float lorry_slide(const Rect& r, float width, float height, float squeeze) {
+    const float s = height / 480, side = 0.5f * width + 0.5f * width / squeeze;
+    const auto is = [&](float wide, float top, float bottom) {
+        return std::fabs(r[1] - r[0] - wide * s) < 2 * s && std::fabs(r[2] - top * s) < 2 * s && std::fabs(r[3] - bottom * s) < 2 * s;
+    };
+    const float rest = is(415, 105, 480) ? 265 * s : is(11, 108, 355) ? 270 * s : INFINITY;
+    return r[0] > rest + s ? (r[0] - rest) * (side - width) / (width - 265 * s) : 0.0f;
+}
+
+// The ten clouds of the front end's sky, each at a height of its own, drift
+// across the 4:3 frame, and once out of it begin again at the other side: in
+// a wider picture they vanished and appeared in the open sky. How far a cloud
+// goes before it begins again (the frame and its own width), or 0 for any
+// other piece: drawn at every such distance as well, it is always on its way.
+inline float cloud_round(const Rect& r, float width, float height) {
+    static constexpr std::array<std::array<float, 3>, 10> clouds = {{{139, 97, 124}, {131, 140, 182}, {180, 210, 254}, {84, 155, 182}, {54, 125, 142},
+                                                                    {227, 152, 203}, {143, 100, 141}, {285, -1, 45}, {322, 16, 81}, {337, 61, 130}}};
+    const float s = height / 480;
+    return std::ranges::any_of(clouds, [&](const auto& c) {
+        return std::fabs(r[1] - r[0] - c[0] * s) < 2 * s && std::fabs(r[2] - c[1] * s) < 2 * s && std::fabs(r[3] - c[2] * s) < 2 * s;
+    }) ? width + r[1] - r[0] : 0.0f;
 }
 
 // Whether a piece is a tile of artwork as large as the frame, as the game's

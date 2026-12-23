@@ -6566,6 +6566,33 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // front end keeps its composition.
     const bool squeeze_hud = hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f;
     const bool custom_hud = road_rage_custom_hud(d);
+    // The front end's sky, and above and below it its own colours there.
+    if (flat && !native_flat && frame_buffer && d.aspect > 4.0f / 3.0f + 1e-3f && !cs.texture_modes && prim == 5 && v.count == 6 &&
+        fixed_function && (v.mask & (1u << 3)) && v.arena[0] == gfx::DrawCmd::kNoArena && v.arena[3] == gfx::DrawCmd::kNoArena &&
+        !((v.constant >> 3) & 1) && v.attr[3].size() >= 24 && g_d3d_addresses == &kRoadRageD3d) {
+        flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
+        const hud::Rect bounds = {flat_x0, flat_x1, flat_y0, flat_y1};
+        const auto [scale, about] = hud::short_sky(bounds, float(target_w), float(target_h));
+        hud_offset.y -= hud::row_low(bounds, float(target_w), float(target_h));
+        if (scale != 0 && v.attr[3][3] == 1 && road_rage_front_end(c, d, kRoadRageInGame)) {
+            const float* m = &vsu[size_t(d.position_matrix.find(vs_key)->second) * 4];
+            const auto down = [&](size_t i) {  // how far down the picture, the frame's scale left out
+                const float* p = &v.attr[0][i * 4];
+                return (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * vsu[(96 - 38) * 4 + 1];
+            };
+            size_t top = 0, bottom = 0;
+            for (size_t i = 1; i < 6; ++i) {
+                if (down(i) < down(top)) top = i;
+                if (down(i) > down(bottom)) bottom = i;
+            }
+            const uint32_t y0 = uint32_t(std::max(std::ceil(flat_y0), 0.0f)) + 1, y1 = uint32_t(flat_y1) - 1;
+            const gfx::Rect above{0, 0, target_w, y0}, below{0, int32_t(y1), target_w, target_h - y1};
+            const auto colour = [&](size_t i) { return std::array{v.attr[3][i * 4], v.attr[3][i * 4 + 1], v.attr[3][i * 4 + 2], 1.0f}; };
+            d.renderer->clear(&above, 1, gfx::kClearColor, colour(top).data(), 1.0f, 0);
+            d.renderer->clear(&below, 1, gfx::kClearColor, colour(bottom).data(), 1.0f, 0);
+            vsu[gfx::nv2a::kVsPixels * 4 + 1] = scale, vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
+        }
+    }
     if (flat && !native_flat && (squeeze_hud || custom_hud)) {
         if (frame_buffer) flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         const uint32_t view_x = ld(c, dev + boot_fields().viewport), view_w = ld(c, dev + boot_fields().viewport + 8);
@@ -6655,6 +6682,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
             }
         }
+    }
+    float lorry_shift = 0;
+    const bool front_end_picture = vsu[gfx::nv2a::kVsPixels * 4 + 1] < 1 && flat && !native_flat && frame_buffer && fixed_function && prim == 6 && v.count == 4 &&
+                                   cs.texture_modes && g_d3d_addresses == &kRoadRageD3d && road_rage_front_end(c, d, kRoadRageInGame);
+    if (front_end_picture) {
+        const float k = vsu[gfx::nv2a::kVsPixels * 4 + 1];
+        lorry_shift = hud::lorry_slide({flat_x0, flat_x1, flat_y0, flat_y1}, float(target_w), float(target_h), k);
+        hud_offset.x += lorry_shift * k;
     }
     if (hud_offset.x != 0 || hud_offset.y != 0) {
         // The stock programs apply c-37 after projection; XYZRHW uses c-95.
@@ -6922,6 +6957,27 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
     }
     d.renderer->draw(cmd);
+    if (front_end_picture) {
+        // The options' lorry, on to the picture's side.
+        const float k = vsu[gfx::nv2a::kVsPixels * 4 + 1], about = vsu[gfx::nv2a::kVsPixels * 4 + 2];
+        const float stretch = hud::kLorryStretch * float(target_h) / 480, right = flat_x1 + lorry_shift;
+        const uint32_t copies = hud::lorry_copies({flat_x0 + lorry_shift, right, flat_y0, flat_y1}, float(target_w), float(target_h), k);
+        for (uint32_t i = 0; i < copies; ++i) {
+            const float edge = about + (right + stretch * float(i) - 2 - about) * k;  // (2: its picture ends in a line)
+            cmd.scissor.x = std::max(int32_t(edge), 0), cmd.scissor.w = target_w - uint32_t(cmd.scissor.x);
+            vsu[59 * 4] += stretch;
+            d.renderer->draw(cmd);
+        }
+        // Its clouds, wherever else on their round the picture shows.
+        if (const float round = hud::cloud_round({flat_x0, flat_x1, flat_y0, flat_y1}, float(target_w), float(target_h)); round > 0) {
+            const float left = about - about / k, side = about + (float(target_w) - about) / k, at = vsu[59 * 4];
+            for (float x = round * std::ceil((left - flat_x1) / round); flat_x0 + x < side; x += round) {
+                if (x == 0) continue;
+                vsu[59 * 4] = at + x;
+                d.renderer->draw(cmd);
+            }
+        }
+    }
     if (cmd.write_mask) {
         if (frame_buffer) d.back_buffer_snapshot_valid = false;
         else if (auto target = d.targets.find(ld(c, drawn_into + 4)); target != d.targets.end()) target->second.guest_current = false;
