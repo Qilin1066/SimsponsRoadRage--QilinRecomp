@@ -125,8 +125,16 @@ uint8_t* map(uint32_t ram, std::string* error) {
 
 void host_commit(uint8_t* p, size_t n) {
     if (!VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE)) {
-        std::fprintf(stderr, "qilin_run: can't commit %zu bytes of guest virtual memory (%lu)\n", n, GetLastError());
-        std::abort();
+        static char why[200];
+        std::snprintf(why, sizeof why,
+                      "the computer has no memory left for the game (%zu KB more were refused, error %lu). Close other programs, then "
+                      "start it again",
+                      n / 1024, GetLastError());
+        say_build_line(stderr);
+        std::fprintf(stderr, "qilin: stopped: %s\n", why);
+        std::fflush(stderr);
+        notify_stop(why);
+        std::_Exit(3);
     }
 }
 void host_free(uint8_t* p, size_t n) { VirtualFree(p, n, MEM_DECOMMIT); }

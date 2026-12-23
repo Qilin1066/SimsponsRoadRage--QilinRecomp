@@ -354,6 +354,7 @@ uint64_t take_file_read_ns();
 // Until the files the game closed are closed on the host, and the save
 // history's copies written (both on a thread of their own: kernel_io.cpp).
 void finish_file_work();
+void finish_file_work_within(std::chrono::milliseconds limit);  // or give up on it: for a program ending badly
 // Fills in the object behind a kernel data export (XeImageFileName,
 // HalDiskCachePartitionCount …) at `addr`, which its thunk slot points to.
 void init_kernel_data(rt::Context& c, uint32_t ordinal, uint32_t addr);

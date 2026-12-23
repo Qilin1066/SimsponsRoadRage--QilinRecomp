@@ -181,8 +181,41 @@ int real_time_tests() {
 }
 }  // namespace
 
+// The program main's test below runs: it ends by an exception on a thread of
+// its own, which report_crashes says something about on every system.
+[[noreturn]] void end_on_a_thread() {
+#if defined(_WIN32)
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);  // no error report for a test's own end
+#endif
+    host::report_crashes();
+    std::thread([] { throw std::bad_alloc(); }).join();
+    std::_Exit(0);  // not reached
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--real-time") return real_time_tests();
+    if (argc > 1 && std::string_view(argv[1]) == "--end-on-a-thread") end_on_a_thread();
+    // No memory on a thread that isn't the program's first ends it with a
+    // reason (on Windows the terminate handler belongs to one thread alone).
+    {
+#if defined(_WIN32)
+        std::FILE* f = _popen((std::string("\"\"") + argv[0] + "\" --end-on-a-thread 2>&1\"").c_str(), "r");
+#else
+        std::FILE* f = popen((std::string("\"") + argv[0] + "\" --end-on-a-thread 2>&1").c_str(), "r");
+#endif
+        CHECK(f != nullptr);
+        std::string text;
+        char buf[256];
+        while (f && std::fgets(buf, sizeof buf, f)) text += buf;
+#if defined(_WIN32)
+        if (f) CHECK(_pclose(f) != 0);
+#else
+        if (f) CHECK(pclose(f) != 0);
+#endif
+        const size_t said = text.find("qilin: stopped by an exception nobody caught: ");
+        CHECK(said != std::string::npos && text.find("no memory left", said) != std::string::npos);
+        CHECK(text.find("qilin: stopped", said + 1) == std::string::npos);  // once
+    }
     // No lifted build here: the replacements find made-up addresses for what they look up.
     host::use_test_build_tables();
     // The build's line (build_line.hpp), the log's first: the game, the
