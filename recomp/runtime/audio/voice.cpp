@@ -117,13 +117,18 @@ double Svf::step(double x, double f, double damping) {
 // IMA ADPCM with the Xbox's layout: per channel, a 4-byte header (the
 // predictor as a signed 16-bit sample, the step index, a reserved byte),
 // then the nibbles in 4-byte groups (8 samples each) interleaved across
-// channels, low nibble first. The header sample seeds the predictor; the 64
-// nibbles are the block's 64 samples (DirectSound's 64 samples per block).
+// channels, low nibble first. The block's 64 samples (DirectSound's count)
+// are the header's, then those of the first 63 nibbles; the 64th nibble is
+// padding. Road Rage's sounds say so (docs/audio.md): every block's last
+// nibble is 0, and the header's sample continues the block before it from
+// the 63rd. Playing the 64 nibbles instead lost the header's sample and
+// put a stray one at each block's end, a rasp under every sound.
 void decode_xbox_adpcm_block(const uint8_t* block, uint32_t channels, int16_t out[][64]) {
     for (uint32_t ch = 0; ch < channels; ++ch) {
         const uint8_t* h = block + 4 * ch;
         int32_t predictor = int16_t(uint16_t(h[0] | (h[1] << 8)));
         int32_t index = std::clamp<int32_t>(h[2], 0, 88);
+        out[ch][0] = int16_t(predictor);
         const uint8_t* data = block + 4 * channels;
         for (uint32_t group = 0; group < 8; ++group) {
             const uint8_t* g = data + (group * channels + ch) * 4;
@@ -136,7 +141,7 @@ void decode_xbox_adpcm_block(const uint8_t* block, uint32_t channels, int16_t ou
                 if (nibble & 4) diff += step;
                 predictor = std::clamp(nibble & 8 ? predictor - diff : predictor + diff, -32768, 32767);
                 index = std::clamp<int32_t>(index + kIndexAdjust[nibble & 7], 0, 88);
-                out[ch][group * 8 + n] = int16_t(predictor);
+                if (const uint32_t sample = group * 8 + n + 1; sample < 64) out[ch][sample] = int16_t(predictor);
             }
         }
     }
@@ -151,6 +156,7 @@ void Voice::set_data(uint32_t guest_addr, uint32_t bytes) {
     loop_start_ = 0;
     loop_len_.reset();
     pos_ = 0;
+    wrapped_ = false;
 }
 
 void Voice::set_format(const Format& f) {
@@ -179,14 +185,17 @@ void Voice::set_loop_region(uint32_t start, uint32_t length) {
     loop_len_ = length ? std::make_optional(format_.bytes_to_frames(length)) : std::nullopt;
 }
 
-void Voice::set_position(uint32_t bytes) { pos_ = double(format_.bytes_to_frames(bytes)); }
+void Voice::set_position(uint32_t bytes) {
+    pos_ = double(format_.bytes_to_frames(bytes));
+    wrapped_ = false;
+}
 
 uint32_t Voice::position_bytes() const { return uint32_t(format_.frames_to_bytes(uint64_t(pos_))); }
 
 void Voice::play(bool looping) {
     looping_ = looping;
     const bool was = playing_;
-    if (!playing_ && (pos_ < double(play_start_) || pos_ >= double(region_end()))) pos_ = double(play_start_);
+    if (!playing_ && (pos_ < double(play_start_) || pos_ >= double(region_end()))) pos_ = double(play_start_), wrapped_ = false;
     playing_ = bytes_ != 0 || submix_;
     if (playing_ && !was) start_envelope(), fresh_ = true;
 }
@@ -623,6 +632,7 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
     const uint64_t loop_end = looping_ && loop_len_ ? std::min(end, loop_start + *loop_len_) : end;
     const bool wraps = looping_ && loop_end > loop_start;
     const uint64_t limit = wraps ? loop_end : end;
+    bool started = false;  // the window below holds the frames around the cursor
     const auto advance_boundary = [&] {
         if (pos_ < double(limit)) return true;
         if (!wraps) {
@@ -631,12 +641,20 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
             return false;
         }
         pos_ = double(loop_start) + std::fmod(pos_ - double(loop_start), double(loop_end - loop_start));
+        wrapped_ = true;
+        started = false;
         return true;
     };
     // The frames around the cursor: past the end a loop wraps, else
-    // silence; before the play region's start, silence.
+    // silence; before the loop's start, once the cursor has come round, the
+    // loop's end; before the play region's start, silence. (The three frames
+    // behind the cursor were silence, or the frames before a loop region, at
+    // every turn of a loop: a click each time in an engine's note and at
+    // each end of the music's buffer.)
     auto frame_at = [&](int64_t n, float* lr) {
         if (n >= int64_t(limit) && wraps) n = int64_t(loop_start) + (n - int64_t(loop_start)) % int64_t(loop_end - loop_start);
+        else if (wraps && wrapped_)
+            while (n < int64_t(loop_start)) n += int64_t(loop_end - loop_start);
         if (n < int64_t(play_start_) || n >= int64_t(limit)) lr[0] = lr[1] = 0;
         else decode_frame(mem, mem_size, uint64_t(n), lr);
     };
@@ -646,7 +664,6 @@ void Voice::render(const uint8_t* mem, size_t mem_size, float* out, uint32_t dst
     // the cursor wraps to the loop's start. (Until round 10 each output
     // frame looked its eight up one by one in a small cache.)
     int64_t wlo = 0, whi = 0;
-    bool started = false;
     window_.clear();
     for (uint32_t i = 0; i < frames; ++i) {
         if (!advance_boundary()) return;
