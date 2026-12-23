@@ -234,6 +234,7 @@ void hit_and_run_projection_finished(rt::Context& c);
 void hit_and_run_camera_apply(rt::Context& c);
 void hit_and_run_camera_applied(rt::Context& c);
 bool hit_and_run_camera_projection(float horizontal_cotangent, float aspect);
+float hit_and_run_shape_widened(float aspect);
 // After Road Rage's look-up of today's holiday costume (game_hooks.cpp): the
 // settings' choice in its result's place.
 void holiday_costume_found(rt::Context& c);

@@ -57,9 +57,12 @@ inline bool gui_projection(float cotangent, float aspect, bool depth_test, bool 
 // Hit & Run's 3D view stops a column (two of 720) and a row short of the
 // frame (its own window ends at 639/640 across and starts at 0.5/480 up),
 // which a TV's overscan hid: a line of the clear's colour down the right side.
+// The black round the circle that closes before a mission has a view a row
+// short too, but as wide as the frame: under the filled scene it left a line
+// of the street along the bottom for the half second the circle takes.
 // Such a view, {x, y, width, height}, fills the frame; any other is as given.
 inline std::array<uint32_t, 4> filled_view(const std::array<uint32_t, 4>& v, uint32_t width, uint32_t height) {
-    if (v[0] == 0 && v[1] == 0 && v[2] < width && v[2] + 2 >= width && v[3] + 1 == height) return {0, 0, width, height};
+    if (v[0] == 0 && v[1] == 0 && v[2] <= width && v[2] + 2 >= width && v[3] + 1 == height) return {0, 0, width, height};
     return v;
 }
 
@@ -287,14 +290,31 @@ inline bool cinematic_bar_extent(const Rect& r, float width, float height) {
            (r[2] > height * 0.75f && r[3] >= height - 1.0f);
 }
 
-// Whether a piece reaches from side to side of the frame, from its top or its
-// bottom: a fade, or half of the curtain that closes behind a mission's card
-// (the letterbox bars, grown until they meet). It hides whatever is there, so
-// it must cover a wider picture too. (A pixel short counts: the game's frame
-// ends there.)
-inline bool covers_frame(const Rect& r, float width, float height) {
-    const float x = 0.004f * width, y = 0.004f * height;
-    return r[0] <= x && r[1] >= width - x && (r[2] <= y || r[3] >= height - y);
+// Whether a piece reaches from side to side of the frame: a fade, half of the
+// curtain that closes behind a mission's card (the letterbox bars, grown
+// until they meet), or one of the three bands that dim the bonus game's page.
+// It hides whatever is there, so it must cover a wider picture too. (A pixel
+// short counts: the game's frame ends there.)
+inline bool covers_frame(const Rect& r, float width) {
+    const float x = 0.004f * width;
+    return r[0] <= x && r[1] >= width - x && r[3] > r[2];
+}
+
+// An end of a plain backdrop drawn in pieces side by side, from the frame's top
+// to its bottom and past one side of it only: the page a phone booth opens is
+// a middle and two such ends. The middle is squeezed about the frame's centre
+// with the rest of the page (by `squeeze`); an end keeps against it and still
+// reaches the wider picture's side. The end's own {scale, centre} across, or a
+// scale of 0 for any other piece.
+inline std::array<float, 2> backdrop_end(const Rect& r, float width, float height, float squeeze) {
+    const float x = 0.004f * width, y = 0.004f * height, middle = 0.5f * width;
+    const bool left = r[0] <= x && r[1] > x && r[1] < middle, right = r[1] >= width - x && r[0] < width - x && r[0] > middle;
+    if (left == right || r[2] > y || r[3] < height - y) return {0, 0};
+    const float inner = left ? r[1] : r[0], outer = left ? r[0] : r[1];
+    const float inner_to = middle + squeeze * (inner - middle), outer_to = left ? -2.0f : width + 2.0f;
+    const float scale = (outer_to - inner_to) / (outer - inner);
+    if (std::fabs(scale - 1) < 1e-4f) return {0, 0};
+    return {scale, (inner_to - scale * inner) / (1 - scale)};
 }
 
 // A picture from the frame's top to its bottom that leaves its sides bare (a

@@ -4,6 +4,7 @@
 // from a reading of this game's code (docs/runtime.md).
 #include "host.hpp"
 #include "car_steps.hpp"
+#include "frame_share.hpp"
 #include "clock.hpp"
 #include "sched.hpp"
 #include "settings.hpp"
@@ -121,6 +122,17 @@ void traffic_followed(rt::Context& c) {
     if (kept != after) set_f32(m, traffic_car + kTrafficSpeed, kept);
 }
 
+// Hit & Run's smoke: a damaged car's (0x1169A0) and the slot cars' in the
+// Android's Dungeon (0x1167B0) is added as each is drawn, some puffs a frame
+// whatever its length, to the 150 the game has for all of it. At 300 frames a
+// second the smoke stood three times as thick and held every one. Neither
+// adds any for an amount of 0, the argument at `amount`.
+void hit_and_run_smoke(rt::Context& c, uint32_t amount) {
+    static FrameShare share;
+    if (!share.due(frames_shown(), std::chrono::duration<double>(clock::now().time_since_epoch()).count()))
+        rt::st32(rt::Mem{c.mem, c.mem_size}, c.esp + amount, 0, 0);
+}
+
 void yield_for_dark_summit_opening(rt::Context& c) {
     if (!clock::is_virtual()) return;
     const rt::Mem m{c.mem, c.mem_size};
@@ -203,6 +215,10 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kViewEnd: return host::hit_and_run_view_end(c);
         case hit_and_run::kWorldSceneVisibility:
         case hit_and_run_usa::kWorldSceneVisibility: return host::hit_and_run_visibility_begin(c);
+        case hit_and_run::kCarSmoke:
+        case hit_and_run_usa::kCarSmoke: return host::hit_and_run_smoke(c, 0x10);
+        case hit_and_run::kGagSmoke:
+        case hit_and_run_usa::kGagSmoke: return host::hit_and_run_smoke(c, 8);
         case dark_summit::kOpeningScreenUpdate: return host::yield_for_dark_summit_opening(c);
         default: break;
     }
