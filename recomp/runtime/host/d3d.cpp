@@ -467,6 +467,7 @@ struct Device {
     uint32_t attributes_written = 0;
     uint32_t immediate_primitive = 0;
     Vertices immediate_vertices;
+    std::array<uint32_t, 16> immediate_filled{};  // the vertices each register is written out for (fill_immediate_attribute)
     std::unordered_map<uint32_t, RectPatch> rect_patches;
     // Shaders made so far, by key, and textures uploaded, by their header and address.
     std::unordered_map<uint64_t, std::vector<uint32_t>, KeyHash> shaders;
@@ -6881,6 +6882,7 @@ void begin_immediate(rt::Context& c) {
     d.immediate_primitive = primitive;
     d.immediate_vertices.count = d.immediate_vertices.mask = 0;
     for (auto& attribute : d.immediate_vertices.attr) attribute.clear();
+    d.immediate_filled.fill(0);
     // PAL PDDI selects its shader before Begin. Its FVF path initializes
     // the absent colour registers before the first immediate attribute write.
     const uint32_t vs = ld(c, device_storage() + draw_fields().vertex_shader);
@@ -6891,23 +6893,43 @@ void begin_immediate(rt::Context& c) {
     ret(c, c.eax, 4);
 }
 
+// The vertices so far have this register's value: written out for those that
+// haven't it yet (immediate_filled), as it is about to change, or at End. A
+// register nothing has written holds (0, 0, 0, 1).
+void fill_immediate_attribute(Device& d, uint32_t reg) {
+    Vertices& v = d.immediate_vertices;
+    uint32_t& filled = d.immediate_filled[reg];
+    if (filled == v.count) return;
+    std::vector<float>& to = v.attr[reg];
+    if (to.size() < size_t(v.count) * 4) to.resize(std::max(size_t(v.count) * 4, to.size() * 2));  // (cut to the count at End)
+    constexpr float initial[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float value[4];
+    std::memcpy(value, d.attributes_written & (1u << reg) ? d.attribute_values[reg] : initial, sizeof value);
+    for (float* p = to.data() + size_t(filled) * 4; filled < v.count; ++filled, p += 4) std::memcpy(p, value, sizeof value);
+}
+
+// At End: every register the vertices have, whole.
+void finish_immediate_attributes(Device& d) {
+    Vertices& v = d.immediate_vertices;
+    for (uint32_t reg = 0; reg < 16; ++reg) {
+        if (v.mask & (1u << reg)) fill_immediate_attribute(d, reg);
+        v.attr[reg].resize(v.mask & (1u << reg) ? size_t(v.count) * 4 : 0);
+    }
+}
+
 void set_immediate_attribute(Device& d, const char* fn, uint32_t slot, const std::array<float, 4>& value) {
     if (slot >= 16) unmodelled(fn, strf("vertex register %u", slot));
-    std::copy(value.begin(), value.end(), d.attribute_values[slot]);
-    d.attributes_written |= 1u << slot;
-    if (slot != 0 || !d.immediate_primitive) return;
-
     // A completed position latches the other registers for this vertex.
     // Keep their values even if the first explicit write comes later in
-    // the batch, so it cannot change vertices already submitted.
-    constexpr float initial[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    Vertices& v = d.immediate_vertices;
-    v.mask |= d.attributes_written;
-    ++v.count;
-    for (uint32_t reg = 0; reg < 16; ++reg) {
-        const float* current = d.attributes_written & (1u << reg) ? d.attribute_values[reg] : initial;
-        v.attr[reg].insert(v.attr[reg].end(), current, current + 4);
-    }
+    // the batch, so it cannot change vertices already submitted. (Each is
+    // written out only when it changes: all sixteen copied for each vertex
+    // were a twelfth of Hit & Run's game thread.)
+    if (d.immediate_primitive) fill_immediate_attribute(d, slot);
+    std::memcpy(d.attribute_values[slot], value.data(), sizeof d.attribute_values[slot]);
+    d.attributes_written |= 1u << slot;
+    if (slot != 0 || !d.immediate_primitive) return;
+    d.immediate_vertices.mask |= d.attributes_written;
+    ++d.immediate_vertices.count;
 }
 
 void immediate_vertex_data_2f(rt::Context& c) {
@@ -6941,6 +6963,7 @@ void end_immediate(rt::Context& c) {
     const uint32_t primitive = std::exchange(d.immediate_primitive, 0);
     if (!primitive) unmodelled(fn, "an immediate-mode draw without Begin");
     Vertices& v = d.immediate_vertices;
+    finish_immediate_attributes(d);
     issue_draw(c, d, fn, primitive, v, identity_sequence(v.count), false, 0, {}, true);
     st(c, device_storage() + 8, ld(c, device_storage() + 8) & ~0x1800u);
     ret(c, c.eax, 0);
