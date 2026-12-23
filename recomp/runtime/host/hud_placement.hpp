@@ -326,6 +326,19 @@ inline bool bare_sides(const Rect& r, float width, float height, float squeeze, 
     return r[2] <= 0.004f * height && r[3] >= 0.996f * height && r[1] - r[0] >= 0.5f * width && (*left >= 1.0f || *right <= width - 1.0f);
 }
 
+// Road Rage's front end draws its sky over the frame but for two rows at the
+// top, two columns at the right, and all below y 381, where the console's
+// picture has its set: a wider one looks past the set's sides, at the clear's
+// colour. The sky's own {scale, centre} across that takes it past both sides,
+// or a scale of 0 for any other piece.
+inline std::array<float, 2> short_sky(const Rect& r, float width, float height) {
+    const float x = 0.01f * width, y = 0.01f * height;
+    if (!(r[0] <= 0 && r[0] > -x && r[1] > width - x && r[1] < width + x && r[2] > -y && r[2] < y && r[3] > 0.7f * height && r[3] < height - y))
+        return {0, 0};
+    const float scale = (width + 4) / (r[1] - r[0]);
+    return {scale, (-2 - r[0] * scale) / (1 - scale)};
+}
+
 // Whether a piece is a tile of artwork as large as the frame, as the game's
 // tools cut it: 254, 254, 126 and 30 units across and 254, 126, 62, 30 and 30
 // down, from the top-left corner, in its 640x480. The front end's television

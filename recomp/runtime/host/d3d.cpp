@@ -6563,6 +6563,32 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // front end keeps its composition.
     const bool squeeze_hud = hs && hs->hud != platform::Settings::Hud::Stretched && d.aspect > 4.0f / 3.0f + 1e-3f;
     const bool custom_hud = road_rage_custom_hud(d);
+    // The front end's sky, and above and below it its own colours there.
+    if (flat && !native_flat && frame_buffer && d.aspect > 4.0f / 3.0f + 1e-3f && !cs.texture_modes && prim == 5 && v.count == 6 &&
+        fixed_function && (v.mask & (1u << 3)) && v.arena[0] == gfx::DrawCmd::kNoArena && v.arena[3] == gfx::DrawCmd::kNoArena &&
+        !((v.constant >> 3) & 1) && v.attr[3].size() >= 24 && g_d3d_addresses == &kRoadRageD3d) {
+        flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
+        const hud::Rect bounds = {flat_x0, flat_x1, flat_y0, flat_y1};
+        const auto [scale, about] = hud::short_sky(bounds, float(target_w), float(target_h));
+        if (scale != 0 && v.attr[3][3] == 1 && road_rage_front_end(c, d, kRoadRageInGame)) {
+            const float* m = &vsu[size_t(d.position_matrix.find(vs_key)->second) * 4];
+            const auto down = [&](size_t i) {  // how far down the picture, the frame's scale left out
+                const float* p = &v.attr[0][i * 4];
+                return (p[0] * m[4] + p[1] * m[5] + p[2] * m[6] + p[3] * m[7]) * vsu[(96 - 38) * 4 + 1];
+            };
+            size_t top = 0, bottom = 0;
+            for (size_t i = 1; i < 6; ++i) {
+                if (down(i) < down(top)) top = i;
+                if (down(i) > down(bottom)) bottom = i;
+            }
+            const uint32_t y0 = uint32_t(std::max(std::ceil(flat_y0), 0.0f)) + 1, y1 = uint32_t(flat_y1) - 1;
+            const gfx::Rect above{0, 0, target_w, y0}, below{0, int32_t(y1), target_w, target_h - y1};
+            const auto colour = [&](size_t i) { return std::array{v.attr[3][i * 4], v.attr[3][i * 4 + 1], v.attr[3][i * 4 + 2], 1.0f}; };
+            d.renderer->clear(&above, 1, gfx::kClearColor, colour(top).data(), 1.0f, 0);
+            d.renderer->clear(&below, 1, gfx::kClearColor, colour(bottom).data(), 1.0f, 0);
+            vsu[gfx::nv2a::kVsPixels * 4 + 1] = scale, vsu[gfx::nv2a::kVsPixels * 4 + 2] = about;
+        }
+    }
     if (flat && !native_flat && (squeeze_hud || custom_hud)) {
         if (frame_buffer) flat_extent(c, fn, d, passthrough, vs_key, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         const uint32_t view_x = ld(c, dev + boot_fields().viewport), view_w = ld(c, dev + boot_fields().viewport + 8);

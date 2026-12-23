@@ -2929,6 +2929,11 @@ int main(int argc, char** argv) {
         CHECK(host::hud::covers_frame({0.5f, 720.5f, -179.5f, 660.5f}, 720) && host::hud::covers_frame({0, 639, 0, 479}, 640));
         CHECK(host::hud::covers_frame({-0.1f, 731.2f, -10, 240}, 720) && host::hud::covers_frame({-0.1f, 731.2f, 240, 480}, 720));
         CHECK(host::hud::covers_frame({-11, 731, 130, 370}, 720));  // the bonus game's page, dimmed in three bands
+        // Road Rage's front end's sky, short of the right side: past both, and no other piece.
+        const auto sky = host::hud::short_sky({-1, 638, 2, 381}, 640, 480);
+        CHECK(sky[0] > 1 && sky[1] + (-1 - sky[1]) * sky[0] <= 0 && sky[1] + (638 - sky[1]) * sky[0] >= 640);
+        CHECK(host::hud::short_sky({-1, 639, 10, 47}, 640, 480)[0] == 0 && host::hud::short_sky({0, 640, 0, 480}, 640, 480)[0] == 0 &&
+              host::hud::short_sky({-4, 458, 2, 382}, 640, 480)[0] == 0);
         CHECK(!host::hud::covers_frame({95, 625, 0, 480}, 720) && !host::hud::covers_frame({0, 700, 130, 370}, 720));
         // A phone booth's page at 21:9: each end meets the squeezed middle and
         // reaches the picture's side; the middle and shorter pieces are left.
