@@ -85,6 +85,26 @@
       ]
     },
     {
+      "id": "hit-and-run-usa",
+      "label": "The Simpsons: Hit & Run (VU-021, revision 1) — USA/Japan",
+      "help": "Select an Xbox ISO/XISO (the first part, if it is split), an extracted disc folder, or its default.xbe with the game files beside it.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso",
+            "001",
+            "xbe"
+          ]
+        }
+      ]
+    },
+    {
       "id": "scarface",
       "label": "Scarface: The World Is Yours (VU-063) — USA/Europe",
       "help": "Select an Xbox ISO/XISO (the first part, if it is split), an extracted disc folder, or its default.xbe with the game files beside it.",
@@ -127,6 +147,7 @@
       "--disc=crash-tag-team-racing:{input:crash-tag-team-racing}",
       "--disc=dark-summit:{input:dark-summit}",
       "--disc=hit-and-run:{input:hit-and-run}",
+      "--disc=hit-and-run-usa:{input:hit-and-run-usa}",
       "--disc=scarface:{input:scarface}"
     ],
     "label": "Build the recomp from your game files"
@@ -409,6 +430,19 @@
       ]
     },
     {
+      "id": "hitandrunusa",
+      "name": "The Simpsons: Hit & Run (USA, Japan)",
+      "args": [
+        "--game=hit-and-run-usa"
+      ],
+      "inputs": [
+        "hit-and-run-usa"
+      ],
+      "saves": [
+        "{data}/hit-and-run/partition1"
+      ]
+    },
+    {
       "id": "scarface",
       "name": "Scarface: The World Is Yours",
       "args": [
@@ -435,6 +469,9 @@
       },
       {
         "path": "{data}/hit-and-run"
+      },
+      {
+        "path": "{data}/hit-and-run-usa"
       },
       {
         "path": "{data}/scarface"

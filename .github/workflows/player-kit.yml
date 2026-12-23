@@ -73,7 +73,7 @@ jobs:
                    LICENSES/XbSymbolDatabase/LICENSE.txt LICENSES/XbSymbolDatabase/ODbL-1.0.txt LICENSES/XbSymbolDatabase/README.txt; do
             [ -f "$top/$f" ] || { echo "missing: $f" >&2; exit 1; }
           done
-          for game in crash-tag-team-racing dark-summit hit-and-run scarface; do
+          for game in crash-tag-team-racing dark-summit hit-and-run hit-and-run-usa scarface; do
             profile="$top/kit/games/$game.txt"
             archive="lib/lib${game//-/_}_runner.a"
             [ -f "$profile" ] && [ -f "$top/kit/$archive" ] || { echo "missing Windows profile: $game" >&2; exit 1; }

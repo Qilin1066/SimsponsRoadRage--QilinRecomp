@@ -5,13 +5,14 @@
 (@STUDIO@), recompiled to run natively: the
 game's own program translated into C++ and compiled for your PC, drawn with Vulkan.
 
-You supply your own copy of each game. Road Rage uses @RELEASE@. All five
+You supply your own copy of each game. Road Rage uses @RELEASE@. All six
 Windows profiles accept an Xbox ISO/XISO or the extracted folder containing
 default.xbe and the rest of the disc files.
 
   Crash Tag Team Racing           USA, VU-065
   Dark Summit                     USA, TQ-004
-  The Simpsons: Hit & Run         PAL, VU-021
+  The Simpsons: Hit & Run         PAL, VU-021 (version 2)
+  The Simpsons: Hit & Run         USA/Japan, VU-021 (version 1)
   Scarface: The World Is Yours    USA/Europe, VU-063
 
 This is an unofficial fan project. It is not affiliated with, authorised or

@@ -2053,6 +2053,7 @@ int main() {
         cfg.native_aspect = shape < 1.7f ? 4.0f / 3.0f : 16.0f / 9.0f;
         cfg.boot_aspect = shape;
         host::register_hit_and_run_d3d(cfg);
+        host::register_hit_and_run_usa_d3d(cfg);
         // PDDI's cached mode agrees with the selected native console mode.
         // Its bool return changes AL only and pops just the return address.
         g.c.eax = 0x12345678;
@@ -2061,6 +2062,11 @@ int main() {
         rt::call_unlifted(g.c, 0x16E040);
         CHECK(g.c.eax == (0x12345600u | uint32_t(cfg.native_aspect >= 1.7f)));
         CHECK(g.c.ret_to == 0x98765432 && g.c.esp == 0xE0004);
+        g.c.eax = 0x12345678;
+        g.c.esp = 0xE0000;
+        rt::call_unlifted(g.c, 0x16D160);  // the USA/Japan release's
+        CHECK(g.c.eax == (0x12345600u | uint32_t(cfg.native_aspect >= 1.7f)) && g.c.esp == 0xE0004);
+        host::register_hit_and_run_d3d(cfg);
         g.c.ecx = 0x2000 + uint32_t(shape * 1000);
         g.c.esp = 0xE0000;
         g.c.eax = 0x12345678;
@@ -2130,13 +2136,16 @@ int main() {
         host::set_game_aspect(m, 4.0f / 3.0f, false);
     }
 
-    // World render distance is scoped to the world view and visibility query.
-    {
+    // World render distance is scoped to the world view and visibility query,
+    // at the addresses of the release that runs.
+    for (const bool usa : {false, true}) {
+        const uint32_t begin_return = usa ? 0x0B6F27 : 0x0B7917, end_return = usa ? 0x0B7009 : 0x0B79F9;
+        const uint32_t visibility_return = usa ? 0x0B6F80 : 0x0B7970, other_release = usa ? 0x0B7917 : 0x0B6F27;
         Guest g;
         platform::Settings settings;
         host::D3dConfig cfg;
         cfg.settings = &settings;
-        host::register_hit_and_run_d3d(cfg);
+        usa ? host::register_hit_and_run_usa_d3d(cfg) : host::register_hit_and_run_d3d(cfg);
         constexpr uint32_t view = 0x4000, camera = 0x5000, scene = 0x6000;
         constexpr uint32_t far = camera + 0x1C, radius = scene + 0x6C;
         g.put32(view + 0x18, camera);
@@ -2144,25 +2153,27 @@ int main() {
         g.put32(radius, std::bit_cast<uint32_t>(200.0f));
         g.c.esp = 0xE0000;
         g.c.ecx = view;
-        g.put32(g.c.esp, 0x0B7917);
+        g.put32(g.c.esp, begin_return);
         host::hit_and_run_view_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
         settings.draw_distance = 16;
-        g.put32(g.c.esp, 0x0B4EED);  // another tView caller
-        host::hit_and_run_view_begin(g.c);
-        CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
-        g.put32(g.c.esp, 0x0B7917);
+        for (const uint32_t other : {0x0B4EEDu, other_release}) {  // another tView caller
+            g.put32(g.c.esp, other);
+            host::hit_and_run_view_begin(g.c);
+            CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
+        }
+        g.put32(g.c.esp, begin_return);
         host::hit_and_run_view_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 5600.0f);
         g.c.ecx = scene;
-        g.put32(g.c.esp, 0x0B7970);
+        g.put32(g.c.esp, visibility_return);
         host::hit_and_run_visibility_begin(g.c);
         CHECK(std::bit_cast<float>(g.u32(radius)) == 3200.0f);
-        g.c.ret_to = 0x0B7970;
+        g.c.ret_to = visibility_return;
         host::hit_and_run_visibility_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(radius)) == 200.0f);
         g.c.ecx = view;
-        g.put32(g.c.esp, 0x0B79F9);
+        g.put32(g.c.esp, end_return);
         host::hit_and_run_view_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far)) == 350.0f);
     }

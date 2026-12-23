@@ -10,6 +10,7 @@
 #include "dark_summit_build.hpp"
 #include "scarface_build.hpp"
 #include "hit_and_run_build.hpp"
+#include "hit_and_run_usa_build.hpp"
 
 namespace qilin::host::guest_fibers {
 void before_switch(rt::Context& c, uint32_t fn);
@@ -88,9 +89,12 @@ namespace qilin::rt {
 
 void after_return(Context& c, uint32_t fn) {
     switch (fn) {
-        case hit_and_run::kCameraSetFov: return host::hit_and_run_projection_finished(c);
-        case hit_and_run::kCameraApply: return host::hit_and_run_camera_applied(c);
-        case hit_and_run::kWorldSceneVisibility: return host::hit_and_run_visibility_end(c);
+        case hit_and_run::kCameraSetFov:
+        case hit_and_run_usa::kCameraSetFov: return host::hit_and_run_projection_finished(c);
+        case hit_and_run::kCameraApply:
+        case hit_and_run_usa::kCameraApply: return host::hit_and_run_camera_applied(c);
+        case hit_and_run::kWorldSceneVisibility:
+        case hit_and_run_usa::kWorldSceneVisibility: return host::hit_and_run_visibility_end(c);
         case crash_tag_team_racing::kSwitchToFiber:
         case scarface::kSwitchToFiber: return host::guest_fibers::after_switch(c, fn);
         default: break;
@@ -112,11 +116,16 @@ void before_entry(Context& c, uint32_t fn) {
         case scarface::kSwitchToFiber: return host::guest_fibers::before_switch(c, fn);
         case crash_tag_team_racing::kDeleteFiber:
         case scarface::kDeleteFiber: return host::guest_fibers::before_delete(c, fn);
-        case hit_and_run::kCameraSetFov: return host::hit_and_run_projection_built(c);
-        case hit_and_run::kCameraApply: return host::hit_and_run_camera_apply(c);
-        case hit_and_run::kViewBegin: return host::hit_and_run_view_begin(c);
-        case hit_and_run::kViewEnd: return host::hit_and_run_view_end(c);
-        case hit_and_run::kWorldSceneVisibility: return host::hit_and_run_visibility_begin(c);
+        case hit_and_run::kCameraSetFov:
+        case hit_and_run_usa::kCameraSetFov: return host::hit_and_run_projection_built(c);
+        case hit_and_run::kCameraApply:
+        case hit_and_run_usa::kCameraApply: return host::hit_and_run_camera_apply(c);
+        case hit_and_run::kViewBegin:
+        case hit_and_run_usa::kViewBegin: return host::hit_and_run_view_begin(c);
+        case hit_and_run::kViewEnd:
+        case hit_and_run_usa::kViewEnd: return host::hit_and_run_view_end(c);
+        case hit_and_run::kWorldSceneVisibility:
+        case hit_and_run_usa::kWorldSceneVisibility: return host::hit_and_run_visibility_begin(c);
         case dark_summit::kOpeningScreenUpdate: return host::yield_for_dark_summit_opening(c);
         default: break;
     }

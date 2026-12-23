@@ -512,6 +512,27 @@ void test_identify() {
     hit_and_run.back() ^= 1;
     CHECK(id_xbe(hit_and_run, "", profile).code == 3);
 
+    // Its USA/Japan release: the same title ID, told apart by the hash, and
+    // by the build date where the executable is neither recorded copy.
+    CHECK(find_game_build("hit-and-run-usa") == &kHitAndRunUsa);
+    CHECK(find_game_hash(kHitAndRunUsa.sha256) == &kHitAndRunUsa);
+    CHECK(find_game_hash(kHitAndRunUsa.alternate_sha256) == &kHitAndRunUsa);
+    CHECK(!kHitAndRun.matches_hash(kHitAndRunUsa.sha256) && !kHitAndRunUsa.matches_hash(kHitAndRun.sha256));
+    CHECK(is_hit_and_run(kHitAndRun) && is_hit_and_run(kHitAndRunUsa) && !is_hit_and_run(kRoadRage));
+    const auto hit_and_run_usa = with(kHitAndRunUsa.title_id, kHitAndRunUsa.timestamp, 3);
+    CHECK(&detect_build(hit_and_run_usa) == &kHitAndRunUsa);
+    CHECK(&detect_build(hit_and_run) == &kHitAndRun);
+    CHECK(&detect_build(with(kHitAndRun.title_id, 1, 4)) == &kHitAndRun);
+    i = id_xbe(hit_and_run_usa, "", kHitAndRun);
+    CHECK(i.code == 3 && i.message.contains("but another release of it") && i.message.contains("24 July 2003"));
+    i = id_xbe(hit_and_run_usa, "", kHitAndRunUsa);
+    CHECK(i.code == 3 && i.message.contains(std::string("Expected SHA-256: ") + std::string(kHitAndRunUsa.sha256)));
+    profile = kHitAndRunUsa;
+    profile.sha256 = "";
+    const auto usa_hash = sha256_hex(hit_and_run_usa);
+    profile.alternate_sha256 = usa_hash;
+    CHECK(id_xbe(hit_and_run_usa, "", profile).ok);
+
     // Another game, named from its certificate.
     i = id_xbe(with(0x4D530053u, b.timestamp, 1), "");
     CHECK(i.code == 3 && !i.ok && i.id == "MS-083" && i.title == "T\xF0\x9F\x98\x80 (USA)");
@@ -1200,6 +1221,34 @@ int main(int argc, char** argv) {
             if (g.contains(0x112A0)) CHECK(std::ranges::binary_search(g.at(0x112A0).insns, 0x112B0u));
             else CHECK(false);
             CHECK(g.size() == plain.functions().size() + 1);
+        }
+    }
+    {
+        // A declared entry right after a jump table that a weak seed (the
+        // table follows padding) decoded on through: it is owned when the
+        // declared ones are seeded, and is code again once that seed is
+        // dropped as data.
+        auto bytes = make_xbe();
+        std::memset(&bytes[0x102A], 0xCC, 0x16);  // up to 11010's table at 11040
+        put32(bytes, 0x1048, 0x11023);  // its bytes now decode to two-byte instructions, up to 1104C
+        const uint8_t setter[] = {
+            0x8B, 0x44, 0x24, 0x04,              // 1104C mov eax, [esp+4]
+            0x8B, 0x0D, 0x00, 0x20, 0x01, 0x00,  // 11050 mov ecx, [12000]
+            0x89, 0x41, 0x08,                    // 11056 mov [ecx+8], eax
+            0xC2, 0x04, 0x00,                    // 11059 ret 4
+        };
+        std::memcpy(&bytes[0x104C], setter, sizeof setter);
+        auto x5 = Xbe::parse(bytes);
+        CHECK(x5.has_value());
+        if (x5) {
+            Decoder d5(*x5);
+            CfgConfig declared = cc;
+            declared.entries = {0x1104C};
+            Cfg after_table(*x5, d5, declared);
+            after_table.run();
+            const auto& g = after_table.functions();
+            CHECK(!g.contains(0x11040));
+            CHECK(g.contains(0x1104C) && g.at(0x1104C).insns == (std::vector<uint32_t>{0x1104C, 0x11050, 0x11056, 0x11059}));
         }
     }
     {

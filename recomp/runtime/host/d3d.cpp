@@ -66,6 +66,7 @@
 #include "profiler.hpp"
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
+#include "hit_and_run_usa_build.hpp"
 #include "scarface_build.hpp"
 #include "sched.hpp"
 #include "surface_memory.hpp"
@@ -166,8 +167,24 @@ constexpr D3dAddresses kHitAndRunD3d{
     hit_and_run::kD3dVBlankCallbackOffset, hit_and_run::kPddiVerticalBlankCallback,
     hit_and_run::kD3dFreeFrameBuffers,
     {hit_and_run::kD3dDeviceShutdown, hit_and_run::kD3dDeviceBytes, hit_and_run::kD3dDisplayApertureOffset,
-     hit_and_run::kD3dDisplayPending0Offset, hit_and_run::kD3dDisplayPending1Offset, 0x23650C},
-    {0x228352, 0x22C6F6, 0x22C79A},
+     hit_and_run::kD3dDisplayPending0Offset, hit_and_run::kD3dDisplayPending1Offset, hit_and_run::kD3dPrivateDataList},
+    {hit_and_run::kD3dDestroyReturn, hit_and_run::kD3dLock2dReturn, hit_and_run::kD3dLock3dReturn},
+};
+constexpr D3dAddresses kHitAndRunUsaD3d{
+    hit_and_run_usa::kD3dDeviceStorage, hit_and_run_usa::kD3dGlobalDevice, 0,
+    hit_and_run_usa::kD3dPushBufferSize, hit_and_run_usa::kD3dKickoffSize, hit_and_run_usa::kD3dDeviceRefs,
+    hit_and_run_usa::kD3dDirtyFlags, hit_and_run_usa::kD3dFixedFunctionShader,
+    hit_and_run_usa::kD3dInitialMethods, hit_and_run_usa::kD3dInitFrameBuffers, hit_and_run_usa::kD3dDefaultState,
+    hit_and_run_usa::kD3dSetVertexShader, hit_and_run_usa::kD3dSetRenderTarget,
+    hit_and_run_usa::kD3dStreams, hit_and_run_usa::kD3dTextureStates, hit_and_run_usa::kD3dRenderStates,
+    hit_and_run_usa::kD3dFogFlat, hit_and_run_usa::kD3dFogExp, hit_and_run_usa::kD3dFogExp2,
+    hit_and_run_usa::kD3dPassthroughNoFog, hit_and_run_usa::kD3dPassthroughOrtho, hit_and_run_usa::kD3dPassthroughPerspective,
+    true,
+    hit_and_run_usa::kD3dVBlankCallbackOffset, hit_and_run_usa::kPddiVerticalBlankCallback,
+    hit_and_run_usa::kD3dFreeFrameBuffers,
+    {hit_and_run_usa::kD3dDeviceShutdown, hit_and_run_usa::kD3dDeviceBytes, hit_and_run_usa::kD3dDisplayApertureOffset,
+     hit_and_run_usa::kD3dDisplayPending0Offset, hit_and_run_usa::kD3dDisplayPending1Offset, hit_and_run_usa::kD3dPrivateDataList},
+    {hit_and_run_usa::kD3dDestroyReturn, hit_and_run_usa::kD3dLock2dReturn, hit_and_run_usa::kD3dLock3dReturn},
 };
 namespace crash_d3d = crash_tag_team_racing;
 constexpr D3dAddresses kCrashD3d{
@@ -188,6 +205,8 @@ constexpr D3dAddresses kCrashD3d{
 
 const D3dAddresses* g_d3d_addresses = &kRoadRageD3d;
 uint32_t device_storage() { return g_d3d_addresses->device; }
+// Either release of Hit & Run.
+bool is_hit_and_run_d3d() { return g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kHitAndRunUsaD3d; }
 
 
 // Fields of the device object (CDevice), as this build's code uses them.
@@ -226,9 +245,15 @@ constexpr BootFields kHitAndRunBootFields{
     hit_and_run::kD3dRefsOffset, hit_and_run::kD3dVertexShaderOffset, hit_and_run::kD3dFrameBufferCountOffset,
     hit_and_run::kD3dFrameBuffersOffset, hit_and_run::kD3dAutoDepthOffset, hit_and_run::kD3dGammaRampsOffset,
     hit_and_run::kD3dGammaCurrentOffset, hit_and_run::kD3dInitialDirtyMask, hit_and_run::kD3dRenderTargetOffset,
-    hit_and_run::kD3dRenderDepthOffset, hit_and_run::kD3dViewportOffset, 0x23F4, hit_and_run::kD3dSwapCountOffset};
+    hit_and_run::kD3dRenderDepthOffset, hit_and_run::kD3dViewportOffset, hit_and_run::kD3dGammaPendingOffset, hit_and_run::kD3dSwapCountOffset};
+constexpr BootFields kHitAndRunUsaBootFields{
+    hit_and_run_usa::kD3dRefsOffset, hit_and_run_usa::kD3dVertexShaderOffset, hit_and_run_usa::kD3dFrameBufferCountOffset,
+    hit_and_run_usa::kD3dFrameBuffersOffset, hit_and_run_usa::kD3dAutoDepthOffset, hit_and_run_usa::kD3dGammaRampsOffset,
+    hit_and_run_usa::kD3dGammaCurrentOffset, hit_and_run_usa::kD3dInitialDirtyMask, hit_and_run_usa::kD3dRenderTargetOffset,
+    hit_and_run_usa::kD3dRenderDepthOffset, hit_and_run_usa::kD3dViewportOffset, hit_and_run_usa::kD3dGammaPendingOffset, hit_and_run_usa::kD3dSwapCountOffset};
 const BootFields& boot_fields() {
     if (g_d3d_addresses == &kHitAndRunD3d) return kHitAndRunBootFields;
+    if (g_d3d_addresses == &kHitAndRunUsaD3d) return kHitAndRunUsaBootFields;
     return g_d3d_addresses->newer_device ? kNewerBootFields : kDefaultBootFields;
 }
 
@@ -752,8 +777,8 @@ void block_until_vblank(rt::Context& c) {
     // PDDI adds its own optional vblank wait before Swap. Host frame pacing
     // owns that throttle in enhanced modes. Other explicit waits retain their
     // Xbox semantics, as does Original (including virtual-time regressions).
-    if (g_d3d_addresses == &kHitAndRunD3d && d.frame_rate != platform::Settings::FrameRate::Original &&
-        ld(c, c.esp) == hit_and_run::kPddiVblankReturn) {
+    if (is_hit_and_run_d3d() && d.frame_rate != platform::Settings::FrameRate::Original &&
+        ld(c, c.esp) == (g_d3d_addresses == &kHitAndRunD3d ? hit_and_run::kPddiVblankReturn : hit_and_run_usa::kPddiVblankReturn)) {
         ret(c, 0, 0);
         return;
     }
@@ -864,7 +889,7 @@ void frame_pacing(rt::Context& c, Device& d) {
         d.vblanks = target;
         return;
     }
-    if (g_d3d_addresses == &kHitAndRunD3d && d.frame_rate == Rate::Unlimited && !d.picture.vsync) {
+    if (is_hit_and_run_d3d() && d.frame_rate == Rate::Unlimited && !d.picture.vsync) {
         host::sched::yield_ready();
         d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
         return;
@@ -1895,12 +1920,12 @@ struct Squeeze {
     }
 };
 bool hit_and_run_aspect_override(const Device& d) {
-    return g_d3d_addresses == &kHitAndRunD3d && d.config.native_aspect > 0 &&
+    return is_hit_and_run_d3d() && d.config.native_aspect > 0 &&
            std::fabs(d.aspect - d.config.native_aspect) > 1e-3f;
 }
 
 bool hit_and_run_hud_viewport(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, hud::Rect* out) {
-    if (g_d3d_addresses != &kHitAndRunD3d || !(d.config.native_aspect > 0) || target_w != d.width || target_h != d.height) return false;
+    if (!is_hit_and_run_d3d() || !(d.config.native_aspect > 0) || target_w != d.width || target_h != d.height) return false;
     const uint32_t vp = device_storage() + boot_fields().viewport;
     const uint32_t x = ld(c, vp), y = ld(c, vp + 4), w = ld(c, vp + 8), h = ld(c, vp + 12);
     // Gameplay's bottom-right minimap. Frontend and movie viewports are full size.
@@ -1954,7 +1979,7 @@ bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& p
 }
 
 bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
-    if (g_d3d_addresses == &kHitAndRunD3d) {
+    if (is_hit_and_run_d3d()) {
         hud::Rect r;
         if (!hit_and_run_hud_viewport(c, d, target_w, target_h, &r)) return false;
         const bool custom = d.config.settings && d.config.settings->hud_placement == platform::Settings::HudPlacement::Custom;
@@ -2434,7 +2459,7 @@ void swap(rt::Context& c) {
                                                 apply_settings(d, s);
                                                 d.settings_changed = true;
                                             }, d.config.game_title, d.config.boot_aspect != 0,
-                                            g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kRoadRageD3d, d.config.input);
+                                            is_hit_and_run_d3d() || g_d3d_addresses == &kRoadRageD3d, d.config.input);
         if (m->ok()) d.menu = std::move(m);
     }
     // The menu open: the game stands still under it. Its frame is shown again
@@ -2905,20 +2930,22 @@ void make_requested_space_from_global(rt::Context& c) { ret(c, reserve_push_spac
 
 std::optional<uint32_t> reserve_pal_guest_push_space(rt::Context& c) {
     constexpr uint32_t kGuestPushMode = 0x04;
-    constexpr uint32_t kGuestPushBuffer = 0x760, kGuestPushBytes = 0x764;
+    const bool usa = g_d3d_addresses == &kHitAndRunUsaD3d;
+    const uint32_t push_buffer = usa ? hit_and_run_usa::kD3dGuestPushBufferOffset : hit_and_run::kD3dGuestPushBufferOffset;
+    const uint32_t push_bytes = usa ? hit_and_run_usa::kD3dGuestPushBytesOffset : hit_and_run::kD3dGuestPushBytesOffset;
     const uint32_t dev = device_storage();
     if (!(ld(c, dev + kDevFlags) & kGuestPushMode)) return std::nullopt;
 
-    // PAL 0x223A1F–0x223A42 counts the bytes already written in this
+    // PAL 0x223A1F–0x223A42 (USA 0x222783–0x2227A2) counts the bytes already written in this
     // segment, then starts again at the guest buffer's Data pointer. It
     // leaves the limit alone and ignores the two ring reservation sizes.
     constexpr const char* fn = "D3D push-buffer reservation";
     (void)device(fn);
-    const uint32_t buffer = ld(c, dev + kGuestPushBuffer);
+    const uint32_t buffer = ld(c, dev + push_buffer);
     if (!buffer) unmodelled(fn, "recording without a PAL guest push buffer");
     const uint32_t begin = ld(c, buffer + 4);
     const uint32_t segment_bytes = ld(c, dev) - begin;
-    st(c, dev + kGuestPushBytes, ld(c, dev + kGuestPushBytes) + segment_bytes);
+    st(c, dev + push_bytes, ld(c, dev + push_bytes) + segment_bytes);
     st(c, dev, begin);
     return begin;
 }
@@ -2964,13 +2991,23 @@ constexpr DrawFields kHitAndRunDrawFields{
     hit_and_run::kD3dVertexProgramOffset, hit_and_run::kD3dEnabledLightsOffset,
 };
 
+constexpr DrawFields kHitAndRunUsaDrawFields{
+    hit_and_run_usa::kD3dPixelShaderOffset, hit_and_run_usa::kD3dVertexShaderOffset,
+    hit_and_run_usa::kD3dWScaleOffset, hit_and_run_usa::kD3dZScaleOffset, hit_and_run_usa::kD3dSampleScaleOffset,
+    hit_and_run_usa::kD3dTransformsOffset, hit_and_run_usa::kD3dScreenOffset, hit_and_run_usa::kD3dMaterialOffset,
+    hit_and_run_usa::kD3dBackMaterialOffset, hit_and_run_usa::kD3dTexturesOffset, hit_and_run_usa::kD3dPalettesOffset,
+    hit_and_run_usa::kD3dVertexProgramOffset, hit_and_run_usa::kD3dEnabledLightsOffset,
+};
+
 const DrawFields& draw_fields() {
     if (g_d3d_addresses == &kHitAndRunD3d) return kHitAndRunDrawFields;
+    if (g_d3d_addresses == &kHitAndRunUsaD3d) return kHitAndRunUsaDrawFields;
     return g_d3d_addresses->newer_device ? kNewerDrawFields : kLegacyDrawFields;
 }
 
 uint32_t vertex_constant_shadow(const char* fn, uint32_t dev) {
     if (g_d3d_addresses == &kHitAndRunD3d) return hit_and_run::kD3dVertexConstantShadow;
+    if (g_d3d_addresses == &kHitAndRunUsaD3d) return hit_and_run_usa::kD3dVertexConstantShadow;
     if (g_d3d_addresses == &kScarfaceD3d) return scarface::kD3dVertexConstantShadow;
     if (g_d3d_addresses == &kCrashD3d) return crash_d3d::kD3dVertexConstantShadow;
     if (g_d3d_addresses->newer_device) unmodelled(fn, "drawing without a verified vertex constant shadow");
@@ -5344,7 +5381,7 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
     }
     if (ortho) return true;
     if (!frame_buffer) return false;
-    if (g_d3d_addresses == &kHitAndRunD3d) {
+    if (is_hit_and_run_d3d()) {
         if (hud::gui_projection(horizontal_cotangent, aspect, ld(c, rs_slot(kRsZEnable)) != 0,
                                 ld(c, rs_slot(kRsAlphaBlendEnable)) != 0)) return true;
         if (hit_and_run_camera_projection(horizontal_cotangent, aspect)) return false;
@@ -6021,10 +6058,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;  // the HUD's squeeze across, and the x it's about (flat_overlay)
     vsu[gfx::nv2a::kVsPixels * 4 + 2] = 0.0f;
     Squeeze inset;  // the race's map, whole (inset_squeeze)
-    const bool in_inset = (!g_d3d_addresses->newer_device || g_d3d_addresses == &kHitAndRunD3d) &&
+    const bool in_inset = (!g_d3d_addresses->newer_device || is_hit_and_run_d3d()) &&
                           inset_squeeze(c, d, target_w, target_h, &inset);
     if (in_inset) vsu[gfx::nv2a::kVsPixels * 4 + 1] = inset.k, vsu[gfx::nv2a::kVsPixels * 4 + 2] = inset.about;
-    if (in_inset && fixed_function && g_d3d_addresses == &kHitAndRunD3d && std::fabs(inset.k - 1) > 1e-3f) {
+    if (in_inset && fixed_function && is_hit_and_run_d3d() && std::fabs(inset.k - 1) > 1e-3f) {
         const auto& projection = d.composite.projection;
         const float x = projection[0], y = projection[5];
         // The map's square camera was widened like the main camera. Restore
@@ -6047,7 +6084,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // anisotropic filtering (the setting is for the 3D world's textures) and,
     // on a picture wider than 4:3, placed by the HUD setting below.
     const bool hit_and_run_wide = hit_and_run_aspect_override(d);
-    const bool hit_and_run_hud = g_d3d_addresses == &kHitAndRunD3d && d.config.native_aspect > 0;
+    const bool hit_and_run_hud = is_hit_and_run_d3d() && d.config.native_aspect > 0;
     // H&R composes the scene and its GUI in a full-size texture before a
     // final screen copy. Shape flat artwork where it is drawn, and leave
     // copies of those composed images alone.
@@ -7005,36 +7042,59 @@ void register_crash_tag_team_racing_d3d(const D3dConfig& config) {
     register_hle(crash_d3d::kD3dPaletteLock, "D3DPalette_Lock2", resource_lock2);
 }
 
-void register_hit_and_run_d3d(const D3dConfig& config) {
+namespace {
+
+// What one release of Hit & Run has at its own addresses; the handlers are shared.
+struct HitAndRunCall {
+    uint32_t pal, usa;
+    const char* name;
+    HleFn fn;
+};
+constexpr HitAndRunCall kHitAndRunD3dCalls[] = {
     // PDDI's display-mode search caches a widescreen bit independently of
     // Xbox EEPROM flags. Keep its IsWidescreen query at the selected boot
     // mode so SuperCam and newly created Pure3D cameras agree.
-    register_hle(hit_and_run::kDisplayIsWidescreen, "PDDI display widescreen mode", [](rt::Context& c) {
+    {hit_and_run::kDisplayIsWidescreen, hit_and_run_usa::kDisplayIsWidescreen, "PDDI display widescreen mode", [](rt::Context& c) {
         const float native = config_storage().native_aspect;
         const uint32_t wide = native > 0 ? uint32_t(native >= 1.7f) : rt::ld8(mem(c), c.ecx + 0x490, 0);
         ret(c, (c.eax & 0xFFFFFF00u) | wide, 0);
-    });
-    register_hle(hit_and_run::kD3dDeviceReset, "D3DDevice_Reset", reset);
-    register_hle(hit_and_run::kD3dDeviceRelease, "D3DDevice_Release", device_release);
+    }},
+    {hit_and_run::kD3dDeviceReset, hit_and_run_usa::kD3dDeviceReset, "D3DDevice_Reset", reset},
+    {hit_and_run::kD3dDeviceRelease, hit_and_run_usa::kD3dDeviceRelease, "D3DDevice_Release", device_release},
+    {hit_and_run::kD3dKickOffAndWait, hit_and_run_usa::kD3dKickOffAndWait, "D3D_KickOffAndWaitForIdle", kick_off_and_wait},
+    {hit_and_run::kD3dDrawVertices, hit_and_run_usa::kD3dDrawVertices, "D3DDevice_DrawVertices", draw_vertices},
+    {hit_and_run::kD3dDrawIndexed, hit_and_run_usa::kD3dDrawIndexed, "D3DDevice_DrawIndexedVertices", draw_indexed_vertices},
+    {hit_and_run::kD3dBegin, hit_and_run_usa::kD3dBegin, "D3DDevice_Begin", begin_immediate},
+    {hit_and_run::kD3dEnd, hit_and_run_usa::kD3dEnd, "D3DDevice_End", end_immediate},
+    {hit_and_run::kD3dSetVertexData2f, hit_and_run_usa::kD3dSetVertexData2f, "D3DDevice_SetVertexData2f", immediate_vertex_data_2f},
+    {hit_and_run::kD3dSetVertexData4f, hit_and_run_usa::kD3dSetVertexData4f, "D3DDevice_SetVertexData4f", immediate_vertex_data_4f},
+    {hit_and_run::kD3dSetVertexData4ub, hit_and_run_usa::kD3dSetVertexData4ub, "D3DDevice_SetVertexData4ub", immediate_vertex_data_4ub},
+    {hit_and_run::kD3dCopyRects, hit_and_run_usa::kD3dCopyRects, "D3DDevice_CopyRects", copy_rects},
+    {hit_and_run::kD3dSetGammaRamp, hit_and_run_usa::kD3dSetGammaRamp, "D3DDevice_SetGammaRamp", set_gamma_ramp},
+    {hit_and_run::kD3dVertexBufferLock, hit_and_run_usa::kD3dVertexBufferLock, "D3DVertexBuffer_Lock2", resource_lock2},
+    {hit_and_run::kD3dPaletteLock, hit_and_run_usa::kD3dPaletteLock, "D3DPalette_Lock2", resource_lock2},
+    {hit_and_run::kD3dBlockUntilVerticalBlank, hit_and_run_usa::kD3dBlockUntilVerticalBlank, "D3DDevice_BlockUntilVerticalBlank", block_until_vblank},
+    {hit_and_run::kD3dBeginVisibilityTest, hit_and_run_usa::kD3dBeginVisibilityTest, "D3DDevice_BeginVisibilityTest", begin_visibility_test},
+    {hit_and_run::kD3dEndVisibilityTest, hit_and_run_usa::kD3dEndVisibilityTest, "D3DDevice_EndVisibilityTest", end_visibility_test},
+    {hit_and_run::kD3dGetVisibilityTestResult, hit_and_run_usa::kD3dGetVisibilityTestResult, "D3DDevice_GetVisibilityTestResult", get_visibility_test_result},
+};
+
+}  // namespace
+
+void register_hit_and_run_d3d(const D3dConfig& config) {
+    hit_and_run_select_release(false);
     register_d3d_boot(config, kHitAndRunD3d, {hit_and_run::kD3dCreateDevice, hit_and_run::kD3dClear,
         hit_and_run::kD3dSetTile, hit_and_run::kD3dMakeSpace, hit_and_run::kD3dMakeRequestedSpace,
         hit_and_run::kD3dBlockOnResource, hit_and_run::kD3dSwap, make_requested_space_pal, make_space_pal});
-    register_hle(hit_and_run::kD3dKickOffAndWait, "D3D_KickOffAndWaitForIdle", kick_off_and_wait);
-    register_hle(hit_and_run::kD3dDrawVertices, "D3DDevice_DrawVertices", draw_vertices);
-    register_hle(hit_and_run::kD3dDrawIndexed, "D3DDevice_DrawIndexedVertices", draw_indexed_vertices);
-    register_hle(hit_and_run::kD3dBegin, "D3DDevice_Begin", begin_immediate);
-    register_hle(hit_and_run::kD3dEnd, "D3DDevice_End", end_immediate);
-    register_hle(hit_and_run::kD3dSetVertexData2f, "D3DDevice_SetVertexData2f", immediate_vertex_data_2f);
-    register_hle(hit_and_run::kD3dSetVertexData4f, "D3DDevice_SetVertexData4f", immediate_vertex_data_4f);
-    register_hle(hit_and_run::kD3dSetVertexData4ub, "D3DDevice_SetVertexData4ub", immediate_vertex_data_4ub);
-    register_hle(hit_and_run::kD3dCopyRects, "D3DDevice_CopyRects", copy_rects);
-    register_hle(hit_and_run::kD3dSetGammaRamp, "D3DDevice_SetGammaRamp", set_gamma_ramp);
-    register_hle(hit_and_run::kD3dVertexBufferLock, "D3DVertexBuffer_Lock2", resource_lock2);
-    register_hle(hit_and_run::kD3dPaletteLock, "D3DPalette_Lock2", resource_lock2);
-    register_hle(hit_and_run::kD3dBlockUntilVerticalBlank, "D3DDevice_BlockUntilVerticalBlank", block_until_vblank);
-    register_hle(hit_and_run::kD3dBeginVisibilityTest, "D3DDevice_BeginVisibilityTest", begin_visibility_test);
-    register_hle(hit_and_run::kD3dEndVisibilityTest, "D3DDevice_EndVisibilityTest", end_visibility_test);
-    register_hle(hit_and_run::kD3dGetVisibilityTestResult, "D3DDevice_GetVisibilityTestResult", get_visibility_test_result);
+    for (const HitAndRunCall& call : kHitAndRunD3dCalls) register_hle(call.pal, call.name, call.fn);
+}
+
+void register_hit_and_run_usa_d3d(const D3dConfig& config) {
+    hit_and_run_select_release(true);
+    register_d3d_boot(config, kHitAndRunUsaD3d, {hit_and_run_usa::kD3dCreateDevice, hit_and_run_usa::kD3dClear,
+        hit_and_run_usa::kD3dSetTile, hit_and_run_usa::kD3dMakeSpace, hit_and_run_usa::kD3dMakeRequestedSpace,
+        hit_and_run_usa::kD3dBlockOnResource, hit_and_run_usa::kD3dSwap, make_requested_space_pal, make_space_pal});
+    for (const HitAndRunCall& call : kHitAndRunD3dCalls) register_hle(call.usa, call.name, call.fn);
 }
 
 namespace {
