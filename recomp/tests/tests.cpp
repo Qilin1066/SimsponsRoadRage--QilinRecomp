@@ -1230,6 +1230,7 @@ int main(int argc, char** argv) {
         // dropped as data.
         auto bytes = make_xbe();
         std::memset(&bytes[0x102A], 0xCC, 0x16);  // up to 11010's table at 11040
+        put32(bytes, 0x1048, 0x11023);  // its bytes now decode to two-byte instructions, up to 1104C
         const uint8_t setter[] = {
             0x8B, 0x44, 0x24, 0x04,              // 1104C mov eax, [esp+4]
             0x8B, 0x0D, 0x00, 0x20, 0x01, 0x00,  // 11050 mov ecx, [12000]
