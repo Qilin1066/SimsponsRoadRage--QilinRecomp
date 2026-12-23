@@ -15,6 +15,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <cstdio>
 #include <string>
@@ -418,6 +419,54 @@ int main() {
         dense.init(vram.get(), 0x10000, 0x100000);
         CHECK(dense.reserve(0, 0x1000, 4, false, 0x1000) == 0x10000);
         CHECK(dense.reserve(0, 0x1000, 4, false, 0x1000) == 0x11000);
+    }
+
+    // Where a reservation goes, and the totals, against a search of every
+    // page: 3000 random reservations, commits and releases (the seed fixed).
+    {
+        constexpr uint32_t kPage = host::VirtualMemory::kPage, kLo = 0x10000, kHi = 0x100000;
+        host::VirtualMemory quick;
+        quick.init(vram.get(), kLo, kHi);
+        std::map<uint32_t, uint32_t> made;  // base to size
+        std::map<uint32_t, bool> committed;  // the pages
+        std::minstd_rand random(20);
+        const auto pick = [&](uint32_t n) { return uint32_t(random() % n); };
+        const auto free_at = [&](uint64_t at, uint32_t bytes) {
+            for (const auto& [b, s] : made)
+                if (at < uint64_t(b) + s && b < at + bytes) return false;
+            return true;
+        };
+        bool same = true;
+        for (int step = 0; step < 3000 && same; ++step) {
+            if (!made.empty() && pick(100) < 45) {
+                const auto it = std::next(made.begin(), pick(uint32_t(made.size())));
+                if (pick(4) == 0) {
+                    const uint32_t page = it->first + pick(it->second / kPage) * kPage;
+                    const bool on = pick(2) != 0;
+                    same &= on ? quick.commit(page, 1, 4) : quick.decommit(page, 1);
+                    committed[page] = on;
+                } else {
+                    same &= quick.release(it->first);
+                    for (uint32_t a = it->first; a < it->first + it->second; a += kPage) committed.erase(a);
+                    made.erase(it);
+                }
+            } else {
+                const uint32_t bytes = (1 + pick(12)) * kPage, align = kPage << pick(5);
+                const bool top_down = pick(2) != 0, limits = pick(3) == 0;
+                const uint32_t lowest = limits ? pick(0x80) * kPage : 0, highest = limits ? 0x80000 + pick(0x90) * kPage - 1 : 0xFFFFFFFFu;
+                const uint64_t from = std::max(kLo, lowest), to = std::min<uint64_t>(kHi, uint64_t(highest) + 1);
+                uint32_t want = 0;
+                for (uint64_t at = kLo; at < kHi && (!want || top_down); at += kPage)
+                    if (!(at & (align - 1)) && at >= from && at + bytes <= to && free_at(at, bytes)) want = uint32_t(at);
+                same &= quick.reserve(0, bytes, 4, top_down, align, lowest, highest) == want;
+                if (want) made[want] = bytes;
+            }
+            uint64_t reserved = 0, pages = 0;
+            for (const auto& [b, s] : made) reserved += s;
+            for (const auto& [a, on] : committed) pages += on;
+            same &= quick.reserved_bytes() == reserved && quick.committed_bytes() == pages * kPage;
+        }
+        CHECK(same);
     }
 
 #if !defined(_WIN32)
