@@ -2100,8 +2100,10 @@ void warm_disc(fs::path disc) {
                 total += uint64_t(in.gcount());
             }
         }
-        std::fprintf(stderr, "qilin: the disc's %zu files (%.0f MB) read into the system's memory in %.1f s\n", files.size(), double(total) / 1e6,
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        char line[160];  // (in one write, so that it doesn't end up inside another thread's line)
+        const int n = std::snprintf(line, sizeof line, "qilin: the disc's %zu files (%.0f MB) read into the system's memory in %.1f s\n",
+                                    files.size(), double(total) / 1e6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        std::fwrite(line, 1, std::min(size_t(n), sizeof line - 1), stderr);
     }).detach();
 }
 

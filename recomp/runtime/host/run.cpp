@@ -799,7 +799,12 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
     rt::call(c, xbe.entry);
     if (c.ret_to != host::kReturnSentinel) rt::trap(xbe.entry, "the entry point returned somewhere else");
-    std::printf("qilin_run: the entry point returned %u\n", c.eax);
+    // In one write: Microsoft's printf sends an unbuffered stream that isn't
+    // a console one character at a time, and warm_disc's line, on its own
+    // thread, came out in the middle of this one.
+    char returned[64];
+    const int returned_length = std::snprintf(returned, sizeof returned, "qilin_run: the entry point returned %u\n", c.eax);
+    std::fwrite(returned, 1, size_t(returned_length), stdout);
     std::fflush(stdout);
     // On the console the kernel's start-up thread ends here and the threads
     // the entry point created (XAPI's: the title's main thread) carry on.
