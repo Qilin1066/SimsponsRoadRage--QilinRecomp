@@ -35,7 +35,19 @@ public final class LauncherActivity extends Activity {
     }
 
     private static boolean complete(File folder) {
-        return new File(folder, "default.xbe").isFile();
+        File xbe = executable(folder);
+        return xbe != null && xbe.isFile();
+    }
+    // The folder's default.xbe in whatever capitals it has (an extraction may write DEFAULT.XBE, which the folder
+    // check took and the import then refused, after copying the whole disc), or null.
+    static File executable(File folder) {
+        File plain = new File(folder, "default.xbe");
+        if (plain.isFile()) return plain;
+        File[] files = folder.listFiles();
+        if (files != null)
+            for (File f : files)
+                if (f.isFile() && f.getName().equalsIgnoreCase("default.xbe")) return f;
+        return null;
     }
     private boolean hasVulkan13() {
         for (FeatureInfo f : getPackageManager().getSystemAvailableFeatures())
@@ -79,9 +91,9 @@ public final class LauncherActivity extends Activity {
             "Import the extracted files or the disc image of your own USA Xbox disc. Keep the app open while it copies and builds. Connect a game controller to play."));
         log = new Button(this); log.setText("Save troubleshooting log"); log.setAllCaps(false); view.addView(log);
         log.setOnClickListener(v -> {
-            if (!logFile().isFile()) { message("No log yet", "Start the game first."); return; }
+            if (logFiles().isEmpty()) { message("No log yet", "Start the game first."); return; }
             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
-                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, logFile().getName()), EXPORT_LOG);
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, getString(R.string.qilin_game) + "-troubleshooting.log"), EXPORT_LOG);
         });
         android.widget.ScrollView scroll = new android.widget.ScrollView(this);
         scroll.addView(view); setContentView(scroll);
@@ -108,11 +120,15 @@ public final class LauncherActivity extends Activity {
             runOnUiThread(() -> { building = false; update(); status.setText(shown); });
         }, "self-test").start();
     }
-    private File logFile() {
-        File buildLog = DeviceBuild.log(this);
-        if (buildLog.isFile()) return buildLog;
+    private File gameLog() {
         String game = getString(R.string.qilin_game);
         return new File(getFilesDir(), "qilin/" + game + "/" + game + ".log");
+    }
+    private java.util.List<File> logFiles() {
+        java.util.List<File> parts = new java.util.ArrayList<>();
+        for (File f : new File[] { DeviceBuild.log(this), gameLog() })
+            if (f.isFile()) parts.add(f);
+        return parts;
     }
     private void update() {
         choose.setEnabled(!copying && !building);
@@ -150,13 +166,15 @@ public final class LauncherActivity extends Activity {
     }
 
     private void message(String title, String text) {
+        // (A copy or build that ends after the player has left the app: a dialog on the closed window ended the app.)
+        if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
     }
     // What went wrong, for the player: a full device said as that.
     private static String reason(Exception e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             String text = String.valueOf(t.getMessage());
-            if (text.contains("ENOSPC") || text.contains("No space left"))
+            if (text.contains("ENOSPC") || text.contains("No space left") || text.contains("EDQUOT") || text.contains("quota exceeded"))
                 return "There isn't enough free space on this device. Free some, then try again.";
         }
         String text = e.getMessage();
@@ -166,6 +184,9 @@ public final class LauncherActivity extends Activity {
     private void importDiscImage(Uri uri, File folder) throws IOException, InterruptedException {
         File image = new File(folder.getParentFile(), "disc.importing.iso");
         java.nio.file.Files.deleteIfExists(image.toPath());  // one a stopped import left
+        // Room for the image and its files both (the copy stays until they are out).
+        long size = DocumentTree.size(getContentResolver(), uri);
+        if (size > 0) DocumentTree.checkRoom(folder.getParentFile(), 2 * size);
         try {
             DocumentTree.copyFile(getContentResolver(), uri, image, 64L << 20,
                 total -> runOnUiThread(() -> status.setText("Copying the disc image… " + (total >> 20) + " MB copied")));
@@ -176,6 +197,7 @@ public final class LauncherActivity extends Activity {
         }
     }
     private long copyTree(Uri tree, String id, File into, long copied) throws IOException {
+        DocumentTree.checkRoom(into.getParentFile(), DocumentTree.treeSize(getContentResolver(), tree, id, true));
         return DocumentTree.copy(getContentResolver(), tree, id, into, copied, true, 64L << 20,
             total -> runOnUiThread(() -> status.setText("Preparing your game… " + (total >> 20) + " MB copied")));
     }
@@ -197,16 +219,23 @@ public final class LauncherActivity extends Activity {
                         DeviceBuild.checkDisc(this, temporary);
                     });
                 } else if (request == EXPORT_LOG) {
-                    try (InputStream in = new FileInputStream(logFile());
-                         OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    // "wt": over a file chosen again, a shorter log left the end of the longer one after it.
+                    try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                         if (out == null) throw new IOException("Cannot write the log.");
                         byte[] buffer = new byte[65536]; int n;
-                        while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                        // The build's log and the game's own, both: with a build log there, the game's was never saved.
+                        for (File part : logFiles()) {
+                            out.write(("== " + part.getName() + " ==\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            try (InputStream in = new FileInputStream(part)) {
+                                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                            }
+                        }
                     }
                 }
                 runOnUiThread(() -> { copying = false; update(); });
             } catch (Exception e) {
-                runOnUiThread(() -> { copying = false; update(); message("Could not complete the copy", reason(e)); });
+                String what = request == EXPORT_LOG ? "Could not save the log" : "Could not complete the copy";
+                runOnUiThread(() -> { copying = false; update(); message(what, reason(e)); });
             }
         }, "disc-copy").start();
     }

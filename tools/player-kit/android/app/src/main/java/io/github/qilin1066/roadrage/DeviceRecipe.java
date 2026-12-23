@@ -10,7 +10,10 @@ final class DeviceRecipe {
     private DeviceRecipe() {}
 
     static File input(Context context) { return LauncherActivity.gameFolder(context); }
-    static File identityFile(Context context) { return new File(input(context), "default.xbe"); }
+    static File identityFile(Context context) {
+        File folder = input(context), found = LauncherActivity.executable(folder);
+        return found != null ? found : new File(folder, "default.xbe");
+    }
     static List<String> compilerFlags() { return List.of(); }
 
     static void checkDisc(Context context, Path work, File disc) throws IOException, InterruptedException {

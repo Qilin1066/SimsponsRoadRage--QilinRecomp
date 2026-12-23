@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,8 @@
 #include "cursor_timer.hpp"
 #include "file_store.hpp"
 #include "input.hpp"
+#include "linux_pads.hpp"
+#include "window_place.hpp"
 #include "path.hpp"
 #include "settings.hpp"
 
@@ -209,6 +212,57 @@ int main() {
         CHECK(moved.connected && moved.analog[kPadA] == 0 && moved.analog[kPadB] == 255 && moved.analog[kPadLeftTrigger] == 255);
         CHECK(moved.analog[kPadRightTrigger] == 40 && moved.buttons == kPadUp);
         CHECK(moved.thumbs[0] == 32767 && moved.thumbs[1] == 12000);
+        // A trigger given a button, resting at the line, doesn't chatter: pressed
+        // from a quarter, held down to three sixteenths, let go below.
+        PadMap on_trigger = default_pad_map();
+        on_trigger[kCtlStart] = kCtlRightTrigger;
+        PadState t;
+        t.connected = true;
+        t.analog[kPadRightTrigger] = 60;  // under a quarter (64)
+        CHECK(!(remap_pad(t, on_trigger).buttons & kPadStart));
+        t.analog[kPadRightTrigger] = 70;
+        const uint16_t down = remap_pad(t, on_trigger).buttons;
+        CHECK(down & kPadStart);
+        t.analog[kPadRightTrigger] = 55;  // back under a quarter, above three sixteenths (48)
+        CHECK(remap_pad(t, on_trigger, down).buttons & kPadStart);
+        CHECK(!(remap_pad(t, on_trigger).buttons & kPadStart));  // (not held before: not pressed)
+        t.analog[kPadRightTrigger] = 40;
+        CHECK(!(remap_pad(t, on_trigger, down).buttons & kPadStart));
+    }
+
+    // The window's place (window.txt): read back, refused when it isn't one,
+    // and fitted to the screens there are now.
+    {
+        const WindowPlace kept{{100, 80, 1280, 720}, true};
+        const auto back = parse_place(place_text(kept));
+        CHECK(back && *back == kept);
+        CHECK(!parse_place("") && !parse_place("1 2 3 4 normal") && !parse_place("0 0 800 600 sideways"));
+        const PlaceRect screens[] = {{0, 0, 1920, 1040}, {1920, 0, 2560, 1400}};
+        CHECK(fit_place({100, 80, 1280, 720}, screens) == (PlaceRect{100, 80, 1280, 720}));      // whole, as it was
+        CHECK(fit_place({2000, 100, 1600, 900}, screens) == (PlaceRect{2000, 100, 1600, 900}));  // on the second screen
+        const PlaceRect gone = fit_place({5000, 100, 1280, 720}, screens);                      // its screen unplugged
+        CHECK(gone.w == 1280 && gone.h == 720 && gone.x >= 0 && gone.x + gone.w <= 1920);
+        const PlaceRect big = fit_place({0, 0, 4000, 3000}, std::span(screens, 1));              // larger than the screen
+        CHECK(big.w <= 1920 && big.h <= 1040 && big.x >= 0 && big.y >= 32);
+        const PlaceRect off = fit_place({-1250, 300, 1280, 720}, screens);                       // nearly off the left edge
+        CHECK(off.x + off.w >= 100 && off.y == 300);
+    }
+
+    // Linux's list of input devices: the controllers in it (a "js" handler and
+    // a gamepad's or joystick's first button), not keyboards or mice.
+    {
+        const char* list =
+            "I: Bus=0003 Vendor=045e Product=028e Version=0110\n"
+            "N: Name=\"Microsoft X-Box 360 pad\"\n"
+            "H: Handlers=event21 js0 \n"
+            "B: KEY=7cdb000000000000 0 0 0 0\n"
+            "\n"
+            "I: Bus=0003 Vendor=046d Product=c52b Version=0111\n"
+            "N: Name=\"Logitech Keyboard\"\n"
+            "H: Handlers=sysrq kbd event3 \n"
+            "B: KEY=1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe\n";
+        const auto pads = listed_pads(list);
+        CHECK(pads.size() == 1 && pads[0].name == "Microsoft X-Box 360 pad" && pads[0].event == "event21");
     }
 
     // Rumble: set, stopped when the setting goes off, by the settings menu,

@@ -328,7 +328,7 @@ bool Menu::handle(const SDL_Event& e) {
         return true;
     }
     switch (e.type) {
-        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_DOWN: {
             // Give an active editor or popup the first chance to handle Escape.
             if (e.key.key == SDLK_ESCAPE && open_ &&
                 (ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))) break;
@@ -346,6 +346,7 @@ bool Menu::handle(const SDL_Event& e) {
                 return true;
             }
             break;
+        }
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
             // Back and Start together (alone they're the game's); with the
             // menu open, Start alone closes it too.
@@ -797,7 +798,7 @@ void Menu::display_page() {
         ImGui::TextWrapped("Close the menu to look at the game as the console drew it. Untick this to have your own display settings back.");
         return;
     }
-#if !defined(QILIN_IOS)  // iPadOS: the whole screen, always
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)  // iPadOS and Android: the whole screen, always
     ImGui::SeparatorText("Window");
     bool full = window_.fullscreen();
     if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) window_.request_fullscreen(full);

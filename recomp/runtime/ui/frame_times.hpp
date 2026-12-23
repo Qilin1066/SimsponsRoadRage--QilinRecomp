@@ -21,7 +21,11 @@ namespace qilin::ui {
 
 class FrameTimes {
 public:
-    static constexpr size_t kWindow = 1200;  // 20 s at 60 fps
+    // The last 20 s of frames: kept by count (enough for 20 s at 240 fps),
+    // summed by time. (By count alone, 1200 frames, the "20 s" was 5 s at
+    // 240 Hz and 8 s at 144: a stutter left the lows before it was read.)
+    static constexpr size_t kWindow = 4800;
+    static constexpr double kSpanMs = 20000;
 
     struct Summary {
         size_t frames = 0;      // in the window
@@ -63,22 +67,26 @@ public:
 
     Summary summary() const {
         Summary s;
-        s.frames = count_;
         if (count_ == 0) return s;
         // (Asked every frame the counter shows: only the slowest 1% are put
         // in order, the rest left where nth_element puts them.)
         std::vector<float>& t = scratch_;
-        t.assign(ring_.begin(), ring_.begin() + count_);
+        t.clear();
         double sum = 0;
-        for (float v : t) sum += v;
-        s.average_ms = sum / double(count_);
+        for (size_t i = 0, at = (next_ + kWindow - 1) % kWindow; i < count_ && sum < kSpanMs; ++i, at = (at + kWindow - 1) % kWindow) {
+            t.push_back(ring_[at]);
+            sum += ring_[at];
+        }
+        const size_t count = t.size();
+        s.frames = count;
+        s.average_ms = sum / double(count);
         s.fps = s.average_ms > 0 ? 1000.0 / s.average_ms : 0;
-        const size_t slowest = std::min(count_, std::max<size_t>(1, count_ * 10 / 1000));
+        const size_t slowest = std::min(count, std::max<size_t>(1, count * 10 / 1000));
         std::nth_element(t.begin(), t.begin() + (slowest - 1), t.end(), std::greater<float>());
         std::sort(t.begin(), t.begin() + slowest, std::greater<float>());
         s.worst_ms = t[0];
         const auto low = [&](size_t per_thousand) {
-            const size_t n = std::max<size_t>(1, count_ * per_thousand / 1000);
+            const size_t n = std::max<size_t>(1, count * per_thousand / 1000);
             double w = 0;
             for (size_t i = 0; i < n; ++i) w += t[i];
             w /= double(n);

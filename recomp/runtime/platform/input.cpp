@@ -1,5 +1,7 @@
 #include "input.hpp"
 
+#include "file_store.hpp"
+
 #include <cmath>
 #include <SDL3/SDL.h>
 
@@ -10,6 +12,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <set>
+#include <string_view>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -19,6 +22,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <cerrno>
+#include <unistd.h>
+
+#include "linux_pads.hpp"
 #endif
 
 namespace qilin::platform {
@@ -46,6 +55,8 @@ struct XInputApi {
     DWORD(WINAPI* get_state)(DWORD, XiState*) = nullptr;
     DWORD(WINAPI* set_state)(DWORD, XiVibration*) = nullptr;
     bool present[4] = {};
+    XiVibration sent[4] = {};
+    bool sent_any[4] = {};  // `sent` is what the slot's motors have (not after a new connection)
     std::chrono::steady_clock::time_point checked[4] = {};
     bool said[4] = {};
     XInputApi() {
@@ -68,6 +79,7 @@ struct XInputApi {
         checked[slot] = now;
         const bool was = present[slot];
         present[slot] = get_state(slot, out) == ERROR_SUCCESS;
+        if (present[slot] != was) sent_any[slot] = false;  // (a controller plugged in has its motors at rest)
         if (present[slot] && !said[slot]) {
             said[slot] = true;
             std::printf("qilin_run: controller %u: Windows' XInput slot %u, read directly (SDL didn't list it)\n", slot + 1, slot + 1);
@@ -82,9 +94,14 @@ struct XInputApi {
         if (!set_state || slot >= 4) return false;
         XiState state{};
         if (!present[slot] && !read(slot, &state)) return false;
+        // The game sets its motors every frame: only a change is a command
+        // to the controller (each one a report over the air for a wireless pad).
+        if (sent_any[slot] && sent[slot].left == left && sent[slot].right == right) return true;
         XiVibration vibration{left, right};
         const DWORD result = set_state(slot, &vibration);
         if (result == ERROR_DEVICE_NOT_CONNECTED) present[slot] = false;
+        sent[slot] = vibration;
+        sent_any[slot] = result == ERROR_SUCCESS;
         return result == ERROR_SUCCESS;
     }
 
@@ -92,7 +109,7 @@ struct XInputApi {
         if (!set_state) return;
         XiVibration zero{};
         for (uint32_t slot = 0; slot < 4; ++slot)
-            if (present[slot]) set_state(slot, &zero);
+            if (present[slot]) set_state(slot, &zero), sent_any[slot] = false;
     }
 };
 XInputApi& xinput() {
@@ -139,7 +156,7 @@ std::array<bool, SDL_SCANCODE_COUNT> g_held{};
 
 // The keyboard, as a controller, by the settings' keys (the defaults: settings.cpp's control table, and the
 // players' READMEs' Controls).
-PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, bool focused) {
+PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, bool focused, std::atomic<bool>& alt_enter) {
     PadState k;
     int key_count = 0;
     const bool* key = focused ? SDL_GetKeyboardState(&key_count) : nullptr;
@@ -147,10 +164,19 @@ PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, bool 
     // game's Start (which paused a race as the window changed), nor is
     // Alt+Tab's Tab its Back where the system lets the game see it.
     const bool alt = key && key_count > SDL_SCANCODE_RALT && (key[SDL_SCANCODE_LALT] || key[SDL_SCANCODE_RALT]);
+    // An Enter pressed with Alt stays the full screen's until it is let go:
+    // Alt let go first, with Enter still down for a moment, was a press of
+    // Start all the same (and paused a race as the window changed).
+    const bool enter = key && key_count > SDL_SCANCODE_KP_ENTER && (key[SDL_SCANCODE_RETURN] || key[SDL_SCANCODE_KP_ENTER]);
+    if (!enter) alt_enter.store(false, std::memory_order_relaxed);
+    else if (alt) alt_enter.store(true, std::memory_order_relaxed);
+    const bool alt_held_enter = alt_enter.load(std::memory_order_relaxed);
     auto down = [&](Control c) {
         return std::ranges::any_of(keys[c], [&](int s) {
             if (s <= SDL_SCANCODE_UNKNOWN || s >= SDL_SCANCODE_COUNT) return false;
-            if (alt && (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER || s == SDL_SCANCODE_TAB) && !g_held[static_cast<size_t>(s)]) return false;
+            const bool held = g_held[static_cast<size_t>(s)];
+            if ((alt || alt_held_enter) && (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER) && !held) return false;
+            if (alt && s == SDL_SCANCODE_TAB && !held) return false;
             return (key && s < key_count && key[s]) || g_held[static_cast<size_t>(s)];
         });
     };
@@ -203,15 +229,64 @@ bool Input::start() {
     }
 #endif
     for (int k = 0; k < count; ++k) {
-        const char* name = SDL_GetJoystickNameForID(sticks[k]);
-        if (SDL_IsGamepad(sticks[k])) {
-            attach(uint32_t(sticks[k]));
-        } else {
-            std::printf("qilin_run: %s isn't known to SDL as a gamepad (no mapping), so it isn't used\n", name ? name : "a joystick");
-        }
+        if (SDL_IsGamepad(sticks[k])) attach(uint32_t(sticks[k]));
+        else say_unknown(uint32_t(sticks[k]));
     }
     SDL_free(sticks);
+#if defined(__linux__) && !defined(__ANDROID__)
+    // A controller the account may not read (no udev rules for it) is one
+    // SDL never lists: "no controllers" with one plugged in, and no reason.
+    if (count == 0) {
+        std::string list;
+        if (std::FILE* const f = std::fopen("/proc/bus/input/devices", "r")) {  // (no size to read it by)
+            char part[4096];
+            for (size_t got; (got = std::fread(part, 1, sizeof part, f)) > 0;) list.append(part, got);
+            std::fclose(f);
+        }
+        std::vector<std::string> refused;
+        for (const ListedPad& pad : listed_pads(list))
+            if (access(("/dev/input/" + pad.event).c_str(), R_OK) != 0 && errno == EACCES && std::ranges::find(refused, pad.name) == refused.end())
+                refused.push_back(pad.name);
+        for (const std::string& name : refused)
+            std::printf("qilin_run: %s is connected, but this account may not read it, so it isn't used; the steam-devices package (or your "
+                        "distribution's udev rules for controllers) allows it\n", name.c_str());
+    }
+#endif
     return true;
+}
+
+// Once a joystick: one plugged in while the game ran was passed over
+// without a word, and each found at the start was announced again after it.
+void Input::say_unknown(uint32_t id) {
+    if (std::ranges::find(unknown_, id) != unknown_.end()) return;
+    unknown_.push_back(id);
+    const char* name = SDL_GetJoystickNameForID(SDL_JoystickID(id));
+    std::printf("qilin_run: %s isn't known to SDL as a gamepad (no mapping), so it isn't used; a gamecontrollerdb.txt with its mapping, "
+                "in the data folder, makes it one\n", name ? name : "a joystick");
+}
+
+int Input::add_mappings(const std::filesystem::path& file) {
+    std::error_code ec;
+    if (!started_ || !std::filesystem::is_regular_file(file, ec)) return -1;
+    std::string text;
+    // (Read here: SDL's own reading of a path takes it in the system's code
+    // page on Windows, and a data folder outside it wasn't found.)
+    if (!read_file(file, text)) {
+        std::printf("qilin_run: gamecontrollerdb.txt can't be read\n");
+        return -1;
+    }
+    const int n = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(text.data(), text.size()), true);
+    if (n < 0) std::printf("qilin_run: gamecontrollerdb.txt can't be read (SDL: %s)\n", SDL_GetError());
+    else std::printf("qilin_run: gamecontrollerdb.txt: %d controller mappings for this system\n", n);
+    // A joystick it has made a gamepad is taken now (SDL says so with a
+    // remap, not an addition, for one already there).
+    int count = 0;
+    if (SDL_JoystickID* sticks = SDL_GetJoysticks(&count)) {
+        for (int k = 0; k < count; ++k)
+            if (SDL_IsGamepad(sticks[k])) attach(uint32_t(sticks[k]));
+        SDL_free(sticks);
+    }
+    return n;
 }
 
 Input::~Input() {
@@ -284,9 +359,9 @@ void Input::on_event(const SDL_Event& e) {
     }
     if (!started_) return;
     if (e.type == SDL_EVENT_GAMEPAD_ADDED) attach(uint32_t(e.gdevice.which));
-    else if (e.type == SDL_EVENT_JOYSTICK_ADDED && SDL_IsGamepad(e.jdevice.which)) attach(uint32_t(e.jdevice.which));
+    else if (e.type == SDL_EVENT_JOYSTICK_ADDED) SDL_IsGamepad(e.jdevice.which) ? attach(uint32_t(e.jdevice.which)) : say_unknown(uint32_t(e.jdevice.which));
     else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) detach(uint32_t(e.gdevice.which));
-    else if (e.type == SDL_EVENT_JOYSTICK_REMOVED) detach(uint32_t(e.jdevice.which));
+    else if (e.type == SDL_EVENT_JOYSTICK_REMOVED) std::erase(unknown_, uint32_t(e.jdevice.which)), detach(uint32_t(e.jdevice.which));
 }
 
 bool Input::any_sdl_pad() const {
@@ -394,14 +469,15 @@ PadState Input::state(uint32_t port) const {
         stick_dead_zone(&s.thumbs[0], &s.thumbs[1], stick_deadzone_);
         stick_dead_zone(&s.thumbs[2], &s.thumbs[3], stick_deadzone_);
     }
-    s = remap_pad(s, pad_);
+    s = remap_pad(s, pad_, pad_held_[port].load(std::memory_order_relaxed));
+    pad_held_[port].store(s.buttons, std::memory_order_relaxed);
     if (!focused_) {  // connected, with nothing held (the keyboard's keys SDL has already let go)
         const bool connected = s.connected;
         s = PadState{};
         s.connected = connected;
     }
     if (port == 0) {
-        const PadState k = keyboard(keys_, focused_);
+        const PadState k = keyboard(keys_, focused_, alt_enter_);
         s.connected = true;
         s.buttons |= k.buttons;
         for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], k.analog[i]);
@@ -421,7 +497,7 @@ void Input::hold_until_released() {
     for (auto& wait : wait_release_) wait.store(true, std::memory_order_relaxed);
 }
 
-PadState remap_pad(const PadState& raw, const PadMap& map) {
+PadState remap_pad(const PadState& raw, const PadMap& map, uint16_t held) {
     if (map == default_pad_map()) return raw;
     // Each control's push, 0 to 32767: buttons fully, triggers scaled, a
     // stick direction its half of the axis.
@@ -443,14 +519,17 @@ PadState remap_pad(const PadState& raw, const PadMap& map) {
     s.connected = raw.connected;
     int pushed[kControlCount];
     for (uint32_t c = 0; c < kControlCount; ++c) pushed[c] = push(map[c]);
-    constexpr int kPressed = 32767 / 4;
+    // Pressed from a quarter of the way, let go below three sixteenths: a
+    // stick or trigger resting at the line pressed and let go from frame to
+    // frame, and skipped a menu's cursor along.
+    constexpr int kPressed = 32767 / 4, kLetGo = 32767 * 3 / 16;
     for (uint32_t c = kCtlA; c <= kCtlRightTrigger; ++c)  // from a button or trigger as it is, else scaled
         s.analog[c] = map[c] <= kCtlRightTrigger ? raw.analog[map[c]] : uint8_t(pushed[c] * 255 / 32767);
     static constexpr std::pair<Control, uint16_t> kButtons[] = {
         {kCtlStart, kPadStart}, {kCtlBack, kPadBack}, {kCtlUp, kPadUp}, {kCtlDown, kPadDown}, {kCtlLeft, kPadLeft},
         {kCtlRight, kPadRight}, {kCtlLeftThumb, kPadLeftThumb}, {kCtlRightThumb, kPadRightThumb}};
     for (const auto& [c, bit] : kButtons)
-        if (pushed[c] >= kPressed) s.buttons |= bit;
+        if (pushed[c] >= ((held & bit) ? kLetGo : kPressed)) s.buttons |= bit;
     s.thumbs[0] = int16_t(pushed[kCtlLeftStickRight] - pushed[kCtlLeftStickLeft]);
     s.thumbs[1] = int16_t(pushed[kCtlLeftStickUp] - pushed[kCtlLeftStickDown]);
     s.thumbs[2] = int16_t(pushed[kCtlRightStickRight] - pushed[kCtlRightStickLeft]);
