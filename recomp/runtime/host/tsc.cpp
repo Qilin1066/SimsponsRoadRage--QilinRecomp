@@ -56,6 +56,8 @@ clock::Clock::time_point game_time() {
 }
 }  // namespace
 
+bool game_clock_paused() { return g_paused.load(std::memory_order_relaxed); }
+
 void game_clock_pause(bool on) {
     std::lock_guard lk(g_lock);
     if (on == g_paused.load(std::memory_order_relaxed)) return;

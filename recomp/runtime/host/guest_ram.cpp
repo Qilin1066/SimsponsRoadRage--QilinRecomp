@@ -30,6 +30,7 @@
 
 #include "host.hpp"
 #include "build_line.hpp"
+#include "strf.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -49,6 +50,15 @@
 
 namespace qilin::host {
 namespace {
+// The computer has no memory left for the game's: a stop like the others,
+// with the files the game wrote and a save being written finished first and
+// the controllers' motors stopped (an abort did none of it, and on Windows
+// put up a crash box).
+[[noreturn]] void commit_failed(size_t bytes, const std::string& why) {
+    static std::string message;
+    message = strf("the computer has no %zu KB of memory left for the game (%s): close other programs", bytes >> 10, why.c_str());
+    rt::trap(0, message.c_str());
+}
 
 constexpr uint64_t k4G = uint64_t(1) << 32;
 // The wrap view: RAM's first kWrap bytes again at 4 GB. It covers every
@@ -124,8 +134,7 @@ uint8_t* map(uint32_t ram, std::string* error) {
 
 void host_commit(uint8_t* p, size_t n) {
     if (!VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE)) {
-        std::fprintf(stderr, "qilin_run: can't commit %zu bytes of guest virtual memory (%lu)\n", n, GetLastError());
-        std::abort();
+        commit_failed(n, "error " + std::to_string(GetLastError()));
     }
 }
 void host_free(uint8_t* p, size_t n) { VirtualFree(p, n, MEM_DECOMMIT); }
@@ -188,8 +197,7 @@ size_t host_page() {
 }
 void host_commit(uint8_t* p, size_t n) {
     if (mprotect(p, n, PROT_READ | PROT_WRITE) != 0) {
-        std::fprintf(stderr, "qilin_run: can't commit %zu bytes of guest virtual memory: %s\n", n, std::strerror(errno));
-        std::abort();
+        commit_failed(n, std::strerror(errno));
     }
 }
 void host_free(uint8_t* p, size_t n) {  // fresh inaccessible pages, the old ones returned to the host
@@ -244,8 +252,7 @@ size_t host_page() {
 }
 void host_commit(uint8_t* p, size_t n) {
     if (mprotect(p, n, PROT_READ | PROT_WRITE) != 0) {
-        std::fprintf(stderr, "qilin_run: can't commit %zu bytes of guest virtual memory: %s\n", n, std::strerror(errno));
-        std::abort();
+        commit_failed(n, std::strerror(errno));
     }
 }
 void host_free(uint8_t* p, size_t n) {  // fresh inaccessible pages, the old ones returned to the host

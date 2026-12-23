@@ -67,7 +67,7 @@ constexpr uint32_t kSuccess = 0, kNoMoreFiles = 0x80000006, kBufferOverflow = 0x
                    kNoSuchFile = 0xC000000F, kInvalidDeviceRequest = 0xC0000010, kBufferTooSmall = 0xC0000023, kEndOfFile = 0xC0000011,
                    kAccessDenied = 0xC0000022, kDiskFull = 0xC000007F, kObjectNameInvalid = 0xC0000033, kNameNotFound = 0xC0000034,
                    kNameCollision = 0xC0000035, kPathNotFound = 0xC000003A, kDeletePending = 0xC0000056, kWriteProtected = 0xC00000A2,
-                   kFileIsADirectory = 0xC00000BA, kDirectoryNotEmpty = 0xC0000101, kNotADirectory = 0xC0000103;
+                   kFileIsADirectory = 0xC00000BA, kNotSameDevice = 0xC00000D4, kDirectoryNotEmpty = 0xC0000101, kNotADirectory = 0xC0000103;
 
 uint32_t filesystem_status(const std::error_code& ec, uint32_t missing = kPathNotFound) {
     if (ec == std::errc::no_such_file_or_directory) return missing;
@@ -116,6 +116,19 @@ bool open_was_held() {
     return false;
 #endif
 }
+// A file that couldn't be opened, read or written, said once in the log with
+// the system's reason (the game shows only its own "can't save" or disc
+// error, which gives a player asking for help nothing to pass on). By its
+// name on the console's disk, which holds no profile path.
+void note_failure(const std::string& object, const char* act, const std::string& why) {
+    static std::mutex mu;
+    const std::lock_guard lock(mu);
+    static std::set<std::string> said;
+    if (said.size() < 200 && said.insert(std::string(act) + object).second)
+        std::fprintf(stderr, "qilin: %s %s failed: %s\n", act, object.c_str(), why.c_str());
+}
+std::string reason(int error) { return error ? std::generic_category().message(error) : std::string("the system gave no reason"); }
+
 bool remove_file(const fs::path& path, std::error_code& ec) {
     return retry_while_held([&] { return fs::remove(path, ec), !ec; },
                             [&] {
@@ -336,6 +349,19 @@ std::optional<Resolved> resolve(std::string name, const std::string& root, uint3
             }
         }
         if (rest.empty()) return r;  // the device object itself: no host path
+        // A disc name found before: the disc doesn't change, and each look is
+        // a call to the system for every folder on the way (off Windows a
+        // name in other capitals reads the whole folder, hundreds of files).
+        static std::mutex names_mu;
+        static std::map<std::string, fs::path> disc_names;  // the device's root and the name, in lower case
+        const std::string key = d.writable ? std::string() : lower(qilin::utf8_path(d.root)) + '|' + low;
+        if (!d.writable) {
+            const std::lock_guard lock(names_mu);
+            if (const auto it = disc_names.find(key); it != disc_names.end()) {
+                r.host = it->second;
+                return r;
+            }
+        }
         fs::path p = d.root;         // "\\": the volume's root directory
         size_t at = 0;
         while (at < rest.size()) {
@@ -360,6 +386,10 @@ std::optional<Resolved> resolve(std::string name, const std::string& root, uint3
             if (const auto it = disc_fallbacks().find(lower(qilin::utf8_path(p.filename()))); it != disc_fallbacks().end())
                 p = child(p.parent_path(), it->second);
         r.host = p;
+        if (!d.writable && fs::exists(p, ec)) {
+            const std::lock_guard lock(names_mu);
+            if (disc_names.size() < 100000) disc_names.emplace(key, p);
+        }
         return r;
     }
     *status = kPathNotFound;
@@ -392,6 +422,7 @@ struct Handle {
     // its copy from before this handle changed it (preserve_save).
     uint32_t write_error = kSuccess;
     bool changed = false, history_saved = false;
+    bool had_content = false;  // a save that was there, not empty, before this handle changed it
     bool formatting = false;  // a raw partition handle that has written a FATX volume header
     std::vector<fs::directory_entry> entries;  // directory enumeration, filled on first query
     size_t cursor = 0;
@@ -654,7 +685,13 @@ uint32_t preserve_save(const Device& device, const fs::path& path, bool deleting
     if (ec) return ec == std::errc::no_space_on_device ? kDiskFull : kAccessDenied;
     std::string bytes;
     if (!retry_while_held([&] { return platform::read_file(path, bytes); }, open_was_held)) return kAccessDenied;
-    if (g_history_failed.load()) {
+    // On a nearly full disk the copy is made before the change too: queued,
+    // it found no room behind a save that was then cut and didn't fit
+    // either, and both were lost.
+    std::error_code space_error;
+    const fs::space_info room = fs::space(device.root, space_error);
+    const bool tight = !space_error && room.available < 2 * uint64_t(bytes.size()) + (8u << 20);
+    if (g_history_failed.load() || tight) {
         // After a failed publication: this copy before the change, or no change.
         closer().wait_closed({});  // the closer's publications done (one may have failed meanwhile)
         if (!publish_history(folder, bytes)) {
@@ -679,7 +716,30 @@ uint32_t preserve_save(Handle& h, bool deleting = false) {
     if (h.history_saved) return kSuccess;
     const uint32_t status = preserve_save(*h.device, h.host, deleting);
     h.history_saved = status == kSuccess;
+    std::error_code ec;
+    if (h.history_saved && h.device->partition == 1) h.had_content = fs::file_size(h.host, ec) > 0 && !ec;
     return status;
+}
+
+// A save the game couldn't write whole (a full disk, a drive gone for a
+// moment), as it's closed: put back as it was before, from the save history's
+// copy made just before the change. The game cuts the file as it opens it, so
+// what lay there was neither the old save nor the new one, and the game's
+// next start found a damaged save where a good one had been.
+void put_back_save(const Handle& h) {
+    if (!h.had_content || h.delete_on_close || h.device->partition != 1) return;
+    const fs::path folder = h.device->root.parent_path() / "save-history" / "partition1" / h.host.lexically_relative(h.device->root);
+    closer().wait_closed(folder);  // the copy's publication, queued before the change
+    std::string bytes;
+    if (g_history_failed.load() || !platform::read_file(folder / "1.bin", bytes) || bytes.empty()) return;
+    bool back = platform::atomic_write(h.host, bytes);
+    if (!back) {  // no room beside what was written of the new one, which is of no use
+        std::error_code ec;
+        fs::resize_file(h.host, 0, ec);
+        back = platform::atomic_write(h.host, bytes);
+    }
+    std::fprintf(stderr, back ? "qilin: %s is back as it was before the save that failed\n" : "qilin: %s can't be put back; the save history has it\n",
+                 h.object.c_str());
 }
 
 // OBJECT_ATTRIBUTES: RootDirectory, ObjectName, Attributes.
@@ -891,16 +951,21 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         default: return kInvalidParameter;
     }
     auto mode = file_io::open_mode(data_access);
+    bool had_content = false;
     if (truncate) {
         if (const uint32_t refused = preserve_save(*r->device, r->host)) return refused;
+        had_content = exists && r->device->partition == 1 && host_size(r->host) > 0;
         // Open and truncate together. The guest handle's data rights remain
         // limited to its requested access even when the host creates the file.
         mode |= std::ios::out | std::ios::trunc;
     }
     std::unique_ptr<std::fstream> f;
     errno = 0;
-    if (!retry_while_held([&] { return bool(*(f = std::make_unique<std::fstream>(r->host, mode))); }, open_was_held))
-        return truncate ? stream_failure(errno, r->host, 0) : kAccessDenied;
+    if (!retry_while_held([&] { return bool(*(f = std::make_unique<std::fstream>(r->host, mode))); }, open_was_held)) {
+        const int why = errno;
+        note_failure(r->object, truncate || writable ? "opening for writing" : "opening", reason(why));
+        return truncate || writable ? stream_failure(why, r->host, 0) : kAccessDenied;
+    }
     Handle h{Handle::Kind::File};
     h.granted_access = granted_access;
     h.mode = options & 0x3E;
@@ -910,6 +975,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     h.file = std::move(f);
     if (!r->device->writable && lower(utf8_path(h.host.extension())) == ".rcf") h.archive_read_ahead.emplace();
     h.history_saved = truncate;  // kept just now, or nothing to keep
+    h.had_content = had_content;
     h.changed = truncate;
     h.writable = writable;
     h.write_attributes = write_attributes;
@@ -955,7 +1021,9 @@ void nt_close(rt::Context& c) {
             errno = 0;
             if (status == kSuccess && !file_io::flush(*h.file)) status = stream_failure(errno, h.host, 0);
             if (status != kSuccess) {
+                if (!h.write_error) note_failure(h.object, "writing", "its last bytes couldn't be written (a full disk?)");
                 h.file->close();
+                put_back_save(h);
             } else {
                 closer().close_later(h.host, std::move(h.file));
                 if (h.changed && h.device->partition == 1) closer().sync_later(h.host);
@@ -1092,6 +1160,39 @@ bool failed_at_once(uint32_t status) { return (status >> 30) == 3; }
 
 // NtReadFile / NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext,
 //     PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset) (219, 236)
+// A disc file that couldn't be read whole: opened again and read once more,
+// the file anew in case the handle didn't outlive its drive's absence (a USB
+// drive or a card after the computer slept, a network share). With the game's
+// folder gone, for up to four seconds, the time such a drive takes to be back;
+// once that has passed in vain, later reads aren't held up until one works.
+// `read` reads into the guest's buffer from h.file. True once it has.
+template <class Read>
+bool reread_disc_file(Handle& h, uint64_t size, Read read) {
+    static std::atomic<bool> given_up{false};
+    std::error_code ec;
+    const auto again = [&] {
+        auto f = std::make_unique<std::fstream>(h.host, file_io::open_mode(file_io::WriteAccess::None));
+        if (!*f || file_io::stream_size(*f) != std::optional<uint64_t>(size)) return false;
+        h.file = std::move(f);
+        h.disc_stream_position = file_io::kAppendOffset;  // (nowhere: the next read seeks)
+        if (h.archive_read_ahead) h.archive_read_ahead.emplace();
+        return read();
+    };
+    if (again()) return true;
+    if (fs::is_directory(h.device->root, ec) || given_up.load()) return false;
+    std::fprintf(stderr, "qilin: %s can't be read: waiting for the drive the game is on\n", h.object.c_str());
+    for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4); std::chrono::steady_clock::now() < until;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!fs::is_directory(h.device->root, ec) || !again()) continue;
+        std::fprintf(stderr, "qilin: the game's files can be read again\n");
+        given_up = false;
+        return true;
+    }
+    given_up = true;
+    std::fprintf(stderr, "qilin: the game's files can't be read (is the drive they are on still connected?)\n");
+    return false;
+}
+
 void transfer(rt::Context& c, bool write, const char* fn) {
     Handle* h = find(arg(c, 0));
     const uint32_t event = arg(c, 1), apc = arg(c, 2), apc_context = arg(c, 3),
@@ -1158,7 +1259,9 @@ void transfer(rt::Context& c, bool write, const char* fn) {
                 done = len;
                 h->changed = h->changed || len;
             } else {
-                h->write_error = status = stream_failure(errno, h->host, len);
+                const int why = errno;
+                h->write_error = status = stream_failure(why, h->host, len);
+                note_failure(h->object, "writing", status == kDiskFull ? "the disk is full" : reason(why));
             }
         }
     } else {
@@ -1169,20 +1272,36 @@ void transfer(rt::Context& c, bool write, const char* fn) {
             const auto io0 = std::chrono::steady_clock::now();
             g_game_reads.fetch_add(1, std::memory_order_relaxed);  // the warm-up stands aside
             char* const data = reinterpret_cast<char*>(c.mem + buf);
-            if (h->archive_read_ahead) done = h->archive_read_ahead->read(*h->file, h->disc_stream_position, off, size, data, len);
-            const uint64_t tail = off + done;
-            if (done < len && tail < size) {
-                // Keep buffered input across consecutive disc reads. A writable
-                // stream can also be repositioned by a write or flush. A
-                // payload that spans a read-ahead window resumes at its end.
-                if (h->device->writable || h->disc_stream_position != tail || !h->file->good()) {
-                    h->file->clear();
-                    h->file->seekg(std::streamoff(tail));
+            const uint64_t wanted = std::min<uint64_t>(len, size - std::min(off, size));
+            const auto read = [&] {
+                done = 0;
+                if (h->archive_read_ahead) done = h->archive_read_ahead->read(*h->file, h->disc_stream_position, off, size, data, len);
+                const uint64_t tail = off + done;
+                if (done < len && tail < size) {
+                    // Keep buffered input across consecutive disc reads. A writable
+                    // stream can also be repositioned by a write or flush. A
+                    // payload that spans a read-ahead window resumes at its end.
+                    if (h->device->writable || h->disc_stream_position != tail || !h->file->good()) {
+                        h->file->clear();
+                        h->file->seekg(std::streamoff(tail));
+                    }
+                    h->file->read(data + done, len - done);
+                    done += uint32_t(h->file->gcount());
+                    h->disc_stream_position = off + done;
+                    if (h->file->bad() || (h->file->fail() && !h->file->eof())) return false;
                 }
-                h->file->read(data + done, len - done);
-                done += uint32_t(h->file->gcount());
-                h->disc_stream_position = off + done;
-                if (h->file->bad() || (h->file->fail() && !h->file->eof())) status = kAccessDenied, done = 0;
+                // On the disc, whose files don't change, fewer bytes than the
+                // file has are an error whatever the stream says: the C
+                // library ends the stream (end of file, not an error) at a
+                // drive that went away or a sector it can't read, and the game
+                // took the part it got for the whole file.
+                return h->device->writable || done >= wanted;
+            };
+            bool whole = read();
+            if (!whole && !h->device->writable) whole = reread_disc_file(*h, size, read);
+            if (!whole) {
+                note_failure(h->object, "reading", "the disk gave an error (is the drive or this copy of the file damaged?)");
+                status = kAccessDenied, done = 0;
             }
             if (status == kSuccess && !done && len) status = kEndOfFile;
             const auto io1 = std::chrono::steady_clock::now();
@@ -1293,6 +1412,90 @@ void nt_query_information_file(rt::Context& c) {
     ret(c, kSuccess, 20);
 }
 
+// FILE_RENAME_INFORMATION: ReplaceIfExists, RootDirectory, FileName (an
+// OBJECT_STRING): XAPI's MoveFile and MoveFileEx. The handle's file, or an
+// empty folder, under its new name on the same partition; the handles open
+// on it go with it. It stopped the runtime as unmodelled.
+uint32_t rename_file(const rt::Context& c, Handle& h, uint32_t in) {
+    if (!h.device->writable) return kWriteProtected;
+    if (!(h.granted_access & kDelete)) return kAccessDenied;
+    if (h.host.empty() || h.host == h.device->root) return kAccessDenied;
+    const bool replace = rt::ld8(mem(c), in, 0) != 0;
+    uint32_t status = kSuccess;
+    std::string base;
+    if (const uint32_t root = ld(c, in + 4); root == 0xFFFFFFFDu) {
+        base = "\\??";
+    } else if (root) {
+        const Handle* r = find(root);
+        if (!r) return kInvalidHandle;
+        if (r->kind != Handle::Kind::Directory && r->kind != Handle::Kind::Device) return kNotADirectory;
+        base = r->object;
+    }
+    const auto r = resolve(ansi(c, in + 8), base, &status);
+    if (!r) return status;
+    if (r->device != h.device) return kNotSameDevice;
+    if (r->host.empty() || r->host == r->device->root) return kObjectNameInvalid;
+    std::error_code ec;
+    const auto parent = fs::status(r->host.parent_path(), ec);
+    if (ec || !fs::exists(parent)) return ec && ec != std::errc::no_such_file_or_directory ? filesystem_status(ec) : kPathNotFound;
+    if (!fs::is_directory(parent)) return kNotADirectory;
+    const bool itself = same_host_path(r->host, h.host);  // a change of case
+    const auto under = [](const fs::path& p, const fs::path& folder) {
+        const fs::path rel = p.lexically_relative(folder);
+        return !rel.empty() && *rel.begin() != ".." && rel != ".";
+    };
+    if (h.kind == Handle::Kind::Directory && under(r->host, h.host)) return kInvalidParameter;  // into itself
+    const auto target = fs::symlink_status(r->host, ec);
+    if (ec && ec != std::errc::no_such_file_or_directory) return filesystem_status(ec);
+    const bool replacing = fs::exists(target) && !itself;
+    if (replacing) {
+        if (!replace) return kNameCollision;
+        if (fs::is_directory(target) || h.kind == Handle::Kind::Directory || delete_pending(r->host)) return kAccessDenied;
+    }
+    std::vector<Handle*> same;  // the handles to it, this one among them
+    for (auto& [value, other] : handles()) {
+        if (other.host.empty()) continue;
+        if (replacing && same_host_path(other.host, r->host)) return kAccessDenied;  // the file in the way is open
+        if (same_host_path(other.host, h.host)) same.push_back(&other);
+        else if (h.kind == Handle::Kind::Directory && under(other.host, h.host)) return kAccessDenied;
+    }
+    // The open streams' bytes to the system now: a failure leaves the file where it was.
+    for (Handle* o : same)
+        if (o->file && o->writable && !o->write_error) {
+            errno = 0;
+            if (!file_io::flush(*o->file)) o->write_error = stream_failure(errno, o->host, 0);
+        }
+    for (Handle* o : same)
+        if (o->write_error) return o->write_error;
+    if (replacing)
+        if (const uint32_t refused = preserve_save(*r->device, r->host, true)) return refused;
+    closer().wait_closed(h.host);
+    closer().wait_closed(r->host);
+    // Closed for the host's rename (Windows doesn't rename a file open
+    // without delete sharing, as a stream is), then opened again.
+    for (Handle* o : same)
+        if (o->file) o->file->close();
+    retry_while_held([&] { return fs::rename(h.host, r->host, ec), !ec; },
+                     [&] {
+#if defined(_WIN32)
+                         return ec.category() == std::system_category() &&
+                                (ec.value() == ERROR_SHARING_VIOLATION || ec.value() == ERROR_LOCK_VIOLATION);
+#else
+                         return false;
+#endif
+                     });
+    const fs::path now = ec ? h.host : r->host;
+    for (Handle* o : same) {
+        if (!ec) o->host = now, o->object = r->object, o->changed = o->changed || o->device->partition == 1;
+        if (!o->file) continue;
+        o->file = std::make_unique<std::fstream>(now, file_io::open_mode(file_io::write_access(o->granted_access)));
+        o->disc_stream_position = std::numeric_limits<uint64_t>::max();
+        if (!*o->file) o->write_error = kAccessDenied;  // (its reads and writes fail from here, the close too)
+    }
+    if (ec) note_failure(h.object, "renaming", ec.message());
+    return ec ? filesystem_status(ec, kNameNotFound) : kSuccess;
+}
+
 // NTSTATUS NtSetInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG Length,
 //     FILE_INFORMATION_CLASS) (226)
 void nt_set_information_file(rt::Context& c) {
@@ -1307,7 +1510,7 @@ void nt_set_information_file(rt::Context& c) {
     // The structure must be all there, and a position or size one the host's
     // streams can reach (not negative).
     const uint32_t length = arg(c, 3);
-    const uint32_t needed = cls == 4 ? 40 : cls == 13 ? 1 : (cls == 14 || cls == 19 || cls == 20) ? 8 : 0;
+    const uint32_t needed = cls == 4 ? 40 : cls == 10 ? 16 : cls == 13 ? 1 : (cls == 14 || cls == 19 || cls == 20) ? 8 : 0;
     if (length < needed) {
         io_status(c, iosb, kInfoLengthMismatch, 0);
         ret(c, kInfoLengthMismatch, 20);
@@ -1340,6 +1543,9 @@ void nt_set_information_file(rt::Context& c) {
             }
             break;
         }
+        case 10:  // FileRenameInformation: MoveFile
+            status = rename_file(c, *h, in);
+            break;
         case 13:  // FileDispositionInformation: DeleteFile
             if (!h->device->writable) { status = kWriteProtected; break; }
             if (!(h->granted_access & kDelete)) { status = kAccessDenied; break; }
@@ -1427,12 +1633,22 @@ uint32_t volume_id(const Device& d) {
 }
 // The bytes a directory tree takes, each file rounded up to whole clusters
 // and each directory taking one, as FATX allocates them.
-uint64_t tree_bytes(const fs::path& root, uint64_t cluster) {
+// `exact`: each file's size asked of it (a save still open is listed at the
+// size it had on Windows); else the listing's own, as the disc's are, where
+// asking for each of hundreds of files took tens of milliseconds. An entry
+// that can't be looked at is passed over (it ended the count, which then
+// read as a nearly empty disk).
+uint64_t tree_bytes(const fs::path& root, uint64_t cluster, bool exact) {
     uint64_t n = 0;
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-        if (it->is_directory(ec)) n += cluster;
-        else n += (host_size(it->path()) + cluster - 1) / cluster * cluster;
+        std::error_code entry;
+        if (it->is_directory(entry)) {
+            n += cluster;
+            continue;
+        }
+        const uint64_t size = exact ? host_size(it->path()) : uint64_t(it->file_size(entry));
+        if (!entry) n += (size + cluster - 1) / cluster * cluster;
     }
     return n;
 }
@@ -1469,10 +1685,17 @@ void nt_query_volume_information_file(rt::Context& c) {
     const uint64_t cluster = cluster_bytes(d), sector = d.partition < 0 ? 2048 : 512;
     uint64_t total, avail = 0;
     if (d.partition < 0) {  // the disc: its files, in 2 KB sectors
-        total = (tree_bytes(d.root, cluster) + cluster - 1) / cluster;
+        // Counted once: the disc doesn't change, and each query walked the
+        // whole disc, hundreds of files, on the game's thread.
+        static std::mutex mu;
+        static std::map<fs::path, uint64_t> counted;
+        const std::lock_guard lock(mu);
+        auto it = counted.find(d.root);
+        if (it == counted.end()) it = counted.emplace(d.root, tree_bytes(d.root, cluster, false)).first;
+        total = (it->second + cluster - 1) / cluster;
     } else {  // a partition: its size, less what its directory holds, within what the host has free
         total = kPartitions[d.partition].size / cluster;
-        const uint64_t used = d.partition == 0 ? total : (tree_bytes(d.root, cluster) + cluster - 1) / cluster;
+        const uint64_t used = d.partition == 0 ? total : (tree_bytes(d.root, cluster, true) + cluster - 1) / cluster;
         std::error_code ec;
         const auto space = fs::space(d.partition == 0 ? d.root.parent_path() : d.root, ec);
         avail = std::min<uint64_t>(total - std::min(used, total), ec ? 0 : space.available / cluster);
@@ -1558,6 +1781,21 @@ void complete_io(rt::Context& c, uint32_t event_object, uint32_t status, uint32_
 // FILE_DIRECTORY_INFORMATION (class 1): NextEntryOffset, FileIndex, four
 // times, EndOfFile, AllocationSize, FileAttributes, FileNameLength, then the
 // name in ANSI (the Xbox's form). One entry per call, as XAPI asks.
+// A name the console's disk could hold, of a file the game could have made:
+// not the host's own (Finder's .DS_Store and ._ files, Explorer's
+// desktop.ini and Thumbs.db, a cloud client's or this runtime's
+// temporaries), and FATX's 42 characters of printable ASCII at most. Those
+// were listed to the game among its saves (a save it can't open, or a
+// "damaged save" the player can't delete from the game).
+bool console_name(std::string_view name) {
+    if (name.empty() || name.size() > 42 || name.starts_with("._")) return false;
+    if (std::ranges::any_of(name, [](char ch) { return uint8_t(ch) < 0x20 || uint8_t(ch) > 0x7E; })) return false;
+    const std::string low = lower(name);
+    for (const char* junk : {".ds_store", "desktop.ini", "thumbs.db", ".localized", ".directory"})
+        if (low == junk) return false;
+    return !low.starts_with(".qilin.tmp.");
+}
+
 void nt_query_directory_file(rt::Context& c) {
     Handle* h = find(arg(c, 0));
     const uint32_t out = arg(c, 5), len = arg(c, 6), cls = arg(c, 7),
@@ -1579,7 +1817,8 @@ void nt_query_directory_file(rt::Context& c) {
     if (!h->scanned || restart) {
         h->entries.clear();
         std::error_code ec;
-        for (fs::directory_iterator it(h->host, ec), end; !ec && it != end; it.increment(ec)) h->entries.push_back(*it);
+        for (fs::directory_iterator it(h->host, ec), end; !ec && it != end; it.increment(ec))
+            if (console_name(qilin::utf8_path(it->path().filename()))) h->entries.push_back(*it);
         if (ec) {
             h->scanned = false;
             complete_io(c, event_object, filesystem_status(ec), 0);

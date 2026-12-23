@@ -3,8 +3,13 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <memory>
 #include <mutex>
+#include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 namespace qilin::platform {
@@ -13,6 +18,9 @@ namespace {
 constexpr uint32_t kCushionMs = 60;     // queued ahead of the device: two of the game's 30 Hz frames, with room
 constexpr float kMaxTrim = 0.005f;      // the most the playback rate is trimmed by, either way
 constexpr uint64_t kDeviceCheckMs = 1000;
+constexpr uint32_t kFade = 240;         // frames the sound comes in over from silence after a device opens: 5 ms
+// Run dry this many times within kDryWindowMs, the cushion grows by kGrowMs, to at most kMostGrownMs.
+constexpr uint32_t kDryTimes = 3, kDryWindowMs = 10000, kGrowMs = 20, kMostGrownMs = 160;
 // SDL's subsystem reference counts are shared with the game menu.
 std::mutex audio_subsystem_mutex;
 
@@ -67,16 +75,43 @@ bool AudioOut::start(uint32_t rate, uint32_t channels, const std::string& device
     if (!rate || rate > 384000 || (channels != 0 && channels != 2 && channels != 6)) return false;
     if (stream_) return rate == rate_ && (!channels || channels == channels_) && device == device_;
     rate_ = rate;
+    asked_channels_ = channels;
     channels_ = channels ? channels : 2;
     device_ = device;
     target_frames_ = std::max(rate * kCushionMs / 1000, 1u);
     fallback_on_retry_ = false;
     rejected_device_id_ = 0;
     discard_ = 0;
-    // A small device buffer (about 10 ms at 48 kHz): the cushion queued here
-    // already covers the time between catch-ups, so a big one only adds delay.
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
     return open(channels == 0);
+}
+
+void AudioOut::select_device(const std::string& device) {
+    if (!rate_ || device == device_) return;
+    device_ = device;
+    reopen();
+}
+void AudioOut::select_channels(uint32_t channels) {
+    if (!rate_ || channels == asked_channels_ || (channels != 0 && channels != 2 && channels != 6)) return;
+    asked_channels_ = channels;
+    reopen();
+}
+void AudioOut::reopen() {
+    if (retry_) {  // a retry under way is for what was chosen before
+        retry_->thread.join();
+        if (retry_->stream) SDL_DestroyAudioStream(retry_->stream);
+        audio_initialized_ = audio_initialized_ || retry_->initialized;
+        retry_.reset();
+    }
+    // What earlier failures led to is no guide to what was chosen now.
+    fallback_on_retry_ = false;
+    rejected_device_id_ = 0;
+    retrying_quietly_ = false;
+    discard_ = 0;
+    const uint32_t playing = channels_;
+    if (asked_channels_) channels_ = asked_channels_;
+    if (open(asked_channels_ == 0)) return;
+    // Nothing opened: the old stream takes only the old layout's frames.
+    if (channels_ != playing) close_device();
 }
 
 bool AudioOut::open(bool auto_layout) {
@@ -115,22 +150,33 @@ bool AudioOut::open(bool auto_layout) {
 }
 
 bool AudioOut::open_device(uint32_t id, bool auto_layout) {
-    // Once the mixer has produced frames, a reopened device must accept the
-    // same layout, even when the new physical device has a different layout.
     uint32_t channels = channels_;
-    if (auto_layout) {
-        SDL_AudioSpec dev{};
-        channels = SDL_GetAudioDeviceFormat(id, &dev, nullptr) && dev.channels >= 6 ? 6 : 2;
-    }
+    SDL_AudioStream* stream = make_stream(id, auto_layout, rate_, channels, retrying_quietly_);
+    return stream && adopt(stream, id, channels);
+}
+
+// A stream on the device `id`, not yet started: the layout given in
+// `channels` (that of the mix once it has produced frames: a reopened device
+// takes the same, whatever the new one's own), or the device's own.
+SDL_AudioStream* AudioOut::make_stream(uint32_t id, bool auto_layout, uint32_t rate, uint32_t& channels, bool quiet) {
+    SDL_AudioSpec dev{};
+    const bool known = SDL_GetAudioDeviceFormat(id, &dev, nullptr);
+    if (auto_layout) channels = known && dev.channels >= 6 ? 6 : 2;
+    // A small device buffer, about 10 ms: the cushion queued here already
+    // covers the time between catch-ups, so a big one only adds delay. Counted
+    // in the device's own frames: 512 were under 3 ms of a 192 kHz device.
+    const int buffer = 512 * (known ? std::clamp(dev.freq / 48000, 1, 8) : 1);
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, std::to_string(buffer).c_str());
     SDL_AudioSpec spec{};
     spec.format = SDL_AUDIO_F32;
     spec.channels = int(channels);
-    spec.freq = int(rate_);
+    spec.freq = int(rate);
     SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(id, &spec, nullptr, nullptr);
-    if (!stream) {
-        if (!retrying_quietly_) std::printf("qilin_run: can't open the playback device (%s)\n", SDL_GetError());
-        return false;
-    }
+    if (!stream && !quiet) std::printf("qilin_run: can't open the playback device (%s)\n", SDL_GetError());
+    return stream;
+}
+
+bool AudioOut::adopt(SDL_AudioStream* stream, uint32_t id, uint32_t channels) {
     const std::vector<float> silence(size_t(target_frames_) * channels, 0.0f);
     if (!SDL_PutAudioStreamData(stream, silence.data(), int(silence.size() * sizeof(float))) ||
         !SDL_ResumeAudioStreamDevice(stream)) {
@@ -145,6 +191,8 @@ bool AudioOut::open_device(uint32_t id, bool auto_layout) {
     channels_ = channels;
     ratio_ = 1.0f;
     full_since_ = 0;
+    fade_in_ = kFade;  // (a device opened again mid-sound: no step into it)
+    flowing_ = false;
     const bool uses_default = id == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
     selected_device_id_ = uses_default ? 0 : id;
     if (!uses_default) rejected_device_id_ = 0;
@@ -155,7 +203,79 @@ bool AudioOut::open_device(uint32_t id, bool auto_layout) {
     return true;
 }
 
+// A retry while the game plays: the system can take half a second and more
+// to open a device (a Bluetooth headset, a driver waking up), and push runs
+// under the mixer's lock, so the game stood still for as long every second
+// while there was no sound. A thread of its own opens it; push takes the
+// stream once it's there, and drops the frames meanwhile, as before.
+void AudioOut::retry_aside() {
+    if (retry_) {
+        if (!retry_->done.load(std::memory_order_acquire)) return;
+        const std::unique_ptr<Retry> r = std::move(retry_);
+        r->thread.join();
+        audio_initialized_ = audio_initialized_ || r->initialized;
+        if (r->rejected) rejected_device_id_ = r->rejected;
+        retry_at_ = SDL_GetTicks() + kDeviceCheckMs;
+        if (!r->stream) {
+            retrying_quietly_ = true;
+            return;
+        }
+        if (!adopt(r->stream, r->id, r->channels)) retrying_quietly_ = true;
+        return;
+    }
+    auto r = std::make_unique<Retry>();
+    r->device = device_, r->rate = rate_, r->channels = channels_, r->quiet = retrying_quietly_;
+    r->initialized = audio_initialized_, r->default_first = fallback_on_retry_;
+    fallback_on_retry_ = false;
+    Retry* job = r.get();
+    try {
+        r->thread = std::thread([job] { job->run(); });
+    } catch (const std::system_error&) {  // no thread to be had: the old way
+        retry_at_ = SDL_GetTicks() + kDeviceCheckMs;
+        fallback_on_retry_ = job->default_first;
+        open(false);
+        return;
+    }
+    retry_ = std::move(r);
+}
+
+void AudioOut::Retry::run() {
+    if (!initialized) {
+        const std::lock_guard lock(audio_subsystem_mutex);
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            done.store(true, std::memory_order_release);
+            return;
+        }
+        initialized = true;
+    }
+    const auto attempt = [&](SDL_AudioDeviceID which) {
+        uint32_t ch = channels;
+        if (SDL_AudioStream* made = make_stream(which, false, rate, ch, true)) {
+            stream = made, id = which, channels = ch;
+            return true;
+        }
+        return false;
+    };
+    const SDL_AudioDeviceID system_default = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+    if (!(default_first && attempt(system_default))) {
+        bool opened = false;
+        if (!device.empty())
+            if (const SDL_AudioDeviceID named = find_playback_device(device)) {
+                opened = attempt(named);
+                if (!opened) rejected = named;
+            }
+        if (!opened && !default_first) attempt(system_default);
+    }
+    done.store(true, std::memory_order_release);
+}
+
 AudioOut::~AudioOut() {
+    if (retry_) {
+        retry_->thread.join();
+        if (retry_->stream) SDL_DestroyAudioStream(retry_->stream);
+        audio_initialized_ = audio_initialized_ || retry_->initialized;
+        retry_.reset();
+    }
     close_device();
     if (audio_initialized_) {
         const std::lock_guard lock(audio_subsystem_mutex);
@@ -199,6 +319,7 @@ void AudioOut::prepare_catch_up(uint64_t frames) {
     if (queued < 0) { failed(); return; }
     if (!SDL_ClearAudioStream(stream_) || !SDL_SetAudioStreamFrequencyRatio(stream_, 1.0f)) { failed(); return; }
     dropped_ += uint32_t(queued) / (channels_ * uint32_t(sizeof(float)));
+    flowing_ = false;  // (emptied on purpose: not the device running dry)
     ratio_ = 1.0f;
     full_since_ = 0;
 }
@@ -219,7 +340,7 @@ void AudioOut::push(const float* frames, uint32_t count) {
         if (!count) return;
     }
     const uint64_t now = SDL_GetTicks();
-    if (!stream_ && rate_ && now >= retry_at_) open(false);
+    if (!stream_ && rate_ && (now >= retry_at_ || retry_)) retry_aside();
     if (stream_ && !device_.empty() && now >= next_device_check_) {
         next_device_check_ = now + kDeviceCheckMs;
         if (selected_device_id_) {
@@ -253,6 +374,27 @@ void AudioOut::push(const float* frames, uint32_t count) {
     } else full_since_ = 0;
     if (count > room) dropped_ += count - room, frames += size_t(count - room) * channels_, count = room;
     if (!count) return;
+    // The device ran out of sound (a slow computer, a mixer held up): a few
+    // times in a short while, the cushion grows, so the crackle doesn't go on
+    // for as long as the game is played.
+    if (flowing_ && queued_frames == 0) {
+        if (now - dry_since_ > kDryWindowMs) dry_since_ = now, dries_ = 0;
+        if (++dries_ >= kDryTimes && grown_ms_ < kMostGrownMs) {
+            grown_ms_ += kGrowMs;
+            dries_ = 0;
+            target_frames_ = std::max(rate_ * (kCushionMs + grown_ms_) / 1000, 1u);
+            std::printf("qilin_run: the sound device ran short; keeping %u ms of sound queued for it\n", kCushionMs + grown_ms_);
+        }
+    }
+    flowing_ = true;
+    if (fade_in_) {
+        faded_.assign(frames, frames + size_t(count) * channels_);
+        for (uint32_t i = 0; i < count && fade_in_; ++i, --fade_in_) {
+            const float g = 1.0f - float(fade_in_) / float(kFade + 1);
+            for (uint32_t ch = 0; ch < channels_; ++ch) faded_[size_t(i) * channels_ + ch] *= g;
+        }
+        frames = faded_.data();
+    }
     if (!SDL_PutAudioStreamData(stream_, frames, int(size_t(count) * channels_ * sizeof(float)))) {
         dropped_ += count; failed(); return;
     }

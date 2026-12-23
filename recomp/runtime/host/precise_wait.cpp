@@ -56,7 +56,19 @@ void precise_wait_until(Clock::time_point t) {
         if (raised) SetThreadPriority(self, was);
     }
 #else
-    if (Clock::now() < t - kSpin) std::this_thread::sleep_until(t - kSpin);
+    // Asleep until a little before it, then looking at the clock: from twice
+    // as long before as sleeps have lately ended late, 0.2 to 2 ms. Off
+    // Windows they mostly end within a tenth of a millisecond, and 2 ms of
+    // looking each frame was an eighth of a 60 Hz frame's processor time at
+    // full load, on a battery too. A sleep that ends later counts at once;
+    // one that ends sooner is followed over some 16 waits.
+    static thread_local microseconds spin = duration_cast<microseconds>(kSpin);
+    if (const auto wake = t - spin; Clock::now() < wake) {
+        std::this_thread::sleep_until(wake);
+        const auto late = duration_cast<microseconds>(Clock::now() - wake);
+        const auto need = std::clamp(2 * late, microseconds(200), duration_cast<microseconds>(kSpin));
+        spin = need > spin ? need : spin - (spin - need) / 16;
+    }
     while (Clock::now() < t) std::this_thread::yield();
 #endif
 }

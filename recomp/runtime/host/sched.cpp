@@ -151,6 +151,7 @@ struct Thread {
 struct State {
     std::mutex mu;
     std::condition_variable clock_cv;
+    Clock::time_point clock_until = Clock::time_point::min();  // what the clock thread waits for (min while it doesn't)
     std::vector<std::unique_ptr<Thread>> threads;
     Thread* current = nullptr;   // holding the processor
     Thread* prompt = nullptr;    // a frame's wait just over (pace_until): next at its priority
@@ -275,13 +276,21 @@ void dispatch() {
     }
 }
 
+// The clock thread woken before its next tick only if it has something to
+// do by then: an end sooner than what it waits for, or a DPC to run on an
+// idle processor. (Every switch woke it, twice: two system calls and another
+// thread at the scheduler's lock, to find nothing due. The lock is held.)
+void wake_clock(Clock::time_point due = Clock::time_point::max()) {
+    if (due < s().clock_until || (!s().current && !s().dpcs.empty())) s().clock_cv.notify_one();
+}
+
 void make_ready(Thread* t) {
     if (t->terminated || t->ready || t->running || t->suspend) return;
     s().ready[t->priority].push_back(t);
     t->ready = true;
     if (!s().current) dispatch();
     else if (t->priority > s().current->priority) request_preempt();
-    s().clock_cv.notify_one();
+    wake_clock();
 }
 
 void idle_advance(std::unique_lock<std::mutex>& lk);
@@ -296,7 +305,7 @@ void switch_out(Thread* me, std::unique_lock<std::mutex>& lk) {
         dispatch();
     }
     if (clock::is_virtual() && !s().current) idle_advance(lk);
-    s().clock_cv.notify_one();
+    wake_clock(me->waiting ? me->deadline : Clock::time_point::max());
     me->cv.wait(lk, [&] { return me->running; });
     set_current(&(me == s().threads.front().get() ? mc() : me->ctx));
 }
@@ -597,8 +606,13 @@ Clock::time_point next_wait_or_timer() {
     return next;
 }
 
+// Under the settings menu KeTickCount stands still and the game with it, so
+// the clock has only the waits and timers to keep: a look every 10 ms rather
+// than each millisecond lets a laptop's processor rest (a sleep of the
+// computer's, over seconds, still shows).
 Clock::time_point next_clock_deadline() {
-    return std::min(s().next_ms + std::chrono::milliseconds(1), next_wait_or_timer());
+    const bool resting = !clock::is_virtual() && game_clock_paused();
+    return std::min(s().next_ms + std::chrono::milliseconds(resting ? 10 : 1), next_wait_or_timer());
 }
 
 // Virtual time: when preempt() next has work (see g_due).
@@ -628,7 +642,9 @@ void idle_advance(std::unique_lock<std::mutex>& lk) {
 void clock_thread() {
     std::unique_lock lk(s().mu);
     for (;;) {
-        s().clock_cv.wait_until(lk, next_clock_deadline());
+        s().clock_until = next_clock_deadline();
+        s().clock_cv.wait_until(lk, s().clock_until);
+        s().clock_until = Clock::time_point::min();
         process_time(lk, clock::now());
     }
 }
@@ -1001,7 +1017,7 @@ bool arm_timer(rt::Context& c, uint32_t timer, int64_t due, State::Timer state) 
     rt::st64(mem(c), timer + 0x10, state.due, 0);
     st(c, timer + 0x20, state.dpc);
     st(c, timer + 0x24, state.period);
-    s().clock_cv.notify_one();
+    wake_clock(time::deadline(s().start, state.due));
     return already_armed;
 }
 
@@ -1377,7 +1393,7 @@ uint32_t yield(bool any_priority) {
     me->irql = irql();
     if (r->priority < me->priority && !s().dpc_running) run(r);  // (dispatch would pick the caller again)
     else dispatch();
-    s().clock_cv.notify_one();
+    wake_clock();
     me->cv.wait(lk, [&] { return me->running; });
     set_current(&(me == s().threads.front().get() ? mc() : me->ctx));
     return kStatusSuccess;
@@ -1488,7 +1504,7 @@ void ke_insert_queue_dpc(rt::Context& c) {
     st(c, dpc + 0x18, arg(c, 2));
     s().dpcs.push_back(dpc);
     request_preempt();
-    s().clock_cv.notify_one();
+    wake_clock();
     ret(c, 1, 12);
 }
 // BOOLEAN KeRemoveQueueDpc(PRKDPC) (137)
