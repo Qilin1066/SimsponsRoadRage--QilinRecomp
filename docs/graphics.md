@@ -170,7 +170,7 @@ The game's engine is Radical's Pure3D (the XBE has RTTI: `cRenderEngine`, `GameL
 
 ### Draw distance
 
-**F1 → Game → Draw distance** scales Road Rage’s camera far plane from 1× to 16×. The perspective setup and the point and bounds visibility tests use the same distance.
+**F1 → Game → Draw distance** scales Road Rage’s camera far plane from 1× to 16×. The perspective setup and the point and bounds visibility tests use the same distance. The night cheat keeps the game's own distance: it gives the race's camera a far plane of 400 instead of 20,000 (`0x45E02`), past which its fog is black, and further only brought back the clouds, which have no fog, white in a black sky.
 
 ### The projections
 SetFOV's cameras are the only 3D views. The Pure3D context's projection builder (`0x139F50`) has three kinds (`SetProjectionType`, `0x13DD20`, context vtable `0x1D46A0` slot `0x4C`; near, far, fov and aspect by slot `0x5C`, `0x13DDC0`):

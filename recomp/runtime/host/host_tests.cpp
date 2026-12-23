@@ -2218,6 +2218,9 @@ int main() {
 
     {
         Guest g;
+        g.ram = std::make_unique<uint8_t[]>(0x300000);  // up to the game's cheats
+        g.c.mem = g.ram.get();
+        g.c.mem_size = 0x300000;
         platform::Settings settings;
         host::D3dConfig cfg;
         cfg.settings = &settings;
@@ -2232,6 +2235,12 @@ int main() {
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
         host::road_rage_distance_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
+        host::road_rage_distance_end(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
+        // At night the game's own far plane, where its fog ends, stays.
+        g.put32(0x207B8C, 8);
+        host::road_rage_distance_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
         host::road_rage_distance_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
     }

@@ -152,9 +152,15 @@ bool is_road_rage_distance_hook(uint32_t address) {
     return address && (address == point || address == bounds || address == apply);
 }
 
+// The game's cheats in force, bits of its state object (0x207918, +0x274): 8
+// is night. It gives the race's camera a far plane of 400 instead of 20,000
+// (0x45E02), past which its fog is black: further only brings back the
+// clouds, which have no fog, white in a black sky.
+constexpr uint32_t kCheats = 0x207B8C, kCheatNight = 8;
+
 void road_rage_distance_begin(rt::Context& c) {
     const auto* settings = d3d_config().settings;
-    if (!settings || settings->draw_distance == 1) {
+    if (!settings || settings->draw_distance == 1 || (rt::ld32(rt::Mem{c.mem, c.mem_size}, kCheats, 0) & kCheatNight)) {
         if (!g_road_rage_distances.empty()) g_road_rage_distances.push_back({0, 0, 0});
         return;
     }
