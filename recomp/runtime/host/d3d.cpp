@@ -2147,7 +2147,7 @@ bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& p
 // into and out of a race, 0x20 the race, 0x40 paused, 0x1000 Mission Over. Its
 // code tests 0x13F0 for "in the game" (0x69AB9). The race's map alone doesn't
 // tell: the game has a code that hides it, and the HUD went to the middle.
-constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210;
+constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageFrontEnd = 0xC, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210;
 bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
     if (d.race_now || d.race_before) return false;
     return g_d3d_addresses != &kRoadRageD3d || !(ld(c, kRoadRageContext) & in_game);
@@ -6233,6 +6233,12 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         const float vx = float(ld(c, vp)), vy = float(ld(c, vp + 4));
         viewport = {vx, vx + float(ld(c, vp + 8)), vy, vy + float(ld(c, vp + 12))};
         if (d.split_now == hud::Split::None) d.split_now = hud::split_of(viewport, float(target_w), float(target_h));
+        // The page after a head-to-head: the last frame's split was the race's,
+        // and with it its "Loading..." was placed at the side, as the HUD is,
+        // for one frame.
+        if (d.split_now == hud::Split::None && d.split_before != hud::Split::None &&
+            (ld(c, kRoadRageContext) & kRoadRageFrontEnd) && !(ld(c, kRoadRageContext) & kRoadRageInGame))
+            d.split_before = hud::Split::None, d.race_before = false;
     }
 
     // The draw's state, translated (translate_state): the draw before's

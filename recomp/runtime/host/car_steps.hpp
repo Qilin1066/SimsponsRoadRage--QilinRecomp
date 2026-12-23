@@ -1,0 +1,38 @@
+// Road Rage's cars and traffic: what their update applies once an update,
+// however short the update is, made to go by its length (game_hooks.cpp).
+//
+// The game's loop steps up to 16 ms and a millisecond more (18 at the
+// console's rate), and the cars' physics divides that into updates of its own
+// of at most about 8.5 ms (0x9EF30): two of 8 or 8.5, or three of 6. A frame
+// shorter than the console's is an update by itself, or two: 8 ms at 120
+// frames a second, 4 and 5 at 240. The traffic, on its rails, takes the
+// frame's step whole.
+#pragma once
+#include <cmath>
+#include <cstdint>
+
+namespace qilin::host::car_steps {
+
+inline constexpr uint32_t kShortestConsoleStep = 15;  // ms: a frame this long is the console's own, and nothing is changed
+inline constexpr float kConsoleUpdate = 0.008f;       // s: the console's usual update
+
+// How many of the console's updates one of `update` seconds is.
+inline float share(float update) { return update > 0.0f && update < kConsoleUpdate ? update / kConsoleUpdate : 1.0f; }
+
+// What is multiplied by `factor` once an update: the factor for one of
+// `update` seconds, so that as much is left after the same time.
+inline float decay(float factor, float update) {
+    const float s = share(update);
+    return s == 1.0f ? factor : std::pow(factor, s);
+}
+
+// The speed of a traffic car close behind another: its update has just taken
+// it from `before` to `after`, a share of it that goes by the distance, once a
+// frame of `step` ms. What a frame this short leaves of it; as it is on the
+// console's frames, and when it was stopped or turned back.
+inline float following(float before, float after, uint32_t step) {
+    if (step >= kShortestConsoleStep || !(before > 0.0f) || !(after > 0.0f) || after >= before) return after;
+    return before * std::pow(after / before, float(step) / 16.0f);
+}
+
+}  // namespace qilin::host::car_steps
