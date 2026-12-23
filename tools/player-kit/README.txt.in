@@ -89,7 +89,10 @@ saves, below), to send with a report of something drawn wrong.
 
 Saves and settings are kept in %LOCALAPPDATA%\qilin\@GAME@ (the settings
 in roadrage.ini, which can be edited by hand too), with the disc folder you
-chose and the build's cache of compiled files (build-cache).
+chose and the build's cache of compiled files (build-cache). Each other
+game has its own folder beside that one: crash-tag-team-racing,
+dark-summit, scarface, and hit-and-run for both releases of Hit & Run,
+which share their saves.
 
 Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history\partition1\<relative file>\1.bin through

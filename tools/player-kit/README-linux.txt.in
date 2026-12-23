@@ -18,6 +18,15 @@ locally on first use. For an image split in parts (.1.iso and .2.iso, or .001,
 .002 ...), keep the parts in one folder and choose the first. Unpack a
 .zip, .7z, .rar, CSO, CCI or CHD to an ISO first.
 
+The launcher also builds these games, each from your own disc (an image or
+an extracted folder with default.xbe and the rest of the disc's files):
+
+  Crash Tag Team Racing           USA, VU-065
+  Dark Summit                     USA, TQ-004
+  The Simpsons: Hit & Run         PAL, VU-021 (version 2)
+  The Simpsons: Hit & Run         USA/Japan, VU-021 (version 1)
+  Scarface: The World Is Yours    USA/Europe, VU-063
+
 This is an unofficial fan project. It is not affiliated with, authorised or
 endorsed by Electronic Arts, Fox Interactive, Radical Entertainment, 20th
 Century Studios, Gracie Films or Microsoft. The Simpsons, Xbox and the other
@@ -48,7 +57,8 @@ download folder), and Play starts the game straight away. After an update
 it builds the game again first, recompiling only what changed.
 
 The game's output is in work/run.log and work/run-errors.log, and the
-build's in work/build.log. Send them when reporting a problem.
+build's in work/build.log (the other games': in work/<the game's folder>/).
+Send them when reporting a problem.
 
 Needs: a 64-bit Linux on x86-64 (the linux-x86_64 download) or ARM64 (the
 linux-arm64 download) with glibc 2.35 or later (Ubuntu 22.04, Debian 12,
@@ -99,7 +109,10 @@ saves, below), to send with a report of something drawn wrong.
 
 Saves and settings are kept in ~/.local/share/qilin/@GAME@ (or
 $XDG_DATA_HOME/qilin/@GAME@; the settings in roadrage.ini), with the disc
-folder you chose and the build's cache of compiled files (build-cache).
+folder you chose and the build's cache of compiled files (build-cache). Each
+other game has its own folder beside that one: crash-tag-team-racing,
+dark-summit, scarface, and hit-and-run for both releases of Hit & Run, which
+share their saves.
 
 Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history/partition1/<relative file>/1.bin through
