@@ -2069,9 +2069,15 @@ hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t
     }
     group = hud::text_line(hud::grown(group, d.flat_before, float(width), float(height)), d.flat_before, float(width), float(height));
     const float squeeze = d.config.native_aspect / d.aspect;
+    const float share = hud::mission_corner_share(r, group, d.flat_before, float(width), float(height));
+    if (share >= 0.0f) group = hud::mission_corner(float(width), float(height));
+    hud::Offset offset;
     if (s && s->hud_placement == platform::Settings::HudPlacement::Custom)
-        return hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
-    return hud::native_margin_offset(group, float(width), float(height), squeeze);
+        offset = hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
+    else
+        offset = hud::native_margin_offset(group, float(width), float(height), squeeze);
+    if (share >= 0.0f) offset.x *= share, offset.y *= share;
+    return offset;
 }
 
 // The HUD placement "custom" (the settings menu's HUD section): Road Rage's

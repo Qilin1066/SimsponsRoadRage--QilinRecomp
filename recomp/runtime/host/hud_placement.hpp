@@ -250,6 +250,35 @@ inline Offset native_margin_offset(const Rect& group, float width, float height,
     return {(edge - width * 0.5f) * (1.0f - squeeze), 0};
 }
 
+// Hit & Run's mission corner: the objective's icon at the top left, and right
+// of it the count, the clock or the bar, which come and go. The icon also
+// stands on the message's box at the bottom, in the middle of a wide picture,
+// and flies up from there.
+inline Rect mission_corner(float width, float height) { return {0.17f * width, 0.43f * width, 0.08f * height, 0.28f * height}; }
+
+// How much of that corner's offset a piece of it takes: all of it at the top,
+// none on the message's box, and in between for the icon on its way (from half
+// way down, below the words that can stand under it). Below 0
+// for a piece of anything else. `group` is the piece's own group, `before` the
+// last frame's pieces. The pieces were grouped by what stood near them, and
+// the count and the clock jumped as the icon flew past.
+inline float mission_corner_share(const Rect& r, const Rect& group, std::span<const Rect> before, float width, float height) {
+    if (r[0] < 0.14f * width || group[1] > 0.6f * width) return -1.0f;  // (a line across the middle, the box)
+    if (r[1] <= 0.45f * width && r[3] <= 0.5f * height) return 1.0f;
+    const auto icon = [&](const Rect& p) { return usable(p, width, height) && p[0] >= 0.14f * width && p[1] <= 0.285f * width; };
+    if (!icon(r)) return -1.0f;
+    // The icon is drawn in tiles: all go by the middle of the whole.
+    const float gap = 0.02f * height;
+    float top = r[2], bottom = r[3];
+    bool found = false;
+    for (const Rect& p : before) {
+        if (!icon(p) || p[2] > r[3] + 0.2f * height || p[3] < r[2] - 0.2f * height) continue;
+        if (!found) top = p[2], bottom = p[3], found = true;
+        else if (p[2] <= bottom + gap && p[3] >= top - gap) top = std::min(top, p[2]), bottom = std::max(bottom, p[3]);
+    }
+    return std::clamp((0.72f - 0.5f * (top + bottom) / height) / (0.72f - 0.5f), 0.0f, 1.0f);
+}
+
 // The two Scrooby letterbox polygons span the native screen and slide in
 // from outside it. Include the sliver left by their off-screen position.
 inline bool cinematic_bar_extent(const Rect& r, float width, float height) {

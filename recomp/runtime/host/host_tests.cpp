@@ -2526,6 +2526,24 @@ int main(int argc, char** argv) {
         const Rect line = host::hud::text_line(hud_pieces[0], hud_pieces, 720, 480);
         CHECK((line == Rect{55, 675, 224, 260}));
         CHECK(host::hud::text_line(hud_pieces[2], hud_pieces, 720, 480) == hud_pieces[2] && host::hud::text_line(hud_pieces[3], hud_pieces, 720, 480) == hud_pieces[3]);
+        // Hit & Run's mission corner: the icon, the count and the clock move as
+        // one, and the icon on its way from the message's box moves over evenly,
+        // its tiles together.
+        const auto share = [](const Rect& r, std::span<const Rect> before) {
+            const Rect group = host::hud::text_line(host::hud::grown(r, before, 720, 480), before, 720, 480);
+            return host::hud::mission_corner_share(r, group, before, 720, 480);
+        };
+        const std::array<Rect, 4> at_top = {{{122, 185, 30, 84}, {122, 185, 84, 120}, {208, 283, 46, 91}, {207, 283, 107, 135}}};
+        for (const Rect& r : at_top) CHECK(share(r, at_top) == 1.0f && share(r, {}) == 1.0f);
+        const std::array<Rect, 4> flying = {{{122, 185, 232, 286}, {122, 185, 286, 322}, {208, 283, 46, 91}, {207, 283, 107, 135}}};
+        CHECK((share({122, 185, 205, 259}, flying) == share({122, 185, 259, 295}, flying) && share({122, 185, 205, 259}, flying) > 0.4f &&
+               share({122, 185, 205, 259}, flying) < 0.7f && share(flying[2], flying) == 1.0f));
+        CHECK((share({122, 185, 348, 402}, {}) == 0.0f && share({122, 185, 402, 438}, {}) == 0.0f));
+        CHECK((share(hud_pieces[0], hud_pieces) < 0 && share(hud_pieces[1], hud_pieces) < 0 && share(hud_pieces[3], hud_pieces) < 0));
+        const std::array<Rect, 2> under = {{{137, 175, 161, 186}, {137, 221, 186, 212}}};  // two lines under the icon
+        CHECK(share(under[0], under) == 1.0f && share(under[1], under) == 1.0f);
+        const std::array<Rect, 2> failed = {{{190, 330, 50, 80}, {345, 530, 50, 80}}};  // a line across the middle, at the top
+        CHECK(share(failed[0], failed) < 0);
         const std::array<Rect, 2> portrait = {{{123, 160, 38, 110}, {160, 185, 38, 110}}};
         for (const float k : {1.0f, 0.75f, 0.5f}) {
             const auto a = host::hud::corner_inset(portrait[0], portrait, 720, 480, k, 5, 5);
