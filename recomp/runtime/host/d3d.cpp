@@ -6233,16 +6233,16 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         const float vx = float(ld(c, vp)), vy = float(ld(c, vp + 4));
         viewport = {vx, vx + float(ld(c, vp + 8)), vy, vy + float(ld(c, vp + 12))};
         if (d.split_now == hud::Split::None) d.split_now = hud::split_of(viewport, float(target_w), float(target_h));
-    }
-
-    // The draw's state, translated (translate_state): the draw before's
-    // translation when all it is made from is as it was then (StateInputs;
         // The page after a head-to-head: the last frame's split was the race's,
         // and with it its "Loading..." was placed at the side, as the HUD is,
         // for one frame.
         if (d.split_now == hud::Split::None && d.split_before != hud::Split::None &&
             (ld(c, kRoadRageContext) & kRoadRageFrontEnd) && !(ld(c, kRoadRageContext) & kRoadRageInGame))
             d.split_before = hud::Split::None, d.race_before = false;
+    }
+
+    // The draw's state, translated (translate_state): the draw before's
+    // translation when all it is made from is as it was then (StateInputs;
     // a run of draws of one material, one car's parts), else made again, as
     // GBTGhoulies' cbac697 has it. The textures are bound at every draw: they
     // are the same kind as before, but not necessarily the same, and their
