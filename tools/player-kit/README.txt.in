@@ -86,6 +86,9 @@ F11 or Alt+Enter: full screen. The window can be resized: the picture keeps
 its shape.
 F9: a capture of the next few frames (the captures folder beside your
 saves, below), to send with a report of something drawn wrong.
+F12: a screenshot (the screenshots folder beside your saves).
+Two players with one controller: on the menu's Controls page, set "The
+keyboard is" to Player 2.
 
 Saves and settings are kept in %LOCALAPPDATA%\qilin\@GAME@ (the settings
 in roadrage.ini, which can be edited by hand too), with the disc folder you

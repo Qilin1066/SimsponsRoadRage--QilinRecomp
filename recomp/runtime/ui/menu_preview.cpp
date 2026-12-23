@@ -5,11 +5,16 @@
 // and it reads and writes the real settings file.
 //
 //   qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]
+//                      [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S]
+//                      [--press KEY,KEY,...] [--shot FILE.png]
 //
 // --frames N stops after N frames (for checks without a person);
 // --open-menu opens the menu at start, as F1 would; --hidden never shows the
 // window (ctest's run: drawn and presented all the same, nothing on screen,
-// the focus left where it is).
+// the focus left where it is). For pictures of the pages without a screen:
+// --size is the window's, --page and --scroll what is open and how far down,
+// --screen-scale a dense screen's (1.5: Windows' 150%), --press keys pressed
+// one after another (SDL's names, "Alt+Return"; leave: another window takes the focus), --shot the last frame saved, menu and all.
 #include <SDL3/SDL.h>
 
 #include <chrono>
@@ -62,6 +67,8 @@ void apply(gfx::Renderer& r, platform::Input& input, const platform::Settings& s
     input.set_rumble(s.rumble);
     input.set_rumble_strength(s.rumble_strength);
     input.set_stick_deadzone(s.stick_deadzone);
+    input.set_stick_sensitivity(s.stick_sensitivity);
+    input.set_keyboard_port(s.keyboard_player - 1);
 }
 
 // A test card: colour bars, a grey ramp, a border at the frame's edge and a
@@ -94,16 +101,35 @@ int main(int argc, char** argv) {
     std::filesystem::path folder = platform::default_data_folder();
     long frames = -1;
     bool open_menu = false, hidden = false;
-    int gpu = -1;
+    int gpu = -1, page = -1, width = 0, height = 0;
+    float scroll = -1, screen_scale = 0;
+    std::string shot;
+    std::vector<std::string> presses;
     for (int k = 1; k < argc; ++k) {
         const std::string a = argv[k];
         if (a == "--data-dir" && k + 1 < argc) folder = qilin::native_path(argv[++k]);
         else if (a == "--frames" && k + 1 < argc) frames = std::atol(argv[++k]);
         else if (a == "--gpu" && k + 1 < argc) gpu = std::atoi(argv[++k]);
-        else if (a == "--open-menu") open_menu = true;
+        else if (a == "--page" && k + 1 < argc) page = std::atoi(argv[++k]);
+        else if (a == "--scroll" && k + 1 < argc) scroll = float(std::atof(argv[++k]));
+        else if (a == "--screen-scale" && k + 1 < argc) screen_scale = float(std::atof(argv[++k]));
+        else if (a == "--shot" && k + 1 < argc) shot = argv[++k];
+        else if (a == "--size" && k + 1 < argc) {
+            const std::string size = argv[++k];
+            const size_t x = size.find('x');
+            width = std::atoi(size.c_str()), height = x == std::string::npos ? 0 : std::atoi(size.c_str() + x + 1);
+        } else if (a == "--press" && k + 1 < argc) {
+            const std::string list = argv[++k];
+            for (size_t at = 0; at <= list.size();) {
+                const size_t end = std::min(list.find(',', at), list.size());
+                presses.push_back(list.substr(at, end - at));
+                at = end + 1;
+            }
+        } else if (a == "--open-menu") open_menu = true;
         else if (a == "--hidden") hidden = true;
         else {
-            std::fprintf(stderr, "usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]\n");
+            std::fprintf(stderr, "usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]\n"
+                                 "  [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S] [--press KEY,KEY,...] [--shot FILE.png]\n");
             return 2;
         }
     }
@@ -118,6 +144,10 @@ int main(int argc, char** argv) {
     if (!window) {
         std::fprintf(stderr, "qilin_menu_preview: no window: %s\n", why.c_str());
         return 77;  // nothing to show it on: skipped, not failed
+    }
+    if (width > 0 && height > 0) {
+        SDL_SetWindowSize(window->sdl(), width, height);
+        SDL_SyncWindow(window->sdl());
     }
     platform::Input input;
     if (input.start()) input.add_mappings(folder / "gamecontrollerdb.txt");
@@ -147,6 +177,26 @@ int main(int argc, char** argv) {
     apply(*renderer, input, settings, shape());
 
     std::unique_ptr<ui::Menu> menu;
+    // A key's press or release, in this window's queue alone.
+    const auto key_event = [&](std::string name, bool down) {
+        const bool alt = name.starts_with("Alt+");
+        if (alt) name.erase(0, 4);
+        SDL_Event e;
+        std::memset(&e, 0, sizeof e);
+        if (name == "leave") {  // (the window's focus: lost, then back)
+            e.type = down ? SDL_EVENT_WINDOW_FOCUS_LOST : SDL_EVENT_WINDOW_FOCUS_GAINED;
+            e.window.windowID = SDL_GetWindowID(window->sdl());
+            SDL_PushEvent(&e);
+            return;
+        }
+        e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+        e.key.scancode = SDL_GetScancodeFromName(name.c_str());
+        e.key.key = SDL_GetKeyFromScancode(e.key.scancode, SDL_KMOD_NONE, false);
+        e.key.down = down;
+        e.key.mod = alt ? SDL_KMOD_LALT : SDL_KMOD_NONE;
+        e.key.windowID = SDL_GetWindowID(window->sdl());
+        SDL_PushEvent(&e);
+    };
     auto last = std::chrono::steady_clock::now();
     for (uint64_t frame = 0; frames < 0 || frame < uint64_t(frames); ++frame) {
         if (menu) window->pump(&input, [&](const SDL_Event& e) { return menu->handle(e); });
@@ -156,9 +206,20 @@ int main(int argc, char** argv) {
             if (menu && menu->open()) menu->close_and_save();
             break;
         }
+        // (From the tenth frame, one every six: pressed for three.)
+        if (const uint64_t at = frame - 10; menu && frame >= 10 && at / 6 < presses.size() && at % 3 == 0)
+            key_event(presses[size_t(at / 6)], at % 6 == 0);
         draw_card(*renderer, frame);
         if (menu) menu->tick();
         renderer->present();
+        if (!shot.empty() && frames > 0 && frame + 1 == uint64_t(frames)) {
+            uint32_t pw = 0, ph = 0;
+            window->pixel_size(&pw, &ph);
+            if (!gfx::write_png(shot, renderer->read_presented(pw, ph, true))) {
+                std::fprintf(stderr, "qilin_menu_preview: can't write %s\n", shot.c_str());
+                return 5;
+            }
+        }
         const auto now = std::chrono::steady_clock::now();
         if (menu && settings.performance_overlay)
             menu->frame_shown(std::chrono::duration<double, std::milli>(now - last).count(), {"the menu's preview: a test card, no game"});
@@ -173,16 +234,8 @@ int main(int argc, char** argv) {
                 return 4;
             }
             menu = std::move(m);
-            if (open_menu) {
-                SDL_Event e;
-                std::memset(&e, 0, sizeof e);
-                e.type = SDL_EVENT_KEY_DOWN;
-                e.key.key = SDLK_F1;
-                e.key.scancode = SDL_SCANCODE_F1;
-                e.key.down = true;
-                e.key.windowID = SDL_GetWindowID(window->sdl());
-                SDL_PushEvent(&e);
-            }
+            menu->preview_view(page, scroll, screen_scale);
+            if (open_menu) key_event("F1", true);
         }
         if (!settings.vsync) std::this_thread::sleep_for(std::chrono::milliseconds(4));  // unpaced otherwise: this is a preview
     }

@@ -91,6 +91,9 @@ language. On a Mac keyboard F1 may need the fn key. Option+Return, F11, or
 the window's green button: full screen. F3: a frame rate counter.
 F9: a capture of the next few frames (the captures folder beside your
 saves, below), to send with a report of something drawn wrong.
+F12: a screenshot (the screenshots folder beside your saves).
+Two players with one controller: on the menu's Controls page, set "The
+keyboard is" to Player 2.
 
 Saves and settings are kept in ~/Library/Application
 Support/qilin/@GAME@ (the settings in roadrage.ini), with the disc folder

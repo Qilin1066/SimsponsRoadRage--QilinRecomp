@@ -97,8 +97,18 @@ struct Settings {
     // How much of each stick's travel from the centre reads as the centre,
     // 0-50 percent, the rest stretched over the whole range; 0: the game's own only.
     uint32_t stick_deadzone = 0;
+    // How fast the sticks answer, 50-200 percent (100: as they are); a full
+    // push stays a full push (input.hpp, stick_response).
+    uint32_t stick_sensitivity = 100;
+    // The player the keyboard is, 1-4: 1 with the controller there, or
+    // another (while controller 1 is connected), so two can share one
+    // controller and the keyboard.
+    uint32_t keyboard_player = 1;
     std::vector<std::string> keys[kControlCount];  // SDL's key names ("Space", "W")
     PadMap pad = default_pad_map();                // the controllers' (pad_a = a ... in the file)
+    // The game pauses by itself, under the settings menu, when the window
+    // loses the focus or controller 1 is unplugged.
+    bool auto_pause = false;
     // [sound]
     uint32_t volume = 100;             // 0-100
     bool mute_unfocused = false;       // silent while another window has the focus

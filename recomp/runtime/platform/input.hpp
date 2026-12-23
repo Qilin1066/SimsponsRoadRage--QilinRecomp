@@ -11,7 +11,10 @@
 // Controllers take the lowest free port as they connect, and keep it until
 // they're removed. The keyboard also drives port 1 (index 0): merged with
 // the controller there, and on its own when no controller is connected, so
-// the game can be played without one.
+// the game can be played without one. The settings can give it to another
+// port, for two players sharing one controller and the keyboard: it is that
+// port's controller for as long as port 1 has a real one (without, port 1
+// would have nothing to play or work the game's menus with).
 //
 // While the game's window lacks the keyboard focus the controllers read as
 // idle and their motors rest: a pad used in another program would otherwise
@@ -74,6 +77,7 @@ public:
     // dead zone), for the settings menu, which otherwise sees only SDL's
     // events. False when there is none (always, off Windows).
     bool direct_pad(uint32_t port, PadState* out) const;
+    bool has_controller(uint32_t port) const;  // a real one, not the keyboard
     uint32_t connected_ports() const;     // bit n: port n has a controller (or the keyboard)
     // A stable identity until the device leaves the port, or zero when absent.
     // Port 1 is always the virtual keyboard and controller combination.
@@ -92,6 +96,14 @@ public:
     // for) and stick dead zone (stick_dead_zone, 0-50 percent).
     void set_rumble_strength(uint32_t percent);
     void set_stick_deadzone(uint32_t percent);
+    void set_stick_sensitivity(uint32_t percent);  // stick_response, 50-200
+    // The port (from 0) the keyboard plays while port 1 has a controller.
+    void set_keyboard_port(uint32_t port) { keyboard_port_ = port < kPorts ? port : 0; }
+    uint32_t keyboard_port() const;  // the one it plays now
+    // Every controller's motors run for a moment at the settings' strength,
+    // paused or not: how strong that is, felt from the settings menu.
+    // keep_rumbling ends it.
+    void try_rumble();
     bool focused() const { return focused_; }  // the window has the keyboard focus (always, with no window)
     // The motors stopped and what the game asked for forgotten (the end):
     // they start again when the game sets them.
@@ -129,7 +141,9 @@ private:
     mutable std::array<std::atomic<bool>, kPorts> wait_release_{};  // hold_until_released, until each port's are
     void apply_rumble(uint32_t port, bool again = false);  // the motors to what's asked (now resting or not)
     bool focused_ = true;  // the window has the keyboard focus (true with no window)
-    uint32_t rumble_strength_ = 100, stick_deadzone_ = 0;
+    uint32_t rumble_strength_ = 100, stick_deadzone_ = 0, stick_sensitivity_ = 100;
+    uint32_t keyboard_port_ = 0;
+    uint64_t try_until_ = 0;  // try_rumble's end, in SDL's milliseconds (0: none under way)
     std::array<std::vector<int>, kControlCount> keys_;  // SDL scancodes
     PadMap pad_ = default_pad_map();
     std::vector<uint32_t> unused_;  // controllers past the fourth, already said so in the log
@@ -163,5 +177,11 @@ uint32_t pressed_controls(const PadState& s);
 // the centre it reads as the centre; beyond, the rest of its travel is
 // stretched over the whole range, so a stick pushed fully still reads fully.
 void stick_dead_zone(int16_t* x, int16_t* y, uint32_t percent);
+
+// How fast a stick answers: 100 percent as it is, 200 much sooner (a push a
+// quarter of the way reads as half), 50 later (half reads as a quarter), for
+// finer steering. The centre and a full push stay what they are, and so does
+// the direction.
+void stick_response(int16_t* x, int16_t* y, uint32_t percent);
 
 }  // namespace qilin::platform

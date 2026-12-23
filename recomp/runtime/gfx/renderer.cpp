@@ -347,7 +347,12 @@ public:
         out.queue_family = queue_family_;
         out.queue = queue_;
         out.format = uint32_t(swap_format_);
-        out.images = uint32_t(swap_images_.size());
+        // ImGui keeps a set of vertex buffers for each of these, and frees one
+        // that is too small as it comes round again: with two images (low
+        // latency) and three frames on their way, a list opened in the menu
+        // freed the buffers of a frame the GPU was still to draw, and the
+        // device was lost.
+        out.images = std::max(uint32_t(swap_images_.size()), slot_count_ + 1);
         out.min_images = std::max<uint32_t>(2, out.images - 1);
         return true;
     }
@@ -360,7 +365,7 @@ public:
     std::function<void(void*)> overlay_;
     Image read_back_buffer() override { return read(back_buffer()); }
     Image read_shown(uint32_t width, uint32_t height) override;
-    Image read_presented(uint32_t width, uint32_t height) override;
+    Image read_presented(uint32_t width, uint32_t height, bool with_overlay) override;
     Image read_frame_buffer(uint32_t index) override { return index < color_.size() ? read(frame_buffer(index)) : Image{}; }
     void write_frame_buffer(uint32_t index, const Image& image) override { if (index < color_.size()) write(frame_buffer(index), image); }
     void write_frame_buffer_rect(uint32_t index, uint32_t x, uint32_t y, const Image& image) override {
@@ -1142,7 +1147,7 @@ private:
     // picture says) into `view` at (dx, dy, dw × dh), black around it, the
     // menu over it; the image from nothing to `final_layout`.
     void record_present(Target& frame, VkImage image, VkImageView view, VkFormat format, VkExtent2D extent, int32_t dx, int32_t dy, uint64_t dw,
-                        uint64_t dh, VkImageLayout final_layout);
+                        uint64_t dh, VkImageLayout final_layout, bool with_overlay);
     void drop_early_image();
     VkPipeline present_pipeline(VkFormat format, bool smooth, bool crt, uint32_t taps_x = 1, uint32_t taps_y = 1);
     VkBuffer staging_buffer(const void* data, VkDeviceSize bytes);
@@ -3087,7 +3092,7 @@ VkPipeline VulkanRenderer::present_pipeline(VkFormat format, bool smooth, bool c
 void VulkanRenderer::present_through_pass(Target& frame, uint32_t index, int32_t dx, int32_t dy, uint64_t dw, uint64_t dh) {
     const bool timed = times_ && recording_ && slots_[slot_].timed;
     if (timed) vkCmdWriteTimestamp2(cmd_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, times_, slot_ * 4 + 2);
-    record_present(frame, swap_images_[index], swap_views_[index], swap_format_, swap_extent_, dx, dy, dw, dh, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    record_present(frame, swap_images_[index], swap_views_[index], swap_format_, swap_extent_, dx, dy, dw, dh, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, true);
     if (timed) vkCmdWriteTimestamp2(cmd_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, times_, slot_ * 4 + 3), slots_[slot_].timed_present = true;
     submit(present_wait_, rendered_[index]);
 
@@ -3101,7 +3106,7 @@ void VulkanRenderer::present_through_pass(Target& frame, uint32_t index, int32_t
 }
 
 void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView view, VkFormat format, VkExtent2D extent, int32_t dx, int32_t dy,
-                                    uint64_t dw, uint64_t dh, VkImageLayout final_layout) {
+                                    uint64_t dw, uint64_t dh, VkImageLayout final_layout, bool with_overlay) {
     if (!gamma_set_) {
         uint8_t identity[3][256];
         for (int k = 0; k < 3; ++k)
@@ -3193,7 +3198,7 @@ void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView vi
     const VkRect2D scissor{{dx, dy}, {uint32_t(dw), uint32_t(dh)}};
     vkCmdSetScissor(cmd_, 0, 1, &scissor);
     vkCmdDraw(cmd_, 3, 1, 0, 0);
-    if (overlay_ && final_layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {  // the menu over it, on the whole window
+    if (overlay_ && with_overlay) {  // the menu over it, on the whole window
         const VkViewport whole{0, 0, float(extent.width), float(extent.height), 0, 1};
         vkCmdSetViewport(cmd_, 0, 1, &whole);
         const VkRect2D all{{0, 0}, extent};
@@ -3210,7 +3215,7 @@ void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView vi
 // The front buffer as the present pass shows it in a window of width ×
 // height, without one: an image of the window's format (B8G8R8A8 with no
 // window yet) drawn as present_through_pass draws, read back.
-Image VulkanRenderer::read_presented(uint32_t width, uint32_t height) {
+Image VulkanRenderer::read_presented(uint32_t width, uint32_t height, bool with_overlay) {
     if (width == 0 || height == 0 || width > std::min(16384u, max_image_2d_) || height > std::min(16384u, max_image_2d_)) return {};
     end_pass(EndWhy::Read);
     // (A window format that isn't 4 bytes a pixel, 10-bit or half floats, is
@@ -3220,7 +3225,8 @@ Image VulkanRenderer::read_presented(uint32_t width, uint32_t height) {
     int32_t dx = 0, dy = 0;
     uint64_t dw = 0, dh = 0;
     fit(width, height, &dx, &dy, &dw, &dh);
-    record_present(color_[front_], t.image, t.view, format, {width, height}, dx, dy, dw, dh, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    record_present(color_[front_], t.image, t.view, format, {width, height}, dx, dy, dw, dh, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   with_overlay && format == swap_format_);  // (its pipelines are made for the window's format)
     t.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     Image im = read(t, true);  // (waits for the GPU)
     vkDestroyImageView(device_, t.view, nullptr);

@@ -86,7 +86,7 @@ int main() {
         back = parse_settings("[controls]\na = f9, escape, F1, f11, Space, space, Z\nb = I\nb = \"incomplete\n", warnings);
         CHECK(back.keys[kCtlA] == std::vector<std::string>({"Space", "Z"}));
         CHECK(back.keys[kCtlB] == std::vector<std::string>({"I"}));
-        CHECK(warnings.size() == 1);
+        CHECK(warnings.size() == 5);  // the four kept keys and the open quote
 
         // The controllers' buttons: each control its own by default (a file
         // from before they were saved reads so), any of them or none by hand,
@@ -271,7 +271,7 @@ int main() {
         // the file keeps only its other keys.
         std::vector<std::string> warnings;
         const Settings parsed = parse_settings("[controls]\na = F3, Space\n", warnings);
-        CHECK(warnings.empty() && parsed.keys[kCtlA] == std::vector<std::string>{"Space"});
+        CHECK(warnings.size() == 1 && parsed.keys[kCtlA] == std::vector<std::string>{"Space"});
     }
 
     // A file saved as UTF-16 (Notepad's "Unicode", either byte order, with
@@ -345,7 +345,8 @@ int main() {
         changed.hud_inset_x = changed.hud_inset_y = 3;
         changed.draw_distance = 4, changed.holiday_costume = Settings::HolidayCostume::Christmas, changed.volume = 1;
         changed.mute_unfocused = true, changed.channels = 2, changed.sound_device = "Desk", changed.language = 3;
-        changed.rumble = false, changed.rumble_strength = 5, changed.stick_deadzone = 20, changed.keys[kCtlA] = {"Z"}, changed.pad[kCtlA] = kCtlB;
+        changed.rumble = false, changed.rumble_strength = 5, changed.stick_deadzone = 20, changed.stick_sensitivity = 70, changed.keyboard_player = 2;
+        changed.auto_pause = true, changed.keys[kCtlA] = {"Z"}, changed.pad[kCtlA] = kCtlB;
         Settings s = changed;
         default_display(s);
         CHECK(s.fullscreen && s.volume == 1 && s.draw_distance == 4 && !s.rumble && s.keys[kCtlA] == changed.keys[kCtlA]);
@@ -582,6 +583,20 @@ int main() {
         CHECK(notes.empty() && back.mute_unfocused && back.rumble_strength == 35 && back.stick_deadzone == 12);
         const Settings bad = parse_settings("[controls]\nrumble_strength = 101\nstick_deadzone = 51\n[sound]\nmute_unfocused = maybe\n", notes);
         CHECK(notes.size() == 3 && !bad.mute_unfocused && bad.rumble_strength == 100 && bad.stick_deadzone == 0);
+        // The sticks' sensitivity and the keyboard's player.
+        CHECK(t.stick_sensitivity == 100 && t.keyboard_player == 1 && !t.auto_pause);
+        t.stick_sensitivity = 150, t.keyboard_player = 3, t.auto_pause = true;
+        notes.clear();
+        const Settings kept = parse_settings(settings_text(t), notes);
+        CHECK(notes.empty() && kept.stick_sensitivity == 150 && kept.keyboard_player == 3 && kept.auto_pause);
+        const Settings out = parse_settings("[controls]\nstick_sensitivity = 49\nkeyboard_player = 5\n", notes);
+        CHECK(notes.size() == 2 && out.stick_sensitivity == 100 && out.keyboard_player == 1);
+        // A key the program keeps, given to a control by hand: said, not
+        // left out in silence, and the file kept as it was (dropped_lines).
+        notes.clear();
+        const Settings reserved = parse_settings("[controls]\nstart = Return, escape\n", notes);
+        CHECK(notes.size() == 1 && notes[0].find("escape") != std::string::npos && notes[0].find("Start") != std::string::npos);
+        CHECK(reserved.dropped_lines && reserved.keys[kCtlStart] == std::vector<std::string>{"Return"});
     }
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

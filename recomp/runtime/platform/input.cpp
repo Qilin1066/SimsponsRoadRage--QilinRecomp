@@ -418,16 +418,23 @@ uint32_t Input::connected_ports() const {
 uint64_t Input::connection_id(uint32_t port) const {
     if (port >= kPorts) return 0;
     if (port == 0) return uint64_t(1) << 32;
-    const Port& slot = ports_[port];
-    if (slot.pad && SDL_GamepadConnected(slot.pad)) return slot.id;
-#ifdef _WIN32
-    if (!any_sdl_pad()) {
-        XiState st{};
-        if (xinput().read(port, &st)) return (uint64_t(1) << 32) + port;
-    }
-#endif
+    if (has_controller(port)) return ports_[port].pad ? ports_[port].id : (uint64_t(1) << 32) + port;  // (SDL's, or one read directly)
+    if (keyboard_port() == port) return (uint64_t(1) << 32) + kPorts + port;  // the keyboard alone
     return 0;
 }
+
+bool Input::has_controller(uint32_t port) const {
+    if (port >= kPorts) return false;
+    if (ports_[port].pad) return SDL_GamepadConnected(ports_[port].pad);
+#ifdef _WIN32
+    XiState st{};
+    return !any_sdl_pad() && xinput().read(port, &st);
+#else
+    return false;
+#endif
+}
+
+uint32_t Input::keyboard_port() const { return keyboard_port_ && has_controller(0) ? keyboard_port_ : 0; }
 
 int Input::port_of(uint32_t id) const {
     for (uint32_t n = 0; n < kPorts; ++n)
@@ -476,6 +483,10 @@ PadState Input::state(uint32_t port) const {
         stick_dead_zone(&s.thumbs[0], &s.thumbs[1], stick_deadzone_);
         stick_dead_zone(&s.thumbs[2], &s.thumbs[3], stick_deadzone_);
     }
+    if (stick_sensitivity_ != 100) {
+        stick_response(&s.thumbs[0], &s.thumbs[1], stick_sensitivity_);
+        stick_response(&s.thumbs[2], &s.thumbs[3], stick_sensitivity_);
+    }
     s = remap_pad(s, pad_, pad_held_[port].load(std::memory_order_relaxed));
     pad_held_[port].store(s.buttons, std::memory_order_relaxed);
     if (!focused_) {  // connected, with nothing held (the keyboard's keys SDL has already let go)
@@ -483,7 +494,8 @@ PadState Input::state(uint32_t port) const {
         s = PadState{};
         s.connected = connected;
     }
-    if (port == 0) {
+    if (port == 0) s.connected = true;  // (never unplugged: connection_id)
+    if (port == keyboard_port()) {
         const PadState k = keyboard(keys_, focused_, alt_enter_);
         s.connected = true;
         s.buttons |= k.buttons;
@@ -563,7 +575,13 @@ void Input::set_keys(const std::vector<std::string> (&names)[kControlCount]) {
     }
 }
 
+void Input::try_rumble() {
+    try_until_ = SDL_GetTicks() + 400;
+    for (uint32_t n = 0; n < kPorts; ++n) apply_rumble(n);
+}
+
 void Input::stop_rumble() {
+    try_until_ = 0;
     for (uint32_t n = 0; n < kPorts; ++n) {
         ports_[n].left = ports_[n].right = 0;
         apply_rumble(n, true);
@@ -585,6 +603,10 @@ void Input::keep_rumbling() {
     // Asked again well inside SDL's longest (0xFFFF ms): the same speeds
     // only move the end on, without a new command to the controller.
     const uint64_t now = SDL_GetTicks();
+    if (try_until_ && now >= try_until_) {
+        try_until_ = 0;
+        for (uint32_t n = 0; n < kPorts; ++n) apply_rumble(n);
+    }
     for (uint32_t n = 0; n < kPorts; ++n)
         if (const Port& p = ports_[n]; p.pad && p.sent_at && now - p.sent_at >= 30000) apply_rumble(n, true);
 }
@@ -596,6 +618,16 @@ void Input::set_rumble_strength(uint32_t percent) {
     for (uint32_t n = 0; n < kPorts; ++n) apply_rumble(n);
 }
 void Input::set_stick_deadzone(uint32_t percent) { stick_deadzone_ = std::min(percent, 50u); }
+void Input::set_stick_sensitivity(uint32_t percent) { stick_sensitivity_ = std::clamp(percent, 50u, 200u); }
+
+void stick_response(int16_t* x, int16_t* y, uint32_t percent) {
+    const float fx = float(*x) / 32767.0f, fy = float(*y) / 32767.0f, length = std::sqrt(fx * fx + fy * fy);
+    // (Past a full push, a square-gated stick's corner: as it is.)
+    if (percent == 100 || length <= 0.0f || length >= 1.0f) return;
+    const float scale = std::pow(length, 100.0f / float(std::clamp(percent, 50u, 200u))) / length;
+    const auto axis = [&](float v) { return int16_t(std::lround(std::clamp(v * scale * 32767.0f, -32767.0f, 32767.0f))); };
+    *x = axis(fx), *y = axis(fy);
+}
 
 void stick_dead_zone(int16_t* x, int16_t* y, uint32_t percent) {
     const float zone = float(std::min(percent, 50u)) / 100.0f;
@@ -624,9 +656,11 @@ void Input::rumble(uint32_t port, uint16_t left, uint16_t right) {
 
 void Input::apply_rumble(uint32_t port, bool again) {
     Port& slot = ports_[port];
-    const bool rest = !rumble_on_ || !focused_ || rumble_paused_ != 0;
+    const bool trying = try_until_ != 0;  // (its own speed, under the menu too)
+    const bool rest = !rumble_on_ || !focused_ || (rumble_paused_ != 0 && !trying);
     const auto scale = [&](uint16_t speed) { return rest ? uint16_t(0) : uint16_t(uint32_t(speed) * rumble_strength_ / 100); };
-    const uint16_t left = scale(slot.left), right = scale(slot.right);
+    constexpr uint16_t kTried = 0xC000;  // a hard knock's, about
+    const uint16_t left = scale(trying ? kTried : slot.left), right = scale(trying ? kTried : slot.right);
 #ifdef _WIN32
     if (!any_sdl_pad()) {
         (void)again;  // (XInput's motors run until changed: nothing to ask again)

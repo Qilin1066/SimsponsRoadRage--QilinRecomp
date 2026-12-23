@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -422,6 +423,73 @@ int main() {
         CHECK(!motors.left && !motors.right);
         for (SDL_JoystickID joystick : pads) CHECK(SDL_DetachVirtualJoystick(joystick));
         pump();
+    }
+    // The keyboard given to player 2: that port's controller while port 1 has
+    // a real one, and player 1 again without one. The rumble tried from the
+    // settings menu runs under its pause, at the strength set, and ends.
+    {
+        const SDL_JoystickID pad = SDL_AttachVirtualJoystick(&desc);
+        Input input;
+        CHECK(input.start());
+        input.set_keys(default_settings().keys);
+        CHECK(hold_key("Space", true));
+        CHECK(input.keyboard_port() == 0 && input.connected_ports() == 1 && input.state(0).analog[kPadA] == 255);
+        input.set_keyboard_port(1);
+        CHECK(input.keyboard_port() == 1 && input.connected_ports() == 3);
+        CHECK(input.has_controller(0) && !input.has_controller(1));
+        CHECK(input.state(0).connected && input.state(0).analog[kPadA] == 0);
+        CHECK(input.state(1).connected && input.state(1).analog[kPadA] == 255);
+        CHECK(!input.state(2).connected && !input.connection_id(2));
+        const uint64_t keyboard_id = input.connection_id(1);
+        auto pump = [&] {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) input.on_event(e);
+        };
+        const SDL_JoystickID second = SDL_AttachVirtualJoystick(&desc);  // joins the keyboard on port 2
+        pump();
+        CHECK(input.port_of(uint32_t(second)) == 1 && input.connection_id(1) != keyboard_id && input.state(1).analog[kPadA] == 255);
+        CHECK(SDL_DetachVirtualJoystick(second));
+        pump();
+        CHECK(input.connection_id(1) == keyboard_id);
+
+        motors = {};
+        input.rumble(0, 300, 400);
+        input.pause_rumble(true);
+        CHECK(!motors.left && !motors.right);
+        input.set_rumble_strength(50);
+        input.try_rumble();
+        CHECK(motors.left == 0x6000 && motors.right == 0x6000);
+        input.keep_rumbling();
+        CHECK(motors.left == 0x6000);
+        SDL_Delay(450);
+        input.keep_rumbling();
+        CHECK(!motors.left && !motors.right);
+        input.pause_rumble(false);
+        CHECK(motors.left == 150 && motors.right == 200);
+
+        CHECK(SDL_DetachVirtualJoystick(pad));
+        pump();
+        CHECK(input.keyboard_port() == 0 && input.connected_ports() == 1);
+        CHECK(input.state(0).analog[kPadA] == 255 && !input.state(1).connected);
+        CHECK(hold_key("Space", false));
+    }
+    // The sticks' sensitivity: the centre, a full push and the direction kept.
+    {
+        const auto answered = [](int x, int y, uint32_t percent) {
+            std::array<int16_t, 2> s{int16_t(x), int16_t(y)};
+            stick_response(&s[0], &s[1], percent);
+            return s;
+        };
+        CHECK((answered(1234, -4321, 100) == std::array<int16_t, 2>{1234, -4321}));
+        for (const uint32_t percent : {50u, 80u, 150u, 200u}) {
+            CHECK((answered(0, 0, percent) == std::array<int16_t, 2>{0, 0}));
+            CHECK((answered(32767, 0, percent) == std::array<int16_t, 2>{32767, 0}));
+            CHECK((answered(0, -32768, percent) == std::array<int16_t, 2>{0, -32768}));
+            CHECK((answered(30000, 30000, percent) == std::array<int16_t, 2>{30000, 30000}));
+        }
+        CHECK(std::abs(answered(8192, 0, 200)[0] - 16384) < 3 && std::abs(answered(-16384, 0, 50)[0] + 8192) < 3);
+        const auto slant = answered(6000, -12000, 200);
+        CHECK(slant[0] > 6000 && std::abs(slant[1] + 2 * slant[0]) < 3);
     }
     {
         // Focus events still reach the keyboard when gamepad support did not start.
