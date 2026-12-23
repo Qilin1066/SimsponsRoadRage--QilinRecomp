@@ -316,6 +316,15 @@ bool hit_and_run_camera_projection(float horizontal_cotangent, float aspect) {
            std::fabs(cotangent - horizontal_cotangent) <= 1e-3f * cotangent;
 }
 
+// The console's flat projection keeps the shape of the camera applied last.
+// How much wider than the game's `aspect` is, if it's that camera's; or 1.
+float hit_and_run_shape_widened(float aspect) {
+    const auto it = g_hit_and_run_cameras.find(g_hit_and_run_active_camera);
+    if (it == g_hit_and_run_cameras.end()) return 1;
+    const float shape = std::bit_cast<float>(it->second.set_aspect), own = std::bit_cast<float>(it->second.aspect);
+    return std::fabs(shape - aspect) <= 1e-3f * aspect ? shape / own : 1;
+}
+
 // Before SetFOV (0xD39D0): ecx the camera, [esp+4] the fov, [esp+8] the aspect.
 void projection_built(rt::Context& c) {
     if (g_setting) return;

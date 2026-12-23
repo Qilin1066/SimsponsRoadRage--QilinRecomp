@@ -6384,6 +6384,15 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         vsu[gfx::nv2a::kVsPixels * 4 + 1] = d.config.native_aspect / d.aspect;
         vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
     }
+    // The coin beside the count is a model under the console's flat
+    // projection, whose height comes from the last camera's shape: a widened
+    // one threw it up, half out of the frame.
+    if (native_flat && display_target && hit_and_run_wide && fixed_function) {
+        const auto& projection = d.composite.projection;
+        if (projection[15] == 1 && projection[11] == 0 && projection[0] > 0)
+            if (const float widened = hit_and_run_shape_widened(projection[5] / projection[0]); widened > 1)
+                for (size_t i = 4; i < 8; ++i) vsu[i] /= widened;
+    }
     // The front end's GUI a row up, to the frame's top (hud::gui_camera). In
     // play it stays: the radar's ring is drawn round a viewport of its own.
     if (native_flat && display_target && fixed_function && !d.race_now && !d.race_before && hud::gui_camera(d.composite.projection))

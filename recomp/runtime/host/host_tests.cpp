@@ -2326,6 +2326,8 @@ int main(int argc, char** argv) {
             host::hit_and_run_camera_apply(g.c);
             CHECK(host::hit_and_run_camera_projection(cotangent, aspect));
             CHECK(!host::hit_and_run_camera_projection(cotangent * 1.23f, aspect));
+            CHECK(std::fabs(host::hit_and_run_shape_widened(aspect) - shape / cfg.native_aspect) < 1e-5f);
+            CHECK(host::hit_and_run_shape_widened(aspect * 1.1f) == 1);  // another camera's shape
             CHECK(g.u32(g.c.ecx + 0x10) == std::bit_cast<uint32_t>(widened_fov));
             CHECK(g.u32(g.c.ecx + 0x14) == std::bit_cast<uint32_t>(aspect));
             const uint32_t camera = g.c.ecx;
