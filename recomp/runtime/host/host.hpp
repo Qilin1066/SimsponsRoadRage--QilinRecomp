@@ -112,9 +112,9 @@ public:
     uint32_t region_size(uint32_t base) const;           // a reservation's size, 0 if base isn't one
     uint32_t lo() const { return lo_; }
     uint32_t hi() const { return hi_; }
-    uint64_t committed_bytes() const;
+    uint64_t committed_bytes() const { return committed_; }
     uint64_t uncommitted_bytes(uint32_t base, uint32_t size) const;  // in [base, base + size), of one reservation
-    uint64_t reserved_bytes() const;
+    uint64_t reserved_bytes() const { return reserved_; }
 
 private:
     struct Region {
@@ -125,6 +125,10 @@ private:
     uint32_t lo_ = 0, hi_ = 0;
     bool host_backed_ = false;
     std::map<uint32_t, Region> regions_;
+    // Where reservations are, those that touch joined: start to end. A load
+    // makes thousands, most side by side, and every one looks for its gap.
+    std::map<uint32_t, uint32_t> used_;
+    uint64_t reserved_ = 0, committed_ = 0;  // bytes
     const std::pair<const uint32_t, Region>* find(uint32_t addr) const;
 };
 // RAM: what the image, the main stack and the kernel leave, for the

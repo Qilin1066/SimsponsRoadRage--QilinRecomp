@@ -801,9 +801,10 @@ void block_until_vblank(rt::Context& c) {
 // Debugging aids for exploring the game in scripted runs (docs/runtime.md):
 // QILIN_DUMP_RAM=frame,file writes guest memory to a file at that frame
 // (to find where the game keeps something by comparing two dumps), and
-// QILIN_POKE=frame:addr=value[,addr=value...] (hexadecimal, 32-bit words)
-// writes guest memory once at that frame (to unlock a place the script
-// can't reach yet). Neither is set in normal use.
+// QILIN_POKE=frame:addr=value[,addr=value...][;frame:...] (hexadecimal,
+// 32-bit words) writes guest memory once at each of those frames, in rising
+// order (to unlock a place the script can't reach yet). Neither is set in
+// normal use.
 void debug_memory(rt::Context& c, const Device& d) {
     static const std::string dump_value = qilin::environment_utf8("QILIN_DUMP_RAM");  // its file named in UTF-8
     static const char* dump = dump_value.empty() ? nullptr : dump_value.c_str();
@@ -812,22 +813,35 @@ void debug_memory(rt::Context& c, const Device& d) {
         const char* comma = std::strchr(dump, ',');
         if (!comma) unmodelled("QILIN_DUMP_RAM", "a value without ,file");
         FILE* f = qilin::open_file(qilin::native_path(comma + 1), "wb");
-        if (!f || std::fwrite(c.mem, 1, c.mem_size, f) != c.mem_size) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
+        // Each address at its own offset: RAM, then the title's virtual memory
+        // up to its last committed page, the uncommitted ones (no access) zero.
+        const uint32_t ram = host::memory_map().ram_size;
+        const auto& vm = host::virtual_memory();
+        const std::vector<uint8_t> none(host::VirtualMemory::kPage);
+        bool ok = f && std::fwrite(c.mem, 1, ram, f) == ram;
+        uint64_t written = ram;
+        for (auto r = vm.query(ram); ok && r; r = uint64_t(r->base) + r->size < vm.hi() ? vm.query(r->base + r->size) : std::nullopt) {
+            if (r->state != host::VirtualMemory::kMemCommit) continue;
+            for (; ok && written < r->base; written += none.size()) ok = std::fwrite(none.data(), 1, none.size(), f) == none.size();
+            ok = ok && std::fwrite(c.mem + r->base, 1, r->size, f) == r->size;
+            written += r->size;
+        }
+        if (!ok) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
         std::fclose(f);
     }
-    if (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
+    while (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
         const char* p = std::strchr(poke, ':');
         if (!p) unmodelled("QILIN_POKE", "a value without frame:");
-        for (++p; *p;) {
+        for (++p; *p && *p != ';';) {
             char* end = nullptr;
             const uint32_t addr = uint32_t(std::strtoul(p, &end, 16));
             if (*end != '=') unmodelled("QILIN_POKE", "an entry without addr=value");
             const uint32_t value = uint32_t(std::strtoul(end + 1, &end, 16));
             rt::st32(mem(c), addr, value, 0);
             p = *end == ',' ? end + 1 : end;
-            if (*end && *end != ',') unmodelled("QILIN_POKE", "entries not separated by commas");
+            if (*end && *end != ',' && *end != ';') unmodelled("QILIN_POKE", "entries not separated by commas");
         }
-        poke = nullptr;
+        poke = *p == ';' ? p + 1 : nullptr;
     }
 }
 
@@ -878,6 +892,19 @@ void frame_pacing(rt::Context& c, Device& d) {
     debug_memory(c, d);
     using Rate = platform::Settings::FrameRate;
     using Clock = std::chrono::steady_clock;
+    // QILIN_VIRTUAL_HZ=N: a repeatable run at a display's refresh rate, paced
+    // by the virtual clock as FrameRate::Display is by the host's.
+    static const double virtual_hz = [] {
+        const char* v = host::clock::is_virtual() ? std::getenv("QILIN_VIRTUAL_HZ") : nullptr;
+        return v ? std::clamp(std::strtod(v, nullptr), 24.0, 1000.0) : 0.0;
+    }();
+    if (virtual_hz > 0) {
+        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / virtual_hz));
+        d.next_frame = std::max(d.next_frame + period, host::clock::now());
+        pace_to(d.next_frame);
+        d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
+        return;
+    }
     if (d.frame_rate == Rate::Original) {
         if (!d.interval) {
             d.vblanks = vblanks_elapsed(d);
@@ -1978,6 +2005,17 @@ bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& p
     return hud::corner_placement_in(view, piece, d.flat_before, squeeze, s.hud_inset_x, s.hud_inset_y, out, &d.steady_edges[steady], d.vblanks);
 }
 
+// Road Rage's own word for where it is, a bit of its main loop's object
+// (0x206918, +0x2C): 4 the front end and 8 its results, 0x10 and 0x200 loading
+// into and out of a race, 0x20 the race, 0x40 paused, 0x1000 Mission Over. Its
+// code tests 0x13F0 for "in the game" (0x69AB9). The race's map alone doesn't
+// tell: the game has a code that hides it, and the HUD went to the middle.
+constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210;
+bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
+    if (d.race_now || d.race_before) return false;
+    return g_d3d_addresses != &kRoadRageD3d || !(ld(c, kRoadRageContext) & in_game);
+}
+
 bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
     if (is_hit_and_run_d3d()) {
         hud::Rect r;
@@ -2002,7 +2040,12 @@ bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t 
     const hud::Rect map = {float(vx), float(vx + vw), float(vy), float(vy + vh)};
     const hud::Rect view = hud::player_view(d.split(), map, float(target_w), float(target_h));
     out->k = squeezed ? (4.0f / 3.0f) / d.aspect : 1.0f;
-    out->about = hud::squeeze_about(view, map[0], map[1], hs->hud == platform::Settings::Hud::Middle);
+    // Outside a race it is the rating screen's television (0x90050 sets its
+    // viewport), which stands with the front end's other pieces, squeezed
+    // about the middle.
+    const bool front_end = road_rage_front_end(c, d, kRoadRageInGame);
+    out->about = hud::squeeze_about(view, map[0], map[1], front_end || hs->hud == platform::Settings::Hud::Middle);
+    if (front_end) return true;
     // Custom placement: the map at its corner's insets, with its frame and
     // icons (the flat pieces about it, last frame) as one group.
     hud::Placement p;
@@ -6127,6 +6170,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
     hud::Offset hud_offset = in_inset ? inset.offset : hud::Offset{};
+    if (in_inset && !flat && g_d3d_addresses != &kHitAndRunD3d && std::fabs(inset.k - 1) > 1e-3f) {
+        // Seen by a camera, widened as every camera is (Krusty on the rating
+        // screen's television): he came out thin and off centre.
+        const uint32_t vp = dev + kDevViewport;
+        const float x = float(ld(c, vp)), w = float(ld(c, vp + 8));
+        hud_offset.x += hud::camera_inset_shift(x, x + w, inset.about, inset.k);
+        vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;
+    }
     if (native_flat && display_target && !in_inset) {
         std::array<hud::Vertex, 4> quad{};
         const bool sprite = hud_texture && v.count == 4 && (v.mask & (1u << 9)) && v.arena[9] == gfx::DrawCmd::kNoArena && v.attr[9].size() >= 16;
@@ -6203,13 +6254,18 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                 on_wide |= flat_x0 >= b[0] - 1 && flat_x1 <= b[1] + 1 && flat_y0 >= b[2] - 1 && flat_y1 <= b[3] + 1;
         if (whole_width && !on_wide && flat_x1 - flat_x0 < 0.9f * w) {
             d.flat_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
-            const bool front_end = !d.race_now && !d.race_before;
+            const bool front_end = road_rage_front_end(c, d, kRoadRageInGame & ~kRoadRageLoading);
+            const float slid = front_end ? 0.0f : hud::slide_of({flat_x0, flat_x1, flat_y0, flat_y1}, d.flat_before);
             float lo = flat_x0, hi = flat_x1;
             const float gap = 0.03f * w, h = flat_y1 - flat_y0;
             for (bool grew = !front_end; grew;) {
                 grew = false;
                 for (const auto* list : {&d.flat_before, &d.flat_now})
-                    for (const auto& r : *list) {
+                    for (auto r : *list) {
+                        // Last frame's pieces of a line that slides, where they are now:
+                        // it and its last place together were a line half as wide again,
+                        // and one as wide as the frame isn't squeezed.
+                        if (list == &d.flat_before) r[0] += slid, r[1] += slid;
                         if (split == hud::Split::Columns && (r[0] + r[1] > view[0] + view[1] + w || r[0] + r[1] < view[0] + view[1] - w))
                             continue;  // the other player's
                         const float shared = std::min(r[3], flat_y1) - std::max(r[2], flat_y0);
@@ -6505,7 +6561,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             }
             d.scene.width = float(target_w), d.scene.height = float(target_h);
             d.scene.drawn = true;
-        } else if (d.scene.drawn && (flat || !cmd.depth_test)) {
+        } else if (d.scene.drawn && scene_motion::ends_scene(flat, cmd.depth_test, cmd.stencil_test)) {
             end_fsr3_scene(d);
         }
     }

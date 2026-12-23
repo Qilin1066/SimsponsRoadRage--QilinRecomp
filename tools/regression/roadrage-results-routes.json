@@ -1,0 +1,146 @@
+{
+  "routes": [
+    {
+      "name": "roadrage-head-to-head-win-message-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 4600,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\n"
+      },
+      "debug_poke": "4010:4ABC878=4ABA790,4ABA794=10;4400:207494=1,4ABCE18=4ABBB70,4ABBB74=10,207488=4",
+      "press_port_2": "2520:right,2590:a,4060:a+lr/32,4095:a/835",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1680:down,1740:down,1800:down,1900:a,2140:a,2420:a,2850:a,3920:a/980"
+    },
+    {
+      "name": "roadrage-head-to-head-win-to-next-game",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 6700,
+      "timeout": 120,
+      "debug_poke": "4010:4ABC878=4ABA790,4ABA794=10;4400:207494=1,4ABCE18=4ABBB70,4ABBB74=10,207488=4",
+      "press_port_2": "2520:right,2590:a,4060:a+lr/32,4095:a/835",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1680:down,1740:down,1800:down,1900:a,2140:a,2420:a,2850:a,3920:a/980,5600:a,5900:a,6200:a,6500:a"
+    },
+    {
+      "name": "roadrage-side-by-side-21x9-custom-hud",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 4600,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 43:18\nhud = edges\nhud_placement = custom\nhud_inset_x = 3\nhud_inset_y = 3\n"
+      },
+      "debug_poke": "1500:207B8C=80",
+      "press_port_2": "2520:right,2590:a,4060:a+lr/32,4095:a/835",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1680:down,1740:down,1800:down,1900:a,2140:a,2420:a,2850:a,3920:a/980"
+    },
+    {
+      "name": "roadrage-rating-television-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 9040,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\n"
+      },
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,3300:a,3400:a/700"
+    },
+    {
+      "name": "roadrage-high-score-location-save-reload-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 13300,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\n"
+      },
+      "debug_poke": "1500:207A58=2;8000:207934=2EE0",
+      "check_saves": true,
+      "require_saves": [
+        "UDATA/45410013/000000000041/A.SAV"
+      ],
+      "reload": {
+        "frames": 4800,
+        "timeout": 60,
+        "press": "300:start,600:start,900:start,1200:start,1500:start,1850:down,2030:a,2200:a,2380:a,2510:down,2690:a,3300:a/10,3480:down,3660:a,4250:a/450",
+        "check_saves": true,
+        "require_saves": [
+          "UDATA/45410013/000000000041/A.SAV"
+        ]
+      },
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,9300:a,9450:a,9600:a,9750:a,9900:a,10050:a,10200:a,10400:a,10510:down,10620:down,10730:down,10840:right,10950:a,11100:a,11400:a,11600:a,11800:a,12000:a,12200:a,12400:a,12510:down,12620:down,12730:down,12840:right,12950:a,13100:a"
+    },
+    {
+      "name": "roadrage-unlock-vehicle-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 12200,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\n"
+      },
+      "debug_poke": "1500:207A58=2;8000:207934=2EE0",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,9300:a,9450:a,9600:a,9750:a,9900:a,10050:a,10200:a,10400:a,10950:a,11100:a,11400:a,11600:a,11800:a,12000:a,12200:a,12400:a"
+    },
+    {
+      "name": "roadrage-hidden-map-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 3700,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\n"
+      },
+      "debug_poke": "1500:207B8C=8000",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,3300:a,3400:a/700"
+    },
+    {
+      "name": "roadrage-night-draw-distance-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 3500,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\ndraw_distance = 16\n"
+      },
+      "debug_poke": "1500:207B8C=8",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,3300:a,3400:a/700"
+    },
+    {
+      "name": "roadrage-mission-ten-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 4400,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\n"
+      },
+      "debug_poke": "1500:2079E0=A,2079DC=9,207A58=6",
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1850:down,1900:down,1950:start,2550:a,2850:a,3150:a,3450:a,3700:a/900"
+    },
+    {
+      "name": "roadrage-halloween-costume-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 3700,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\n[console]\nholiday_costume = halloween\n"
+      },
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2000:down,2050:down,2100:left,2250:a,2500:a,2800:a,3100:a,3400:a/500"
+    },
+    {
+      "name": "roadrage-fsr3-quality-shadow-16x9",
+      "game": "roadrage",
+      "runner": "qilin_run",
+      "frames": 3500,
+      "timeout": 120,
+      "settings": {
+        "roadrage.ini": "[display]\naspect = 16:9\nhud = edges\nantialiasing = fsr3\nfsr3_mode = quality\n"
+      },
+      "press": "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,2400:a,2700:a,3000:a,3300:a,3400:a/700"
+    }
+  ]
+}

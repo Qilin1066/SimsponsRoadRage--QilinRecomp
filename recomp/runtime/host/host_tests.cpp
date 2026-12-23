@@ -15,6 +15,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <cstdio>
 #include <string>
@@ -418,6 +419,54 @@ int main() {
         dense.init(vram.get(), 0x10000, 0x100000);
         CHECK(dense.reserve(0, 0x1000, 4, false, 0x1000) == 0x10000);
         CHECK(dense.reserve(0, 0x1000, 4, false, 0x1000) == 0x11000);
+    }
+
+    // Where a reservation goes, and the totals, against a search of every
+    // page: 3000 random reservations, commits and releases (the seed fixed).
+    {
+        constexpr uint32_t kPage = host::VirtualMemory::kPage, kLo = 0x10000, kHi = 0x100000;
+        host::VirtualMemory quick;
+        quick.init(vram.get(), kLo, kHi);
+        std::map<uint32_t, uint32_t> made;  // base to size
+        std::map<uint32_t, bool> committed;  // the pages
+        std::minstd_rand random(20);
+        const auto pick = [&](uint32_t n) { return uint32_t(random() % n); };
+        const auto free_at = [&](uint64_t at, uint32_t bytes) {
+            for (const auto& [b, s] : made)
+                if (at < uint64_t(b) + s && b < at + bytes) return false;
+            return true;
+        };
+        bool same = true;
+        for (int step = 0; step < 3000 && same; ++step) {
+            if (!made.empty() && pick(100) < 45) {
+                const auto it = std::next(made.begin(), pick(uint32_t(made.size())));
+                if (pick(4) == 0) {
+                    const uint32_t page = it->first + pick(it->second / kPage) * kPage;
+                    const bool on = pick(2) != 0;
+                    same &= on ? quick.commit(page, 1, 4) : quick.decommit(page, 1);
+                    committed[page] = on;
+                } else {
+                    same &= quick.release(it->first);
+                    for (uint32_t a = it->first; a < it->first + it->second; a += kPage) committed.erase(a);
+                    made.erase(it);
+                }
+            } else {
+                const uint32_t bytes = (1 + pick(12)) * kPage, align = kPage << pick(5);
+                const bool top_down = pick(2) != 0, limits = pick(3) == 0;
+                const uint32_t lowest = limits ? pick(0x80) * kPage : 0, highest = limits ? 0x80000 + pick(0x90) * kPage - 1 : 0xFFFFFFFFu;
+                const uint64_t from = std::max(kLo, lowest), to = std::min<uint64_t>(kHi, uint64_t(highest) + 1);
+                uint32_t want = 0;
+                for (uint64_t at = kLo; at < kHi && (!want || top_down); at += kPage)
+                    if (!(at & (align - 1)) && at >= from && at + bytes <= to && free_at(at, bytes)) want = uint32_t(at);
+                same &= quick.reserve(0, bytes, 4, top_down, align, lowest, highest) == want;
+                if (want) made[want] = bytes;
+            }
+            uint64_t reserved = 0, pages = 0;
+            for (const auto& [b, s] : made) reserved += s;
+            for (const auto& [a, on] : committed) pages += on;
+            same &= quick.reserved_bytes() == reserved && quick.committed_bytes() == pages * kPage;
+        }
+        CHECK(same);
     }
 
 #if !defined(_WIN32)
@@ -2180,6 +2229,9 @@ int main() {
 
     {
         Guest g;
+        g.ram = std::make_unique<uint8_t[]>(0x300000);  // up to the game's cheats
+        g.c.mem = g.ram.get();
+        g.c.mem_size = 0x300000;
         platform::Settings settings;
         host::D3dConfig cfg;
         cfg.settings = &settings;
@@ -2194,6 +2246,12 @@ int main() {
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
         host::road_rage_distance_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 16000.0f);
+        host::road_rage_distance_end(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
+        // At night the game's own far plane, where its fog ends, stays.
+        g.put32(0x207B8C, 8);
+        host::road_rage_distance_begin(g.c);
+        CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
         host::road_rage_distance_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
     }
@@ -2403,6 +2461,54 @@ int main() {
             CHECK(host::hud::player_view(Split::Columns, {280, 360, 20, 40}, 640, 480) == whole);
             CHECK(host::hud::squeeze_about(whole, 40, 80, false) == 0 && host::hud::squeeze_about(whole, 560, 600, false) == 640);
             CHECK(host::hud::squeeze_about(whole, 40, 80, true) == 320 && host::hud::squeeze_about(whole, 300, 340, false) == 320);
+            {
+                // A message (0.86 of the frame wide) sliding out to the right:
+                // it is in one place at every step, without a jump, and gone
+                // from the picture when the game's has gone.
+                const auto shown = [&](float lo, float x) {
+                    const float about = host::hud::squeeze_about(whole, lo, lo + 550, false);
+                    return about + (x - about) * 0.75f;
+                };
+                CHECK(host::hud::squeeze_about(whole, 45, 595, false) == 320);
+                bool smooth = true;
+                for (float lo = 45; lo < 640; lo += 1) {
+                    const float step = shown(lo + 1, lo + 1) - shown(lo, lo);
+                    smooth &= step > 0 && step < 2;
+                }
+                CHECK(smooth && std::fabs(shown(640, 640) - 640) < 1e-3f && std::fabs(shown(-550, 0)) < 1e-3f);
+                // Its pieces of the last frame are found where they were; a new one hasn't moved.
+                const std::array<Rect, 2> before = {Rect{40, 80, 20, 40}, Rect{45, 595, 400, 420}};
+                CHECK(host::hud::slide_of({75, 625, 400, 420}, before) == 30 && host::hud::slide_of({40, 80, 20, 40}, before) == 0 &&
+                      host::hud::slide_of({75, 600, 400, 420}, before) == 0);
+                // Custom placement: one passing a corner leaves the corner's pieces alone.
+                host::hud::Placement alone, passed;
+                const Rect corner = {45, 170, 315, 440};
+                const std::array<Rect, 2> with = {corner, Rect{-300, 100, 400, 420}};
+                CHECK(host::hud::corner_placement(corner, std::span(with).first(1), 640, 480, 0.75f, 3, 3, &alone) &&
+                      host::hud::corner_placement(corner, with, 640, 480, 0.75f, 3, 3, &passed) && alone.offset.x == passed.offset.x &&
+                      alone.offset.y == passed.offset.y);
+                CHECK(!host::hud::corner_placement(with[1], with, 640, 480, 0.75f, 3, 3, &passed));
+                // The destination's picture and its caption sliding in from the
+                // right of the upper player's view: the caption, low in the view,
+                // isn't pulled into the corner ahead of the picture, nor on its own.
+                const Rect upper = {0, 640, 0, 240};
+                bool pulled = false;
+                for (float x = 700; x > 480; x -= 5) {
+                    const std::array<Rect, 2> sliding = {Rect{x, x + 110, 80, 190}, Rect{x + 10, x + 100, 195, 210}};
+                    pulled |= host::hud::corner_placement_in(upper, sliding[1], sliding, 0.75f, 3, 3, &passed);
+                }
+                CHECK(!pulled);
+            }
+            {
+                // The rating screen's television at 16:9: a camera's picture,
+                // widened by 4/3 already, keeps its shape in the squeezed viewport.
+                const float k = 0.75f, about = 320, lo = 100, hi = 260;
+                const float shift = host::hud::camera_inset_shift(lo, hi, about, k);
+                const auto squeezed = [&](float x) { return about + (x - about) * k; };
+                const auto camera = [&](float x) { return 180 + (x - 180) * k + shift; };  // x as the 4:3 camera has it
+                CHECK(std::fabs(camera(lo) - squeezed(lo)) < 1e-3f && std::fabs(camera(hi) - squeezed(hi)) < 1e-3f);
+                CHECK(host::hud::camera_inset_shift(lo, hi, about, 1.0f) == 0);
+            }
             CHECK(host::hud::squeeze_about(right_view, 330, 370, false) == 320 && host::hud::squeeze_about(right_view, 460, 500, false) == 480);
             // The same timer in both players' corners lands alike in each.
             const std::array<Rect, 2> timers = {{{40, 80, 30, 50}, {40, 80, 270, 290}}};
@@ -2531,6 +2637,10 @@ int main() {
         CHECK(used[0] == (uint64_t(1) << 2) && used[1] == (uint64_t(1) << 6) && used[2] == 0 && used[3] == 0);
         p.code[0].relative = true;
         CHECK(host::scene_motion::position_constants(p)[3] == ~0ull);
+        // The HUD ends FSR 3's scene, flat or without a depth test; the stencil shadow's quad doesn't.
+        using host::scene_motion::ends_scene;
+        CHECK(ends_scene(true, true, false) && ends_scene(false, false, false) && ends_scene(true, false, false));
+        CHECK(!ends_scene(false, true, false) && !ends_scene(false, false, true) && !ends_scene(true, false, true));
     }
 
     host::finish_file_work();  // nothing still being closed in the scratch folder

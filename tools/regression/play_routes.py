@@ -146,6 +146,9 @@ def main():
             required = phase.get("require_saves", [])
             if not isinstance(required, list) or any(not isinstance(path, str) for path in required):
                 parser.error("require_saves must be a list of partition1-relative filenames")
+        settings = route.get("settings", {})
+        if not isinstance(settings, dict) or any(Path(name).name != name or not isinstance(text, str) for name, text in settings.items()):
+            parser.error("settings must map plain filenames to their text")
         if "reload" in route and "debug_poke" in route["reload"]:
             parser.error("reload phases cannot use debug_poke")
 
@@ -162,6 +165,8 @@ def main():
                 shutil.copytree(seeds[route["game"]], disk / "partition1")
                 if save_files(disk / "partition1") != seed_hashes[route["game"]]:
                     raise RuntimeError("seed saves changed while copying")
+            for name, text in route.get("settings", {}).items():
+                (disk / name).write_text(text, encoding="utf-8")
             result = {
                 "route": {key: value for key, value in route.items() if key != "executable"},
                 **run_phase(route["executable"], discs[route["game"]], disk, folder,
