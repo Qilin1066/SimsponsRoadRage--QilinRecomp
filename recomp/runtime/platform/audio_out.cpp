@@ -47,6 +47,8 @@ bool still_connected(SDL_AudioDeviceID id) {
 }
 }  // namespace
 
+std::atomic<int> AudioOut::refuse_opens{0};
+
 std::vector<std::string> AudioOut::playback_devices() {
     std::vector<std::string> names;
     const std::lock_guard lock(audio_subsystem_mutex);
@@ -112,6 +114,9 @@ void AudioOut::reopen() {
     if (open(asked_channels_ == 0)) return;
     // Nothing opened: the old stream takes only the old layout's frames.
     if (channels_ != playing) close_device();
+    // Else it plays on, and push tries what was chosen again every second: a
+    // change to the system's default was otherwise only made at the next start.
+    leftover_ = stream_ != nullptr;
 }
 
 bool AudioOut::open(bool auto_layout) {
@@ -171,6 +176,7 @@ SDL_AudioStream* AudioOut::make_stream(uint32_t id, bool auto_layout, uint32_t r
     spec.format = SDL_AUDIO_F32;
     spec.channels = int(channels);
     spec.freq = int(rate);
+    if (refuse_opens.load() > 0 && refuse_opens.fetch_sub(1) > 0) return nullptr;
     SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(id, &spec, nullptr, nullptr);
     if (!stream && !quiet) std::printf("qilin_run: can't open the playback device (%s)\n", SDL_GetError());
     return stream;
@@ -288,6 +294,7 @@ AudioOut::~AudioOut() {
 }
 
 void AudioOut::close_device() {
+    leftover_ = false;
     if (!stream_) return;
     SDL_DestroyAudioStream(stream_);
     stream_ = nullptr;
@@ -345,7 +352,10 @@ void AudioOut::push(const float* frames, uint32_t count) {
     }
     const uint64_t now = SDL_GetTicks();
     if (rate_ && (retry_ || (!stream_ && now >= retry_at_))) retry_aside();
-    if (stream_ && !retry_ && !device_.empty() && now >= next_device_check_) {
+    if (stream_ && !retry_ && leftover_ && now >= next_device_check_) {
+        next_device_check_ = now + kDeviceCheckMs;
+        retry_aside();
+    } else if (stream_ && !retry_ && !device_.empty() && now >= next_device_check_) {
         next_device_check_ = now + kDeviceCheckMs;
         if (selected_device_id_) {
             // SDL can retain a removed device's logical stream and accept samples.

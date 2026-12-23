@@ -476,6 +476,27 @@ int main() {
         CHECK(output.queued_frames() <= 2880 && output.pushed() - pushed == 3360);
     }
     CHECK(!SDL_WasInit(SDL_INIT_AUDIO));
+    if (const std::vector<std::string> devices = AudioOut::playback_devices(); !devices.empty()) {
+        // The settings' change of device, with nothing to be opened at that
+        // moment: the device before plays on, and the chosen one is taken
+        // once it can be, not at the next start.
+        AudioOut output;
+        CHECK(output.start(48000, 2, devices[0]) && output.settled());
+        AudioOut::refuse_opens = 1000;
+        output.select_device("");
+        CHECK(!output.settled() && output.queued_frames() >= 0);
+        float samples[960] = {};
+        output.push(samples, 480);
+        CHECK(output.pushed() == 480);  // still heard
+        AudioOut::refuse_opens = 0;
+        SDL_Delay(1100);
+        for (int i = 0; i < 300 && !output.settled(); ++i) {
+            output.push(samples, 48);
+            SDL_Delay(10);
+        }
+        CHECK(output.settled() && output.queued_frames() >= 0);
+    }
+    CHECK(!SDL_WasInit(SDL_INIT_AUDIO));
     {
         // Two sound devices of one name are both listed, numbered in the
         // system's order; other names are left as they are.
