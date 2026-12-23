@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 
 #include "guest.hpp"
@@ -59,6 +60,13 @@ void precise_wait_until(Clock::time_point t);
 // with a build beside it, its game thread waited in the window's message
 // pump for up to 1.6 s). Nothing elsewhere. In precise_wait.cpp.
 void run_above_background();
+
+// Runs `work` (a file's read on the host) with the calling guest thread off
+// the processor, as a thread waiting for the console's disc is: the others run
+// meanwhile, and it is ready again, a step up as after any I/O, once the work
+// is done. `work` mustn't touch the scheduler or what other guest threads may
+// change. Under virtual time, or at DISPATCH_LEVEL, it simply runs.
+void off_processor(const std::function<void()>& work);
 
 // Sets a KEVENT in guest memory from runtime code (a DirectSound packet's
 // completion event, a critical section's hand-over, an I/O's completion),

@@ -348,7 +348,8 @@ struct IoConfig {
     bool warm_disc = false;  // read the disc's files through once in the background, so the system has them in memory
 };
 void register_kernel_io(const IoConfig& cfg);
-// Nanoseconds spent reading the game's files since the last call (the long-frame log's).
+// Nanoseconds the calling guest thread has spent reading the game's files since
+// its last call (the long-frame log's: the thread that shows the frames).
 uint64_t take_file_read_ns();
 // Until the files the game closed are closed on the host, and the save
 // history's copies written (both on a thread of their own: kernel_io.cpp).

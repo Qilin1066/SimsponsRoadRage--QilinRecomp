@@ -97,6 +97,9 @@ int main() {
     }
     check(disc.reads == 2 && stream_position == second + 0x8000, "two header reads cover both payloads without moving the stream");
 
+    check(read_ahead.holds(first + 8, 20472) && read_ahead.holds(second, 0x8000) && !read_ahead.holds(second, 0x8001) &&
+          !read_ahead.holds(first - 1, 4) && disc.reads == 2, "tell what a window answers whole, without a disk read");
+
     constexpr uint64_t gap_start = first + 0x7F00;
     check(read_ahead.read(stream, stream_position, gap_start, archive.size(), payload.data(), uint32_t(payload.size())) == 0x100 &&
           std::memcmp(payload.data(), archive.data() + gap_start, 0x100) == 0 && disc.reads == 2,

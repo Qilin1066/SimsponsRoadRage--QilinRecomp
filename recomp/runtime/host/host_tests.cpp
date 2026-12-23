@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -148,9 +149,40 @@ void fake_create_file(rt::Context& c) {  // stdcall, two arguments: returns thei
     g_seen = host::arg(c, 0) + host::arg(c, 1);
     host::ret(c, g_seen, 8);
 }
+
+// By the real clock, in a run of its own (--real-time: the other tests turn
+// virtual time on, for good): while a thread's file is being read off the
+// processor, the game's others run, and the reader comes back by itself.
+int real_time_tests() {
+    host::use_test_build_tables();
+    host::register_kernel();
+    Guest g;
+    const host::MemoryMap map{uint32_t(g.c.mem_size)};
+    host::set_memory_map(map);
+    host::vm().init(g.ram.get(), 0x10000, 0x80000);
+    host::init_main_thread(g.c, map.kpcr(), map.kthread(), map.stack_top(), 0x10000, 0);
+    static std::atomic<int> ran{0};
+    host::sched::init_main(g.c, map.kthread(), [](rt::Context&, uint32_t, std::initializer_list<uint32_t>) { ++ran; });
+    const uint32_t out = g.alloc(4);
+    CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 0, 0, 0x12340000, 0, 0, 0, 0}) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(ran == 0);  // one processor, and this thread has it
+    int seen = -1;
+    host::sched::off_processor([&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!ran && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        seen = ran;
+    });
+    CHECK(seen == 1);
+    CHECK(ran == 1);
+    if (!failures) std::printf("real-time scheduler tests passed\n");
+    std::fflush(stdout);
+    std::_Exit(failures != 0);  // (the clock's thread is still running)
+}
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "--real-time") return real_time_tests();
     // No lifted build here: the replacements find made-up addresses for what they look up.
     host::use_test_build_tables();
     // The build's line (build_line.hpp), the log's first: the game, the
