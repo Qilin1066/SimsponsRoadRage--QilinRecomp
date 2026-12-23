@@ -240,7 +240,12 @@ void Input::attach(uint32_t id) {
 #endif
         p.id = id;
         std::erase(unused_, id);
-        p.left = p.right = 0;
+        // Port 1 is never unplugged for the game (connection_id: the keyboard
+        // is there), and games send the motors only a change (Road Rage:
+        // 0x1170B2), so a rumble it still holds is taken up here. The other
+        // ports' controllers the game opens anew, at rest.
+        if (n) p.left = p.right = 0;
+        apply_rumble(n);
         SDL_SetGamepadPlayerIndex(p.pad, int(n));  // the player light, where the controller has one
         const char* name = SDL_GetGamepadName(p.pad);
         std::printf("qilin_run: controller %u: %s\n", n + 1, name ? name : "(unnamed)");
@@ -261,7 +266,9 @@ void Input::detach(uint32_t id) {
         if (p.id != id) continue;
         SDL_RumbleGamepad(p.pad, 0, 0, 0);
         SDL_CloseGamepad(p.pad);
+        const uint16_t left = p.left, right = p.right;
         p = Port{};
+        if (!n) p.left = left, p.right = right;  // what the game still asks of port 1 (attach)
         std::printf("qilin_run: controller %u removed\n", n + 1);
         // A pad ignored while all four ports were occupied can now take the
         // vacancy. Existing pads keep their ports; no replug is required.
