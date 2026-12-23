@@ -10,6 +10,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Split disc images (`NAME.1.iso` with `NAME.2.iso`, or `NAME.001`, `NAME.002` and so on) are read as one disc from whichever part is chosen. `Play Road Rage.bat` and `build-roadrage.sh` take a disc image as well as an extracted folder.
 - Android: the app takes an `.iso` on the device itself, compiles several files at once, and shows why a disc is refused.
 - The settings menu can be used with a controller alone: B closes it, L1 and R1 turn its pages, and keys and buttons can be removed. Every page can go back to its defaults.
+- The Simpsons: Hit & Run's USA/Japan release (VU-021, version 1) can be built and played, beside the European one. The two share their saves. Experimental, as the European one is.
 
 ### Changed
 
@@ -31,6 +32,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The menu's text fits narrow windows and stays readable on dense screens, letter keys have names on Russian and Greek keyboard layouts, and settings that can't be saved say so on screen.
 - A disc file that is packed, cut short, incomplete or another console's is named as that, with what to do. Extraction checks for free space first, and one that was interrupted no longer passes for a whole disc.
 - Building Dark Summit, Crash Tag Team Racing, Hit & Run or Scarface from source with CMake links again.
+- Road Rage: the longest freeze while a race loads is about a third of what it was.
+- Road Rage: with FSR 3 upscaling, the car's shadow is where it belongs and the pickup rings are whole.
+- Road Rage: on wide screens, Krusty is inside his television on the rating screen, messages slide in and out without a jump, and the HUD stays put when a cheat hides the map. With custom HUD placement, the destination's caption no longer appears before its picture.
+- Road Rage: the night cheat's sky stays black with a longer draw distance.
+- Hit & Run: levels load faster at frame rates other than **Original**: a new game's first level in about 2 seconds instead of 7.5.
+- Hit & Run: the 3D view, the films and the menus reach the picture's edges, without a line at the sides. On 21:9 screens the menu's television spans the picture and **MISSION COMPLETE!** stays in one line.
 
 ## [0.7.5] - 2026-12-21
 
