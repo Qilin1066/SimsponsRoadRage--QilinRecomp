@@ -27,6 +27,7 @@
 #include <unistd.h>
 #endif
 
+#include "car_steps.hpp"
 #include "clock.hpp"
 #include "crypto.hpp"
 #include "path.hpp"
@@ -228,6 +229,27 @@ int main(int argc, char** argv) {
         CHECK(!line.contains("unknown"));
         host::announce_build("Another Game");
         CHECK(qilin::g_build_line == line);
+    }
+    // What the cars' update multiplies by a factor once an update leaves as much
+    // after the same time however short the updates are, and the console's own
+    // updates (8 ms, 8.5) are left exactly as they were.
+    {
+        namespace steps = host::car_steps;
+        for (const float factor : {0.85f, 0.985f}) {
+            CHECK(steps::decay(factor, 0.008f) == factor && steps::decay(factor, 0.0085f) == factor && steps::decay(factor, 0.0f) == factor);
+            const float console = std::pow(factor, 25.0f);  // 0.2 s
+            for (const int updates : {40, 50, 100, 200}) {
+                float left = 1.0f;
+                for (int i = 0; i < updates; ++i) left *= steps::decay(factor, 0.2f / float(updates));
+                CHECK(std::fabs(left - console) < 1e-4f);
+            }
+        }
+        CHECK(steps::share(0.004f) == 0.5f && steps::share(0.0085f) == 1.0f && steps::share(0.0f) == 1.0f);
+        // A traffic car closing on another: halved in a 16 ms frame, and as much in four of 4 ms.
+        CHECK(steps::following(10.0f, 5.0f, 16) == 5.0f && steps::following(10.0f, -1.0f, 4) == -1.0f && steps::following(0.0f, 0.0f, 4) == 0.0f);
+        float speed = 10.0f;
+        for (int i = 0; i < 4; ++i) speed = steps::following(speed, speed * 0.5f, 4);
+        CHECK(std::fabs(speed - 5.0f) < 1e-4f);
     }
     // Destination texture stages select source UV sets independently of TEXn.
     {

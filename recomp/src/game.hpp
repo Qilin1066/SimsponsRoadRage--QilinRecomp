@@ -171,7 +171,9 @@ inline Conventions conventions() {
     // loaded from a save (0x15170): the settings menu's language goes in.
     // After its holiday costume for today's date (0x14870): the settings
     // menu's choice instead.
-    c.after_return = {0x14870, 0x14C40, 0x15170, 0xD3C10, 0xD3D10, 0xD3DD0};
+    // Before and after a traffic car's speed goes by the car ahead of it
+    // (0x343E0, thiscall): once an update too.
+    c.after_return = {0x14870, 0x14C40, 0x15170, 0xD3C10, 0xD3D10, 0xD3DD0, 0x343E0};
     // Native code before the cameras' SetFOV (0xD39D0, thiscall, ret 8; the
     // D3D work's finding, docs/graphics.md): its field of view and aspect
     // are widened there for pictures wider than 4:3 (host/aspect.cpp).
@@ -181,8 +183,11 @@ inline Conventions conventions() {
     // And before a wheel's suspension force (0x23930, thiscall, ret 4), which
     // the cars' update (0x20AA0) asks for each wheel between setting its
     // damping of the car's pitch and roll and using it: that damping is per
-    // update, so above the console's rate it goes by the step (host/game_hooks.cpp).
-    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930};
+    // update, so above the console's rate it goes by the update's length
+    // (host/game_hooks.cpp). For the same reason before a wheel's own update
+    // (0x23B40, thiscall: its spring's return in the air) and the spin a
+    // cheat gives the handbrake (0x208C0, thiscall, a float, ret 4).
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0};
     return c;
 }
 
@@ -252,6 +257,9 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"cameras SetFOV", 0xD39D0},        // game_hooks.cpp: before_entry
     {"GetTickCount", 0x960B2},          // game_hooks.cpp: before_entry, XAPI's, the game's frame clock
     {"wheel suspension", 0x23930},      // game_hooks.cpp: before_entry
+    {"wheel update", 0x23B40},          // game_hooks.cpp: before_entry
+    {"cheat spin", 0x208C0},            // game_hooks.cpp: before_entry
+    {"traffic follow", 0x343E0},        // game_hooks.cpp: before_entry, after_return
 };
 
 // XDK functions the symbol database doesn't name, identified by reading
@@ -298,7 +306,7 @@ inline const std::vector<PinnedOnly> kRuntimePinned = {
       0x15ED16, 0x15EDBA}},
     {"dsound.cpp (kRoadRageLayout): the default mix bins, the HRTF tables, the 3D calculator and pitch", {0x183878, 0x1965F4, 0x1800CD, 0x18183E}},
     {"aspect.cpp: the cameras' SetFOV and vtables, and the cheats in force", {0xD39D0, 0x1C456C, 0x1C2534, 0x1C51E4, 0x207B8C}},
-    {"game_hooks.cpp: the language index, the frame clock's globals and the update's step", {0x2079EC, 0x21D220, 0x21D228, 0x217250, 0x206930}},
+    {"game_hooks.cpp: the language index, the frame clock's globals, the update's step and the simulation", {0x2079EC, 0x21D220, 0x21D228, 0x217250, 0x206930, 0x207D90}},
 };
 
 // Every address with an anchor: the code addresses above and the runtime's.
