@@ -2832,6 +2832,11 @@ int main(int argc, char** argv) {
                 CHECK(host::hud::camera_inset_shift(lo, hi, about, 1.0f) == 0);
             }
             CHECK(host::hud::squeeze_about(right_view, 330, 370, false) == 320 && host::hud::squeeze_about(right_view, 460, 500, false) == 480);
+            // Side by side, each player's map is by its half's side (too wide for
+            // its middle to say so), and one in the middle is not.
+            const host::hud::Rect left_view = {0, 320, 0, 480};
+            CHECK(host::hud::squeeze_about(left_view, 21, 146, false) == 0 && host::hud::squeeze_about(right_view, 351, 476, false) == 320 &&
+                  host::hud::squeeze_about(left_view, 100, 220, false) == 160 && host::hud::squeeze_about(whole, 100, 260, false) > 0);
             // The same timer in both players' corners lands alike in each.
             const std::array<Rect, 2> timers = {{{40, 80, 30, 50}, {40, 80, 270, 290}}};
             CHECK(host::hud::corner_placement_in({0, 640, 0, 240}, timers[0], timers, 0.75f, 5, 10, &placed));

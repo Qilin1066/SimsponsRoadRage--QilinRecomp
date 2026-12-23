@@ -176,9 +176,15 @@ inline bool zoomed_past(const Rect& r, float height) { return r[3] - r[2] > 1.25
 // third, and evenly from the one to the other between them. The trip's
 // stopwatch and tip, which fly from the middle into the money at a drop-off,
 // jumped an eighth of the picture on the way.
+// In a view higher than wide (two players side by side) a piece can be too wide
+// for its middle to come into the outer quarter: the players' maps stood 5 and
+// 32 pixels too far in at 21:9. There one resting by a side is at it too.
 inline float side_share(const Rect& view, float lo, float hi) {
     const float width = view[1] - view[0], centre = (lo + hi) * 0.5f - view[0];
-    return std::clamp((width / 3 - std::min(centre, width - centre)) / (width / 3 - width / 4), 0.0f, 1.0f);
+    const float share = std::clamp((width / 3 - std::min(centre, width - centre)) / (width / 3 - width / 4), 0.0f, 1.0f);
+    if (width >= view[3] - view[2] || message(lo, hi, width)) return share;
+    const float gap = std::min(lo - view[0], view[1] - hi) / width;
+    return std::max(share, std::clamp((0.2f - gap) / 0.08f, 0.0f, 1.0f));
 }
 
 // The x a piece from `lo` to `hi` is squeezed about in its view: the side
