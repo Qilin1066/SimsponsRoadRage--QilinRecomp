@@ -374,6 +374,11 @@ struct Device {
     std::chrono::steady_clock::time_point cpu_frames_checked;
     uint32_t depth = 0;  // the device's own depth-stencil surface, or 0
     uint32_t vblanks = 0, swaps = 0;
+    // Swaps a second, measured each second (measure_swap_rate), for ages
+    // given in frames at 60 a second (swaps_for).
+    float swaps_a_second = 60;
+    std::chrono::steady_clock::time_point rate_from{};
+    uint32_t rate_from_swap = 0;
     // FSR 3 (Picture::fsr3, docs/graphics.md "FSR 3"): this frame's 3D draws
     // into the back buffer, each projection to the screen, and last frame's,
     // for the lens and the reprojection (scene_motion.hpp); whether a 3D draw
@@ -480,7 +485,7 @@ struct Device {
         uint32_t id = 0;
         std::vector<uint8_t> texels;  // the guest's texels when uploaded, compared byte for byte
         uint32_t checked_swap = ~0u, checked_epoch = ~0u;  // when the texels were last compared
-        uint32_t seen = 0;       // track.gen when they were last found the same (0: compare)
+        uint64_t seen = 0;       // track.gen when they were last found the same (0: compare)
         uint32_t used = 0;       // the swap it was last drawn in (sweep_textures)
         uint32_t data = 0;       // where its texels are
         uint32_t dims = 2;
@@ -492,6 +497,9 @@ struct Device {
         uint64_t pack_generation = 0;
         std::string pack_waiting;
         bool pack_replaced = false;
+        // How many levels larger than the game's texture its replacement is
+        // (2048 for 256: 3), for the sampler's range (stage_sampler).
+        int32_t level_shift = 0;
         mutable bool hud_alpha_known = false;
         mutable hud::Rect hud_alpha = {0, 1, 0, 1};
         // Its texels' changes within half a second of the one before, in a
@@ -519,11 +527,12 @@ struct Device {
         uint32_t border = 0, levels = 0;
         bool linear = false, valid = false;
         gfx::SamplerDesc descriptor;
+        int32_t shift = 0;  // CachedTexture::level_shift
     };
     std::array<StageSampler, 4> stage_samplers;
     // A vertex buffer as the write tracking (Tracking, below) knows it.
     struct TrackedBuffer {
-        uint32_t gen = 0;  // its last lock
+        uint64_t gen = 0;  // its last lock
         bool freed = false, foreign = false;
     };
     // Vertex streams converted once and kept in the renderer's vertex arena
@@ -541,7 +550,7 @@ struct Device {
         uint32_t checked_swap = UINT32_MAX, checked_epoch = 0;  // when they were last found the same
         uint32_t base = 0;               // the vertex buffer's data: its locks are what can change the bytes
         const TrackedBuffer* buffer = nullptr;  // its tracking
-        uint32_t seen = 0;               // track.gen when they were last found the same (0: compare)
+        uint64_t seen = 0;               // track.gen when they were last found the same (0: compare)
     };
     std::unordered_map<uint64_t, VertexRun, KeyHash> vertex_runs;
     // Runs seen in one frame only so far, by key: the swap they were first
@@ -563,7 +572,7 @@ struct Device {
         uint64_t guest = 0;     // hash of the guest bytes when last rendered
         uint32_t pitch = 0;     // bytes a row, for a linear one
         uint32_t checked_swap = ~0u, checked_epoch = ~0u;  // when guest was last compared with the memory
-        uint32_t seen = 0;  // the write-tracking generation that comparison vouches for (texture_since; 0 for none)
+        uint64_t seen = 0;  // the write-tracking generation that comparison vouches for (texture_since; 0 for none)
         bool guest_current = false;  // the GPU image has no unmirrored writes
     };
     std::map<uint32_t, TargetTexture> targets;
@@ -576,7 +585,7 @@ struct Device {
         uint64_t drawn = 0;   // bumped each time it's bound: what it holds may have changed
         uint64_t guest = 0;   // hash of its guest memory, which the GPU never writes
         uint32_t checked_swap = ~0u, checked_epoch = ~0u;
-        uint32_t seen = 0;    // as TargetTexture's
+        uint64_t seen = 0;    // as TargetTexture's
         // Its depth and stencil as the console's memory holds them, for draws
         // that read the surface as an A8R8G8B8 texture (depth_texture).
         CachedTexture packed;
@@ -588,10 +597,13 @@ struct Device {
     // Which resources' memory the CPU may have written, from the game's own
     // use of Direct3D (track_*, "What the CPU writes" below).
     struct Tracking {
-        uint32_t gen = 1;                   // bumped by each write event
-        std::vector<uint32_t> page_gen;     // each 4 KB page's last write event
-        uint32_t paged = 0;                 // the last event over pages (or everything)
-        uint32_t everything = 0;            // a write event whose extent isn't known: everything before it is stale
+        // 64 bits: every lock counts, dozens a frame, and 32 were used up
+        // after days at a high frame rate; with the count back at 0, whatever
+        // had been compared before stood as unchanged for good.
+        uint64_t gen = 1;                   // bumped by each write event
+        std::vector<uint64_t> page_gen;     // each 4 KB page's last write event
+        uint64_t paged = 0;                 // the last event over pages (or everything)
+        uint64_t everything = 0;            // a write event whose extent isn't known: everything before it is stale
         std::map<uint32_t, uint32_t> freed;    // [lo, hi): a destroyed resource's memory, anyone's until locked again
         std::map<uint32_t, uint32_t> foreign;  // [lo, hi): locked by a thread that doesn't draw
         std::unordered_map<uint32_t, TrackedBuffer, KeyHash> buffers;  // vertex buffers, by their data's address (never erased: runs point into it)
@@ -599,6 +611,13 @@ struct Device {
         bool exact = true;                  // false once another thread draws: every resource compared each frame
     } track;
     TexturePacks packs;  // replacements and dumps (texture_packs.hpp; the settings' texture_packs and dump_textures)
+    // The sound's layout and device as the settings last had them (apply_settings).
+    struct Sound {
+        uint32_t channels = 0;
+        std::string device;
+    };
+    std::optional<Sound> sound;
+    size_t pack_bytes = 0;  // replacements' bytes given to the GPU since the last Swap (kPackBytesPerSwap)
 };
 Device* g_device = nullptr;
 void apply_settings(Device& d, const platform::Settings& s);
@@ -872,6 +891,11 @@ void frame_pacing(rt::Context& c, Device& d) {
     float hz = d.config.window ? d.config.window->refresh_rate() : 0.0f;
     if (hz < 24.0f || hz > 1000.0f) hz = float(kVblankHz);
     if (d.frame_rate == Rate::Sixty) hz = std::min(hz, float(kVblankHz));
+    // Minimized, nothing is shown, so no display holds the frames back: with
+    // vsync's pacing or Unlimited they came as fast as the processor could
+    // make them, a core or more spent on a picture nobody sees. 30 a second.
+    const bool minimized = d.config.window && d.config.window->minimized();
+    if (minimized) hz = std::min(hz, 30.0f);
     const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / hz));
     const auto now = Clock::now();
     bool by_display = false;
@@ -884,14 +908,14 @@ void frame_pacing(rt::Context& c, Device& d) {
         if (wake > now) pace_to(wake);
         host::sched::yield_until(now + kYield);
     };
-    if (d.picture.vsync && d.config.window && d.frame_rate != Rate::Sixty) {
+    if (d.picture.vsync && d.config.window && d.frame_rate != Rate::Sixty && !minimized) {
         const auto before_refresh = d.last_refresh + period - std::chrono::microseconds(1500);
         give_way(before_refresh);
         by_display = d.renderer->acquire_early();
         if (by_display) d.last_refresh = Clock::now();
     }
     if (!by_display) {
-        if (d.frame_rate == Rate::Display || d.frame_rate == Rate::Sixty) {
+        if (d.frame_rate == Rate::Display || d.frame_rate == Rate::Sixty || minimized) {
             d.next_frame += period;
             if (d.next_frame < now - period || d.next_frame > now + 2 * period) d.next_frame = now;  // fell behind, or a new start
             give_way(d.next_frame);
@@ -1410,7 +1434,7 @@ bool ranges_overlap(const std::map<uint32_t, uint32_t>& set, uint32_t lo, uint32
 // 0x80000000) is its own.
 uint32_t tracked_address(uint32_t a) { return a >= rt::kRamCachedAlias ? a & 0x0FFFFFFFu : a; }
 uint64_t track_changed_pages(Device::Tracking& t, uint32_t lo, uint64_t bytes) {
-    const uint32_t gen = t.paged = ++t.gen;
+    const uint64_t gen = t.paged = ++t.gen;
     const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(t.page_gen.size()) << kTrackPageBits);
     if (lo < hi)
         for (uint64_t p = lo >> kTrackPageBits; p <= (hi - 1) >> kTrackPageBits; ++p) t.page_gen[size_t(p)] = gen;
@@ -1438,7 +1462,7 @@ void track_everything(Device& d) { d.track.everything = d.track.paged = ++d.trac
 // generation; 0 for none): unchanged, to compare, or to compare once a
 // frame (the old way, where the tracking can't vouch for it).
 enum class Since { Same, Compare, EachFrame };
-Since texture_since(const Device& d, uint32_t lo, uint64_t bytes, uint32_t seen) {
+Since texture_since(const Device& d, uint32_t lo, uint64_t bytes, uint64_t seen) {
     const Device::Tracking& t = d.track;
     if (!t.exact) return Since::EachFrame;
     // Nothing paged since (the open ranges change only with pages): as it was.
@@ -1451,7 +1475,7 @@ Since texture_since(const Device& d, uint32_t lo, uint64_t bytes, uint32_t seen)
         if (t.page_gen[size_t(p)] > seen) return Since::Compare;
     return Since::Same;
 }
-Since buffer_since(const Device& d, const Device::TrackedBuffer& b, uint32_t seen) {
+Since buffer_since(const Device& d, const Device::TrackedBuffer& b, uint64_t seen) {
     const Device::Tracking& t = d.track;
     if (!t.exact || b.freed || b.foreign) return Since::EachFrame;
     if (!seen || t.everything > seen) return Since::Compare;
@@ -1464,7 +1488,7 @@ bool surface_compared(const Device& d, Since s, uint32_t checked_swap, uint32_t 
     return s == Since::Compare || (s == Since::EachFrame && (checked_swap != d.swaps || checked_epoch != d.memory_epoch));
 }
 // The generation a comparison made now vouches for (0 where the tracking doesn't).
-uint32_t seen_now(const Device& d, Since s) { return s == Since::EachFrame ? 0 : d.track.gen; }
+uint64_t seen_now(const Device& d, Since s) { return s == Since::EachFrame ? 0 : d.track.gen; }
 
 [[noreturn]] void tracking_missed(const Device& d, const char* what, uint32_t at) {
     unmodelled("QILIN_CHECK_TRACKING",
@@ -1524,6 +1548,21 @@ void track_resource(rt::Context& c, Device& d, uint32_t resource, bool destroy) 
 void cpu_frame_to_guest(rt::Context& c, Device& d, uint32_t index);
 bool cpu_supplied_depth_to_guest(rt::Context& c, Device& d);
 void sweep_vertex_runs(Device& d, uint32_t idle);
+// Frames for an age given at 60 a second: as many more as are shown now.
+// Counted in frames alone, at 240 a second what was out of sight for half a
+// second left the vertex arena (converted all again on looking back), and a
+// texture was decoded again after 2.5 s away instead of 10.
+uint32_t swaps_for(const Device& d, uint32_t at_sixty) {
+    return uint32_t(float(at_sixty) * std::clamp(d.swaps_a_second / 60.0f, 1.0f, 40.0f));
+}
+void measure_swap_rate(Device& d) {
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - d.rate_from).count();
+    if (seconds < 1) return;
+    // (Over a long gap, a pause or the menu, the rate isn't the game's: kept.)
+    if (d.rate_from_swap && seconds < 5) d.swaps_a_second = float(d.swaps - d.rate_from_swap) / seconds;
+    d.rate_from = now, d.rate_from_swap = d.swaps;
+}
 void sweep_textures(Device& d);
 void flush_cpu_frames(rt::Context& c, Device& d);
 void hand_back_target(rt::Context& c, Device& d, uint32_t data);
@@ -2129,6 +2168,14 @@ void apply_settings(Device& d, const platform::Settings& s) {
         d.packs.configure(s.texture_packs ? textures / "load" : std::filesystem::path{}, s.dump_textures ? textures / "dump" : std::filesystem::path{});
     }
     apply_volume(d, s);
+    // The sound's device and layout as the menu changes them: they took
+    // effect only at the next start. The first call only notes them: the
+    // runtime has opened the sound by then, with --audio-channels where it
+    // was given.
+    if (const std::optional<Device::Sound> was = std::exchange(d.sound, Device::Sound{s.channels, s.sound_device})) {
+        if (was->channels != s.channels) host::set_audio_channels(s.channels);
+        if (was->device != s.sound_device) host::set_audio_device(s.sound_device);
+    }
     if (platform::Input* in = d.config.input) {
         in->set_keys(s.keys);
         in->set_pad(s.pad);
@@ -2425,6 +2472,7 @@ void swap(rt::Context& c) {
     capture_step(d);
     if (d.menu && d.menu->take_reload_textures()) d.packs.reload();
     d.packs.update();  // (texture packs: the settings' changes, and the replacements read since)
+    d.pack_bytes = 0;
     mute_follows_focus(d);
     if (d.config.input) d.config.input->keep_rumbling();  // (SDL ends a rumble after 65 s; the game's lasts until changed)
     // The settings menu, once the window has shown a frame (it draws with the window's images).
@@ -2477,7 +2525,8 @@ void swap(rt::Context& c) {
     d.wide_now.clear();
     d.race_before = std::exchange(d.race_now, false);
     d.split_before = std::exchange(d.split_now, hud::Split::None);
-    if (d.swaps % 64 == 0) sweep_vertex_runs(d, 120);  // runs not drawn for 4 seconds leave the vertex arena
+    measure_swap_rate(d);
+    if (d.swaps % 64 == 0) sweep_vertex_runs(d, swaps_for(d, 120));  // runs not drawn for 2 seconds (at 60 a second) leave the vertex arena
     if (d.swaps % 128 == 0) sweep_textures(d);
     if (d.swaps % 16 == 0)  // a run not drawn again within 16 frames starts over as new
         std::erase_if(d.run_candidates, [&](const auto& kv) { return d.swaps - kv.second > 16; });
@@ -3683,6 +3732,12 @@ const Device::CachedTexture* back_buffer_texture(rt::Context& c, Device& d, cons
     return &snapshot;
 }
 
+// Replacements given to the GPU between two Swaps, in bytes: past it the rest
+// wait a frame, the game's own textures drawn meanwhile. A scene entered
+// again has all of its replacements ready at once, and hundreds of megabytes
+// copied within its first frame held that frame up.
+constexpr size_t kPackBytesPerSwap = size_t{64} << 20;
+
 // A palettized (P8) texture reads the stage's palette, which the device
 // keeps at +0xC08 (SetPalette, lifted): 256
 // A8R8G8B8 entries at most (D3DPalette's size code: 256 >> code), part of
@@ -3726,11 +3781,12 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
     e.used = d.swaps, e.data = data;
     const uint8_t* texels = c.mem + data;
     const Since since = texture_since(d, data, shape.bytes, e.id ? e.seen : 0);
+    const bool pack_room = d.pack_bytes < kPackBytesPerSwap;
     // Texture packs: decoded again when the packs have changed since it was
     // last (or it is a replacement and they're off now), or its replacement
-    // has been read since (texture_packs.hpp).
+    // has been read since and there's room for it this frame (texture_packs.hpp).
     const bool packs_again = e.id && ((e.pack_generation != d.packs.generation() && (d.packs.active() || e.pack_replaced)) ||
-                                      (!e.pack_waiting.empty() && d.packs.ready(e.pack_waiting)));
+                                      (!e.pack_waiting.empty() && pack_room && d.packs.ready(e.pack_waiting)));
     const bool checked_this_frame = e.id && e.checked_swap == d.swaps && e.checked_epoch == d.memory_epoch;
     if (!packs_again && (since == Since::Same || (since == Since::EachFrame && checked_this_frame))) {
         if (since == Since::Same && check_tracking() && std::memcmp(e.texels.data(), texels, shape.bytes) != 0)
@@ -3748,20 +3804,24 @@ const Device::CachedTexture* stage_texture(rt::Context& c, Device& d, const char
         // coordinates (not a cube, volume or linear one), by the hash of its
         // texels, header words and palette: drawn as its replacement once
         // that is ready, else dumped (once) if dumping is on.
-        e.pack_generation = d.packs.generation(), e.pack_waiting.clear(), e.pack_replaced = false;
+        e.pack_generation = d.packs.generation(), e.pack_waiting.clear(), e.pack_replaced = false, e.level_shift = 0;
         if (e.id && !packs_again) e.pack_churn = d.swaps - e.pack_changed <= 30 ? e.pack_churn + 1 : 0, e.pack_changed = d.swaps;
         if (d.packs.active() && t.faces == 1 && t.depth == 1 && !t.linear) {
             const std::string name =
                 pack_name(t.width, t.height, pack_key(pack_bytes_hash(texels, shape.bytes), format, size,
                                                      palette ? pack_bytes_hash(palette, d.stage_palettes[stage].bytes.size()) : 0));
             if (d.packs.has(name)) {
-                if (const PackImage* p = d.packs.replacement(name, t.levels > 1)) {
+                // (No room this frame: asked for all the same, so it's read meanwhile.)
+                if (const PackImage* p = pack_room || !d.packs.ready(name) ? d.packs.replacement(name, t.levels > 1) : nullptr) {
                     // (Every level, one after the other, as TextureData lays them out.)
+                    if (t.levels > 1 && p->levels > 1)
+                        e.level_shift = int32_t(std::bit_width(std::max(p->width, p->height))) - int32_t(std::bit_width(std::max(t.width, t.height)));
                     t = gfx::TextureData{};
                     t.width = p->width, t.height = p->height, t.levels = p->levels;
                     t.rgba.resize(p->pixels.size() * 4);
                     std::memcpy(t.rgba.data(), p->pixels.data(), t.rgba.size());
                     e.pack_replaced = true;
+                    d.pack_bytes += t.rgba.size();
                 } else {
                     e.pack_waiting = name;
                 }
@@ -3808,22 +3868,23 @@ void sweep_textures(Device& d) {
     const size_t erased = std::erase_if(d.textures, [&](const auto& entry) {
         const Device::CachedTexture& t = entry.second;
         const uint32_t idle = d.swaps - t.used;
-        if (idle <= kStaleTextureSwaps) return false;
-        if (idle <= kIdleTextureSwaps && (!d.track.exact || texture_since(d, t.data, t.texels.size(), t.seen) == Since::Same)) return false;
+        if (idle <= swaps_for(d, kStaleTextureSwaps)) return false;
+        if (idle <= swaps_for(d, kIdleTextureSwaps) && (!d.track.exact || texture_since(d, t.data, t.texels.size(), t.seen) == Since::Same)) return false;
         if (t.id) d.renderer->destroy_texture(t.id);
         return true;
     });
     if (erased) d.textures_front.clear();
 }
 
-const gfx::SamplerDesc& stage_sampler(const rt::Context& c, Device& d, const char* fn, uint32_t stage, bool linear, uint32_t levels) {
+const gfx::SamplerDesc& stage_sampler(const rt::Context& c, Device& d, const char* fn, uint32_t stage, bool linear, uint32_t levels,
+                                      int32_t shift = 0) {
     auto& cache = d.stage_samplers[stage];
     const uint32_t base = g_d3d_addresses->texture_states + 4 * 32 * stage;
     std::array<uint32_t, 8> states;
     rt::check(mem(c), base, sizeof states, 0);
     std::memcpy(states.data(), c.mem + base, sizeof states);
     const uint32_t border = ld(c, base + 4 * 29);
-    if (cache.valid && cache.states == states && cache.border == border && cache.levels == levels && cache.linear == linear)
+    if (cache.valid && cache.states == states && cache.border == border && cache.levels == levels && cache.linear == linear && cache.shift == shift)
         return cache.descriptor;
     auto address = [&](uint32_t v) {
         switch (v) {
@@ -3841,11 +3902,24 @@ const gfx::SamplerDesc& stage_sampler(const rt::Context& c, Device& d, const cha
     s.mag = filter(states[3]), s.min = filter(states[4]);
     s.mipmaps = states[5] != 0 && levels > 1;
     s.mip = filter(states[5]);
-    s.max_level = levels ? levels - 1 : 0;
-    s.min_level = s.mipmaps ? std::min(states[7], s.max_level) : 0;  // D3DTSS_MAXMIPLEVEL: the most detailed level sampled
+    // A texture pack's larger replacement goes down to the size the game's
+    // own texture ends at: a 256x256 texture of three levels ends at 64x64,
+    // and its 2048x2048 replacement ended at 512 (the game's three levels of
+    // it), shimmering in the distance where the original was smooth.
+    s.max_level = uint32_t(std::clamp(int32_t(levels ? levels - 1 : 0) + shift, 0, 15));
+    // D3DTSS_MAXMIPLEVEL: the most detailed level sampled. On a larger
+    // replacement the game's level 1 (half its size) is `shift` levels further
+    // down the replacement's chain; level 0 stays the replacement's sharpest.
+    const uint32_t most_detailed = states[7] && shift > 0 ? uint32_t(std::min<int64_t>(int64_t(states[7]) + shift, 15)) : states[7];
+    s.min_level = s.mipmaps ? std::min(most_detailed, s.max_level) : 0;
     s.lod_bias = std::bit_cast<float>(states[6]);
+    // D3DTEXF_ANISOTROPIC minification with its D3DTSS_MAXANISOTROPY: the
+    // game's own, the least the renderer uses (the setting raises it). It was
+    // dropped, so a texture the game filters anisotropically was blurred at
+    // a glance with the setting at its default, as the console doesn't.
+    s.anisotropy = states[4] == 3 ? std::clamp<uint32_t>(states[8], 1, 16) : 1;
     s.border = border;
-    cache = {states, border, levels, linear, true, s};
+    cache = {states, border, levels, linear, true, s, shift};
     return cache.descriptor;
 }
 
@@ -3861,13 +3935,20 @@ float half_pixel_offset(const rt::Context& c, uint32_t dev) {
     return 0.5f;
 }
 
+// The NV2A cuts a vertex's screen position down to sixteenths of a pixel,
+// and D3D's bias (17/32: half a pixel for its pixel centres, and half a
+// sixteenth so a whole number stays one) counts on that cut: a picture from
+// 0 to 640 covers columns 0 to 639. Taken as it is, 17/32 leaves column 0
+// and row 0 out (their centres are at 16/32) and draws one past the far
+// edge. What the cut takes from it is taken here.
+constexpr float kPositionCut = 1.0f / 32;
 void viewport_constants(rt::Context& c, float scale[4], float offset[4]) {
     const uint32_t dev = device_storage();
     auto f = [&](uint32_t a) { return std::bit_cast<float>(ld(c, a)); };
     auto i2f = [&](uint32_t a) { return float(ld(c, a)); };  // fild of an unsigned field
     const float sx = f(dev + draw_fields().sample_scale), sy = f(dev + draw_fields().sample_scale + 4), zscale = f(dev + draw_fields().z_scale);
-    float ox = i2f(dev + boot_fields().viewport) * sx + f(dev + draw_fields().screen_offset);
-    float oy = i2f(dev + boot_fields().viewport + 4) * sy + f(dev + draw_fields().screen_offset + 4);
+    float ox = i2f(dev + boot_fields().viewport) * sx + f(dev + draw_fields().screen_offset) - kPositionCut;
+    float oy = i2f(dev + boot_fields().viewport + 4) * sy + f(dev + draw_fields().screen_offset + 4) - kPositionCut;
     if (const float half = half_pixel_offset(c, dev)) ox -= half, oy -= half;
     const float hw = i2f(dev + boot_fields().viewport + 8) * sx * 0.5f, hh = i2f(dev + boot_fields().viewport + 12) * sy * -0.5f;
     const float minz = f(dev + boot_fields().viewport + 16), maxz = f(dev + boot_fields().viewport + 20);
@@ -5469,7 +5550,7 @@ StageBinding bind_stage_textures(rt::Context& c, Device& d, const char* fn, uint
         b.t[stage] = t;
         b.dims[stage] = uint8_t(t->dims);
         b.textures[stage] = t->id;
-        b.samplers[stage] = stage_sampler(c, d, fn, stage, t->linear, std::max(1u, header.format >> 16 & 0xF));
+        b.samplers[stage] = stage_sampler(c, d, fn, stage, t->linear, std::max(1u, header.format >> 16 & 0xF), t->level_shift);
         if (t->linear) {  // the hardware addresses linear textures in texels
             b.scale[stage][0] = 1.0f / float(t->width);
             b.scale[stage][1] = 1.0f / float(t->height);
@@ -6014,6 +6095,12 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         vsu[gfx::nv2a::kVsScreen * 4 + 3] = rf(kRsPointSize);
     }
     const float zscale = std::bit_cast<float>(ld(c, dev + draw_fields().z_scale));
+    // ZBias's units are steps of the game's depth buffer (its depth scale:
+    // 65535 for D16, 16777215 for D24S8); the renderer's depth buffer is
+    // always 24 bits or float, where a unit is a 2^24th of the range. Over a
+    // D16 buffer the bias was 256 times too small, and decals and projected
+    // shadows fought the surfaces under them.
+    if (cmd.depth_bias != 0 && zscale > 0 && std::isfinite(zscale)) cmd.depth_bias *= 16777216.0f / zscale;
     vsu[gfx::nv2a::kVsScreen * 4 + 0] = 2.0f / float(target_w);
     vsu[gfx::nv2a::kVsScreen * 4 + 1] = 2.0f / float(target_h);
     vsu[gfx::nv2a::kVsScreen * 4 + 2] = zscale > 0 ? 1.0f / zscale : 1.0f;

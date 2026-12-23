@@ -91,7 +91,7 @@ int main() {
     {
         host::Device t;
         t.track.page_gen.assign(16, 0);
-        const auto since = [&](uint32_t seen) { return host::texture_since(t, 0x2000, 0x1000, seen); };
+        const auto since = [&](uint64_t seen) { return host::texture_since(t, 0x2000, 0x1000, seen); };
         host::track_write(t, 0x2000, 0x1000, false, true);
         REQUIRE(since(t.track.gen - 1) == host::Since::EachFrame);
         host::track_write(t, 0x2000, 0x1000, false, false);
@@ -100,6 +100,19 @@ int main() {
         REQUIRE(since(t.track.gen - 1) == host::Since::EachFrame);  // freed: anyone's
         host::track_write(t, 0x2000, 0x1000, false, false);
         REQUIRE(since(t.track.gen - 1) == host::Since::Compare && since(t.track.gen) == host::Since::Same);
+    }
+    // The write events' count past 32 bits (days of locks at a high frame
+    // rate): a write after it still says compare, and what was compared
+    // after it is still the same.
+    {
+        host::Device t;
+        t.track.page_gen.assign(16, 0);
+        t.track.gen = t.track.paged = (uint64_t(1) << 32) - 1;
+        const uint64_t compared = t.track.gen;
+        host::track_write(t, 0x2000, 0x1000, false, false);
+        REQUIRE(t.track.gen > compared && host::texture_since(t, 0x2000, 0x1000, compared) == host::Since::Compare);
+        REQUIRE(host::texture_since(t, 0x2000, 0x1000, t.track.gen) == host::Since::Same);
+        REQUIRE(host::texture_since(t, 0x5000, 0x1000, t.track.gen) == host::Since::Same);
     }
     gfx::Config config;
     config.width = 64; config.height = 48; config.validation = true;
