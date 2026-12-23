@@ -3,6 +3,7 @@
 #include "input.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <SDL3/SDL.h>
 
@@ -22,7 +23,6 @@
 #define VK_USE_PLATFORM_METAL_EXT 1
 #include <vulkan/vulkan_metal.h>
 
-#include <atomic>
 #include <chrono>
 
 extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance instance, const char* name);  // MoltenVK's
@@ -82,7 +82,20 @@ bool start_video(std::string* error) {
     return true;
 }
 
-#if defined(QILIN_IOS)
+#if !defined(QILIN_IOS)
+std::atomic<void (*)(bool)> g_away{nullptr};
+
+// The app's coming and going, which SDL gives to watchers alone (they are
+// never queued), from inside SDL_PollEvent.
+bool SDLCALL on_away_event(void*, SDL_Event* e) {
+    if (e->type != SDL_EVENT_DID_ENTER_BACKGROUND && e->type != SDL_EVENT_DID_ENTER_FOREGROUND) return true;
+    const bool away = e->type == SDL_EVENT_DID_ENTER_BACKGROUND;
+    std::printf("qilin_run: the app is %s\n", away ? "in the background: the game is paused" : "in front again: the game goes on");
+    std::fflush(stdout);
+    if (const auto action = g_away.load()) action(away);
+    return true;
+}
+#else
 SDL_MetalView g_metal_view = nullptr;
 std::atomic<bool> g_background{false}, g_parked{false};
 std::atomic<void (*)()> g_park_pause{nullptr};
@@ -165,14 +178,18 @@ std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width,
     }
     SDL_SetWindowMinimumSize(w->window_, 160, 120);
     w->fullscreen_ = (SDL_GetWindowFlags(w->window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    SDL_AddEventWatch(on_away_event, nullptr);
     return w;
 #endif
 }
 
 #if !defined(QILIN_IOS)
 Window::~Window() {
+    SDL_RemoveEventWatch(on_away_event, nullptr);
     if (window_) SDL_DestroyWindow(window_);
 }
+
+void Window::set_away(void (*away)(bool)) { g_away.store(away); }
 
 std::vector<const char*> Window::vulkan_instance_extensions() const {
     Uint32 n = 0;

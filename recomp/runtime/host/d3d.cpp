@@ -367,6 +367,7 @@ struct Device {
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
     bool loading = false;  // Hit & Run shows a loading screen, paced by its work (hit_and_run_loading)
+    bool menu_pause = false;  // the clocks and the sound stand still for the settings menu
     std::chrono::steady_clock::time_point loading_shown{};  // when one of its frames was last presented
     // The flat draws' extents in the frame buffer (x0, x1, y0, y1, the
     // game's pixels), this frame's and the last's: a line of text the game
@@ -1209,6 +1210,9 @@ void link_guest_frames(rt::Context& c, Device& d) {
 }
 
 void guest_pause(std::chrono::milliseconds t);
+#if !defined(QILIN_IOS)
+void app_away(bool away);
+#endif
 void create_device(rt::Context& c) {
     static constexpr const char* fn = "Direct3D_CreateDevice";
     const uint32_t behaviour = arg(c, 3), pp = arg(c, 4), out = arg(c, 5);
@@ -1271,16 +1275,18 @@ void create_device(rt::Context& c) {
         qilin::say_build_line(stderr);
         std::fprintf(stderr, "qilin: can't start the renderer: %s\n", error.c_str());
         host::shutdown_player();  // the sound and controllers, which are up already
+        qilin::notify_stop(("The game can't draw: " + error).c_str());
 #if defined(QILIN_IOS)
         platform::ios::show_fatal(("The game can't draw: " + error).c_str());
 #endif
         std::exit(3);
-        qilin::notify_stop(("The game can't draw: " + error).c_str());
     }
 #if defined(QILIN_IOS)
     // From here the app's going to the background waits for the game to
     // park (window.hpp), giving it the processor to get there.
     if (platform::Window* w = d->config.window) w->set_park_pause([] { guest_pause(std::chrono::milliseconds(5)); });
+#else
+    if (platform::Window* w = d->config.window) w->set_away(app_away);
 #endif
     // Its work on a thread of its own (gfx::make_threaded, GBTGhoulies'
     // 0.51.0): this thread translates the game's calls and goes on with the
@@ -2364,6 +2370,36 @@ void park_in_background(Device& d) {
     d.frame_began = {};
     if (d.menu) d.menu->restart_frame_times();
 }
+#else
+// Android (Window::set_away): SDL holds the pumping thread, and so the whole
+// game, while the app is in the background, and pauses the sound device; but
+// the clocks went on. A game back after a call found the minutes gone from
+// its tick count and time-stamp counter at once, its sounds played out, and
+// the controller had gone on rumbling meanwhile (the window's loss of focus
+// is only read after the return). So the time away is taken off, as for the
+// settings menu, which may be open: then its own pause covers this one.
+void app_away(bool away) {
+    if (!g_device) return;
+    Device& d = *g_device;
+    static bool gone = false, clocks = false;
+    static host::clock::Clock::time_point since;
+    if (away == std::exchange(gone, away)) return;
+    if (d.config.input) d.config.input->pause_rumble(away);
+    if (away) {
+        clocks = !d.menu_pause;
+        if (!clocks) return;
+        since = host::clock::now();
+        host::game_clock_pause(true);
+        pause_audio(true);
+    } else if (clocks) {
+        pause_audio(false);
+        vblanks_held(d, since);
+        host::game_clock_pause(false);
+        d.last_shown = {};
+        d.frame_began = {};
+        if (d.menu) d.menu->restart_frame_times();
+    }
+}
 #endif
 
 // Long frames are logged (stderr, which the player kit keeps in run.log),
@@ -2548,6 +2584,7 @@ void swap(rt::Context& c) {
         const auto paused = host::clock::now();
         host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
+        d.menu_pause = true;
         while (d.menu->open()) {
             pump_window(d);
 #if defined(QILIN_IOS)
@@ -2560,6 +2597,7 @@ void swap(rt::Context& c) {
             d.renderer->present_again();
             guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)
         }
+        d.menu_pause = false;
         if (d.config.input) {
             d.config.input->pause_rumble(false);
             d.config.input->hold_until_released();  // the press that closed the menu isn't also the game's

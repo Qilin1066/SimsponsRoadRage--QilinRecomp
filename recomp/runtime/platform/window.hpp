@@ -80,6 +80,13 @@ public:
     bool in_background() const;
     void set_parked(bool parked);
     void set_park_pause(void (*pause)());
+#else
+    // Android: called with true as the app goes to the background and false
+    // as it comes back, on the thread that pumps. In between SDL holds that
+    // thread inside pump (SDL_HINT_ANDROID_BLOCK_ON_PAUSE), and with it the
+    // guest's processor, so the game stands still without parking. No
+    // desktop sends these events.
+    void set_away(void (*away)(bool));
 #endif
 
 private:
