@@ -309,7 +309,13 @@ public:
     bool arena_alloc(uint32_t vertices, uint32_t* first) override;
     float* arena_attribute(uint32_t attribute, uint32_t first) override;
     void arena_free(uint32_t first, uint32_t vertices) override;
-    Counts counts() const override { return counts_; }
+    Counts counts() const override {
+        Counts c = counts_;
+        for (const Target* t : {&fsr_images_[0], &fsr_images_[1], &smaa_images_[0], &smaa_images_[1], &smaa_images_[2], &fg_hudless_, &fg_with_hud_, &fg_out_})
+            c.picture_images += t->image != VK_NULL_HANDLE;
+        c.picture_images += (fsr3_.motion_image() != VK_NULL_HANDLE) + (fsr3_.output_image() != VK_NULL_HANDLE);
+        return c;
+    }
     void draw(const DrawCmd& cmd) override;
     uint32_t create_render_target(uint32_t width, uint32_t height) override;
     bool copy_between_frame_buffers(uint32_t source, uint32_t destination, std::span<const CopyRegion> regions) override;
@@ -441,6 +447,7 @@ private:
     Target* scene_depth();      // the depth the scene's draws used
     bool in_scene() const { return scene_.active && !scene_.ended && current_rt_ == 0; }
     void start_scene();                       // at a present, for the next frame
+    void drop_unused_images();                // at a present: those of the options turned off
     void finish_scene(const SceneEnd* s);     // FSR 3 over the scene (no camera, nothing known: s null)
     // Depth targets packed as the console's D24S8 words (pack_depth): one
     // full-screen pass reading the depth and stencil aspects.
@@ -1068,6 +1075,7 @@ private:
         VkBuffer buffer = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         uint8_t* mapped = nullptr;
+        std::thread toucher;  // reads its pages in (make_plane)
     } planes_[16];
     // A plane is made by whichever thread first wants it: the render thread
     // drawing, or the game's writing a run into the arena (gfx::make_threaded).
@@ -1786,6 +1794,7 @@ void VulkanRenderer::destroy() {
         if (early_signal_) vkDestroySemaphore(device_, early_signal_, nullptr), early_signal_ = VK_NULL_HANDLE;
         if (times_) vkDestroyQueryPool(device_, times_, nullptr), times_ = VK_NULL_HANDLE;
         for (Plane& p : planes_) {
+            if (p.toucher.joinable()) p.toucher.join();
             if (p.buffer) vkDestroyBuffer(device_, p.buffer, nullptr);
             if (p.memory) vkFreeMemory(device_, p.memory, nullptr);
         }
@@ -2445,6 +2454,7 @@ void VulkanRenderer::present(bool flip, bool shown) {
     if (flip && std::exchange(fg_due_, false) && surface_ && shown) make_frame_between();
     if ((surface_ || surface_lost_) && shown) show(color_[flip ? back_ : front_]);  // (show makes a lost one again)
     else submit();
+    drop_unused_images();
     if (flip) {
         front_ = back_;
         back_ = (back_ + 1) % uint32_t(color_.size());
@@ -2452,6 +2462,30 @@ void VulkanRenderer::present(bool flip, bool shown) {
     }
     ++frames_;
     if (stats_.on) ++stats_.frames, print_stats();
+}
+
+// FSR 1's, SMAA's and FSR 3's images go once the option is off: each is as
+// large as the window or the render resolution (FSR 3 has dozens), and they
+// stayed until the game ended. The pipelines stay, so turning one on again
+// makes only the images. After the present: nothing being recorded reads them.
+void VulkanRenderer::drop_unused_images() {
+    const bool fsr = !picture_.fsr && fsr_images_[0].image, smaa = !picture_.smaa && smaa_images_[0].image;
+    const bool fsr3 = !picture_.fsr3 && fsr3_.has_images();
+    const bool between = !(picture_.fsr3 && picture_.fsr3_fg) && fg_hudless_.image;
+    if (!fsr && !smaa && !fsr3 && !between) return;
+    submit();
+    wait_idle();  // a frame on its way may still read them
+    const auto drop = [this](Target& t) { destroy_target(t), t = {}; };
+    if (fsr)
+        for (Target& t : fsr_images_) drop(t);
+    if (smaa)
+        for (Target& t : smaa_images_) drop(t);
+    if (fsr3) fsr3_.drop_images(), fsr3_upscale_release();
+    if (between) {
+        for (Target* t : {&fg_hudless_, &fg_with_hud_, &fg_out_}) drop(*t);
+        fsr3_fg_release();
+        fg_due_ = false;
+    }
 }
 
 // The swapchain for a drawable of width × height pixels: images the frame is
@@ -4179,9 +4213,14 @@ VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute) {
     void* mapped = nullptr;
     check(vkMapMemory(device_, p.memory, 0, bytes, 0, &mapped), "vkMapMemory");
     p.mapped = static_cast<uint8_t*>(mapped);
-    // Its pages touched now, not as the vertices go in (a fault for each
-    // page then, mid-frame).
-    std::memset(p.mapped, 0, size_t(bytes));
+    // Its pages touched ahead of the vertices (a fault for each page as they
+    // go in, else, mid-frame), on a thread of their own: clearing the whole
+    // plane here held the frame that first wanted it for tens of
+    // milliseconds, one plane after another on the way into a race. Read,
+    // not written: vertices are going in meanwhile.
+    p.toucher = std::thread([at = static_cast<const volatile uint8_t*>(p.mapped), bytes] {
+        for (VkDeviceSize i = 0; i < bytes; i += 4096) (void)at[i];
+    });
     ++counts_.planes;
     plane_made_[attribute].store(true, std::memory_order_release);
     return p;

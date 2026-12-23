@@ -2526,6 +2526,17 @@ int main() {
             CHECK(host::hud::player_view(Split::Columns, {350, 400, 20, 40}, 640, 480) == right_view);
             CHECK(host::hud::player_view(Split::Columns, {280, 360, 20, 40}, 640, 480) == whole);
             CHECK(host::hud::squeeze_about(whole, 40, 80, false) == 0 && host::hud::squeeze_about(whole, 560, 600, false) == 640);
+            // The trip's stopwatch flying from the middle to the money: no jump on the way.
+            {
+                bool smooth = true;
+                float last = 245 * 0.75f + 80;
+                for (float x = 244; x >= 150; --x) {
+                    const float about = host::hud::squeeze_about(whole, x - 10, x + 10, false), at = about + (x - about) * 0.75f;
+                    smooth &= std::fabs(at - last) < 3;
+                    last = at;
+                }
+                CHECK(smooth && last == 150 * 0.75f && host::hud::side_share(whole, 480, 520) == host::hud::side_share(whole, 120, 160));
+            }
             CHECK(host::hud::squeeze_about(whole, 40, 80, true) == 320 && host::hud::squeeze_about(whole, 300, 340, false) == 320);
             {
                 // A message (0.86 of the frame wide) sliding out to the right:
@@ -2544,8 +2555,27 @@ int main() {
                 CHECK(smooth && std::fabs(shown(640, 640) - 640) < 1e-3f && std::fabs(shown(-550, 0)) < 1e-3f);
                 // Its pieces of the last frame are found where they were; a new one hasn't moved.
                 const std::array<Rect, 2> before = {Rect{40, 80, 20, 40}, Rect{45, 595, 400, 420}};
-                CHECK(host::hud::slide_of({75, 625, 400, 420}, before) == 30 && host::hud::slide_of({40, 80, 20, 40}, before) == 0 &&
-                      host::hud::slide_of({75, 600, 400, 420}, before) == 0);
+                CHECK(host::hud::slide_of({75, 625, 400, 420}, before, 480) == 30 && host::hud::slide_of({40, 80, 20, 40}, before, 480) == 0 &&
+                      host::hud::slide_of({75, 600, 400, 420}, before, 480) == 0);
+                // The clock's 1:31 turning into 1:3 and a 1, $54 into $44, and
+                // 1:00 into :59: no digit slid, nor the colon.
+                const std::array<Rect, 7> digits = {{{96, 113, 49, 83}, {122, 135, 53, 80}, {139, 166, 50, 82}, {163, 190, 50, 82},
+                                                     {91, 112, 98, 132}, {113, 134, 101, 130}, {133, 153, 100, 130}}};
+                CHECK(host::hud::slide_of({168, 185, 49, 83}, digits, 480) == 0 && host::hud::slide_of({113, 133, 100, 130}, digits, 480) == 0 &&
+                      host::hud::slide_of({98, 111, 53, 80}, digits, 480) == 0);
+                // GAME OVER: the hourglass still turning is the race's; the
+                // loading page's text isn't.
+                CHECK(host::hud::stands({64, 76, 50, 77}, digits, 480) == false && host::hud::stands({97, 112, 50, 82}, digits, 480) &&
+                      !host::hud::stands({163, 235, 144, 158}, digits, 480));
+                // MISSION COMPLETED! dropping past the clock's digits: not their line.
+                {
+                    const std::vector<host::hud::Rect> last = {{98, 111, 53, 80}, {129, 513, 53, 85}}, earlier = {{98, 111, 53, 80}, {129, 513, 30, 62}};
+                    CHECK(host::hud::passes(last[1], {98, 111, 53, 80}, last, earlier, 640, 480) &&
+                          !host::hud::passes(last[1], {98, 111, 53, 80}, last, last, 640, 480) &&   // (one that rests there is)
+                          !host::hud::passes(last[1], {300, 313, 53, 80}, last, earlier, 640, 480));  // (and what moves with it)
+                }
+                // GO's light, past the frame above and below; a fade isn't.
+                CHECK(host::hud::zoomed_past({50, 628, -337, 737}, 480) && !host::hud::zoomed_past({-1, 641, -1, 481}, 480));
                 // Custom placement: one passing a corner leaves the corner's pieces alone.
                 host::hud::Placement alone, passed;
                 const Rect corner = {45, 170, 315, 440};
@@ -2581,6 +2611,57 @@ int main() {
             CHECK(host::hud::corner_placement_in({0, 640, 0, 240}, timers[0], timers, 0.75f, 5, 10, &placed));
             CHECK(host::hud::corner_placement_in(lower, timers[1], timers, 0.75f, 5, 10, &twin));
             CHECK(placed.offset.x == twin.offset.x && placed.offset.y == twin.offset.y && 270 + twin.offset.y == 264);
+            // The destination's picture in its frame, and its caption, slide in
+            // under the upper player's flag and money (a head-to-head's own
+            // pieces): they stay where they are at every step, and the
+            // picture's pieces stay together.
+            {
+                const Rect upper = {0, 640, 0, 240}, money = {541, 573, 44, 65}, flag = {461, 532, 29, 89};
+                std::vector<Rect> layout = {money, flag}, hud, picture;
+                host::hud::Placement alone, with;
+                CHECK(host::hud::corner_placement_in(upper, money, layout, 0.75f, 3, 3, &alone));
+                bool still = true, together = true;
+                for (float x = 640; x >= 498; x -= 7) {
+                    const std::array<Rect, 6> panel = {{{x + 3, x + 131, 75, 203}, {x, x + 2, 72, 205}, {x + 130, x + 132, 72, 205},
+                                                        {x + 2, x + 132, 72, 74}, {x + 2, x + 132, 203, 205}, {x + 14, x + 120, 214, 227}}};
+                    layout = {money, flag};
+                    layout.insert(layout.end(), panel.begin(), panel.end());
+                    host::hud::split_framed_pictures(layout, 480, &hud, &picture);
+                    still &= hud.size() == 2 && picture.size() == panel.size();
+                    for (const Rect& piece : {money, flag}) {
+                        with = {};
+                        still &= host::hud::corner_placement_in(upper, piece, host::hud::layout_of(piece, hud, picture), 0.75f, 3, 3, &with) &&
+                                 with.offset.x == alone.offset.x && with.offset.y == alone.offset.y && with.about == alone.about;
+                    }
+                    for (Rect piece : panel) {
+                        piece[0] -= 7, piece[1] -= 7;  // where it has slid to since
+                        together &= !host::hud::corner_placement_in(upper, piece, host::hud::layout_of(piece, hud, picture), 0.75f, 3, 3, &with);
+                    }
+                }
+                CHECK(still && together);
+                // A picture without the frame is the HUD's.
+                const std::array<Rect, 2> bare = {{{501, 629, 75, 203}, money}};
+                host::hud::split_framed_pictures(bare, 480, &hud, &picture);
+                CHECK(hud.size() == 2 && picture.empty());
+                // The second player's map, at the first's place in the whole
+                // frame: at the bottom insets of its own view, as the first's is.
+                const std::array<Rect, 2> maps = {{{45, 170, 106, 231}, {45, 170, 315, 440}}};
+                host::hud::Placement first, second;
+                CHECK(host::hud::corner_placement_in(upper, maps[0], maps, 0.75f, 3, 3, &first, nullptr, 0, true) &&
+                      host::hud::corner_placement_in(lower, maps[1], maps, 0.75f, 3, 3, &second, nullptr, 0, true));
+                CHECK(first.offset.x == second.offset.x && 231 + first.offset.y + 240 == 440 + second.offset.y);
+            }
+            // The destination's picture, waiting off the screen for the rest of
+            // the trip, isn't in the clock's corner.
+            {
+                const Rect clock = {60, 188, 49, 83};
+                const std::array<Rect, 3> trip = {{clock, {50, 154, 98, 134}, {-200, -72, 156, 284}}};
+                host::hud::Placement there, gone;
+                CHECK(host::hud::corner_placement(clock, trip, 640, 480, 0.75f, 3, 3, &there) &&
+                      host::hud::corner_placement(clock, std::span<const Rect>(trip).first(2), 640, 480, 0.75f, 3, 3, &gone));
+                CHECK(there.offset.x == gone.offset.x && there.offset.y == gone.offset.y);
+                CHECK(!host::hud::corner_placement(trip[2], trip, 640, 480, 0.75f, 3, 3, &there));
+            }
             CHECK(host::hud::corner_placement_in(right_view, {580, 620, 30, 50}, timers, 0.75f, 0, 0, &placed));
             CHECK(placed.about == 640 && std::fabs(640 + (620 - 640) * 0.75f + placed.offset.x - 638) < 1e-4f);
         }

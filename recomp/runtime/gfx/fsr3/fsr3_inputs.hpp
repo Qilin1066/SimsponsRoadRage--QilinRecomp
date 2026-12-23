@@ -23,6 +23,8 @@ public:
     // size: true when they must be made (again), which the caller does with
     // the device idle (make_images, recorded into cmd).
     bool needs_images(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h) const;
+    bool has_images() const { return motion_.image || output_.image; }
+    void drop_images() { drop(motion_), drop(output_); }  // with the device idle
     bool make_images(VkCommandBuffer cmd, uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h);
     // The motion vectors, into the motion image (left in GENERAL, the
     // writes made visible to compute): `depth` the depth aspect's view, in

@@ -128,8 +128,12 @@ inline Rect player_view(Split split, const Rect& piece, float width, float heigh
 inline bool message(float lo, float hi, float width) { return hi - lo >= 0.5f * width; }
 
 // How far a piece moved since the last frame: from the nearest piece of the
-// same size at the same height in `before`; 0 for a new one.
-inline float slide_of(const Rect& piece, std::span<const Rect> before) {
+// same size at the same height in `before`; 0 for a new one. A digit, a sign
+// or a colon (under a tenth of the frame's `height` each way) hasn't moved: the
+// clock's or the money's are laid out anew as they change, and one that stood
+// elsewhere on the line hasn't slid from there.
+inline float slide_of(const Rect& piece, std::span<const Rect> before, float height) {
+    if (std::max(piece[1] - piece[0], piece[3] - piece[2]) < 0.1f * height) return 0.0f;
     float moved = INFINITY;
     for (const Rect& r : before)
         if (std::fabs(r[2] - piece[2]) < 0.5f && std::fabs(r[3] - piece[3]) < 0.5f && std::fabs((r[1] - r[0]) - (piece[1] - piece[0])) < 0.5f &&
@@ -138,8 +142,44 @@ inline float slide_of(const Rect& piece, std::span<const Rect> before) {
     return std::isfinite(moved) ? moved : 0.0f;
 }
 
+// Whether a piece stands where one stood last frame, near enough (the clock's
+// hourglass turns, and it pulses).
+inline bool stands(const Rect& piece, std::span<const Rect> before, float height) {
+    const float near_by = 0.04f * height;  // (twice the middles' distance)
+    return std::ranges::any_of(before, [&](const Rect& r) {
+        return std::fabs(r[0] + r[1] - piece[0] - piece[1]) < near_by && std::fabs(r[2] + r[3] - piece[2] - piece[3]) < near_by &&
+               std::fabs(r[1] - r[0] - piece[1] + piece[0]) < near_by && std::fabs(r[3] - r[2] - piece[3] + piece[2]) < near_by;
+    });
+}
+
+// Whether a message (`line`) is only passing a digit or a sprite that stands:
+// MISSION COMPLETED! drops in past the clock, and for the frame they were level
+// made one line of it. `line` was in `before` (the last frame, or the one
+// before that) if it stands too.
+inline bool passes(const Rect& line, const Rect& piece, std::span<const Rect> last, std::span<const Rect> before, float width, float height) {
+    if (!message(line[0], line[1], width) || std::max(piece[1] - piece[0], piece[3] - piece[2]) >= 0.1f * height) return false;
+    const bool rests = std::ranges::any_of(before, [&](const Rect& r) {
+        return std::ranges::equal(r, line, [](float a, float b) { return std::fabs(a - b) < 0.5f; });
+    });
+    return !rests && stands(piece, last, height);
+}
+
+// Artwork zooming out past the frame (the starting light at GO): taller than
+// the frame, which no bar, fade or backdrop is.
+inline bool zoomed_past(const Rect& r, float height) { return r[3] - r[2] > 1.25f * height; }
+
+// How far a piece from `lo` to `hi` in its view goes with the side it is
+// nearest: all the way (1) in the outer quarters, not at all (0) in the middle
+// third, and evenly from the one to the other between them. The trip's
+// stopwatch and tip, which fly from the middle into the money at a drop-off,
+// jumped an eighth of the picture on the way.
+inline float side_share(const Rect& view, float lo, float hi) {
+    const float width = view[1] - view[0], centre = (lo + hi) * 0.5f - view[0];
+    return std::clamp((width / 3 - std::min(centre, width - centre)) / (width / 3 - width / 4), 0.0f, 1.0f);
+}
+
 // The x a piece from `lo` to `hi` is squeezed about in its view: the side
-// whose third its middle is in, else (or for `middle`) the view's middle. A
+// it is near (side_share), else (or for `middle`) the view's middle. A
 // message goes from the one to the other as it leaves the view, so it slides
 // out without a jump and is gone at the view's side.
 inline float squeeze_about(const Rect& view, float lo, float hi, bool middle) {
@@ -149,7 +189,9 @@ inline float squeeze_about(const Rect& view, float lo, float hi, bool middle) {
         const float side = std::min(gone, 1.0f) * width * 0.5f;
         return view[0] + width * 0.5f + (centre < width * 0.5f ? -side : side);
     }
-    return middle ? view[0] + width * 0.5f : centre < width / 3 ? view[0] : centre > width * 2 / 3 ? view[1] : view[0] + width * 0.5f;
+    const float share = middle ? 0.0f : side_share(view, lo, hi);
+    if (share >= 1) return centre < width * 0.5f ? view[0] : view[1];
+    return view[0] + width * 0.5f + (centre < width * 0.5f ? -0.5f : 0.5f) * share * width;
 }
 
 // A camera's picture in a viewport of its own (lo to hi) that is squeezed by
@@ -290,6 +332,50 @@ private:
     std::vector<Held> held_;
 };
 
+// A picture in a frame of thin strips, with its caption under it (Road Rage's
+// destination, which slides in below the race's HUD), taken out of a layout:
+// `picture` gets its pieces, `hud` all the others.
+inline void split_framed_pictures(std::span<const Rect> layout, float height, std::vector<Rect>* hud, std::vector<Rect>* picture) {
+    hud->clear(), picture->clear();
+    const float thin = 0.01f * height, touch = 0.0075f * height;
+    std::vector<Rect> panels;
+    for (const Rect& r : layout) {
+        if (r[1] - r[0] < 0.15f * height || r[3] - r[2] < 0.15f * height) continue;
+        // The four strips along its sides: as long as the side, and on it.
+        std::array<bool, 4> found{};
+        Rect panel = r;
+        for (const Rect& s : layout) {
+            const bool upright = s[1] - s[0] <= thin && s[2] <= r[2] + touch && s[3] >= r[3] - touch && s[2] >= r[2] - 2 * touch && s[3] <= r[3] + 2 * touch;
+            const bool level = s[3] - s[2] <= thin && s[0] <= r[0] + touch && s[1] >= r[1] - touch && s[0] >= r[0] - 2 * touch && s[1] <= r[1] + 2 * touch;
+            const std::array<bool, 4> side = {upright && std::fabs(s[1] - r[0]) <= touch, upright && std::fabs(s[0] - r[1]) <= touch,
+                                              level && std::fabs(s[3] - r[2]) <= touch, level && std::fabs(s[2] - r[3]) <= touch};
+            for (std::size_t i = 0; i < 4; ++i)
+                if (side[i]) found[i] = true, panel = {std::min(panel[0], s[0]), std::max(panel[1], s[1]), std::min(panel[2], s[2]), std::max(panel[3], s[3])};
+        }
+        if (std::ranges::all_of(found, [](bool f) { return f; })) panels.push_back(panel);
+    }
+    for (const Rect& r : layout) {
+        const bool in = std::ranges::any_of(panels, [&](const Rect& p) {
+            const float middle = (r[0] + r[1]) * 0.5f;
+            const bool on = r[0] >= p[0] - 1 && r[1] <= p[1] + 1 && r[2] >= p[2] - 1 && r[3] <= p[3] + 1;
+            const bool caption = middle > p[0] && middle < p[1] && r[2] >= p[3] - 1 && r[2] <= p[3] + 0.04f * height && r[3] - r[2] < 0.06f * height;
+            return on || caption;
+        });
+        (in ? picture : hud)->push_back(r);
+    }
+}
+
+// The layout a piece is placed with: the framed picture's pieces for one of
+// them (a piece as large and as high as one had last frame, wherever the
+// slide has brought it), else the HUD's.
+inline std::span<const Rect> layout_of(const Rect& piece, std::span<const Rect> hud, std::span<const Rect> picture) {
+    const auto same = [&](const Rect& r) {
+        return std::fabs(r[2] - piece[2]) < 1 && std::fabs(r[3] - piece[3]) < 1 && std::fabs((r[1] - r[0]) - (piece[1] - piece[0])) < 1;
+    };
+    const bool in_picture = std::ranges::any_of(picture, same) && std::ranges::none_of(hud, same);
+    return in_picture ? picture : hud;
+}
+
 // The HUD setting's "custom" placement for a game whose 2D is squeezed back
 // to its shape about the screen's edges (the HUD at the edges, d3d.cpp): a
 // piece in the left or right third of the frame moves with its corner (every
@@ -300,13 +386,15 @@ private:
 // (0-25) from its edges (0: against them). `offset` is in the frame's pixels
 // after the squeeze. Nothing for a piece in the middle third across, or a
 // corner whose middle is in the middle third down: messages, and pieces
-// halfway down a side, keep their place.
+// halfway down a side, keep their place. The race's map (`map`) is always in
+// a corner, the nearer one: the second player's, at the first player's place
+// in the whole frame, is just above the bottom third of that player's view.
 struct Placement {
     float about = 0;
     Offset offset;
 };
 inline bool corner_placement(Rect group, std::span<const Rect> layout, float width, float height, float squeeze,
-                             unsigned inset_x, unsigned inset_y, Placement* out, SteadyEdges* steady = nullptr, uint64_t frame = 0) {
+                             unsigned inset_x, unsigned inset_y, Placement* out, SteadyEdges* steady = nullptr, uint64_t frame = 0, bool map = false) {
     if (!(width > 0 && height > 0 && squeeze > 0) || !usable(group, width, height)) return false;
     const float centre_x = (group[0] + group[1]) * 0.5f;
     const bool left = centre_x < width / 3, right = centre_x > width * 2 / 3;
@@ -319,6 +407,8 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
     for (bool grew = true; grew;) {
         grew = false;
         for (const Rect& r : layout) {
+            // (The destination's picture waits off the screen for the whole of a trip.)
+            if (r[1] <= 0 || r[0] >= width || r[3] <= 0 || r[2] >= height) continue;
             if (!usable(r, width, height) || !same_side(r) || r[2] > group[3] + gap_y || r[3] < group[2] - gap_y) continue;
             const Rect joined = {std::min(group[0], r[0]), std::max(group[1], r[1]), std::min(group[2], r[2]), std::max(group[3], r[3])};
             if (joined != group) group = joined, grew = true;
@@ -328,7 +418,7 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
     // its caption), and the corner would pull it in from off the screen.
     if (left ? group[0] < -1 : group[1] > width + 1) return false;
     const float centre_y = (group[2] + group[3]) * 0.5f;
-    const bool top = centre_y < height / 3, bottom = centre_y > height * 2 / 3;
+    const bool top = centre_y < height / (map ? 2.0f : 3.0f), bottom = map ? !top : centre_y > height * 2 / 3;
     if (!top && !bottom) return false;
     const float margin_x = std::max(2.0f, width * float(std::min(inset_x, 25u)) / 100);
     const float margin_y = std::max(2.0f, height * float(std::min(inset_y, 25u)) / 100);
@@ -344,14 +434,14 @@ inline bool corner_placement(Rect group, std::span<const Rect> layout, float wid
 // that lie in it (across, their middles: one may be sliding past its side)
 // are placed as if the view were the frame.
 inline bool corner_placement_in(const Rect& view, const Rect& group, std::span<const Rect> layout, float squeeze, unsigned inset_x,
-                                unsigned inset_y, Placement* out, SteadyEdges* steady = nullptr, uint64_t frame = 0) {
+                                unsigned inset_y, Placement* out, SteadyEdges* steady = nullptr, uint64_t frame = 0, bool map = false) {
     const auto within = [&](const Rect& r) { return Rect{r[0] - view[0], r[1] - view[0], r[2] - view[2], r[3] - view[2]}; };
     const float width = view[1] - view[0], height = view[3] - view[2], slack = 0.02f * height;
     std::vector<Rect> local;
     local.reserve(layout.size());
     for (const Rect& r : layout)
         if (const float middle = (r[0] + r[1]) * 0.5f; middle >= view[0] && middle <= view[1] && r[2] >= view[2] - slack && r[3] <= view[3] + slack) local.push_back(within(r));
-    if (!corner_placement(within(group), local, width, height, squeeze, inset_x, inset_y, out, steady, frame)) return false;
+    if (!corner_placement(within(group), local, width, height, squeeze, inset_x, inset_y, out, steady, frame, map)) return false;
     out->about += view[0];
     return true;
 }
