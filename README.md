@@ -10,7 +10,7 @@ It has the same requirements and scope as its sister projects, down to the same 
 
 ## Your disc
 
-**Expanded disc inputs.** The launcher accepts Xbox ISO and XISO images, extracted folders, and the `default.xbe` within an extraction. Road Rage's USA release is verified. Its PAL release is recognized for identification, and the separate Hit & Run PAL build is experimental.
+**Expanded disc inputs.** The launcher accepts Xbox ISO and XISO images, extracted folders, and the `default.xbe` within an extraction. Road Rage's USA release is verified. Its PAL release is recognized for identification, and the separate Hit & Run builds (PAL and USA/Japan) are experimental.
 
 **Supported releases** (`recomp/src/game_builds.hpp`):
 
@@ -21,6 +21,7 @@ It has the same requirements and scope as its sister projects, down to the same 
 | Dark Summit (experimental) | USA | `TQ-004` (`54510004`) | 26 October 2001 |
 | Scarface: The World Is Yours (experimental) | USA, Europe | `VU-063` (`5655003F`) | 4 August 2006 |
 | The Simpsons: Hit & Run (experimental) | PAL, version 2 | `VU-021` (`56550015`) | 3 September 2003 |
+| The Simpsons: Hit & Run (experimental) | USA, Japan, version 1 | `VU-021` (`56550015`) | 24 July 2003 |
 
 **Road Rage's releases** (`recomp/src/build.hpp`, `kBuilds`):
 
@@ -48,10 +49,11 @@ An unchecked release of Road Rage is recognised by its certificate (title ID and
 | Dark Summit | USA, TQ-004 | Reached First Cut campaign gameplay on Windows |
 | Scarface: The World Is Yours | USA/Europe dump, VU-063 | Reached the opening mansion firefight and moved Tony |
 | The Simpsons: Hit & Run | PAL, VU-021 | Entered Springfield and moved Homer during Talk to Marge |
+| The Simpsons: Hit & Run | USA/Japan, VU-021 | Entered Springfield, drove the family car and saved |
 
 Run `qilin games` for build keys. The tool selects the matching build from `default.xbe` by SHA-256. On Windows, **Analyse game.bat** accepts any registered disc and writes to `analysis-out/<game-key>/`. See [multi-game development](docs/multi-game.md) for commands and lift results.
 
-Hit & Run supports the PAL executable (VU02102E, version 2), whose `default.xbe` SHA-256 is `b9b4da3aae7cb642906e334eb49ac6a13e54927c17c6f427431feb10b1a219f4`. The previously recorded media-patched copy (`7fdc5280…d7117e9`) is also accepted. VU-021 / title ID `56550015` is shared with the unsupported USA/Japan release (VU02101K, version 1). See [Hit & Run executable identification](docs/multi-game.md#hit--run-executable-identification) for the checksum investigation.
+Hit & Run supports the PAL executable (VU02102E, version 2), whose `default.xbe` SHA-256 is `b9b4da3aae7cb642906e334eb49ac6a13e54927c17c6f427431feb10b1a219f4`. The previously recorded media-patched copy (`7fdc5280…d7117e9`) is also accepted. VU-021 / title ID `56550015` is shared with the USA/Japan release (VU02101K, version 1), which has its own profile, `hit-and-run-usa`: `8524f4c650cb29f75286ae997fc83c06113ce6564ed5f58ed98f56ae5674e130`, or its media-patched copy (`8f24bd16…ef0337ab2`). See [Hit & Run executable identification](docs/multi-game.md#hit--run-executable-identification) for the checksum investigation.
 
 ## Road Rage features
 
