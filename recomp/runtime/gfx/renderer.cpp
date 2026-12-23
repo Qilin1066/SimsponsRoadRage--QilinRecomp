@@ -378,8 +378,8 @@ public:
 
 private:
     bool create_instance(std::string* error);
-    bool pick_device(std::string* error);
-    void create_device();
+    bool pick_device(std::span<const VkPhysicalDevice> refused, std::string* error);
+    VkResult create_device();
     // An image of the game's width × height (0: the frame buffers'), made at the render resolution.
     Target create_target(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width = 0, uint32_t height = 0,
                          uint32_t samples_x = 1);
@@ -520,7 +520,7 @@ private:
     void submit(VkSemaphore wait = VK_NULL_HANDLE, VkSemaphore signal = VK_NULL_HANDLE);
     void show(Target& frame);                        // to the window: scaled into the swapchain, then presented
     bool make_swapchain(uint32_t width, uint32_t height);
-    void recreate_surface();                         // after VK_ERROR_SURFACE_LOST_KHR
+    bool recreate_surface();                         // after VK_ERROR_SURFACE_LOST_KHR
     void presented(VkResult shown);                  // what vkQueuePresentKHR's answer asks for
     void suboptimal();                               // the swapchain still works but no longer matches the surface
     void create_draw_objects();
@@ -585,6 +585,7 @@ private:
     bool acquire_starved_ = false;       // the last acquire timed out
     bool swapchain_refused_ = false;     // since refused_since_, the driver has made none
     std::chrono::steady_clock::time_point refused_since_;
+    std::chrono::steady_clock::time_point surface_gone_since_, surface_asked_;  // recreate_surface, while the window has none
     VkColorSpaceKHR swap_space_ = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     // Memory for `req` of a type with `wanted`. Out of it: the spare targets
     // go and it's asked for again, then of any other type that will do.
@@ -1206,8 +1207,9 @@ bool VulkanRenderer::create_instance(std::string* error) {
 
 // The best device that has what the renderer needs: Vulkan 1.3 with dynamic
 // rendering and synchronization2 (both required by 1.3) and a graphics queue.
-// A discrete GPU beats an integrated one, which beats a software renderer.
-bool VulkanRenderer::pick_device(std::string* error) {
+// A discrete GPU beats an integrated one, which beats a software renderer
+// (best_device). Not one of `refused`, whose drivers wouldn't start (init).
+bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std::string* error) {
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(instance_, &n, nullptr);
     std::vector<VkPhysicalDevice> devices(n);
@@ -1218,13 +1220,14 @@ bool VulkanRenderer::pick_device(std::string* error) {
         return false;
     }
     std::string rejected;
-    int best_score = -1;
+    std::vector<DeviceChoice> choices(devices.size());
+    std::vector<uint32_t> queue_families(devices.size(), 0);
+    std::vector<char> computes(devices.size(), 0);
     // Every device by its index (what --gpu takes), its kind and Vulkan
     // version, and why it can't be used: said once on stderr, so a log
     // shows what there was to choose from.
     std::string listing;
     bool old_driver = false;
-    uint32_t chosen = 0;
     for (uint32_t i = 0; i < devices.size(); ++i) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(devices[i], &props);
@@ -1240,7 +1243,9 @@ bool VulkanRenderer::pick_device(std::string* error) {
         std::string why;
         uint32_t family = UINT32_MAX;
         bool compute = false;
-        if (props.apiVersion < VK_API_VERSION_1_3) {
+        if (std::ranges::find(refused, devices[i]) != refused.end()) {
+            why = "its driver didn't start";
+        } else if (props.apiVersion < VK_API_VERSION_1_3) {
             old_driver = true;
             why = "its driver has Vulkan " + std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "." +
                   std::to_string(VK_API_VERSION_MINOR(props.apiVersion)) + ", not 1.3";
@@ -1277,30 +1282,30 @@ bool VulkanRenderer::pick_device(std::string* error) {
             listing += " can't be used: " + why;
             continue;
         }
-        int score = 1;
-        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score = 4;
-        else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score = 3;
-        else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU) score = 2;
-        if (score > best_score) {
-            best_score = score;
-            gpu_ = devices[i];
-            queue_family_ = family;
-            graphics_compute_ = compute;
-            max_storage_buffer_range_ = props.limits.maxStorageBufferRange;
-            device_name_ = props.deviceName;
-            chosen = i;
-        }
+        choices[i] = {props.deviceType, true};
+        queue_families[i] = family;
+        computes[i] = compute;
     }
-    if (gpu_ == VK_NULL_HANDLE) {
+    const std::optional<uint32_t> chosen = best_device(choices);
+    if (!chosen) {
         *error = config_.gpu >= 0 && uint32_t(config_.gpu) >= devices.size()
                      ? "there is no Vulkan device number " + std::to_string(config_.gpu) + " (there are: " + listing + ")"
                      : "no graphics device can run the renderer (" + rejected + ")" +
                            (old_driver ? ": update the graphics driver to one with Vulkan 1.3" : "");
         return false;
     }
+    gpu_ = devices[*chosen];
+    queue_family_ = queue_families[*chosen];
+    graphics_compute_ = computes[*chosen] != 0;
+    {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(gpu_, &props);
+        max_storage_buffer_range_ = props.limits.maxStorageBufferRange;
+        device_name_ = props.deviceName;
+    }
     static std::atomic<bool> listed{false};
-    if (!listed.exchange(true))
-        std::fprintf(stderr, "qilin: Vulkan devices: %s; drawing with %u%s\n", listing.c_str(), chosen,
+    if (!listed.exchange(true) || !refused.empty())
+        std::fprintf(stderr, "qilin: Vulkan devices: %s; drawing with %u%s\n", listing.c_str(), *chosen,
                      devices.size() > 1 && config_.gpu < 0 ? " (--gpu N picks another)" : "");
     vkGetPhysicalDeviceMemoryProperties(gpu_, &memory_);
     uint32_t e = 0;
@@ -1311,6 +1316,7 @@ bool VulkanRenderer::pick_device(std::string* error) {
     portability_subset_ = has(extensions, "VK_KHR_portability_subset");  // must be enabled where it's offered (MoltenVK)
 
     // 24-bit depth with stencil, as the Xbox's D24S8; Apple GPUs only have the 32-bit float one.
+    depth_format_ = VK_FORMAT_UNDEFINED;
     for (const VkFormat f : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT}) {
         VkFormatProperties fp{};
         vkGetPhysicalDeviceFormatProperties(gpu_, f, &fp);
@@ -1327,7 +1333,10 @@ bool VulkanRenderer::pick_device(std::string* error) {
     return true;
 }
 
-void VulkanRenderer::create_device() {
+// The device, its queue and its commands; what vkCreateDevice answered where
+// it failed, with nothing made (init tries the next device).
+VkResult VulkanRenderer::create_device() {
+    max_anisotropy_ = 1, takes_blocks_ = false, swizzles_views_ = true;  // (a device tried before may have set them)
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     q.queueFamilyIndex = queue_family_;
@@ -1401,7 +1410,10 @@ void VulkanRenderer::create_device() {
     info.pQueueCreateInfos = &q;
     info.enabledExtensionCount = uint32_t(extensions.size());
     info.ppEnabledExtensionNames = extensions.data();
-    check(vkCreateDevice(gpu_, &info, nullptr, &device_), "vkCreateDevice");
+    if (const VkResult made = vkCreateDevice(gpu_, &info, nullptr, &device_); made != VK_SUCCESS) {
+        device_ = VK_NULL_HANDLE;
+        return made;
+    }
     volkLoadDevice(device_);
     vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
     load_pipeline_cache();
@@ -1423,6 +1435,7 @@ void VulkanRenderer::create_device() {
         check(vkCreateFence(device_, &fence, nullptr, &sl.fence), "vkCreateFence");
     }
     cmd_ = slots_[0].cmd, fence_ = slots_[0].fence;
+    return VK_SUCCESS;
 }
 
 uint32_t VulkanRenderer::memory_type(uint32_t allowed, VkMemoryPropertyFlags wanted) const {
@@ -1628,7 +1641,24 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
         *error = "bad frame buffer size or count";
         return false;
     }
-    if (!create_instance(error) || !pick_device(error)) return false;
+    if (!create_instance(error)) return false;
+    // The best device whose driver starts: with a broken driver for one GPU
+    // (often after an update, or a laptop's sleeping one), the game ended
+    // though another could draw it. Only the one asked for with --gpu.
+    std::vector<VkPhysicalDevice> refused;
+    std::string refusals;
+    for (;;) {
+        std::string none;
+        if (!pick_device(refused, &none)) {
+            *error = refusals.empty() ? none : "the graphics driver didn't start (" + refusals + "): update or reinstall it";
+            return false;
+        }
+        const VkResult made = create_device();
+        if (made == VK_SUCCESS) break;
+        refusals += (refusals.empty() ? "" : "; ") + device_name_ + ": vkCreateDevice: " + vk_result_text(made);
+        std::fprintf(stderr, "qilin: %s can't be used: vkCreateDevice failed: %s\n", device_name_.c_str(), vk_result_text(made).c_str());
+        refused.push_back(gpu_);
+    }
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(gpu_, &properties);
     const auto& limits = properties.limits;
@@ -1641,7 +1671,6 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
         *error = "frame buffers exceed the GPU's dimensions";
         return false;
     }
-    create_device();
     create_draw_objects();
     if (reconfigure_frame_buffers(config.width, config.height, config.back_buffers, config.depth_stencil,
                                   config.packed_2x_back_buffer, config.quincunx_resolve) != FrameBufferStatus::Ready) {
@@ -2168,7 +2197,7 @@ void VulkanRenderer::stop_saver() {
 }
 
 void VulkanRenderer::present_again() {
-    if (!surface_) return;
+    if (!surface_ && !surface_lost_) return;
     end_pass(EndWhy::Show);
     show(color_[front_]);
 }
@@ -2219,9 +2248,14 @@ void VulkanRenderer::suboptimal() {
 // are made again from the window (make_swapchain follows). An image taken
 // early is given up first; its acquire succeeded, so its semaphore is still
 // signalled and waited on.
-void VulkanRenderer::recreate_surface() {
-    if (++surface_losses_ > 5) fatal("the window's surface (lost five times in a row)", VK_ERROR_SURFACE_LOST_KHR);
-    std::fprintf(stderr, "qilin: Vulkan: the window's surface was lost; making it again\n");
+// False while the window has none to give: on Android the app going to the
+// background takes it away, often before this side has heard of it (SDL
+// waits for that with OpenGL only), and gives another on the way back. The
+// frames meanwhile aren't shown, and each asks again; ten seconds of asking
+// ends the run.
+bool VulkanRenderer::recreate_surface() {
+    if (surface_ && ++surface_losses_ > 5) fatal("the window's surface (lost five times in a row)", VK_ERROR_SURFACE_LOST_KHR);
+    if (surface_) std::fprintf(stderr, "qilin: Vulkan: the window's surface was lost; making it again\n");
     drop_early_image();
     check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle");
     for (VkImageView v : swap_views_) vkDestroyImageView(device_, v, nullptr);
@@ -2230,9 +2264,15 @@ void VulkanRenderer::recreate_surface() {
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = VK_NULL_HANDLE;
     swap_extent_ = swap_asked_ = {};
-    vkDestroySurfaceKHR(instance_, surface_, nullptr);
+    if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
     std::string error;
     surface_ = VkSurfaceKHR(config_.surface.create(instance_, &error));
+    // (Asked again after a second's break, the time starts anew: the game
+    // stood still in the background.)
+    const auto now = std::chrono::steady_clock::now();
+    if (now - surface_asked_ > std::chrono::seconds(1)) surface_gone_since_ = now;
+    surface_asked_ = now;
+    if (!surface_ && now - surface_gone_since_ < std::chrono::seconds(10)) return false;
     VkBool32 presents = VK_FALSE;
     if (surface_) vkGetPhysicalDeviceSurfaceSupportKHR(gpu_, queue_family_, surface_, &presents);
     if (!surface_ || !presents) {
@@ -2243,6 +2283,7 @@ void VulkanRenderer::recreate_surface() {
     }
     surface_lost_ = false;
     swap_stale_ = true;
+    return true;
 }
 
 VkSemaphore VulkanRenderer::take_acquire_semaphore() {
@@ -2402,7 +2443,7 @@ void VulkanRenderer::present(bool flip, bool shown) {
     end_pass(EndWhy::Present);
     if (flip && packed_back_.image) resolve_back_buffer(color_[back_]);
     if (flip && std::exchange(fg_due_, false) && surface_ && shown) make_frame_between();
-    if (surface_ && shown) show(color_[flip ? back_ : front_]);
+    if ((surface_ || surface_lost_) && shown) show(color_[flip ? back_ : front_]);  // (show makes a lost one again)
     else submit();
     if (flip) {
         front_ = back_;
@@ -2419,7 +2460,7 @@ void VulkanRenderer::present(bool flip, bool shown) {
 // MAILBOX where there is one, FIFO (always there) otherwise. The game paces
 // itself, as on the console (Swap waits for its vblank), so either works.
 bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
-    if (surface_lost_) recreate_surface();
+    if (surface_lost_ && !recreate_surface()) return false;
     VkSurfaceCapabilitiesKHR caps{};
     if (const VkResult asked = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps); asked == VK_ERROR_SURFACE_LOST_KHR) {
         surface_lost_ = true;  // made again at the next frame; this one isn't shown

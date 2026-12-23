@@ -928,6 +928,17 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         CHECK(picks({hdr, srgb}, none, srgb));
         CHECK(picks({hdr}, none, hdr));
         CHECK(!gfx::choose_surface_format(std::vector<VkSurfaceFormatKHR>{bgra}, none, [](VkFormat) { return false; }));
+        // The device to draw with: the discrete GPU, and with its driver
+        // refusing to start the next best, down to a software renderer.
+        std::vector<gfx::DeviceChoice> gpus{{VK_PHYSICAL_DEVICE_TYPE_CPU, true},
+                                            {VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, true},
+                                            {VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, true},
+                                            {VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, true}};
+        for (const uint32_t best : {2u, 3u, 1u, 0u}) {
+            CHECK(gfx::best_device(gpus) == best);
+            gpus[best].usable = false;
+        }
+        CHECK(!gfx::best_device(gpus) && !gfx::best_device({}));
         CHECK(gfx::encodes_srgb(srgb.format) && !gfx::encodes_srgb(bgra.format));
     }
     // A pipeline library's saved state: what a draw can have, nothing past Vulkan's values.
