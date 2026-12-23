@@ -106,6 +106,9 @@ F1 or Esc, or Back and Start together on a controller: the settings menu
 language. F11 or Alt+Enter: full screen. F3: a frame rate counter.
 F9: a capture of the next few frames (the captures folder beside your
 saves, below), to send with a report of something drawn wrong.
+F12: a screenshot (the screenshots folder beside your saves).
+Two players with one controller: on the menu's Controls page, set "The
+keyboard is" to Player 2.
 
 Saves and settings are kept in ~/.local/share/qilin/@GAME@ (or
 $XDG_DATA_HOME/qilin/@GAME@; the settings in roadrage.ini), with the disc

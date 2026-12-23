@@ -78,8 +78,10 @@ In F1, tick **Original** to compare the original picture with your current displ
 
 ### Play
 
-- **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble (its strength set in the menu) and a stick dead zone of your choice; Windows' XInput is read directly when SDL sees none, for the game and the settings menu alike.
-- **Keyboard** — plays controller 1, with keys rebound in the menu.
+- **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble (its strength set, and tried, in the menu) and a stick dead zone and sensitivity of your choice; Windows' XInput is read directly when SDL sees none, for the game and the settings menu alike.
+- **Keyboard** — plays controller 1, with keys rebound in the menu; or player 2, 3 or 4, so two people can play with one controller and the keyboard.
+- **Pause by itself** — if you turn it on in the menu, the game pauses when you leave its window or controller 1 is unplugged.
+- **Screenshots** — F12 saves the picture as a PNG in `screenshots/` in the data folder, as the window shows it.
 - **Rebinding** — the menu's Controls page sets each control's keys and controller button (or stick direction or trigger): click it, then press the new one; Esc cancels and **Back to the defaults** resets them all.
 - **Sound** — 5.1 surround or stereo, on the sound device you choose; muted while another window is in front, if you like.
 - **Windows, Linux, Raspberry Pi and macOS** — downloads with a launcher that builds the game from your copy; the Mac app can also build it for an iPad or iPhone.

@@ -2,14 +2,17 @@
 // Start shortcut (menu_shortcut.hpp) and the frame-time overlay's figures
 // (frame_times.hpp). Neither had a test; the shortcut's last fix (a release
 // with no press tracked must not rearm it) is checked here.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <string>
 #include <vector>
 
 #include "frame_times.hpp"
 #include "menu_layout.hpp"
 #include "menu_shortcut.hpp"
+#include "screenshot_name.hpp"
 
 namespace {
 
@@ -36,6 +39,18 @@ void menu_size() {
     CHECK(menu_scale(1280, 720, 2) > 1.9 && menu_scale(1280, 720, 2) <= 2.0001);  // 200%: larger text in the same window
     CHECK(menu_scale(640, 480, 3) <= 1.0001);                    // too small for it: its lines first
     CHECK(close_to(menu_scale(0, 0, 0), 1.0));
+}
+
+// Two screenshots in a second don't take each other's place.
+void screenshot_names() {
+    std::vector<std::string> there;
+    const auto take = [&] {
+        there.push_back(qilin::screenshot_name(2026, 3, 9, 7, 5, 1, [&](const std::string& n) { return std::ranges::find(there, n) != there.end(); }));
+        return there.back();
+    };
+    CHECK(take() == "2026-03-09 07-05-01.png");
+    CHECK(take() == "2026-03-09 07-05-01 (2).png" && take() == "2026-03-09 07-05-01 (3).png");
+    CHECK(qilin::screenshot_name(2026, 3, 9, 7, 5, 1, [](const std::string&) { return true; }).empty());
 }
 
 void menu_shortcut() {
@@ -163,6 +178,7 @@ void frame_times() {
 int main() {
     menu_size();
     menu_shortcut();
+    screenshot_names();
     frame_times();
     if (failures) {
         std::fprintf(stderr, "qilin_ui_logic_tests: %d failure(s)\n", failures);

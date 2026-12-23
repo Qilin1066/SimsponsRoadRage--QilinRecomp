@@ -468,7 +468,11 @@ target_link_libraries(qilin_menu_preview PRIVATE qilin_ui qilin_warnings)
 # in a hidden window, drawn and presented as a shown one, so a test run never
 # puts a window on the desktop or takes the focus.
 add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-data --frames 30 --open-menu --hidden)
-set_tests_properties(qilin_menu_preview PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+# A list opened with the keyboard: the menu's drawing grows while frames are on
+# their way, which once lost the device.
+add_test(NAME qilin_menu_preview_list COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-list --frames 60 --open-menu --hidden
+         --size 800x600 --page 1 --press Down,Down,Down,Down,Return,Down,Down,Return)
+set_tests_properties(qilin_menu_preview qilin_menu_preview_list PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # The menu's logic without a window: the controller shortcut and the frame-time figures (header-only).
 add_executable(qilin_ui_logic_tests recomp/runtime/ui/ui_logic_tests.cpp)
 target_include_directories(qilin_ui_logic_tests PRIVATE recomp/runtime/ui)

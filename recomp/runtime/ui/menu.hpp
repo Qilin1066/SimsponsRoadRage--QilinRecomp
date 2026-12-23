@@ -69,6 +69,10 @@ public:
     bool take_reload_textures() { return std::exchange(reload_textures_, false); }
     // A line shown bottom left for a few seconds (where the hint goes).
     void banner(std::string text);
+    // For the preview's pictures of the pages: the page to open at, how far
+    // down it is scrolled (0 to 1), and the screen's scale to lay it out for
+    // in place of the window's own (0: that).
+    void preview_view(int page, float scroll, float screen_scale) { select_page_ = page, preview_scroll_ = scroll, screen_scale_ = screen_scale; }
 
 private:
     qilin::MenuShortcut menu_shortcut_;
@@ -87,6 +91,7 @@ private:
     void aspect_combo();
     void game_page();
     void changed();
+    void save_screenshot();  // the last frame shown, as the window shows it but without the menu
     void bind_pad(platform::Control bound);  // capture_ takes the controller's `bound` (a control taken by it swaps)
     // Controllers read through Windows' XInput directly (Input::direct_pad):
     // Back and Start, a press while the picture is looked at, or the input
@@ -130,6 +135,12 @@ private:
     int select_page_ = -1, page_ = 0;  // the page to turn to, and the one shown
     bool capture_frames_ = false;
     bool reload_textures_ = false;
+    bool away_ = false, away_seen_ = false;  // the window without the focus, by its events and as tick last saw it
+    bool pad_there_ = false;                 // controller 1 is connected, as tick last saw it
+    bool screenshot_wanted_ = false;  // F12, or the display page's button
+    std::string last_screenshot_;     // its file's name
+    std::string screenshot_note_;     // what became of it, for the page
+    float preview_scroll_ = -1, screen_scale_ = 0;  // preview_view's
     std::string banner_;
     uint64_t banner_until_ = 0;
 };

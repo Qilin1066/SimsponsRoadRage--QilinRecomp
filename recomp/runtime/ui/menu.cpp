@@ -21,6 +21,7 @@
 #include "input.hpp"
 #include "menu_layout.hpp"
 #include "path.hpp"
+#include "screenshot_name.hpp"
 #include "window.hpp"
 
 #ifndef QILIN_VERSION
@@ -151,12 +152,13 @@ bool pad_held() {
     return held;
 }
 
-void apply_menu_size(SDL_Window* window) {
+// (`screen_scale`: the preview's, in place of the screen's own.)
+void apply_menu_size(SDL_Window* window, float screen_scale = 0) {
     int width = 0, height = 0;
     if (!SDL_GetWindowSize(window, &width, &height) || width <= 0 || height <= 0) return;
     // The screen's scale in the window's own units (macOS's points have it already).
     const float shown = SDL_GetWindowDisplayScale(window), density = SDL_GetWindowPixelDensity(window);
-    const float scale = menu_scale(width, height, shown > 0 && density > 0 ? shown / density : 1.0f);
+    const float scale = menu_scale(width, height, screen_scale > 0 ? screen_scale : shown > 0 && density > 0 ? shown / density : 1.0f);
     auto& current = ImGui::GetStyle();
     if (current.FontScaleMain == scale) return;
     ImGuiStyle style;
@@ -229,6 +231,8 @@ bool Menu::handle(const SDL_Event& e) {
     if (!ok_) return false;
     const bool lost_focus = e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
                             e.type == SDL_EVENT_DID_ENTER_BACKGROUND;
+    if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) away_ = true;
+    else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) away_ = false;
     if (lost_focus) {
         menu_shortcut_.clear();
         preview_input_.clear();
@@ -281,8 +285,10 @@ bool Menu::handle(const SDL_Event& e) {
         if (capture_ >= 0 && SDL_GetTicks() >= capture_until_) capture_ = -1, from = -1, note_ = "Nothing was pressed: unchanged.";
         if (from >= 0) bind_pad(platform::Control(from));
         switch (e.type) {
+            // (The Space that began this let go: kept from ImGui, it held the
+            // key down for good, and the next press of it did nothing.)
+            case SDL_EVENT_KEY_UP: ImGui_ImplSDL3_ProcessEvent(&e); return true;
             case SDL_EVENT_KEY_DOWN:
-            case SDL_EVENT_KEY_UP:
             case SDL_EVENT_TEXT_INPUT:
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
             case SDL_EVENT_GAMEPAD_BUTTON_UP:
@@ -340,6 +346,14 @@ bool Menu::handle(const SDL_Event& e) {
                 capture_frames_ = true;
                 return true;
             }
+            // A screenshot, unless the player has given a control that key.
+            if (!e.key.repeat && e.key.key == SDLK_F12 &&
+                std::ranges::none_of(s_.keys, [](const auto& keys) {
+                    return std::ranges::any_of(keys, [](const std::string& k) { return SDL_GetScancodeFromName(k.c_str()) == SDL_SCANCODE_F12; });
+                })) {
+                screenshot_wanted_ = true;
+                return true;
+            }
             if (!e.key.repeat && e.key.key == SDLK_F3) {  // the frame rate counter, kept in the settings
                 s_.performance_overlay = !s_.performance_overlay;
                 save();
@@ -358,14 +372,15 @@ bool Menu::handle(const SDL_Event& e) {
         }
         default: break;
     }
+    // F11 and Alt+Enter switch full screen with the menu up too, as its
+    // Full screen entry says (the window does it: window.cpp); they were
+    // taken here with every other key and did nothing. Nor are they ImGui's:
+    // its Enter also pressed the item the keyboard was on (Close, a list).
+    if (platform::Window::fullscreen_keys(e)) return false;
+    if (e.type == SDL_EVENT_KEY_DOWN && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT)) return open_;  // held: its repeats
     if (!sync_backend && (open_ || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED))
         ImGui_ImplSDL3_ProcessEvent(&e);
     if (!open_) return false;
-    // F11 and Alt+Enter switch full screen with the menu up too, as its
-    // Full screen entry says (the window does it: window.cpp); they were
-    // taken here with every other key and did nothing.
-    if (platform::Window::fullscreen_keys(e))
-        return false;
     switch (e.type) {  // the game doesn't see input while the menu is up
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
@@ -390,6 +405,7 @@ void Menu::toggle() {
     nav_busy_ = true;  // (the press that opened it isn't also B or a shoulder button's)
     focus_next_ = true;  // (see draw: the window is focused at each visit's first frame)
     hint_until_ = 0;
+    screenshot_note_.clear();
     ImGui::GetIO().ClearEventsQueue();
     ImGui::GetIO().ClearInputKeys();
     ImGui::GetIO().ClearInputMouse();
@@ -547,6 +563,14 @@ void Menu::tick() {
     const uint64_t now = SDL_GetTicks();
     if (capture_ >= 0 && now >= capture_until_) capture_ = -1, note_ = "Nothing was pressed: unchanged.";
     direct_pads();
+    if (input_ && open_) input_->keep_rumbling();  // (the rumble tried on the controls page ends; in play the game's Swap calls it)
+    if (std::exchange(screenshot_wanted_, false)) save_screenshot();
+    // The game paused by itself, under this menu, as the player has asked:
+    // the race went on while they were at another window, or with a flat
+    // battery (the game never sees controller 1 go: the keyboard is there).
+    const bool there = input_ && input_->has_controller(0);
+    const bool went = std::exchange(pad_there_, there) && !there, left = std::exchange(away_seen_, away_) != away_ && away_;
+    if (s_.auto_pause && !open_ && (went || left)) toggle();
     const bool hint = !open_ && (now < hint_until_ || now < banner_until_);
     const bool counter = !open_ && s_.performance_overlay;
     if (!open_ && !hint && !counter) {
@@ -558,7 +582,7 @@ void Menu::tick() {
     // (on the render thread), stay as they are until that's done.
     if (std::exchange(textures_waiting_, false)) renderer_.finish_overlay();
     ImGui_ImplVulkan_NewFrame();
-    apply_menu_size(window_.sdl());
+    apply_menu_size(window_.sdl(), screen_scale_);
     ImGui_ImplSDL3_NewFrame();
     direct_nav();
     // While a controller's button is being set, and after until it's let go, the menu doesn't move with it
@@ -623,6 +647,34 @@ void Menu::tick() {
         });
     }
     if (close_asked_) close_asked_ = false, close();
+}
+
+void Menu::save_screenshot() {
+    uint32_t width = 0, height = 0;
+    window_.pixel_size(&width, &height);
+    const std::filesystem::path folder = folder_ / "screenshots";
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    gfx::Image picture = renderer_.read_presented(width, height);
+    for (size_t k = 3; k < picture.rgba.size(); k += 4) picture.rgba[k] = 255;  // as a window shows it: its bars are black, not see-through
+    std::string file;
+    if (SDL_Time now = 0; !ec && !picture.rgba.empty() && SDL_GetCurrentTime(&now)) {
+        SDL_DateTime at{};
+        if (SDL_TimeToDateTime(now, &at, true))
+            file = screenshot_name(at.year, at.month, at.day, at.hour, at.minute, at.second, [&](const std::string& name) {
+                std::error_code none;
+                return name == last_screenshot_ || std::filesystem::exists(folder / name, none);  // (the last may still be being written)
+            });
+    }
+    if (file.empty()) {
+        std::printf("qilin_run: the screenshot can't be saved to %s\n", qilin::utf8_path(folder).c_str());
+        screenshot_note_ = "The screenshot couldn't be saved.";
+    } else {
+        last_screenshot_ = file;
+        gfx::write_png_later(qilin::utf8_path(folder / file), std::move(picture));  // on a thread of its own: the game isn't held up
+        screenshot_note_ = "Screenshot: screenshots/" + file + " in the data folder.";
+    }
+    banner(screenshot_note_);
 }
 
 void Menu::banner(std::string text) {
@@ -728,13 +780,16 @@ void Menu::draw_menu() {
         const int wanted = std::exchange(select_page_, -1);
         for (int k = 0; k < 3; ++k)
             if (ImGui::BeginTabItem(pages[k].first, nullptr, k == wanted ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
-                page_ = k;
+                // (Turned with the mouse while a key was awaited, the next key
+                // pressed went to a control out of sight.)
+                if (std::exchange(page_, k) != k) capture_ = -1, note_.clear();
                 (this->*pages[k].second)();
                 ImGui::EndTabItem();
             }
         ImGui::EndTabBar();
     }
     ImGui::PopItemWidth();
+    if (preview_scroll_ >= 0) ImGui::SetScrollY(preview_scroll_ * ImGui::GetScrollMaxY());
     nav_busy_ = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || capture_ >= 0 || pad_quiet_;
     ImGui::End();
     if (quit) {
@@ -786,6 +841,8 @@ void Menu::aspect_combo() {
             if (ImGui::Selectable(names[k].c_str(), s_.resolution == k)) s_.resolution = k, changed();
         ImGui::EndCombo();
     }
+    // (Looked at from the menu, the paused picture stayed the same.)
+    if (!fixed_game_aspect_) dim("The shape, the HUD and the resolution change when the game goes on.");
 }
 
 void Menu::display_page() {
@@ -860,6 +917,9 @@ void Menu::display_page() {
     if (ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay)) changed();
     if (ImGui::Button("Look at the picture")) peek_ = true;
     dim_beside("(any key or button comes back)");
+    if (ImGui::Button("Save a screenshot (F12)")) screenshot_wanted_ = true;
+    if (screenshot_note_.empty()) dim_beside("(the picture without this menu)");
+    else dim(screenshot_note_.c_str());
 
     if (custom_hud_) {
         ImGui::SeparatorText("HUD");
@@ -928,18 +988,31 @@ void Menu::controls_page() {
     for (uint32_t port = 0; port < direct_there_.size(); ++port)
         if (direct_there_[port]) ImGui::BulletText("Controller %u (read through Windows' XInput)", port + 1), ++n;
     if (n == 0) dim("None connected: the keyboard plays controller 1.");
+    {
+        static const char* const kPlayers[] = {"Player 1, with controller 1", "Player 2", "Player 3", "Player 4"};
+        int player = int(s_.keyboard_player) - 1;
+        if (ImGui::Combo("The keyboard is", &player, kPlayers, 4)) s_.keyboard_player = uint32_t(player) + 1, changed();
+        if (player > 0) dim("(while controller 1 is connected; without one, the keyboard is player 1)");
+    }
     if (ImGui::Checkbox("Rumble", &s_.rumble)) changed();
     if (s_.rumble) {
         int strength = int(s_.rumble_strength);
         if (ImGui::SliderInt("Rumble strength", &strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp))
             s_.rumble_strength = uint32_t(strength), changed();
+        if (input_) {
+            beside(button_width("Try it"));
+            if (ImGui::Button("Try it")) input_->try_rumble();
+        }
     }
     int zone = int(s_.stick_deadzone);
     if (ImGui::SliderInt("Stick dead zone", &zone, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.stick_deadzone = uint32_t(zone), changed();
     dim_beside("(0: the game's own only)");
+    int answer = int(s_.stick_sensitivity);
+    if (ImGui::SliderInt("Stick sensitivity", &answer, 50, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.stick_sensitivity = uint32_t(answer), changed();
+    dim_beside("(lower: finer near the centre)");
     ImGui::SeparatorText("Keys and buttons");
     ImGui::TextWrapped("Controllers use the Xbox controller's layout (Black and White are the shoulder buttons). "
-                       "The keyboard is controller 1: Add gives a control another key; choose a key to remove it (Delete, Y or a right-click do at once). "
+                       "Add gives a control another key; choose a key to remove it (Delete, Y or a right-click do at once). "
                        "Choose a controller button to change it, then press the new one (or push a stick or trigger); Delete, Y or a right-click set none.");
     if (!note_.empty()) warn(note_);
     // A key on two controls (a hand edit; the menu moves a key it's given)
@@ -950,7 +1023,9 @@ void Menu::controls_page() {
         ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthFixed, ImGui::GetContentRegionAvail().x * 0.25f);
         ImGui::TableSetupColumn("Keys");
         ImGui::TableSetupColumn("Controller", ImGuiTableColumnFlags_WidthFixed, ImGui::GetContentRegionAvail().x * 0.3f);
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);  // (nothing to choose there: the arrows go by it)
         ImGui::TableHeadersRow();
+        ImGui::PopItemFlag();
         // Delete, a controller's Y or a right-click on a key or button takes
         // it away. (Y is also ImGui's press of an item: not that here.)
         const bool clear_pressed = !nav_busy_ && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false));
@@ -1017,14 +1092,14 @@ void Menu::controls_page() {
         }
         ImGui::EndTable();
     }
-    if (confirmed_button("This page back to the defaults", "Every key and button, the rumble and the dead zone go back to their defaults.", "Reset")) {
+    if (confirmed_button("This page back to the defaults", "Every key and button, the keyboard's player, the rumble and the sticks go back to their defaults.", "Reset")) {
         platform::default_controls(s_);
         capture_ = -1, capture_pad_ = false;  // a binding under way would land on top of the defaults
         note_.clear();
         changed();
     }
     dim("F1 or Esc (controller: Back + Start): this menu; in it, B closes and the shoulder buttons turn the pages. "
-        "F3: frame times. F9: capture frames for a report. F11 or Alt+Enter: full screen.");
+        "F3: frame times. F9: capture frames for a report. F12: a screenshot. F11 or Alt+Enter: full screen.");
 }
 
 void Menu::game_page() {
@@ -1048,11 +1123,14 @@ void Menu::game_page() {
             s_.holiday_costume = platform::Settings::HolidayCostume(costume), changed();
         dim("(from the next time you open the character select)");
     }
+    ImGui::SeparatorText("Pause");
+    if (ImGui::Checkbox("Pause when I leave the window", &s_.auto_pause)) changed();
+    dim_beside("(or controller 1 is unplugged: this menu opens)");
     ImGui::SeparatorText("Sound and language");
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = uint32_t(volume), changed();
     if (ImGui::Checkbox("Mute when another window has the focus", &s_.mute_unfocused)) changed();
-    static const char* kChannels[] = {"The device's own (5.1 where it has six speakers)", "Stereo", "5.1"};
+    static const char* kChannels[] = {"The device's own (up to 5.1)", "Stereo", "5.1"};
     int channels = s_.channels == 2 ? 1 : s_.channels == 6 ? 2 : 0;
     if (ImGui::Combo("Sound output", &channels, kChannels, 3)) s_.channels = channels == 1 ? 2 : channels == 2 ? 6 : 0, changed();
     // The playback device: the system's default (followed when it changes:
