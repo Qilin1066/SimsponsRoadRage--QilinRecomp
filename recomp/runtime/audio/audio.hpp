@@ -269,6 +269,7 @@ private:
     std::optional<uint64_t> play_len_, loop_len_;  // unset: use the end of the enclosing region
     double pos_ = 0;  // in frames from the buffer's start
     bool playing_ = false, looping_ = false;
+    bool wrapped_ = false;  // the cursor came round a loop: what sounded before the loop's start is its end
     bool submix_ = false;
     std::vector<float> input_;
     // The ADPCM block last decoded, per channel.

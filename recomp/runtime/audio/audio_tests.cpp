@@ -184,6 +184,33 @@ int main() {
     // (−5, 49, −245, 1225, 1225, −245, 49, −5) / 2048, over 0, 0, 0, ½, −½, ¼, 0, 0.
     CHECK(near(out[0], 0.5f) && near(out[2], -245.0f / 2048 * 0.25f, 1e-6f) && near(out[4], -0.5f));
 
+    // Round a loop the interpolation carries on: the three frames behind the
+    // cursor are the loop's end, not silence, nor (with a loop region) what
+    // lies before its start. Before the first turn they are what was played.
+    {
+        constexpr uint32_t data = 0x700;
+        const auto fill = [&](size_t from, size_t to, int16_t x) {
+            for (size_t k = from; k < to; ++k) std::memcpy(mem.data() + data + 2 * k, &x, 2);
+        };
+        fill(0, 16, 16384);
+        audio::Voice loop;
+        loop.set_format(f);
+        loop.set_data(data, 32);
+        loop.play(true);
+        auto o = stereo(loop, 200);
+        CHECK(!near(o[2], 0.5f));  // from silence, at the start
+        CHECK(std::all_of(o.begin() + 2 * 32, o.end(), [](float x) { return near(x, 0.5f); }));
+        fill(0, 8, -16384);
+        loop.stop();
+        loop.set_position(0);
+        loop.set_loop_region(16, 16);
+        loop.play(true);
+        o = stereo(loop, 200);
+        CHECK(std::all_of(o.begin() + 2 * 32, o.end(), [](float x) { return near(x, 0.5f); }));
+        loop.set_position(16);  // moved there, not come round
+        CHECK(near(stereo(loop, 1)[0], 0.5f) && !near(stereo(loop, 1)[0], 0.5f));
+    }
+
     // Mix bins: a voice sent only to the front right is silent on the left.
     f.rate = 48000;
     v.set_format(f);
@@ -202,14 +229,21 @@ int main() {
     out = stereo(v, 1);
     CHECK(near(out[0], 0.0f) && near(out[1], 0.0f) && v.position_bytes() > 0);
 
-    // Xbox ADPCM: the header seeds the predictor; nibble 4 adds the step and
-    // moves the index up 2 (steps 7, 9, 11 …).
+    // Xbox ADPCM: the header's sample is the block's first, 63 nibbles give
+    // the rest, and the 64th nibble is padding, not a sample; nibble 4 adds
+    // the step and moves the index up 2 (steps 7, 9, 11 …).
     uint8_t block[36] = {};
     block[2] = 0;  // predictor 0, index 0
     std::memset(block + 4, 0x44, 32);
     int16_t dec[2][64];
     audio::decode_xbox_adpcm_block(block, 1, dec);
-    CHECK(dec[0][0] == 7 && dec[0][1] == 17 && dec[0][2] == 29);
+    CHECK(dec[0][0] == 0 && dec[0][1] == 7 && dec[0][2] == 17 && dec[0][3] == 29);
+    std::memset(block + 4, 0, 32);
+    block[0] = 0x64;  // 100
+    block[35] = 0x70;  // the 64th nibble
+    int16_t padded[2][64];
+    audio::decode_xbox_adpcm_block(block, 1, padded);
+    CHECK(std::all_of(std::begin(padded[0]), std::end(padded[0]), [](int16_t x) { return x == 100; }));
     CHECK((audio::Format{audio::Format::Codec::XboxAdpcm, 2, 44100, 4}.block_bytes() == 72));
     CHECK((audio::Format{audio::Format::Codec::XboxAdpcm, 1, 44100, 4}.bytes_to_frames(72) == 128));
 
@@ -229,7 +263,7 @@ int main() {
         o = stereo(voice, 1);
         CHECK(o[0] == 0.5f && o[1] == -0.5f);
         // A changed nibble must be noticed even if the header is unchanged.
-        mem[data + 13] = 0x04;
+        mem[data + 12] = 0x40;
         o = stereo(voice, 1);
         CHECK(o[0] == 0.5f && o[1] == float(-16384 + 7) / 32768.0f);
     }
@@ -949,7 +983,7 @@ int main() {
                     hash = (hash ^ voice.position_bytes()) * 0x100000001B3ull;
                 }
         // The cursor is wrapped or stopped at the end of the mix block.
-        const uint64_t expected = 0xe1c0c742ec12f591ull;
+        const uint64_t expected = 0xb91a552940770e1eull;
         if (hash != expected) std::printf("voice battery hash %016llx\n", (unsigned long long)hash);
         CHECK(hash == expected);
     }
