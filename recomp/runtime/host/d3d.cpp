@@ -6322,6 +6322,11 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         if (fixed_function && !d.race_now && !d.race_before && hit_and_run_context(c) == kFrontEndContext &&
             hud::full_frame_tile(bounds, float(target_w), float(target_h)) && hud::gui_camera(d.composite.projection))
             vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
+        // A plain colour over the whole frame, or a half of it, covers a wider
+        // picture from side to side: the street showed on both sides of a
+        // mission's card at 21:9.
+        if (hit_and_run_wide && !cs.texture_modes && hud::covers_frame(bounds, float(target_w), float(target_h)))
+            vsu[gfx::nv2a::kVsPixels * 4 + 1] = std::max(1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 1]);
     }
     // Custom placement (road_rage_custom_hud): in the race, a line in a
     // corner moves with the rest of its corner to the insets asked for,

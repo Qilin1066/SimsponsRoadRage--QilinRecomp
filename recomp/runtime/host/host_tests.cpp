@@ -2643,6 +2643,10 @@ int main(int argc, char** argv) {
             CHECK(l.y == 0 && r.y == 0);
         }
         CHECK(host::hud::native_margin_offset({200, 520, 340, 460}, 720, 480, 0.75f).x == 0);
+        // A fade, and the two halves of the dark behind a mission's card.
+        CHECK(host::hud::covers_frame({0.5f, 720.5f, -179.5f, 660.5f}, 720, 480) && host::hud::covers_frame({0, 639, 0, 479}, 640, 480));
+        CHECK(host::hud::covers_frame({-0.1f, 731.2f, -10, 240}, 720, 480) && host::hud::covers_frame({-0.1f, 731.2f, 240, 480}, 720, 480));
+        CHECK(!host::hud::covers_frame({0, 720, 200, 280}, 720, 480) && !host::hud::covers_frame({95, 625, 0, 480}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, -179, 71}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, 411, 651}, 720, 480));
         CHECK(host::hud::cinematic_bar_extent({0, 731, -249, 1}, 720, 480));
