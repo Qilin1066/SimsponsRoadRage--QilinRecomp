@@ -340,6 +340,8 @@ struct Device {
     std::chrono::steady_clock::time_point next_frame{};    // the next frame's time, pacing without vsync
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
+    bool loading = false;  // Hit & Run shows a loading screen, paced by its work (hit_and_run_loading)
+    std::chrono::steady_clock::time_point loading_shown{};  // when one of its frames was last presented
     // The flat draws' extents in the frame buffer (x0, x1, y0, y1, the
     // game's pixels), this frame's and the last's: a line of text the game
     // draws in pieces moves as one when the HUD is re-anchored.
@@ -747,6 +749,24 @@ void submit_dark_display_swap(rt::Context& c, Device& d) {
     call_dark_display_callback(c, callback, data);
 }
 
+// Hit & Run's loading screens. The game takes its loading one step a frame
+// (the main loop, 0x4FDF0, serves the file system and the loading manager
+// once each time round), thousands of steps for a level, so at a display's
+// rate the player waits most of a minute for a few seconds' work.
+bool hit_and_run_loading(const rt::Context& c) {
+    if (g_d3d_addresses != &kHitAndRunD3d) return false;
+    const uint32_t flow = ld(c, hit_and_run::kGameFlow);
+    if (!flow) return false;
+    const uint32_t context = ld(c, flow + 8);
+    if (context == 3 || context == 6 || context == 8) return true;
+    if (context != 1) return false;
+    // Start-up: its loading, not the films before it.
+    const uint32_t manager = ld(c, hit_and_run::kLoadingManager), presentation = ld(c, hit_and_run::kPresentation);
+    if (!manager || !(ld(c, manager + 0x73AC) & 0xFF)) return false;
+    const uint32_t film = presentation ? ld(c, presentation + 0x54) : 0, state = film ? ld(c, film + 4) : 0;
+    return state == 0 || state == 4;
+}
+
 void block_until_vblank(rt::Context& c) {
     Device& d = device("D3DDevice_BlockUntilVerticalBlank");
     // PDDI adds its own optional vblank wait before Swap. Host frame pacing
@@ -787,7 +807,7 @@ void debug_memory(rt::Context& c, const Device& d) {
         const char* comma = std::strchr(dump, ',');
         if (!comma) unmodelled("QILIN_DUMP_RAM", "a value without ,file");
         FILE* f = qilin::open_file(qilin::native_path(comma + 1), "wb");
-        if (!f || std::fwrite(c.mem, 1, c.mem_size, f) != c.mem_size) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
+        if (!f || !write_guest_memory(f)) unmodelled("QILIN_DUMP_RAM", strf("writing %s", comma + 1));
         std::fclose(f);
     }
     if (poke && d.frames_shown >= std::strtoull(poke, nullptr, 10)) {
@@ -866,6 +886,16 @@ void frame_pacing(rt::Context& c, Device& d) {
     }
     if (g_d3d_addresses == &kHitAndRunD3d && d.frame_rate == Rate::Unlimited && !d.picture.vsync) {
         host::sched::yield_ready();
+        d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
+        return;
+    }
+    if (d.loading) {
+        // A millisecond a step, so the game's clock moves in each, and the
+        // threads that read the disc and mix the sound have their turns.
+        const auto next = Clock::now() + std::chrono::milliseconds(1);
+        host::sched::yield_until(next);
+        host::sched::precise_wait_until(next);
+        d.next_frame = Clock::now();
         d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
         return;
     }
@@ -2374,7 +2404,12 @@ void swap(rt::Context& c) {
     const auto present_from = std::chrono::steady_clock::now();
     next_fsr3_frame(d);
     show_movie_shape(d);
-    d.renderer->present(!copy_swap);
+    // A loading screen's steps come faster than a display shows them: the
+    // picture is shown sixty times a second at most, never waited for.
+    d.loading = d.frame_rate != platform::Settings::FrameRate::Original && hit_and_run_loading(c);
+    const bool shown = !d.loading || present_from - d.loading_shown >= std::chrono::milliseconds(17);
+    if (shown) d.loading_shown = present_from;
+    d.renderer->present(!copy_swap, shown);
     d.back_buffer_snapshot_valid = false;
     // The flip as this build's Swap does it (0x1651A0): the surface objects
     // keep their roles and the memory moves, each object's Data and the
@@ -2398,7 +2433,8 @@ void swap(rt::Context& c) {
         d.frame_buffers[d.renderer->front_index()] = roles[1];
         if (n_fb > 2) d.frame_buffers[(back + 1) % n_fb] = roles[2];
     }
-    if (d.menu && d.config.settings && d.config.settings->performance_overlay) {
+    if (!shown) {
+    } else if (d.menu && d.config.settings && d.config.settings->performance_overlay) {
         const auto now = std::chrono::steady_clock::now();
         if (d.last_shown.time_since_epoch().count()) {
             using Rate = platform::Settings::FrameRate;

@@ -10,8 +10,8 @@
 #pragma once
 
 #include <chrono>
-
 #include <cstdint>
+#include <cstdio>
 #include <initializer_list>
 #include <filesystem>
 #include <map>
@@ -371,6 +371,9 @@ uint8_t* map_guest_ram(uint32_t ram_size, std::string* error);
 // accessible, or given back (only those the range covers whole).
 void commit_guest_pages(uint32_t at, uint32_t size);
 void free_guest_pages(uint32_t at, uint32_t size);
+// Writes guest memory to a file, each byte at its guest address: RAM and the
+// virtual memory in use. False if the file couldn't be written.
+bool write_guest_memory(std::FILE* f);
 // The host pages wholly inside guest RAM [at, at + size), at address 0 (not
 // the kernel's windows), made read-only: a write there then stops the
 // runtime, naming the address. False with the reason in *error.

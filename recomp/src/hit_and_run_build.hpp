@@ -13,6 +13,12 @@ inline constexpr uint32_t kWorldSceneVisibility = 0x0AC130;
 inline constexpr uint32_t kDisplayIsWidescreen = 0x16E040;
 // Optional PDDI frame throttle immediately before Swap, not a game wait.
 inline constexpr uint32_t kPddiVblankReturn = 0x16E45F;
+// The game flow (0x44FF0) and its context's number at +8, as 0x44ED0's table
+// has them: 1 start-up, 3, 6 and 8 the loading screens before the
+// demonstration, a bonus race and the game. The loading manager (0x4D270)
+// has a request in hand while its byte at +0x73AC is set (0x4CDC0). The film
+// player is at +0x54 of the object at 0x2E7748, its state at +4: 0 and 4 idle.
+inline constexpr uint32_t kGameFlow = 0x2E6B10, kLoadingManager = 0x2E6D6C, kPresentation = 0x2E7748;
 
 inline constexpr uint32_t kBinkMmxProbe = 0x1FB870;
 inline constexpr uint32_t kBinkHasMmx = 0x2E2DD0;

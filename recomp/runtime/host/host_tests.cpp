@@ -489,6 +489,19 @@ int main() {
             for (uint32_t k = 0x2000; k < 0x6000; ++k) zero = zero && g[a + k] == 0;
             for (uint32_t k = 0x8000; k < 0x21000; ++k) zero = zero && g[a + k] == 0;
             CHECK(zero);
+            // A dump of it (QILIN_DUMP_RAM): RAM, then the virtual memory up
+            // to its last page in use, pages with no access as zeros.
+            CHECK(hv.decommit(a + 0x4000, 0x4000));
+            if (std::FILE* f = std::tmpfile()) {
+                CHECK(host::write_guest_memory(f));
+                CHECK(std::ftell(f) >= long(a + 0x21000) && std::ftell(f) < long(a + 0x40000));
+                std::vector<uint8_t> dump(a + 0x21000);
+                std::rewind(f);
+                CHECK(std::fread(dump.data(), 1, dump.size(), f) == dump.size());
+                CHECK(dump[0x20] == 0x55 && dump[a + 0x7FFF] == 0 && dump[a + 0x1000] == 0xEE);
+                std::fclose(f);
+            }
+            CHECK(hv.commit(a + 0x4000, 0x4000, 4));
             std::memset(g + a, 0xDD, 0x21000);
             CHECK(hv.release(a));
             const uint32_t b = hv.reserve(0, 0x40000, 4, false);

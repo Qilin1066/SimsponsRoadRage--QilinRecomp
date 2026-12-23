@@ -215,8 +215,10 @@ public:
 
     // Copies the completed back buffer into the distinct front buffer.
     virtual void copy_back_to_front() = 0;
-    // Flip to the back buffer or present the existing front buffer.
-    virtual void present(bool flip = true) = 0;
+    // Flip to the back buffer or present the existing front buffer. With
+    // `shown` false the window keeps the picture it has (a loading screen
+    // drawn faster than the display shows it).
+    virtual void present(bool flip = true, bool shown = true) = 0;
     // Shows the front buffer again, with the overlay (a paused game's
     // frame under the menu); no flip.
     virtual void present_again() = 0;
