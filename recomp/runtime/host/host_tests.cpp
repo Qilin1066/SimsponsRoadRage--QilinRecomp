@@ -39,6 +39,7 @@
 #include "build_line.hpp"
 #include "host.hpp"
 #include "input.hpp"
+#include "frame_share.hpp"
 #include "hud_placement.hpp"
 #include "scene_motion.hpp"
 #include "texture_packs.hpp"
@@ -2536,6 +2537,26 @@ int main(int argc, char** argv) {
     }
 
     // A portrait's icon and text move as one group; centred messages and
+    {
+        // Work the game does once a frame drawn (Hit & Run's smoke) is done 60 times a second at most.
+        const auto count = [](double rate, double jitter) {
+            host::FrameShare share;
+            int due = 0;
+            for (int i = 0; i < int(rate); ++i) due += share.due(uint64_t(i), 5.0 + i / rate + (i % 2 ? jitter : 0.0));
+            return due;
+        };
+        CHECK(count(60, 0) == 60);
+        CHECK(count(60, 0.001) == 60);  // a frame early or late is still one
+        CHECK(count(30, 0) == 30);
+        for (const double rate : {75.0, 144.0, 300.0, 1000.0}) CHECK(std::abs(count(rate, 0) - 60) <= 1);
+        host::FrameShare share;
+        CHECK(share.due(1, 0.0));
+        CHECK(share.due(1, 0.001));  // everything drawn in a frame alike
+        CHECK(!share.due(2, 0.004));
+        CHECK(!share.due(2, 0.018));
+        CHECK(share.due(3, 0.018));
+        CHECK(!share.due(4, 0.022));
+    }
     // screen fills do not move. Insets operate after aspect correction.
     {
         using host::hud::Rect;

@@ -22,6 +22,8 @@ inline constexpr uint32_t kCameraApply = 0x152C70;
 inline constexpr uint32_t kViewBegin = 0x12FE70;
 inline constexpr uint32_t kViewEnd = 0x130090;
 inline constexpr uint32_t kWorldSceneVisibility = 0x0AB7A0;
+// The smoke added as a damaged car, and a gag that smokes, is drawn.
+inline constexpr uint32_t kCarSmoke = 0x115B80, kGagSmoke = 0x115990;
 // Where the world layer's calls of the three functions above return to.
 inline constexpr uint32_t kWorldViewBeginReturn = 0x0B6F27;
 inline constexpr uint32_t kWorldViewEndReturn = 0x0B7009;
