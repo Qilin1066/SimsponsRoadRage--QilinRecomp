@@ -3,13 +3,17 @@
 // contract every Qilin project's recompiler keeps (ADOPTING.md there). One
 // JSON object on standard output:
 //
-//   {"ok": true|false, "title": "...", "id": "...", "version": "...", "build": "...", "checked": true|false, "message": "..."}
+//   {"ok": true|false, "game": "...", "title": "...", "id": "...", "version": "...", "build": "...", "checked": true|false,
+//    "message": "..."}
 //
 // and the exit code: 0 when it is the supported build, 3 when it can be read
 // but isn't (another game, another release: the message names what it is
 // and what's needed), 2 when it can't be read at all (missing, not an
 // extracted disc, damaged, incomplete). The message is a plain sentence for
-// the player, shown as it is. `build` is the release build.hpp's kBuilds
+// the player, shown as it is. `game` is the key of the supported build its
+// default.xbe is (game_builds.hpp), an incomplete copy's too (2); empty for
+// any other. Without --build the disc may be any of those games', which the
+// Android app relies on: the message about another names them all. `build` is the release build.hpp's kBuilds
 // names it as ("USA", "PAL"; empty: none, or another game), and `checked`
 // whether it is Road Rage's pinned build (by default.xbe's SHA-256).
 //
@@ -47,6 +51,7 @@ struct Identity {
     int code = 2;  // 0, 3 or 2, as above
     bool ok = false;
     std::string title, id, version, message;
+    std::string game;      // the supported build's key ("hit-and-run"), its disc complete or not; empty: none
     std::string build;     // kBuilds' name of Road Rage's release it is ("USA"); empty: none
     bool checked = false;  // Road Rage's pinned build, by its SHA-256
 };
@@ -64,8 +69,10 @@ Identity identify(const std::filesystem::path& input, std::string_view want = {}
 // has a dot): the tests' entry
 // point. `kind` is what the player chose, for the messages about another
 // game or release ("extracted disc", "Xbox disc image"; empty: unsaid).
+// `any_game`: no one game was asked for, so those messages name every game
+// (or every release of this one) that can be built, not `build` alone.
 Identity identify_xbe(std::span<const uint8_t> xbe, std::string_view missing, const SupportedBuild& build = kRoadRage,
-                      std::string_view kind = {}, std::span<const game::BuildDescription> releases = game::kBuilds);
+                      std::string_view kind = {}, std::span<const game::BuildDescription> releases = game::kBuilds, bool any_game = false);
 
 // The registered build an XBE is by its SHA-256; else the game its title ID
 // names, in the release built at its timestamp or that game's first; else
