@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the Android APK that recompiles the player's own disc on the phone:
-# the game's runtime and the recompiler cross-built for Android (ARM64), zig's
+# Builds the Android APK that recompiles the player's own discs on the phone,
+# one APK for every game the project builds: the games' runtime and the recompiler cross-built for Android (ARM64), zig's
 # compiler for ARM64 Linux to compile the generated code there, and the app
 # (tools/player-kit/android) that runs them (DeviceBuild.java).
 #
@@ -27,8 +27,9 @@ here=$root/tools/player-kit
 builds=${QILIN_ANDROID_BUILD:-$root/build-android}
 
 . "$here/games.sh"
-# This project's part: the archive of the runtime and the program the APK carries.
-kit_targets="roadrage_kit qilin"
+# This project's part: the archives of the runtime and of each game's start-up,
+# those linked with a stand-in for the game's code, and the program the APK carries.
+kit_targets="roadrage_kit roadrage_kit_link_check qilin"
 case $version in
     *[!0-9.]*|"") code=2 ;;  # a development build (the previews were 2)
     *) IFS=. read -r major minor patch <<< "$version"
@@ -60,6 +61,14 @@ build_apk() {
     if [ "$abi" = x86_64 ]; then  # the self-test APK: its tracer, for a program the system call filter stops
         "$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android33-clang" -O2 -Wall -Werror \
             "$here/android/selftest-trace.c" -o "$(find "$project" -type d -path "*jniLibs/x86_64")/libqilin_trace.so"
+    fi
+    # Each game's stand-in, linked by CMake: a library the app can load.
+    python3 "$here/check-android-libs.py" --ndk "$ANDROID_NDK" --abi "$abi" "$build"/lib*_runner_link_check.so
+    # The same with the app's own commands and the kit it carries, for the phones' processor.
+    if [ "$abi" = arm64-v8a ] && [ -n "${DEVICE_ZIG_X86_64:-}" ]; then
+        "$root/tools/tests/android/run.sh" "$sdl" "$ANDROID_HOME/platforms/android-35/android.jar" "$stage/tests" \
+            "$project/device-builder/assets/device-kit.zip" "$DEVICE_ZIG_X86_64"
+        python3 "$here/check-android-libs.py" --ndk "$ANDROID_NDK" --abi "$abi" --soname "$stage/tests/kit/libs"/*.so
     fi
     cp "$sdl/android-project/gradlew" "$project/"
     chmod +x "$project/gradlew"

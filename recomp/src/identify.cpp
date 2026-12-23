@@ -111,7 +111,7 @@ std::string this_is(std::string_view kind) { return kind.empty() ? std::string("
 std::optional<Identity> identify_image(const fs::path& image, const SupportedBuild* build, std::span<const game::BuildDescription> releases) {
     const auto bytes = load_game_executable(utf8_path(image));
     if (!bytes) return std::nullopt;
-    Identity i = identify_xbe(*bytes, {}, build ? *build : detect_build(*bytes), "Xbox disc image", releases);
+    Identity i = identify_xbe(*bytes, {}, build ? *build : detect_build(*bytes), "Xbox disc image", releases, !build);
     if (i.code == 2) return std::nullopt;
     return i;
 }
@@ -206,6 +206,16 @@ Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<c
     return answer(2, "There's no default.xbe in this folder. " + std::string(kExtract));
 }
 
+// The supported builds, or one game's (`title_id` not 0): "A, B and C".
+std::string buildable(uint32_t title_id) {
+    std::vector<std::string_view> titles;
+    for (const SupportedBuild* b : kGameBuilds)
+        if (!title_id || b->title_id == title_id) titles.push_back(b->title);
+    std::string out;
+    for (size_t k = 0; k < titles.size(); ++k) out += std::string(k ? (k + 1 == titles.size() ? " and " : ", ") : "") + std::string(titles[k]);
+    return out;
+}
+
 std::string describe(const SupportedBuild& b) { return std::format("{}, {} (built {})", b.title, b.product, xbe_date(b.timestamp)); }
 
 // "the USA release": what the pinned description is, for the messages
@@ -235,8 +245,9 @@ std::string xbe_date(uint32_t timestamp) {
 }
 
 Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, const SupportedBuild& build, std::string_view kind,
-                      std::span<const game::BuildDescription> releases) {
-    const std::string wanted = " This download is for " + describe(build) + ".";
+                      std::span<const game::BuildDescription> releases, bool any_game) {
+    const std::string wanted = any_game ? " Of this game, " + buildable(build.title_id) + " can be built."
+                                        : " This download is for " + describe(build) + ".";
     auto xbe = Xbe::parse(bytes);
     if (!xbe) {
         // (An image read whole: the disc wasn't extracted, so saying so would mislead.)
@@ -255,6 +266,11 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, 
     if (cert.title_id != build.title_id) {
         i.code = 3;
         i.ok = false;
+        if (any_game) {
+            i.message = std::format("{} {} ({}, version {}), not a game that can be built here. Those are {}.", this_is(kind), name,
+                                    region.empty() ? i.id : region + ", " + i.id, i.version, buildable(0));
+            return i;
+        }
         i.message = std::format("{} {} ({}, version {}), not {}.{}", this_is(kind), name, region.empty() ? i.id : region + ", " + i.id, i.version,
                                 build.game, wanted);
         return i;
@@ -338,6 +354,7 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, 
         }
     }
     i.title = std::string(build.title);
+    i.game = std::string(build.key);
     if (!missing.empty()) {
         i.code = 2;
         i.ok = false;
@@ -393,6 +410,7 @@ std::string_view missing_disc_part(const SupportedBuild& build, const Xiso& disc
 
 Identity identify(const fs::path& chosen, std::string_view want, bool allow_disc_image, std::span<const game::BuildDescription> releases) {
     const SupportedBuild* build = want.empty() ? nullptr : find_game_build(want);
+    const bool any_game = !build;
     if (!want.empty() && !build) return answer(2, "This recompiler knows no build called " + std::string(want) + ".");
     const fs::path input = Xiso::first_part(chosen);  // (any part of a split image names it)
     std::error_code ec;
@@ -419,11 +437,15 @@ Identity identify(const fs::path& chosen, std::string_view want, bool allow_disc
                 const auto bytes = disc->read(*executable);
                 if (!bytes) return answer(2, "Can't read default.xbe from the disc image: " + bytes.error());
                 if (!build) build = &detect_build(*bytes);
-                Identity result = identify_xbe(*bytes, {}, *build, "Xbox disc image", releases);
+                Identity result = identify_xbe(*bytes, {}, *build, "Xbox disc image", releases, any_game);
                 if (!result.ok) return result;
-                if (const auto missing = missing_disc_part(*build, *disc); !missing.empty())
-                    return answer(2, std::format("This is the right build, but the disc image has {}: make a new copy of the whole disc.",
-                                                 lacking(missing)));
+                if (const auto missing = missing_disc_part(*build, *disc); !missing.empty()) {
+                    Identity incomplete = answer(2, std::format("This is the right build, but the disc image has {}: make a new copy of the "
+                                                                "whole disc.",
+                                                                lacking(missing)));
+                    incomplete.game = result.game;
+                    return incomplete;
+                }
                 return result;
             }
             if (Xiso::has_volume_descriptor(input)) {
@@ -451,7 +473,7 @@ Identity identify(const fs::path& chosen, std::string_view want, bool allow_disc
     const auto& bytes = *read;
     if (!build) build = &detect_build(bytes);
 
-    return identify_xbe(bytes, missing_disc_part(*build, folder), *build, "extracted disc", releases);
+    return identify_xbe(bytes, missing_disc_part(*build, folder), *build, "extracted disc", releases, any_game);
 }
 
 namespace {
@@ -545,7 +567,7 @@ std::string library_json(std::span<const DiscMatch> discs, std::string_view mess
 }
 
 std::string to_json(const Identity& i) {
-    return std::string("{\"ok\": ") + (i.ok ? "true" : "false") + ", \"title\": " + json_string(i.title) + ", \"id\": " + json_string(i.id) +
+    return std::string("{\"ok\": ") + (i.ok ? "true" : "false") + ", \"game\": " + json_string(i.game) + ", \"title\": " + json_string(i.title) + ", \"id\": " + json_string(i.id) +
            ", \"version\": " + json_string(i.version) + ", \"build\": " + json_string(i.build) + ", \"checked\": " + (i.checked ? "true" : "false") +
            ", \"message\": " + json_string(i.message) + "}\n";
 }

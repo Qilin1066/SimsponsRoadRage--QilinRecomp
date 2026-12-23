@@ -470,7 +470,7 @@ void test_identify() {
     auto id = [&](const fs::path& input, std::string_view want = {}, bool image = false) { return identify(input, want, image, releases); };
     Identity i = id_xbe(right, "");
     CHECK(i.code == 0 && i.ok && i.title == "The Simpsons: Road Rage (USA)" && i.id == "EA-019" && i.version == "0");
-    CHECK(i.build == "USA" && i.checked);
+    CHECK(i.build == "USA" && i.checked && i.game == "roadrage");
     CHECK(i.message == "This is The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001): the right disc.");
 
     // An analysis profile matches the exact executable as well as its certificate.
@@ -485,7 +485,10 @@ void test_identify() {
     profile.sha256 = fixture_hash;
     i = id_xbe(dark_summit, "", profile);
     CHECK(i.code == 0 && i.ok && i.id == "TQ-004" && i.message.ends_with("recognised for analysis."));
-    CHECK(id_xbe(dark_summit, "movies", profile).code == 2);
+    // The game is known from default.xbe alone, before the rest of its disc is there.
+    CHECK(i.game == "dark-summit");
+    i = id_xbe(dark_summit, "movies", profile);
+    CHECK(i.code == 2 && i.game == "dark-summit");
 
     // VU-021 / 56550015 alone cannot establish the exact Hit & Run executable.
     auto hit_and_run = with(kHitAndRun.title_id, kHitAndRun.timestamp, 4);
@@ -645,7 +648,19 @@ void test_identify() {
     put(others / "Other.iso", make_disc_with(other_game, kDiscParts));
     i = id(others / "Other.iso");
     CHECK(i.code == 3 && !i.ok && i.id == "MS-083" &&
-          i.message.starts_with("This Xbox disc image is T\xF0\x9F\x98\x80 (USA, MS-083, version 0), not The Simpsons: Road Rage."));
+          i.message.starts_with("This Xbox disc image is T\xF0\x9F\x98\x80 (USA, MS-083, version 0), not a game that can be built here."));
+    // Told which game to look for, it names that one; told none (the Android
+    // app, which takes any of them), every one.
+    CHECK(id(others / "Other.iso", kRoadRage.title, true).message.contains("version 0), not The Simpsons: Road Rage. This download is for"));
+    i = id(others / "Other.iso", {}, true);
+    CHECK(i.game.empty());
+    for (const SupportedBuild* build : kGameBuilds) CHECK(i.message.contains(build->title));
+    // A release of Hit & Run that isn't either of those two: both are named, and no other game.
+    put(others / "Third.iso", make_disc_with(with(kHitAndRun.title_id, 1, 4), {}));
+    i = id(others / "Third.iso", {}, true);
+    CHECK(i.code == 3 && i.game.empty() && i.message.contains("but another release of it") &&
+          i.message.ends_with(" Of this game, The Simpsons: Hit & Run (PAL) and The Simpsons: Hit & Run (USA, Japan) can be built."));
+    fs::remove(others / "Third.iso", ec);
     i = id(others / "Other.iso", {}, true);
     CHECK(i.code == 3 && i.message.starts_with("This Xbox disc image is T"));
     i = id(others);
@@ -796,7 +811,7 @@ void test_identify() {
         auto [code, text] = run_identify(unicode);
         // (This test's default.xbe has the USA certificate but not its
         // bytes: refused as changed, which shows it was read.)
-        CHECK(code == 3 && text.starts_with("{\"ok\": false, \"title\": \"T") && text.contains("\"build\": \"USA\", \"checked\": false") &&
+        CHECK(code == 3 && text.starts_with("{\"ok\": false, \"game\": \"\", \"title\": \"T") && text.contains("\"build\": \"USA\", \"checked\": false") &&
               text.contains("changed (patched) or damaged"));
         std::tie(code, text) = run_identify(unicode / "default.xbe");
         CHECK(code == 3 && text.contains("changed (patched) or damaged"));
@@ -811,7 +826,7 @@ void test_identify() {
     Identity quoted;
     quoted.message = "a \"b\"\n";
     CHECK(to_json(quoted) ==
-          "{\"ok\": false, \"title\": \"\", \"id\": \"\", \"version\": \"\", \"build\": \"\", \"checked\": false, \"message\": \"a \\\"b\\\"\\n\"}\n");
+          "{\"ok\": false, \"game\": \"\", \"title\": \"\", \"id\": \"\", \"version\": \"\", \"build\": \"\", \"checked\": false, \"message\": \"a \\\"b\\\"\\n\"}\n");
 }
 
 // The MMX lane helpers the lifter emits (rt::mmx), against values worked by hand.

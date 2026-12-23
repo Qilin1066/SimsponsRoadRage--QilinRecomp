@@ -14,9 +14,19 @@ import java.nio.file.StandardCopyOption;
 import org.libsdl.app.SDLActivity;
 
 public final class GameActivity extends SDLActivity {
+    // Which game, by its key: the launcher's choice, which Android keeps with this activity.
+    static final String GAME = "qilin.game";
+
+    private Device device;
+    private Game game;
     private long backPressed;
 
+    // (SDL calls this first, in onCreate.)
     @Override public void loadLibraries() {
+        device = Device.of(this);
+        String key = getIntent().getStringExtra(GAME);
+        game = key == null ? Game.ROAD_RAGE : Game.find(key);  // (none: begun by a version with no other game)
+        if (game == null) throw new UnsatisfiedLinkError("No game was chosen. Start it from the app's own list.");
         keepLog();
         System.load(getMainSharedObject());
         nativeSetenv("XDG_DATA_HOME", getFilesDir().getAbsolutePath());
@@ -25,11 +35,11 @@ public final class GameActivity extends SDLActivity {
     // The game's messages to a file, the last run's kept beside it: an app's own output goes nowhere on Android, so
     // "Save troubleshooting log" had nothing of the game.
     private void keepLog() {
-        File log = LauncherActivity.gameLog(this);
+        File log = game.log(getFilesDir());
         try {
             Files.createDirectories(log.getParentFile().toPath());
             if (log.length() > 0)
-                Files.move(log.toPath(), LauncherActivity.previousGameLog(this).toPath(), StandardCopyOption.REPLACE_EXISTING);
+                Files.move(log.toPath(), game.previousLog(getFilesDir()).toPath(), StandardCopyOption.REPLACE_EXISTING);
             FileDescriptor file = Os.open(log.getPath(), OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_TRUNC, 0600);
             Os.dup2(file, OsConstants.STDOUT_FILENO);
             Os.dup2(file, OsConstants.STDERR_FILENO);
@@ -40,11 +50,11 @@ public final class GameActivity extends SDLActivity {
     }
 
     @Override protected String getMainSharedObject() {
-        return DeviceBuild.library(this).getAbsolutePath();
+        return DeviceBuild.library(device, game).getAbsolutePath();
     }
 
     @Override protected String[] getArguments() {
-        return new String[] { LauncherActivity.gameFolder(this).getAbsolutePath() };
+        return new String[] { DeviceBuild.disc(device, game).getAbsolutePath() };
     }
 
     // Android's Back (a swipe from the screen's edge, easily made holding a handheld) ended the game at once.
