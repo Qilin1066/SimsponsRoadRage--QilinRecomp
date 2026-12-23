@@ -41,6 +41,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage: on wide screens, the clock and money stay put at GO, as their digits change, and when **GAME OVER** or **MISSION COMPLETED!** comes up, and the trip's stopwatch flies smoothly into the money.
 - Road Rage: with custom HUD placement, the clock, money and map keep their place while a passenger rides, the flag and money no longer jump under a destination's picture in a head-to-head, and the second player's map moves too.
 - Fewer hitches in Road Rage's menus, and turning SMAA or FSR off gives its video memory back.
+- Road Rage: speech, music and effects are clean: a faint rasp under every sound is gone, and engines and other looping sounds no longer tick as they repeat.
+- Road Rage: well above 60 frames a second, cars turn more nearly as they do on the console.
 - Hit & Run: levels load faster at frame rates other than **Original**: a new game's first level in about 2 seconds instead of 7.5.
 - Hit & Run: the 3D view, the films and the menus reach the picture's edges, without a line at the sides. On 21:9 screens the menu's television spans the picture and **MISSION COMPLETE!** stays in one line.
 - Hit & Run: the game no longer stands still while it reads music and sounds from a slow or busy disk, and its scenes start with a shorter pause. On ultra-wide screens, mission cards are on black, and nothing flickers beside the films.
