@@ -2319,17 +2319,22 @@ int main() {
         // Hit & Run's 3D view, short of the frame by one each way, fills it;
         // the minimap's, a film's or a half's stays.
         using View = std::array<uint32_t, 4>;
-        CHECK(host::hud::filled_view({0, 0, 639, 479}, 640, 480) == View{0, 0, 640, 480});
-        CHECK(host::hud::filled_view({0, 0, 640, 480}, 640, 480) == View{0, 0, 640, 480});
-        CHECK(host::hud::filled_view({0, 0, 639, 480}, 640, 480) == View{0, 0, 639, 480});
-        CHECK(host::hud::filled_view({500, 340, 100, 100}, 640, 480) == View{500, 340, 100, 100});
-        CHECK(host::hud::filled_view({0, 0, 640, 240}, 640, 480) == View{0, 0, 640, 240});
+        CHECK((host::hud::filled_view({0, 0, 639, 479}, 640, 480) == View{0, 0, 640, 480}));
+        CHECK((host::hud::filled_view({0, 0, 718, 479}, 720, 480) == View{0, 0, 720, 480}));
+        CHECK((host::hud::filled_view({0, 0, 640, 480}, 640, 480) == View{0, 0, 640, 480}));
+        CHECK((host::hud::filled_view({0, 0, 639, 480}, 640, 480) == View{0, 0, 639, 480}));
+        CHECK((host::hud::filled_view({500, 340, 100, 100}, 640, 480) == View{500, 340, 100, 100}));
+        CHECK((host::hud::filled_view({0, 0, 640, 240}, 640, 480) == View{0, 0, 640, 240}));
         std::array<float, 16> gui = {1, 0, 0, 0, 0, 1.33333f, 0, 0, 0, 0, 1.0101f, 1, 0, 0, -0.101f, 0};
         CHECK(host::hud::gui_camera(gui));
         gui[5] = 1.77778f;  // a wide camera
         CHECK(!host::hud::gui_camera(gui));
         gui[5] = 1.33333f, gui[11] = 0, gui[15] = 1;  // flat
         CHECK(!host::hud::gui_camera(gui));
+        // The television frame's tiles, at 640 and 720 across; not a line of text.
+        CHECK((host::hud::full_frame_tile({0, 254, 0.5f, 254.5f}, 640, 480) && host::hud::full_frame_tile({571.5f, 713.25f, 380.5f, 442.5f}, 720, 480)));
+        CHECK((host::hud::full_frame_tile({634, 664, 472.5f, 502.5f}, 640, 480) && !host::hud::full_frame_tile({254, 508, 60, 90}, 640, 480)));
+        CHECK((!host::hud::full_frame_tile({220, 420, 0, 254}, 640, 480) && !host::hud::full_frame_tile({0, 640, 0, 480}, 640, 480)));
         CHECK(host::hud::cinematic_bar_away({-1, 641, -60, 1}, 640, 480) && host::hud::cinematic_bar_away({-1, 641, 479, 540}, 640, 480));
         CHECK(!host::hud::cinematic_bar_away({-1, 641, -20, 40}, 640, 480) && !host::hud::cinematic_bar_away({0, 100, 0, 1}, 640, 480));
         const std::array<host::hud::Vertex, 4> padded = {{{0, 0, 0, 0}, {100, 0, 1, 0}, {100, 100, 1, 1}, {0, 100, 0, 1}}};
@@ -2340,6 +2345,11 @@ int main() {
         const auto rotated = host::hud::alpha_extent(turned, {0.2f, 0.8f, 0.25f, 0.75f});
         CHECK(std::fabs(rotated[0] - 25) < 1e-4f && std::fabs(rotated[1] - 75) < 1e-4f);
         CHECK(std::fabs(rotated[2] - 20) < 1e-4f && std::fabs(rotated[3] - 80) < 1e-4f);
+        // Two words of a centred line stay together; an icon and the map don't join.
+        const std::array<Rect, 4> hud_pieces = {{{55, 315, 225, 259}, {358, 675, 224, 260}, {40, 125, 30, 110}, {525, 655, 320, 420}}};
+        const Rect line = host::hud::text_line(hud_pieces[0], hud_pieces, 720, 480);
+        CHECK((line == Rect{55, 675, 224, 260}));
+        CHECK(host::hud::text_line(hud_pieces[2], hud_pieces, 720, 480) == hud_pieces[2] && host::hud::text_line(hud_pieces[3], hud_pieces, 720, 480) == hud_pieces[3]);
         const std::array<Rect, 2> portrait = {{{123, 160, 38, 110}, {160, 185, 38, 110}}};
         for (const float k : {1.0f, 0.75f, 0.5f}) {
             const auto a = host::hud::corner_inset(portrait[0], portrait, 720, 480, k, 5, 5);

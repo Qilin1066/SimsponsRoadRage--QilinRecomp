@@ -749,15 +749,21 @@ void submit_dark_display_swap(rt::Context& c, Device& d) {
     call_dark_display_callback(c, callback, data);
 }
 
+// Hit & Run's game context (its GameFlow's table: 2 the front end, 3, 6 and 8
+// loading the demo, the bonus game and the level), or 0.
+constexpr uint32_t kFrontEndContext = 2;
+uint32_t hit_and_run_context(const rt::Context& c) {
+    if (g_d3d_addresses != &kHitAndRunD3d) return 0;
+    const uint32_t flow = ld(c, hit_and_run::kGameFlow);
+    return flow ? ld(c, flow + 8) : 0;
+}
+
 // Hit & Run's loading screens. The game takes its loading one step a frame
 // (the main loop, 0x4FDF0, serves the file system and the loading manager
 // once each time round), hundreds of steps for a level: a new game's took
 // 7.5 s at 60 frames a second and 2 s at the work's own pace.
 bool hit_and_run_loading(const rt::Context& c) {
-    if (g_d3d_addresses != &kHitAndRunD3d) return false;
-    const uint32_t flow = ld(c, hit_and_run::kGameFlow);
-    if (!flow) return false;
-    const uint32_t context = ld(c, flow + 8);
+    const uint32_t context = hit_and_run_context(c);
     if (context == 3 || context == 6 || context == 8) return true;
     if (context != 1) return false;
     // Start-up: its loading, not the films before it.
@@ -1958,7 +1964,7 @@ hud::Offset hit_and_run_hud_offset(const Device& d, const hud::Rect& r, uint32_t
         // same bounds, regardless of which piece is drawn first.
         if (r[0] <= map[1] + 4 && r[1] >= map[0] - 4 && r[2] <= map[3] + 4 && r[3] >= map[2] - 4) group = map;
     }
-    group = hud::grown(group, d.flat_before, float(width), float(height));
+    group = hud::text_line(hud::grown(group, d.flat_before, float(width), float(height)), d.flat_before, float(width), float(height));
     const float squeeze = d.config.native_aspect / d.aspect;
     if (s && s->hud_placement == platform::Settings::HudPlacement::Custom)
         return hud::corner_inset(group, {}, float(width), float(height), squeeze, s->hud_inset_x, s->hud_inset_y);
@@ -6191,6 +6197,11 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
         if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
+        // The front end's television frame, across the whole picture, and the
+        // pixel its artwork ends short of the right side.
+        if (fixed_function && !d.race_now && !d.race_before && hit_and_run_context(c) == kFrontEndContext &&
+            hud::full_frame_tile(bounds, float(target_w), float(target_h)) && hud::gui_camera(d.composite.projection))
+            vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.006f, vsu[gfx::nv2a::kVsPixels * 4 + 2] = float(target_w) * 0.5f;
     }
     // Custom placement (road_rage_custom_hud): in the race, a line in a
     // corner moves with the rest of its corner to the insets asked for,
