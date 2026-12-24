@@ -566,10 +566,11 @@ void hit_and_run_rail_step(rt::Context& c) {
 
 // The cheat that makes cars jump pushes the car up (by the argument, how far
 // the horn's button is down) each frame until all its wheels are off the
-// ground: shorter frames got in more pushes, and a jump far higher.
+// ground: shorter frames got in more pushes, and a jump far higher. Each car
+// (the function's `this`) by itself: the bonus game's players can jump at once.
 void hit_and_run_cheat_jump(rt::Context& c) {
-    static FrameApart pushes;
-    if (hit_and_run_frame_part() != 1.0f && !pushes.due(hit_and_run_seconds())) rt::st32(rt::Mem{c.mem, c.mem_size}, c.esp + 4, 0, 0);
+    static std::unordered_map<uint32_t, FrameApart> pushes;
+    if (hit_and_run_frame_part() != 1.0f && !pushes[c.ecx].due(hit_and_run_seconds())) rt::st32(rt::Mem{c.mem, c.mem_size}, c.esp + 4, 0, 0);
 }
 
 // While the player's horn sounds, each car near it has one chance in ten each
