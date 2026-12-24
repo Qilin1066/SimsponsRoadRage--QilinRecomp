@@ -1582,6 +1582,15 @@ int main(int argc, char** argv) {
                 const double l = f32_raw(u), fwd = old_op(op, cw, a, l), rev = old_op(op, cw, l, a);
                 const double got = op == 0 ? fadd_m32(cw, a, u) : op == 1 ? fsub_m32(cw, a, u) : op == 2 ? fmul_m32(cw, a, u) : fdiv_m32(cw, a, u);
                 if (!same(got, fwd)) ++bad;
+                // The same with the inline case at 24 bits (QILIN_X87_24).
+                const auto quick = [&]<X87Op O>() {
+                    return same(x87_binop<O, true>(cw, a, b), want) && same(x87_m32<O, false, true>(cw, a, u), fwd) &&
+                           same(x87_m32<O, true, true>(cw, a, u), rev);
+                };
+                if (!(op == 0   ? quick.template operator()<X87Op::add>()
+                      : op == 1 ? quick.template operator()<X87Op::sub>()
+                      : op == 2 ? quick.template operator()<X87Op::mul>()
+                                : quick.template operator()<X87Op::div>()) || !same(fsqrt<true>(cw, a), fsqrt<false>(cw, a))) ++bad;
                 if (op == 1 && !same(fsubr_m32(cw, a, u), rev)) ++bad;
                 if (op == 3 && !same(fdivr_m32(cw, a, u), rev)) ++bad;
                 // fsqrt, the memory conversions, the compare's operand.

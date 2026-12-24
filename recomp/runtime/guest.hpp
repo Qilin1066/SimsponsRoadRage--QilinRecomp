@@ -1203,9 +1203,9 @@ QILIN_HOT unsigned x87_pc(uint32_t cw) { return (cw >> 8) & 3u; }  // 0: 24 bits
 // inline and small: precision control at 53 or 64 bits and a result that
 // isn't a NaN is the double result. Everything else is the whole
 // computation, out of line: a NaN, whose choice between two NaN operands is
-// the x87's own, and precision control at 24 bits. That one had its own
-// inline case beside this, for a game that runs at 24 bits; neither of these
-// does, and it was most of the code of every operation.
+// the x87's own, and precision control at 24 bits. That one has an inline case
+// of its own only in the games not known to run at 53 (QILIN_X87_24, below):
+// the Simpsons games never use it, and it was most of every operation's code.
 //
 // Both conditions in one: r is compared with x87_gate(cw), a NaN at 24 bits,
 // else a zero, and is unordered with it if either is a NaN. The gate depends
@@ -1271,10 +1271,27 @@ QILIN_HOT double x87_all(uint32_t cw, double a, double b, double r) {
 // passing on.
 template <X87Op O>
 QILIN_COLD double x87_rare(uint32_t cw, double a, double b) { return x87_all<O>(cw, a, b, x87_apply<O>(a, b)); }
-template <X87Op O>
+// The inline case at 24 bits: operands of 24 bits, and a result r whose
+// rounding the host's conversion to float and back does (normal as a float
+// and short of its largest, or zero). `qilin lift` defines QILIN_X87_24 in the
+// files it writes for a game whose precision hasn't been counted: one that
+// does set 24 bits would call out for every operation otherwise.
+#if defined(QILIN_X87_24)
+#define QILIN_X87_QUICK true
+#else
+#define QILIN_X87_QUICK false
+#endif
+QILIN_HOT bool x87_quick24(uint32_t cw, double a, double b, double r) {
+    return x87_pc(cw) == 0u && ((dbits(a) | dbits(b)) & 0x1FFFFFFFull) == 0 &&
+           (((uint32_t(dbits(r) >> 52) & 0x7FFu) - 0x381u) <= 0x47Du - 0x381u || r == 0);
+}
+template <X87Op O, bool Quick = QILIN_X87_QUICK>
 QILIN_HOT double x87_binop(uint32_t cw, double a, double b) {
     const double r = x87_apply<O>(a, b);
     if (x87_plain(cw, r)) [[likely]] return r;
+    if constexpr (Quick) {
+        if (x87_quick24(cw, a, b, r)) return double(float(r));
+    }
     return x87_rare<O>(cw, a, b);
 }
 QILIN_HOT double fadd(uint32_t cw, double a, double b) { return x87_binop<X87Op::add>(cw, a, b); }
@@ -1290,12 +1307,15 @@ QILIN_COLD double x87_m32_rare(uint32_t cw, double a, float f) {
     const double b = f32_raw(u32(f));
     return R ? x87_rare<O>(cw, b, a) : x87_rare<O>(cw, a, b);
 }
-template <X87Op O, bool R>
+template <X87Op O, bool R, bool Quick = QILIN_X87_QUICK>
 QILIN_HOT double x87_m32(uint32_t cw, double a, uint32_t u) {
     const float f = f32(u);
     const double b = f;
     const double r = R ? x87_apply<O>(b, a) : x87_apply<O>(a, b);
     if (x87_plain(cw, r)) [[likely]] return r;
+    if constexpr (Quick) {
+        if (x87_quick24(cw, a, 0.0, r)) return double(float(r));
+    }
     return x87_m32_rare<O, R>(cw, a, f);
 }
 QILIN_HOT double fadd_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::add, false>(cw, a, u); }
@@ -1311,9 +1331,13 @@ QILIN_COLD inline double fsqrt_all(uint32_t cw, double a, double r) {
     const double rem = std::fma(-r, r, a);  // a - r*r, exact
     return round24(to_odd(r, rem));
 }
+template <bool Quick = QILIN_X87_QUICK>
 QILIN_HOT double fsqrt(uint32_t cw, double a) {
     const double r = host_sqrt(a);
     if (x87_plain(cw, r)) [[likely]] return r;
+    if constexpr (Quick) {
+        if (x87_quick24(cw, a, 0.0, r)) return double(float(r));
+    }
     return fsqrt_all(cw, a, r);
 }
 // Transcendentals (precision control doesn't apply): x87_math.hpp, the same
