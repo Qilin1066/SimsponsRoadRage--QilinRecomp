@@ -25,6 +25,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The games use the PC's time zone, so save dates and Road Rage's holiday costumes follow the local date.
 - **Original** display settings use the console's draw distance too.
 - Both Simpsons games take less processor time while playing: about 2 to 4% less on the main thread in a Road Rage race, about 9% less in a Hit & Run drive.
+- The first build on your computer takes less work: about half as much on a Raspberry Pi, a quarter to two fifths less on other Linux computers, a fifth less on Android and a tenth less on Windows. Linux computers short of memory compile more files at once.
 - Mixing the games' sound takes about half the time it did.
 - Road Rage's and Hit & Run's main threads take about 5% less processor time, and the built games are smaller.
 
