@@ -12,7 +12,9 @@
   "targets": [
     "Windows",
     "Linux",
-    "macOS"
+    "macOS",
+    "iOS",
+    "Android"
   ],
   "maintainers": [
     {
@@ -37,5 +39,6 @@
       "in": "repo",
       "format": "recomplauncher"
     }
-  ]
+  ],
+  "notes": "Experimental: the game enters the 3D park, with Crash moved on foot. It shares one download with The Simpsons: Road Rage, which builds the game from your own disc. The Mac download can also build it for an iPad or iPhone (Play on iPad), and the Android app on the phone or tablet."
 }

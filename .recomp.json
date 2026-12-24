@@ -14,7 +14,9 @@
   "targets": [
     "Windows",
     "Linux",
-    "macOS"
+    "macOS",
+    "iOS",
+    "Android"
   ],
   "maintainers": [
     {
@@ -46,5 +48,5 @@
   "tags": [
     "in-progress"
   ],
-  "notes": "The game plays from start-up through the movies and menus into a race, with pictures and sound. Bug reports are welcome. Needs your own disc, the USA release, extracted to a folder; the downloads build the game from it on your computer. The Linux ARM64 download is for the Raspberry Pi."
+  "notes": "The game plays from start-up through the movies and menus into a race, with pictures and sound. Bug reports are welcome. Needs your own disc, the USA release, as a disc image or extracted to a folder; the downloads build the game from it on your computer. The Linux ARM64 download is for the Raspberry Pi. The Mac download can also build the game for an iPad or iPhone (Play on iPad), and one Android app builds any of the repository's games on the phone or tablet."
 }
