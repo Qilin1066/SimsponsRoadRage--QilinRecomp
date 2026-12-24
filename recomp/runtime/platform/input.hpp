@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,11 @@ public:
     void set_keys(const std::vector<std::string> (&names)[kControlCount]);
     // The controllers' button for each control (Settings::pad), on every port.
     void set_pad(const PadMap& map) { pad_ = map; }
+    // The controller drawn on the screen (touch_controls.hpp), as the fingers
+    // hold it: player 1's, with controller 1 and the keyboard. Its buttons
+    // are named on it, so the controllers' own mapping isn't applied; the
+    // stick sensitivity is.
+    void set_touch(const PadState& s);
 
 private:
     struct Port {
@@ -146,6 +152,8 @@ private:
     uint64_t try_until_ = 0;  // try_rumble's end, in SDL's milliseconds (0: none under way)
     std::array<std::vector<int>, kControlCount> keys_;  // SDL scancodes
     PadMap pad_ = default_pad_map();
+    mutable std::mutex touch_mutex_;  // (on iPadOS the events' thread isn't the game's)
+    PadState touch_;
     std::vector<uint32_t> unused_;  // controllers past the fourth, already said so in the log
     std::vector<uint32_t> unknown_;  // joysticks without a gamepad mapping, already said so in the log
     mutable std::array<std::atomic<uint16_t>, kPorts> pad_held_{};  // each port's remapped buttons last read (remap_pad's held)

@@ -12,7 +12,9 @@
 #include "frame_times.hpp"
 #include "menu_layout.hpp"
 #include "menu_shortcut.hpp"
+#include "menu_touch.hpp"
 #include "screenshot_name.hpp"
+#include "touch_controls.hpp"
 
 namespace {
 
@@ -173,9 +175,279 @@ void frame_times() {
     }
 }
 
+// The controls on the screen: all of them inside the safe area and none over
+// another, on phones, tablets and small or odd windows, at every size, for
+// either hand; those the games drive with the largest.
+void touch_layouts() {
+    using namespace qilin::platform;
+    struct Screen {
+        float w, h, unit;
+        TouchArea safe;
+    };
+    const Screen screens[] = {{2400, 1080, 2.625f, {90, 0, 2220, 1040}}, {844, 390, 1, {47, 0, 750, 369}}, {1024, 768, 1, {0, 0, 1024, 748}},
+                              {2560, 1600, 2, {0, 0, 2560, 1600}},      {640, 480, 1, {0, 0, 640, 480}},  {320, 240, 1, {0, 0, 320, 240}},
+                              {3440, 1440, 1, {0, 0, 3440, 1440}},      {1080, 1200, 2.6f, {20, 60, 1040, 1100}}};
+    for (const Screen& screen : screens)
+        for (const uint32_t size : {50u, 100u, 150u, 900u})
+            for (const bool left : {false, true}) {
+                const TouchLayout l = touch_layout(screen.safe, screen.unit, size, left);
+                std::vector<TouchSpot> all(l.spots.begin(), l.spots.end());
+                all.push_back(l.look);
+                all.push_back(l.stick);
+                bool inside = true, apart = true;
+                for (size_t i = 0; i < all.size(); ++i) {
+                    const TouchSpot& a = all[i];
+                    inside &= a.w > 0 && a.x - a.w >= screen.safe.x && a.x + a.w <= screen.safe.x + screen.safe.w && a.y - a.h >= screen.safe.y &&
+                              a.y + a.h <= screen.safe.y + screen.safe.h;
+                    for (size_t j = i + 1; j < all.size(); ++j) {
+                        const TouchSpot& b = all[j];
+                        const bool both_round = i < 6 && j < 6;  // the face buttons, Black and White
+                        apart &= both_round ? std::hypot(a.x - b.x, a.y - b.y) >= a.w + b.w
+                                            : std::fabs(a.x - b.x) >= a.w + b.w || std::fabs(a.y - b.y) >= a.h + b.h;
+                    }
+                }
+                CHECK(inside);
+                CHECK(apart);
+                CHECK(l.at(TouchKey::A).w > l.at(TouchKey::White).w && l.at(TouchKey::B).w > l.at(TouchKey::Start).w);
+                CHECK((l.stick.x < l.middle) != left && (l.at(TouchKey::A).x > l.middle) != left);
+                CHECK(l.at(TouchKey::X).x < l.at(TouchKey::B).x && l.at(TouchKey::Y).y < l.at(TouchKey::A).y);  // the diamond isn't turned round
+            }
+    // A phone's at 100%: A is 68 of a 160th of an inch across, about 11 mm.
+    CHECK(close_to(touch_layout({0, 0, 2400, 1080}, 2.625f, 100, false).at(TouchKey::A).w, 34 * 2.625));
+}
+
+void touch_fingers() {
+    using namespace qilin::platform;
+    using Show = TouchControls::Show;
+    using Mode = Settings::Touch;
+    const TouchLayout l = touch_layout({0, 0, 900, 420}, 1, 100, false);
+    const auto ready = [&](TouchControls& t) {
+        t.place(l);
+        t.update(Mode::Always, true, false, 0);
+    };
+    const auto on = [&](TouchControls& t, uint64_t id, TouchKey k) { t.down(id, l.at(k).x, l.at(k).y, 0); };
+    {  // Each button is its own, and let go with its finger.
+        constexpr std::pair<TouchKey, int> kAnalog[] = {{TouchKey::A, kPadA}, {TouchKey::B, kPadB}, {TouchKey::X, kPadX}, {TouchKey::Y, kPadY},
+            {TouchKey::Black, kPadBlack}, {TouchKey::White, kPadWhite}, {TouchKey::LeftTrigger, kPadLeftTrigger}, {TouchKey::RightTrigger, kPadRightTrigger}};
+        for (const auto& [k, a] : kAnalog) {
+            TouchControls t;
+            ready(t);
+            on(t, 1, k);
+            PadState want;
+            want.analog[a] = 255;
+            CHECK(t.state() == want);
+            t.up(1, true);
+            CHECK(t.state() == PadState{});
+        }
+        TouchControls t;
+        ready(t);
+        on(t, 1, TouchKey::Start);
+        CHECK(t.state().buttons == kPadStart);
+        t.move(1, l.at(TouchKey::Back).x, l.at(TouchKey::Back).y);  // Start doesn't slide onto Back
+        CHECK(t.state() == PadState{});
+        t.up(1, true);
+        on(t, 1, TouchKey::Back);
+        CHECK(t.state().buttons == kPadBack);
+    }
+    {  // Several at once: steering, the gas and the horn; then the gas slides over to the brake, by both.
+        TouchControls t;
+        ready(t);
+        t.down(1, 120, 300, 0);
+        on(t, 2, TouchKey::A);
+        on(t, 3, TouchKey::LeftTrigger);
+        CHECK(t.state().thumbs[0] == 0 && t.state().analog[kPadA] == 255 && t.state().analog[kPadLeftTrigger] == 255);
+        t.move(1, 120 + l.stick.w, 300);
+        CHECK(t.state().thumbs[0] == 32767 && t.state().thumbs[1] == 0);
+        const auto &a = l.at(TouchKey::A), &b = l.at(TouchKey::B);
+        t.move(2, (a.x + b.x) / 2, (a.y + b.y) / 2);
+        CHECK(t.state().analog[kPadA] == 255 && t.state().analog[kPadB] == 255);
+        t.move(2, b.x, b.y);
+        CHECK(t.state().analog[kPadA] == 0 && t.state().analog[kPadB] == 255);
+        t.move(2, l.face.x, l.face.y);  // among the four, off them all: the nearest
+        CHECK(std::ranges::count(t.state().analog, 255) == 2);
+        t.move(2, l.face.x - 300, l.face.y);
+        CHECK(std::ranges::count(t.state().analog, 255) == 1);
+        t.move(2, b.x, b.y);  // and back on
+        CHECK(t.state().analog[kPadB] == 255 && t.state().thumbs[0] == 32767);
+        t.up(2, false);  // cancelled
+        CHECK(t.state().analog[kPadB] == 0 && t.state().analog[kPadLeftTrigger] == 255);
+        t.release();
+        CHECK(t.state() == PadState{});
+        t.move(1, 200, 200);  // still down: nobody's until it lands again
+        CHECK(t.state() == PadState{});
+    }
+    {  // The stick: where the thumb lands is its middle; up is positive; a thumb gone too far turns back at once.
+        TouchControls t;
+        ready(t);
+        t.down(1, 200, 250, 0);
+        t.move(1, 200 + 2, 250);
+        CHECK(t.state().thumbs[0] == 0);  // at rest
+        t.move(1, 200, 250 - l.stick.w / 2);
+        CHECK(t.state().thumbs[1] > 13000 && t.state().thumbs[1] < 16500);
+        t.move(1, 200, 250 - 3 * l.stick.w);
+        CHECK(t.state().thumbs[1] == 32767);
+        t.move(1, 200, 250 - 2 * l.stick.w);
+        CHECK(t.state().thumbs[1] == 0);
+        t.down(2, 100, 200, 0);  // a second finger on that side doesn't take it
+        t.move(2, 0, 200);
+        CHECK(t.state().thumbs[0] == 0);
+        // The other half is the camera's.
+        t.down(3, 500, 150, 0);
+        t.move(3, 500 - 2 * l.look.w, 150);
+        CHECK(t.state().thumbs[2] == -32767 && t.state().thumbs[3] == 0);
+    }
+    {  // The D-pad: eight ways, and none in the middle.
+        TouchControls t;
+        ready(t);
+        const auto& p = l.at(TouchKey::Pad);
+        t.down(1, p.x, p.y, 0);
+        CHECK(t.state().buttons == 0);
+        t.move(1, p.x, p.y - 40);
+        CHECK(t.state().buttons == kPadUp);
+        t.move(1, p.x + 30, p.y + 30);
+        CHECK(t.state().buttons == (kPadDown | kPadRight));
+        t.move(1, p.x - 200, p.y + 10);  // slid well past its edge
+        CHECK(t.state().buttons == kPadLeft);
+    }
+    {  // Steering on the right, for the left-handed.
+        TouchControls t;
+        t.place(touch_layout({0, 0, 900, 420}, 1, 100, true));
+        t.update(Mode::Always, true, false, 0);
+        t.down(1, 700, 300, 0);
+        t.move(1, 600, 300);
+        CHECK(t.state().thumbs[0] == -32767 && t.state().thumbs[2] == 0);
+    }
+    {  // By themselves: none until a phone is touched, by a touch that presses nothing; gone with a controller.
+        TouchControls t;
+        t.place(l);
+        t.update(Mode::Auto, true, false, 0);
+        CHECK(t.show() == Show::None);
+        on(t, 1, TouchKey::A);
+        CHECK(t.show() == Show::All && t.state() == PadState{});
+        t.up(1, true);
+        t.update(Mode::Auto, true, false, 60000);
+        CHECK(t.show() == Show::All);
+        on(t, 1, TouchKey::A);
+        CHECK(t.state().analog[kPadA] == 255);
+        t.update(Mode::Auto, true, true, 60016);
+        CHECK(t.show() == Show::None && t.state() == PadState{});
+        // With one connected a touch brings up the settings button alone, for a while.
+        t.down(2, 300, 300, 61000);
+        t.update(Mode::Auto, true, true, 61016);
+        CHECK(t.show() == Show::SettingsOnly && t.state() == PadState{});
+        on(t, 3, TouchKey::A);
+        CHECK(t.state() == PadState{} && !t.take_settings());
+        t.down(4, l.at(TouchKey::Settings).x, l.at(TouchKey::Settings).y, 62000);
+        CHECK(!t.take_settings());
+        t.up(4, true);
+        CHECK(t.take_settings() && !t.take_settings());
+        t.update(Mode::Auto, true, true, 70000);
+        CHECK(t.show() == Show::None);
+        // The controller gone, they wait for the next touch.
+        t.update(Mode::Auto, true, false, 70016);
+        CHECK(t.show() == Show::None);
+        // Off: the settings button all the same, on a phone.
+        t.update(Mode::Off, true, false, 80000);
+        t.down(5, 300, 300, 80000);
+        CHECK(t.show() == Show::SettingsOnly);
+    }
+    {  // On a desktop: never by themselves, whatever touches it; there with Always.
+        TouchControls t;
+        t.place(l);
+        for (const Mode mode : {Mode::Auto, Mode::Off}) {
+            t.update(mode, false, false, 1000);
+            on(t, 1, TouchKey::Settings);
+            t.up(1, true);
+            CHECK(t.show() == Show::None && !t.take_settings());
+        }
+        t.update(Mode::Always, false, true, 2000);
+        CHECK(t.show() == Show::All);
+        on(t, 1, TouchKey::Settings);
+        t.move(1, 300, 300);  // off it before it is let go
+        t.up(1, true);
+        CHECK(!t.take_settings());
+        on(t, 1, TouchKey::Settings);
+        t.up(1, false);  // cancelled
+        CHECK(!t.take_settings());
+    }
+}
+
+// The menu under a finger: taps press, drags up and down scroll and press
+// nothing, drags sideways and long presses move sliders.
+void menu_touch() {
+    using qilin::MenuTouch;
+    {
+        MenuTouch t;
+        t.down(1, 100, 100, 10, 1000);
+        CHECK(!t.step(1000).pointer);
+        t.move(1, 103, 104);
+        t.up(1);
+        auto s = t.step(1016);
+        CHECK(s.pointer && s.button && close_to(s.x, 100) && close_to(s.y, 100));
+        s = t.step(1032);
+        CHECK(s.pointer && !s.button && close_to(s.x, 100) && close_to(s.y, 100));
+        CHECK(t.step(1048).leave);
+        s = t.step(1064);
+        CHECK(!s.pointer && !s.leave && !s.scrolls);
+    }
+    {  // Scrolled, and running on after; another touch stops it and presses nothing.
+        MenuTouch t;
+        t.down(1, 100, 300, 10, 1000);
+        uint64_t now = 1000;
+        float moved = 0;
+        for (int k = 1; k <= 10; ++k) {
+            t.move(1, 100, 300 - 12.0f * float(k));
+            const auto s = t.step(now += 16);
+            CHECK(!s.pointer);
+            moved += s.scroll;
+        }
+        CHECK(close_to(moved, -120));
+        t.up(1);
+        const auto s = t.step(now += 16);
+        CHECK(s.scrolls && s.scroll < -3);
+        t.down(2, 50, 50, 10, now);
+        t.up(2);
+        for (int k = 0; k < 4; ++k) {
+            const auto after = t.step(now += 16);
+            CHECK(!after.pointer && close_to(after.scroll, 0));
+        }
+        // Left alone, it ends by itself.
+        t.down(1, 100, 300, 10, now);
+        t.move(1, 100, 200);
+        t.step(now += 16);
+        t.up(1);
+        for (int k = 0; k < 400; ++k) t.step(now += 16);
+        CHECK(!t.step(now).scrolls);
+    }
+    {  // A slider: pressed where the finger landed, then dragged.
+        MenuTouch t;
+        t.down(1, 100, 100, 10, 1000);
+        t.move(1, 130, 105);
+        auto s = t.step(1016);
+        CHECK(s.pointer && s.button && close_to(s.x, 100));
+        s = t.step(1032);
+        CHECK(s.button && close_to(s.x, 130));
+        t.down(2, 500, 500, 10, 1040);  // a second finger does nothing
+        t.move(2, 600, 500);
+        CHECK(close_to(t.step(1048).x, 130));
+        t.cancel();
+        s = t.step(1064);  // taken by the system: let go where nothing is
+        CHECK(s.pointer && !s.button && s.x < -1000);
+        CHECK(t.step(1080).leave);
+    }
+    {  // Held still: pressed too.
+        MenuTouch t;
+        t.down(1, 100, 100, 10, 1000);
+        CHECK(!t.step(1000 + MenuTouch::kHoldMs - 1).pointer && t.step(1000 + MenuTouch::kHoldMs).button);
+    }
+}
+
 }  // namespace
 
 int main() {
+    touch_layouts();
+    touch_fingers();
+    menu_touch();
     menu_size();
     menu_shortcut();
     screenshot_names();

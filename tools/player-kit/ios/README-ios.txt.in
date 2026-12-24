@@ -69,5 +69,6 @@ Documents/qilin/@GAME@ is the game's data folder: its hard disk (the
 saves), the settings (@GAME@.ini), the Vulkan pipeline cache, and log.txt,
 the log of the last start, with the start before's in log-previous.txt (the launch environment's QILIN_LOG=console keeps
 it on stdout and stderr instead). The game is played with a controller
-(MFi, Xbox, PlayStation); Back and Start together (or F1 or Esc on a
-keyboard) open the settings. It pauses when the app goes to the background.
+(MFi, Xbox, PlayStation) or, with none connected, by touch: touch the
+screen and one is drawn on it. The cog at its top, or Back and Start
+together (or F1 or Esc on a keyboard), opens the settings. It pauses when the app goes to the background.

@@ -472,10 +472,23 @@ add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_B
 # their way, which once lost the device.
 add_test(NAME qilin_menu_preview_list COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-list --frames 60 --open-menu --hidden
          --size 800x600 --page 1 --press Down,Down,Down,Down,Return,Down,Down,Return)
-set_tests_properties(qilin_menu_preview qilin_menu_preview_list PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+# Fingers, as SDL's own events, on a phone's screen (2.625 pixels to a 160th of
+# an inch): the first touch brings the controls up, then one steers and one
+# holds A, a third the right trigger; the app left lets go of them all.
+add_test(NAME qilin_touch_controls COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-touch --frames 40 --hidden --phone
+         --size 2400x1080 --screen-scale 2.625
+         --touch 5:1:0.5:0.5,8:1:up,10:1:0.12:0.75,12:1:0.2:0.75,14:2:0.89:0.905,16:3:0.94:0.45,24:0:leave)
+set_tests_properties(qilin_touch_controls PROPERTIES PASS_REGULAR_EXPRESSION
+                     "analog 255 0 0 0 0 0 0 255 sticks 32767 0 0 0.*pad at frame 25: connected 1 buttons 00 analog 0 0 0 0 0 0 0 0 sticks 0 0 0 0")
+# The menu worked by one alone: opened by the cog, a list opened and an entry chosen, closed; and saved.
+add_test(NAME qilin_touch_menu COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-touch-menu --frames 90 --hidden --phone
+         --size 2400x1080 --screen-scale 2.625
+         --touch 5:1:0.5:0.5,8:1:up,12:1:0.408:0.058,14:1:up,24:1:0.225:0.394,26:1:up,40:1:0.05:0.57,42:1:up,60:1:0.8367:0.0593,62:1:up)
+set_tests_properties(qilin_touch_menu PROPERTIES PASS_REGULAR_EXPRESSION "controls on the screen: always.*the menu is shut")
+set_tests_properties(qilin_menu_preview qilin_menu_preview_list qilin_touch_controls qilin_touch_menu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # The menu's logic without a window: the controller shortcut and the frame-time figures (header-only).
 add_executable(qilin_ui_logic_tests recomp/runtime/ui/ui_logic_tests.cpp)
-target_include_directories(qilin_ui_logic_tests PRIVATE recomp/runtime/ui)
+target_include_directories(qilin_ui_logic_tests PRIVATE recomp/runtime/ui recomp/runtime/platform)
 target_link_libraries(qilin_ui_logic_tests PRIVATE qilin_warnings)
 add_test(NAME qilin_ui_logic_tests COMMAND qilin_ui_logic_tests)
 add_executable(qilin_settings_tests recomp/runtime/platform/settings_tests.cpp)

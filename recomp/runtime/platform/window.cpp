@@ -83,9 +83,23 @@ bool for_window(const SDL_Event& event, SDL_WindowID window) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: return event.button.windowID == window;
     case SDL_EVENT_MOUSE_WHEEL: return event.wheel.windowID == window;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED: return event.tfinger.windowID == window || !event.tfinger.windowID;
     default: return true;
     }
 }
+
+// A finger's press, which SDL also gives as the mouse's.
+bool from_touch(const SDL_Event& e) {
+    return (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) ||
+           ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which == SDL_TOUCH_MOUSEID);
+}
+
+// The app went to the background since pump last looked. Only watchers are
+// told; what a finger or key held must be let go all the same.
+std::atomic<bool> g_left{false};
 
 bool g_sdl_video = false;
 
@@ -118,6 +132,7 @@ std::atomic<void (*)(bool)> g_away{nullptr};
 bool SDLCALL on_away_event(void*, SDL_Event* e) {
     if (e->type != SDL_EVENT_DID_ENTER_BACKGROUND && e->type != SDL_EVENT_DID_ENTER_FOREGROUND) return true;
     const bool away = e->type == SDL_EVENT_DID_ENTER_BACKGROUND;
+    if (away) g_left.store(true);
     std::printf("qilin_run: the app is %s\n", away ? "in the background: the game is paused" : "in front again: the game goes on");
     std::fflush(stdout);
     if (const auto action = g_away.load()) action(away);
@@ -133,6 +148,7 @@ std::atomic<void (*)()> g_park_pause{nullptr};
 bool SDLCALL on_app_event(void*, SDL_Event* e) {
     switch (e->type) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        g_left.store(true);
         if (!g_background.exchange(true)) {
             std::printf("qilin_run: the app is in the background: the game is paused\n");
             std::fflush(stdout);
@@ -379,8 +395,16 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
         apply_fullscreen(request == FullscreenChange::Fullscreen);
 #endif
     const SDL_WindowID window_id = SDL_GetWindowID(window_);
+    // (The app left: said before any event of its coming back.)
+    const auto tell_left = [&hook] {
+        if (!g_left.exchange(false) || !hook) return;
+        SDL_Event left{};
+        left.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+        hook(left);
+    };
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
+        tell_left();
         if (!for_window(e, window_id)) continue;
 #if !defined(QILIN_IOS)
         if (e.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || e.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN)
@@ -388,8 +412,9 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
 #endif
         // (A move of nothing comes with the window's own changes, a resize
         // or full screen switched, not the mouse's: the cursor showed again.)
-        if ((e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.xrel != 0 || e.motion.yrel != 0)) || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
-            e.type == SDL_EVENT_MOUSE_WHEEL)
+        // Nor is a finger the mouse.
+        if (!from_touch(e) && ((e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.xrel != 0 || e.motion.yrel != 0)) ||
+                               e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_WHEEL))
             cursor_.moved(SDL_GetTicks());
         if (input) input->on_event(e);  // controller changes and our window's focus
         const bool handled = hook && hook(e);
@@ -423,6 +448,7 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
         default: break;
         }
     }
+    tell_left();
     // (SDL hides it only over this window.)
     if (const bool show = cursor_.visible(SDL_GetTicks(), cursor_wanted_); show != cursor_shown_) {
         cursor_shown_ = show;
