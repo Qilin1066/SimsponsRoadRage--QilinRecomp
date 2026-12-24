@@ -766,6 +766,8 @@ int main(int argc, char** argv) {
     if (std::error_code ec; data.is_relative()) {
         if (auto whole = std::filesystem::absolute(data, ec); !ec) data = whole;
     }
+    disc = qilin::long_folder(disc);
+    data = qilin::long_folder(data);
     // A test run (selftest.txt, which the Direct3D side plays) gets a hard
     // disk of its own, empty each time: the player's saves aren't touched,
     // and the run starts the same way every time.
