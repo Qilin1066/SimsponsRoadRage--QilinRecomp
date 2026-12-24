@@ -1027,8 +1027,9 @@ void Menu::draw_menu() {
                 // pressed went to a control out of sight.)
                 if (std::exchange(page_, k) != k) capture_ = -1, note_.clear();
                 // The page alone scrolls: Close, Quit and the tabs went off the top with it, and a finger or a mouse had to
-                // come all the way back for them. (In a window of a few lines the whole menu scrolls: they'd leave the page no room.)
-                const bool own = ImGui::GetContentRegionAvail().y >= 6 * ImGui::GetFrameHeightWithSpacing();
+                // come all the way back for them. (In a very small window the whole menu scrolls: they'd leave the page no room.)
+                const ImVec2 room = ImGui::GetContentRegionAvail();
+                const bool own = room.y >= 6 * ImGui::GetFrameHeightWithSpacing() && room.x >= 30 * ImGui::GetFontSize();
                 if (own) ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
                 ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
                 (this->*pages[k].second)();
