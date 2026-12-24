@@ -905,7 +905,7 @@ void test_xiso() {
         CHECK(refused({'X', 'B', 'E', 'H'}).contains("an Xbox program, not a disc"));
         std::vector<uint8_t> video(40 * 2048, 0);
         std::memcpy(&video[16 * 2048 + 1], "CD001", 5);
-        CHECK(refused(video).contains("video part"));
+        CHECK(refused(video).contains("only the short video"));
         std::memcpy(&video[16 * 2048 + 8], "PLAYSTATION", 11);
         CHECK(refused(video).contains("a PlayStation disc image"));
     }
