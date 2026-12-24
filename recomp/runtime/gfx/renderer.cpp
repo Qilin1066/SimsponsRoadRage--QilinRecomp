@@ -492,7 +492,7 @@ private:
     uint32_t memory_type(uint32_t allowed, VkMemoryPropertyFlags wanted) const;
     void destroy();
     void destroy_target(const Target& t);
-    void drop_spare_targets();
+    bool drop_spare_targets();                       // whether there were any
 
     void record();                                   // makes sure the frame's command buffer is recording
     void transition(Target& t, VkImageLayout to);
@@ -980,6 +980,7 @@ private:
     // shapes at each scene change, and each new image is a driver allocation
     // (up to 15 ms a target at 4x in GBTGhoulies, where this is from).
     std::vector<Target> dead_targets_;
+    std::mutex spare_lock_;  // over spare_targets_: allocate() drops them, on the plane maker's and the game's thread too
     std::vector<Target> spare_targets_;  // oldest first, at most kSpareTargets
     static constexpr size_t kSpareTargets = 8;
     // write()'s pixels at the game's size, for the GPU to enlarge by a blit.
@@ -1487,8 +1488,7 @@ VkResult VulkanRenderer::allocate(const VkMemoryRequirements& req, VkMemoryPrope
     info.memoryTypeIndex = memory_type(req.memoryTypeBits, wanted);
     const auto full = [](VkResult r) { return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY; };
     VkResult made = vkAllocateMemory(device_, &info, nullptr, memory);
-    if (full(made) && !spare_targets_.empty()) {
-        drop_spare_targets();
+    if (full(made) && drop_spare_targets()) {
         made = vkAllocateMemory(device_, &info, nullptr, memory);
     }
     // What the CPU maps must keep its flags; an image can be in the
@@ -1521,6 +1521,7 @@ Target VulkanRenderer::create_image(VkFormat format, VkImageUsageFlags usage, Vk
                                     uint32_t height, bool allow_allocation_failure) {
     // A target of the same shape given back earlier, the GPU done with it:
     // its contents are undefined, as a new image's (the callers clear it or
+    std::unique_lock<std::mutex> hold(spare_lock_);
     // write it whole). Its depth and stencil views (pack_depth's) are of the
     // same image, so they stay with it.
     for (size_t i = spare_targets_.size(); i-- > 0;) {
@@ -1530,6 +1531,7 @@ Target VulkanRenderer::create_image(VkFormat format, VkImageUsageFlags usage, Vk
         spare_targets_.erase(spare_targets_.begin() + ptrdiff_t(i));
         t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         t.sx = t.sy = t.samples_x = 1;
+    hold.unlock();
         return t;
     }
     Target t;
@@ -1739,7 +1741,10 @@ void VulkanRenderer::destroy_target(const Target& t) {
     if (t.memory) vkFreeMemory(device_, t.memory, nullptr);
 }
 
-void VulkanRenderer::drop_spare_targets() {
+bool VulkanRenderer::drop_spare_targets() {
+    std::lock_guard<std::mutex> hold(spare_lock_);
+    const bool any = !spare_targets_.empty();
+    return any;
     for (const Target& t : spare_targets_) destroy_target(t);
     spare_targets_.clear();
 }
@@ -4541,11 +4546,14 @@ void VulkanRenderer::retire(uint32_t i) {
         free_texture_memory(t);
     }
     sl.dead.clear();
-    for (Target& t : sl.dead_targets) {
-        spare_targets_.push_back(t);
-        if (spare_targets_.size() > kSpareTargets) destroy_target(spare_targets_.front()), spare_targets_.erase(spare_targets_.begin());
+    if (!sl.dead_targets.empty()) {
+        std::lock_guard<std::mutex> hold(spare_lock_);
+        for (Target& t : sl.dead_targets) {
+            spare_targets_.push_back(t);
+            if (spare_targets_.size() > kSpareTargets) destroy_target(spare_targets_.front()), spare_targets_.erase(spare_targets_.begin());
+        }
+        sl.dead_targets.clear();
     }
-    sl.dead_targets.clear();
     for (auto& [b, m] : sl.staging) vkDestroyBuffer(device_, b, nullptr), vkFreeMemory(device_, m, nullptr);
     sl.staging.clear();
     if (!sl.arena_freed.empty()) {
