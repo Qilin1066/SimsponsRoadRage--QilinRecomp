@@ -30,6 +30,7 @@ final class DiscImage {
     static final class NotXboxException extends IOException {
         private static final long serialVersionUID = 1;
         NotXboxException() { super("This isn't an Xbox disc image."); }
+        NotXboxException(IOException said) { super(said.getMessage(), said); }
     }
 
     static final class Entry {
@@ -190,6 +191,12 @@ final class DiscImage {
     }
 
     private static final Pattern PART = Pattern.compile("(.*)\\.(\\d{1,3})(\\.x?iso)?", Pattern.CASE_INSENSITIVE);
+
+    // Which part of a split image a file's name says it is; 0: it says none.
+    static int part(String name) {
+        Matcher part = PART.matcher(name);
+        return part.matches() ? Integer.parseInt(part.group(2)) : 0;
+    }
 
     // The order of the chosen files, by their names: a split image's parts are NAME.1.iso, NAME.2.iso..., or
     // NAME.001, NAME.002... One missing, or a file that isn't of the same image, is said.

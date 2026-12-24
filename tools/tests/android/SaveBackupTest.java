@@ -81,6 +81,15 @@ final class SaveBackupTest {
         same("one that doesn't say", Files.exists(files.toPath().resolve("qilin/scarface/partition1/B.SAV")), true);
         for (String saves : SaveBackup.folders()) same("nothing left over", SaveBackup.interrupted(SaveBackup.data(files, saves)), false);
 
+        // A game that was only started has its title's files and no save: nothing to back up, or to put over real saves.
+        File started = new File(arguments[0], "started");
+        Path title = Files.createDirectories(started.toPath().resolve("qilin/scarface/partition1/UDATA/5655003F"));
+        Files.createDirectories(started.toPath().resolve("qilin/scarface/partition1/TDATA/5655003F"));
+        for (String name : List.of("SaveImage.xbx", "TitleImage.xbx", "TitleMeta.xbx")) Files.writeString(title.resolve(name), "x");
+        same("only started", SaveBackup.saved(started), List.of());
+        Files.writeString(Files.createDirectories(title.resolve("0001")).resolve("SaveMeta.xbx"), "x");
+        same("saved", SaveBackup.saved(started), List.of("scarface"));
+
         Files.writeString(rage, "kept");
         String refused = "";
         try {
@@ -89,6 +98,18 @@ final class SaveBackupTest {
             refused = e.getMessage();
         }
         same("another file refused", refused.startsWith("There are no saves in this file."), true);
+        for (String[] bad : new String[][] {
+                { "a backup with no save", "There are no saves in this file." }, { "a zip cut short", "This zip is damaged, or wasn't copied whole." } }) {
+            byte[] bytes = bad[0].startsWith("a zip") ? java.util.Arrays.copyOf(backup, new String(backup, java.nio.charset.StandardCharsets.ISO_8859_1).indexOf("A.SAV") + 8)
+                : zip("roadrage/partition1/UDATA/45410013/TitleMeta.xbx").readAllBytes();
+            refused = "";
+            try {
+                SaveBackup.contents(new ByteArrayInputStream(bytes));
+            } catch (IOException e) {
+                refused = e.getMessage();
+            }
+            same(bad[0] + " (" + refused + ")", refused.startsWith(bad[1]), true);
+        }
         refused = "";
         try {
             SaveBackup.restore(files, zip("roadrage/partition1/../../../x"), Map.of("roadrage", "roadrage"));

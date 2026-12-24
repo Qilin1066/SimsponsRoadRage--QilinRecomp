@@ -2,6 +2,7 @@ package io.github.qilin1066.roadrage;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.os.storage.StorageManager;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -33,6 +34,8 @@ abstract class Device {
     void linked(Game game, Path library) throws IOException {}  // (the self-test's, for a check on a PC)
 
     long freeSpace(Path folder) { return folder.toFile().getUsableSpace(); }
+    // `bytes` of what freeSpace() counts made free now, where that takes removing something.
+    void makeRoom(Path folder, long bytes) throws IOException {}
     File log() { return new File(files, "device-build.log"); }
 
     static Device of(Context context) {
@@ -63,6 +66,23 @@ abstract class Device {
             ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
             context.getSystemService(ActivityManager.class).getMemoryInfo(memory);
             return memory.availMem;
+        }
+        // Other apps' caches count as free in Android's settings, but are removed only for an app that asks: a device
+        // with room for the disc by its own count was refused, or was full halfway.
+        @Override long freeSpace(Path folder) {
+            long now = super.freeSpace(folder);
+            try {
+                StorageManager storage = context.getSystemService(StorageManager.class);
+                return Math.max(now, storage.getAllocatableBytes(storage.getUuidForPath(folder.toFile())));
+            } catch (IOException | RuntimeException e) {
+                warn("Android doesn't say how much can be freed", e);
+                return now;
+            }
+        }
+        @Override void makeRoom(Path folder, long bytes) throws IOException {
+            if (super.freeSpace(folder) >= bytes) return;
+            StorageManager storage = context.getSystemService(StorageManager.class);
+            storage.allocateBytes(storage.getUuidForPath(folder.toFile()), bytes);
         }
         // The self-test APK runs each program under its tracer (selftest-trace.c): a call the system
         // call filter refuses is named in the log.

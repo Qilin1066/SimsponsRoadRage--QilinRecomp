@@ -18,7 +18,7 @@ import java.util.zip.ZipOutputStream;
 final class DeviceBuildTest {
     private static final class Pc extends Device {
         String version = "1";
-        long memory = 8L << 30, space = 1L << 40;
+        long memory = 8L << 30, space = 1L << 40, asked;
         private final byte[] kit;
 
         Pc(Path root) throws IOException {
@@ -47,6 +47,7 @@ final class DeviceBuildTest {
         @Override InputStream openKit() { return new ByteArrayInputStream(kit); }
         @Override long freeMemory() { return memory; }
         @Override long freeSpace(Path folder) { return space; }
+        @Override void makeRoom(Path folder, long bytes) { asked = bytes; }
     }
 
     private interface Doing {
@@ -58,6 +59,14 @@ final class DeviceBuildTest {
             return "";
         } catch (IOException e) {
             return e.getMessage();
+        }
+    }
+
+    private static boolean refusedOrStopped(Doing doing) throws Exception {
+        try {
+            return !refused(doing).isEmpty();
+        } catch (InterruptedException e) {
+            return true;
         }
     }
 
@@ -143,19 +152,28 @@ final class DeviceBuildTest {
         same("another game's image", refused(() -> image(device, root, DiscImageTest.disc("Halo".getBytes()))),
             "This is Halo, not a game that can be built here.");
         same("not a disc", refused(() -> image(device, root, "PK".getBytes())), "a zip archive: unpack it");
+        same("room asked for before the disc is copied", device.asked > 0, true);
+        device.asked = 0;
         device.space = 1000;
         same("no room for the disc", refused(() -> image(device, root, DiscImageTest.disc("scarface".getBytes())))
             .startsWith("The disc's files need 1 MB of free space on this device, and 1 MB are free."), true);
         same("no room for the build", refused(() -> DeviceBuild.build(device, summit, text -> {})).startsWith("Building Dark Summit (USA) needs 250 MB"), true);
+        same("none asked for where there isn't enough", device.asked, 0L);
         device.space = 1L << 40;
 
         // How many compile at once goes by the game: the bigger ones' files take more memory.
         device.memory = 900L << 20;
         int cores = Math.max(1, Runtime.getRuntime().availableProcessors() - 2);
         same("Road Rage's compiles", DeviceBuild.compileJobs(device, rage, 60), Math.min(2, cores));
-        same("Scarface's", DeviceBuild.compileJobs(device, Game.find("scarface"), 60), 1);
+        same("Scarface's", DeviceBuild.compileJobs(device, Game.find("scarface"), 60), Math.min(2, cores));
 
         // What was compiled is kept: a build that was stopped goes on, and after an update only the link is new.
+        // (One stopped while the compiler's files are unpacked stops there, not when they all are.)
+        Files.delete(device.recompile.resolve("kit/apk-version"));
+        Thread.currentThread().interrupt();
+        same("stopped", refusedOrStopped(() -> DeviceBuild.build(device, summit, text -> {})), true);
+        same("the interrupt is still there", Thread.interrupted(), true);
+        same("not built", DeviceBuild.ready(device, summit), false);
         DeviceBuild.build(device, summit, text -> {});
         same("compiled", compiled(device), 2);
         device.version = "3";

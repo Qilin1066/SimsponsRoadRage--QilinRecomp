@@ -12,10 +12,14 @@ final class Game {
     final String titleId;   // the console keeps a game's saves under it
     final String saves;     // the data folder's name: Hit & Run's two releases are one game and share theirs
     // What compiling one file is given: with this compiler and these flags for ARM64, run on a PC, the largest files
-    // of Road Rage took 269 MB, of Hit & Run 172 and of Dark Summit 145. The other two are not measured. (games.sh's
-    // figures are higher: the desktops' compilers make debug information.)
+    // of Road Rage took 269 MB, of Hit & Run 172 and of Dark Summit 145. Crash Tag Team Racing and Scarface aren't
+    // measured, but are divided as Hit & Run and Dark Summit are, a file for each 16 KB of the game's code
+    // (recomp/src/main.cpp, kShardBytes): even Hit & Run's four largest files made into one took only 211 MB. A
+    // compile that does run out is run again alone. (games.sh's figures are higher: the desktops' compilers make
+    // debug information.)
     final int compileMemoryMb;
-    // What a build needs free while it runs, the generated code, its objects and the game: Hit & Run's took 190 MB.
+    // What a build needs free while it runs, the generated code, its objects and the game: 190 MB
+    // for 19,010 functions, and Scarface, the largest, has 24,288.
     final int buildSpaceMb;
 
     private Game(String key, String title, String titleId, String saves, int compileMemoryMb, int buildSpaceMb) {
@@ -32,9 +36,9 @@ final class Game {
         ROAD_RAGE,
         new Game("hit-and-run", "The Simpsons: Hit & Run (PAL)", "56550015", "hit-and-run", 400, 300),
         new Game("hit-and-run-usa", "The Simpsons: Hit & Run (USA, Japan)", "56550015", "hit-and-run", 400, 300),
-        new Game("crash-tag-team-racing", "Crash Tag Team Racing (USA)", "56550041", "crash-tag-team-racing", 800, 600),
+        new Game("crash-tag-team-racing", "Crash Tag Team Racing (USA)", "56550041", "crash-tag-team-racing", 400, 400),
         new Game("dark-summit", "Dark Summit (USA)", "54510004", "dark-summit", 400, 250),
-        new Game("scarface", "Scarface: The World Is Yours (USA, Europe)", "5655003F", "scarface", 800, 600));
+        new Game("scarface", "Scarface: The World Is Yours (USA, Europe)", "5655003F", "scarface", 400, 400));
 
     static Game find(String key) {
         for (Game game : ALL)

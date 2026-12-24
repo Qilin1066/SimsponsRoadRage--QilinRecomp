@@ -2,6 +2,7 @@ package io.github.qilin1066.roadrage;
 
 import android.content.ContentResolver;
 import android.net.Uri;
+import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import java.io.ByteArrayInputStream;
@@ -24,7 +25,7 @@ final class Importer {
 
     private Importer() {}
 
-    static Game folder(Device device, ContentResolver resolver, Uri tree, Consumer<String> say) throws IOException, InterruptedException {
+    static Game folder(Device device, ContentResolver resolver, Uri tree, CancellationSignal stop, Consumer<String> say) throws IOException, InterruptedException {
         return DeviceBuild.importDisc(device, (staged, probe) -> {
             say.accept("Looking at the chosen folder…");
             String disc = DocumentTree.discFolder(resolver, tree, DocumentsContract.getTreeDocumentId(tree));
@@ -32,35 +33,43 @@ final class Importer {
             for (DocumentTree.Entry entry : DocumentTree.children(resolver, tree, disc, true))
                 if (!entry.folder && entry.name.equalsIgnoreCase("default.xbe"))
                     DocumentTree.copyFile(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, entry.id),
-                        new File(probe, "default.xbe"), STEP, total -> {});
+                        new File(probe, "default.xbe"), STEP, stop, total -> {});
             Game game = DeviceBuild.checkGame(device, probe);
             DeviceBuild.needSpace(device, device.shared, DocumentTree.size(resolver, tree, disc), "The disc's files need");
-            DocumentTree.copy(resolver, tree, disc, staged, 0, true, STEP,
+            DocumentTree.copy(resolver, tree, disc, staged, 0, true, STEP, stop,
                 total -> say.accept("Copying " + game + "… " + (total >> 20) + " MB copied"));
         }, say);
     }
 
-    static Game image(Device device, ContentResolver resolver, List<Uri> chosen, Consumer<String> say) throws IOException, InterruptedException {
+    static Game image(Device device, ContentResolver resolver, List<Uri> chosen, CancellationSignal stop, Consumer<String> say)
+            throws IOException, InterruptedException {
         List<ParcelFileDescriptor> files = new ArrayList<>();
         List<FileChannel> channels = new ArrayList<>();
+        // (One kept online may be downloaded whole before it opens: minutes, with nothing else to show.)
+        say.accept("Opening the chosen file… One kept online is downloaded first.");
+        List<String> names = new ArrayList<>();
         try {
-            List<String> names = new ArrayList<>();
             for (Uri uri : chosen) names.add(DocumentTree.fileName(resolver, uri));
             boolean readable = true;
             for (int i : DiscImage.order(names)) {
-                ParcelFileDescriptor file = resolver.openFileDescriptor(chosen.get(i), "r");
+                ParcelFileDescriptor file = resolver.openFileDescriptor(chosen.get(i), "r", stop);
                 if (file == null) throw new IOException("Cannot open the chosen file.");
                 files.add(file);
                 readable &= file.getStatSize() >= 0;
                 channels.add(new FileInputStream(file.getFileDescriptor()).getChannel());
             }
-            // A provider that only streams its files (some cloud storage): copied here whole first.
-            if (!readable) return streamed(device, resolver, chosen, say);
-            return image(device, channels, say);
+            if (readable) return image(device, channels, say);
+        } catch (DiscImage.NotXboxException e) {
+            int part = chosen.size() == 1 ? DiscImage.part(names.get(0)) : 0;
+            throw part < 2 ? e : new IOException("This is part " + part + " of a split disc image, and the others are needed too. Choose all the parts "
+                + "together: hold one down until it is ticked, then tap the rest.", e);
         } finally {
             for (FileChannel channel : channels) channel.close();
             for (ParcelFileDescriptor file : files) file.close();
         }
+        // A provider that only streams its files (some cloud storage): copied here whole first. (The streams opened to
+        // see that are closed by now: a provider that serves one at a time waited for the first to be read.)
+        return streamed(device, resolver, chosen, stop, say);
     }
 
     // `parts` in order.
@@ -75,7 +84,11 @@ final class Importer {
                 // Its start is enough to tell a zip, another console's disc and so on (xiso.cpp's format_of).
                 File start = new File(probe, "chosen.iso");
                 try (InputStream in = new ByteArrayInputStream(start(parts.get(0)))) { Files.copy(in, start.toPath()); }
-                DeviceBuild.checkGame(device, start);
+                try {
+                    DeviceBuild.checkGame(device, start);
+                } catch (IOException said) {
+                    throw new DiscImage.NotXboxException(said);
+                }
                 throw e;
             }
             DiscImage.Entry executable = disc.executable();
@@ -101,7 +114,7 @@ final class Importer {
     }
 
     // The image copied beside the folder it is extracted to by the recompiler, then removed.
-    private static Game streamed(Device device, ContentResolver resolver, List<Uri> chosen, Consumer<String> say)
+    private static Game streamed(Device device, ContentResolver resolver, List<Uri> chosen, CancellationSignal stop, Consumer<String> say)
             throws IOException, InterruptedException {
         if (chosen.size() > 1)
             throw new IOException("The app these files are in can't be read a part at a time. Copy all the parts to this device first, then choose them there.");
@@ -110,7 +123,7 @@ final class Importer {
             Uri image = chosen.get(0);
             File copy = new File(probe, "chosen.iso");
             DeviceBuild.needSpace(device, device.shared, DocumentTree.size(resolver, image), "Copying the disc image here needs");
-            DocumentTree.copyFile(resolver, image, copy, STEP, total -> say.accept("Copying the disc image… " + (total >> 20) + " MB copied"));
+            DocumentTree.copyFile(resolver, image, copy, STEP, stop, total -> say.accept("Copying the disc image… " + (total >> 20) + " MB copied"));
             Game game = DeviceBuild.checkGame(device, copy);
             say.accept("Extracting " + game + "…");
             DeviceBuild.extract(device, copy, staged);

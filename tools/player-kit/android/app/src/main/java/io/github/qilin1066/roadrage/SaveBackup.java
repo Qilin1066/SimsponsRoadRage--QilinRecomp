@@ -1,10 +1,12 @@
 package io.github.qilin1066.roadrage;
 
 import java.io.BufferedInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -16,6 +18,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
@@ -49,10 +52,23 @@ final class SaveBackup {
         return folders().stream().filter(saves -> exists(data(files, saves))).collect(Collectors.toList());
     }
 
+    // What a game has under partition1 (`name` within it) from its first start, saved or not: the title's name and
+    // pictures, UDATA/<title ID>/TitleMeta.xbx, TitleImage.xbx and SaveImage.xbx. A save is in a folder of its own there.
+    static boolean beforeAnySave(String name) {
+        return name.toLowerCase(Locale.ROOT).matches("udata/[0-9a-f]{8}/(titlemeta|titleimage|saveimage)\\.xbx");
+    }
+
+    // Whether a game has saved anything. (One only started was backed up as if it had, and that put back replaced saves
+    // with none.)
     static boolean exists(File data) {
-        File saves = new File(data, SAVES);
-        String[] names = saves.list();
-        return names != null && names.length > 0;
+        Path saves = new File(data, SAVES).toPath();
+        if (!Files.isDirectory(saves)) return false;
+        try (Stream<Path> entries = Files.walk(saves)) {
+            return entries.anyMatch(file -> Files.isRegularFile(file)
+                && !beforeAnySave(saves.relativize(file).toString().replace('\\', '/')));
+        } catch (IOException | UncheckedIOException e) {
+            return true;  // (the backup itself says what can't be read)
+        }
     }
 
     static void write(File files, OutputStream out) throws IOException {
@@ -107,13 +123,16 @@ final class SaveBackup {
                 String name = underSaves(entry.getName());
                 if (!name.isEmpty() && !entry.isDirectory() && !name.endsWith("/")) use.use(owner(entry.getName()), name, zip);
             }
+        } catch (ZipException | EOFException | IllegalArgumentException e) {  // (the last: a name in no encoding it knows)
+            throw new IOException("This zip is damaged, or wasn't copied whole. Copy it to this device again, then choose it. ("
+                + e.getMessage() + ")", e);
         }
     }
 
     // The games a zip has saves of ("" among them: some it doesn't say the game of), before anything is restored.
     static Set<String> contents(InputStream in) throws IOException {
         Set<String> found = new LinkedHashSet<>();
-        files(in, (owner, name, contents) -> found.add(owner));
+        files(in, (owner, name, contents) -> { if (!beforeAnySave(name)) found.add(owner); });
         if (found.isEmpty())
             throw new IOException("There are no saves in this file. Choose a zip made with \"Back up saves\", or one holding the partition1 folder.");
         return found;

@@ -26,6 +26,15 @@ final class GameTest {
         SaveBackupTest.same("identify's game", disc.game.key, "scarface");
         SaveBackupTest.same("identify's message", disc.message, "a \"game\": \"b\" \u00e9");
         SaveBackupTest.same("no answer", new Identity("{").message, "");
+
+        // How a run ended, as Android's ApplicationExitInfo numbers it (tools/player-kit/android's GameExit).
+        final int foreground = 100, cached = 400;
+        SaveBackupTest.same("left by the player", GameExit.text(2, 9, foreground), "");       // a signal: GameActivity's own
+        SaveBackupTest.same("quit in its menu", GameExit.text(1, 0, foreground), "");
+        SaveBackupTest.same("a stop of the runtime's", GameExit.text(1, 3, foreground).startsWith("The game stopped because of an error."), true);
+        SaveBackupTest.same("a crash", GameExit.text(5, 11, foreground).startsWith("The game stopped because of an error."), true);
+        SaveBackupTest.same("memory, while played", GameExit.text(3, 0, foreground).contains("short of memory"), true);
+        SaveBackupTest.same("memory, in the background", GameExit.text(3, 0, cached), "");
         System.out.println("Game: ok");
     }
 }

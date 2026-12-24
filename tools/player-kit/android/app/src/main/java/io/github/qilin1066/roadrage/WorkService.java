@@ -16,8 +16,8 @@ import android.util.Log;
 // the app or ends it, and its compilers with it. The work itself is LauncherActivity's and goes on whether or not
 // Android lets this start. Main thread only.
 public final class WorkService extends Service {
-    private static final int NOTIFICATION = 1;
-    private static final String CHANNEL = "work";
+    private static final int NOTIFICATION = 1, DONE = 2;
+    private static final String CHANNEL = "work", DONE_CHANNEL = "done";
     private static final long LONGEST = 6L * 60 * 60 * 1000;  // Android's own limit for this kind of service
 
     private static WorkService running;
@@ -47,13 +47,33 @@ public final class WorkService extends Service {
         if (running != null) running.leave();
     }
 
+    // How the work ended, for a player in another app: the notification of its progress went without a word, after
+    // what may be an hour's build. (Android drops it where notifications aren't allowed.)
+    static void done(Context app, String title, String what) {
+        NotificationManager notifications = app.getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(DONE_CHANNEL, "Finished", NotificationManager.IMPORTANCE_DEFAULT));
+        notifications.notify(DONE, new Notification.Builder(app, DONE_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle(title)
+            .setContentText(what)
+            .setStyle(new Notification.BigTextStyle().bigText(what))
+            .setContentIntent(open(app))
+            .setAutoCancel(true)
+            .build());
+    }
+    static void seen(Context app) { app.getSystemService(NotificationManager.class).cancel(DONE); }
+
+    private static PendingIntent open(Context app) {
+        Intent open = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+        return open == null ? null : PendingIntent.getActivity(app, 0, open, PendingIntent.FLAG_IMMUTABLE);
+    }
+
     private Notification notification() {
-        Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
         return new Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text == null ? "" : text)
-            .setContentIntent(open == null ? null : PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
+            .setContentIntent(open(this))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build();

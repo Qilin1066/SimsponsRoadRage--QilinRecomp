@@ -342,7 +342,7 @@ while (-not $image -and (-not $Disc -or -not (Test-Path -LiteralPath (Join-Path 
     if (-not $onWindows) { throw "give the extracted disc or its image with -Disc <folder or image>" }
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dialog.Description = "Choose your extracted The Simpsons: Road Rage disc: the folder that holds default.xbe, or its .iso"
+    $dialog.Description = "Choose your extracted The Simpsons: Road Rage disc: the folder that holds default.xbe, or the folder your .iso is in (files are not shown here)"
     $dialog.ShowNewFolderButton = $false
     $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }   # else the picker can open behind the console
     try { $answer = $dialog.ShowDialog($owner) } finally { $owner.Dispose() }

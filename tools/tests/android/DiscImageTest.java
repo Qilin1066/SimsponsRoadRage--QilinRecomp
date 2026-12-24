@@ -130,6 +130,7 @@ final class DiscImageTest {
         SaveBackupTest.same("a path outside", refused(folder, outside), "The disc image is damaged. Copy or make it again.");
 
         SaveBackupTest.same("one file, any name", DiscImage.order(List.of("x")), List.of(0));
+        SaveBackupTest.same("a later part alone", DiscImage.part("Road Rage.2.iso") + " " + DiscImage.part("a.iso.003") + " " + DiscImage.part("a.iso"), "2 3 0");
         SaveBackupTest.same("parts in any order", DiscImage.order(List.of("A.2.iso", "a.1.ISO")), List.of(1, 0));
         SaveBackupTest.same("numbered parts", DiscImage.order(List.of("a.iso.001", "a.iso.003", "a.iso.002")), List.of(0, 2, 1));
         for (List<String> wrong : List.of(List.of("a.1.iso", "a.3.iso"), List.of("a.1.iso", "b.2.iso"), List.of("a.iso", "b.iso"), List.of("a.1.iso", "a.1.iso"))) {

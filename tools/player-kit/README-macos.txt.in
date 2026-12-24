@@ -44,9 +44,10 @@ Playing
    licence doesn't let it come with this download). If your Mac doesn't have
    it yet, the app says so: click "Install Apple's command line tools",
    follow Apple's installer (a few minutes), then click "Check again".
-4. Click "Choose your disc" and select the Xbox image or the extracted
-   disc folder. You can also drag either onto the window. The launcher
-   checks which game and release you selected.
+4. Beside the game, click "Choose your disc" and select the Xbox image, or
+   "Choose an extracted disc's folder". You can also drag either onto the
+   window. The launcher checks which game and release you selected. "Scan a
+   folder for discs" looks for all the games in a folder.
 5. Wait for the first build: a few minutes. Your game files never leave your
    Mac.
 6. Click Play. The window hides while the game runs.
@@ -57,7 +58,8 @@ only what changed.
 
 The game's output is in run.log and run-errors.log, and the build's in
 build.log, all in ~/Library/Application Support/qilin/@GAME@/work (in
-Finder: Go, Go to Folder). Send them when reporting a problem.
+Finder: Go, Go to Folder), and each other game's in its own folder beside
+@GAME@. Send them when reporting a problem.
 
 About "Open Anyway": the app is signed only by itself ("ad hoc"), not by an
 Apple developer account, so Gatekeeper can't name who made it. Check that you
