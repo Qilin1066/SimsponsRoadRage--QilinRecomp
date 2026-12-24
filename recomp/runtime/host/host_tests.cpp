@@ -2873,6 +2873,16 @@ int main(int argc, char** argv) {
             for (uint32_t at = 0; at < 480; at += ms) excess *= 1.0f - host::eased(0.01f, host::frame_part(ms));
             CHECK(std::abs(excess - std::pow(0.99f, 28.8f)) < 1e-3f);
         }
+        // A turn of 0.06 radians a second: made by the game at 60 a second, left out
+        // by it at 240 and so made here; the console's own standstill stays one.
+        const float least_turn = std::sqrt(1e-7f);
+        CHECK(!host::small_turn({0, 0.0002f, 0}, least_turn, 1.0f));
+        float turned = 0;
+        for (int i = 0; i < 240; ++i)
+            if (const auto t = host::small_turn({0, 0.06f / 240, 0}, least_turn, 0.25f)) turned += 2 * std::asin((*t)[2]);
+        CHECK(std::abs(turned - 0.06f) < 1e-4f);
+        CHECK(!host::small_turn({0.018f / 240, 0, 0}, least_turn, 0.25f));
+        CHECK(!host::small_turn({0, 0, 0}, least_turn, 0.25f));
         host::HeldAnswer skids;
         CHECK(skids.told(0.5f, false, 5.0) == 0.5f);  // the first is told at once
         CHECK(skids.told(0.0f, false, 5.002) == 0.5f && skids.told(0.0f, true, 5.016) == 0.0f);

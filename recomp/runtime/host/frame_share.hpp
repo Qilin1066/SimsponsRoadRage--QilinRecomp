@@ -1,8 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 namespace qilin::host {
 
@@ -84,6 +86,16 @@ inline float faded(float before, float after, float step, float part) {
 // the game a standstill, is left to count with the next frame's: it is more
 // than a thing the console took for still goes in `part` of a frame.
 inline bool way_kept(float way, float least, float part) { return part < 1.0f && std::abs(way) <= least && std::abs(way) > least * part; }
+
+// The rotation (cosine, then the axis by the sine, of half the angle) of a turn
+// by `by` radians in a frame that a game leaves out as nothing, being at most
+// `least`, when it is more than `part` of a frame may leave out.
+inline std::optional<std::array<float, 4>> small_turn(const std::array<float, 3>& by, float least, float part) {
+    const float angle = std::hypot(by[0], by[1], by[2]);
+    if (part >= 1.0f || angle <= least * part) return std::nullopt;
+    const float side = std::sin(angle / 2) / angle;
+    return std::array{std::cos(angle / 2), by[0] * side, by[1] * side, by[2] * side};
+}
 
 // `exact` milliseconds as the whole number a game truncates them to, with
 // what it lost on the frames before (`rest`, kept from call to call): 0.6 of

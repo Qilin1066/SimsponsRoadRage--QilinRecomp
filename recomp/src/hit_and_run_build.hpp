@@ -43,6 +43,9 @@ inline constexpr uint32_t kRailStep = 0x035FB0, kCheatJump = 0x0F8AA0, kTrafficE
 // The people on the street, one added and one taken away in turn (the turn's
 // byte), and the share of what a joint is past its limit by that it loses a step.
 inline constexpr uint32_t kPedestrians = 0x112D00, kPedestriansTurn = 0x2D506C, kJointLoss = 0x2E18E0;
+// A physics body's turn made from its spin and the step's length, and the
+// square of the spin below which a body that isn't turning stands still.
+inline constexpr uint32_t kTurnMade = 0x1C4450, kSpinRest = 0x2E17EC;
 inline constexpr uint32_t kJumpMove = 0x01E460;
 inline constexpr uint32_t kPropRest = 0x0AC3A0, kCarRest = 0x0F8C10, kCarParked = 0x0FBDD0, kCarFrame = 0x0FD2A0;
 // Where the world layer's calls of the three functions above return to.

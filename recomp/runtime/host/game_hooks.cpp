@@ -317,12 +317,40 @@ double hit_and_run_seconds() { return std::chrono::duration<double>(clock::now()
 // A joint of a loose body turned past its limit comes back by a hundredth of
 // the excess each step of the physics, one a frame: the constant at
 // `joint_loss`, which nothing but the joints reads, is made the frame's share.
-void hit_and_run_frame(rt::Context& c, uint32_t joint_loss) {
+// So is `spin_rest`, the square of the spin (0.01 radians a second) a body at
+// rest gets in one step or loses: at 240 frames a second that took four times
+// the push.
+void hit_and_run_frame(rt::Context& c, uint32_t joint_loss, uint32_t spin_rest) {
     const rt::Mem m{c.mem, c.mem_size};
     hit_and_run_frame_ms = rt::ld32(m, c.esp + 4, 0);
     static const float console = f32(m, joint_loss);
     const float loss = eased(console, hit_and_run_frame_part());
     if (f32(m, joint_loss) != loss) set_f32(m, joint_loss, loss);
+    static const float still = f32(m, spin_rest);
+    const float part = hit_and_run_frame_part(), least = still * part * part;
+    if (f32(m, spin_rest) != least) set_f32(m, spin_rest, least);
+}
+
+// A body's turn in a step (0x1C4450: the turn at the first argument, the
+// rotation made of it at the second) is none below 0.0003 radians, so at 240
+// frames a second nothing turned slower than four degrees a second, against
+// one on the console. What the game compares is the square.
+constexpr float kLeastTurnSquared = 1e-7f;
+struct Turning {
+    uint32_t by = 0, rotation = 0;
+} turning;
+void hit_and_run_turn(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    turning = {rt::ld32(m, c.esp + 4, 0), rt::ld32(m, c.esp + 8, 0)};
+}
+void hit_and_run_turn_end(rt::Context& c) {
+    const float part = hit_and_run_frame_part();
+    if (part == 1.0f || (c.eax & 0xFF)) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    const auto turn = small_turn({f32(m, turning.by), f32(m, turning.by + 4), f32(m, turning.by + 8)}, std::sqrt(kLeastTurnSquared), part);
+    if (!turn) return;
+    for (uint32_t k = 0; k < 4; ++k) set_f32(m, turning.rotation + k * 4, (*turn)[k]);
+    c.eax |= 1;
 }
 
 // The particles of coins, knocks, dust and smoke (0x116400; 0x2C bytes each,
@@ -773,6 +801,8 @@ void after_return(Context& c, uint32_t fn) {
         case hit_and_run::kSoundVolume: return host::sound_volume_asked ? host::hit_and_run_sound_volume_set(c) : host::hit_and_run_sound_faded(c);
         case hit_and_run::kRailStep:
         case hit_and_run_usa::kRailStep: return host::rail.take_back({c.mem, c.mem_size});
+        case hit_and_run::kTurnMade:
+        case hit_and_run_usa::kTurnMade: return host::hit_and_run_turn_end(c);
         case hit_and_run::kPedestrians:
         case hit_and_run_usa::kPedestrians: return host::hit_and_run_pedestrians_end(c);
         case hit_and_run::kPropRest:
@@ -824,8 +854,8 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCarSmoke: return host::hit_and_run_smoke(c, 0x10);
         case hit_and_run::kGagSmoke:
         case hit_and_run_usa::kGagSmoke: return host::hit_and_run_smoke(c, 8);
-        case hit_and_run::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run::kJointLoss);
-        case hit_and_run_usa::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run_usa::kJointLoss);
+        case hit_and_run::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run::kJointLoss, hit_and_run::kSpinRest);
+        case hit_and_run_usa::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run_usa::kJointLoss, hit_and_run_usa::kSpinRest);
         case hit_and_run::kParticlesMove:
         case hit_and_run_usa::kParticlesMove: return host::hit_and_run_particles(c);
         case hit_and_run::kSparks: return host::hit_and_run_sparks(c, hit_and_run::kWheelSparksReturn);
@@ -865,6 +895,8 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCheatJump: return host::hit_and_run_cheat_jump(c);
         case hit_and_run::kTrafficEvent:
         case hit_and_run_usa::kTrafficEvent: return host::hit_and_run_traffic_event(c);
+        case hit_and_run::kTurnMade:
+        case hit_and_run_usa::kTurnMade: return host::hit_and_run_turn(c);
         case hit_and_run::kPedestrians: return host::hit_and_run_pedestrians(c, hit_and_run::kPedestriansTurn);
         case hit_and_run_usa::kPedestrians: return host::hit_and_run_pedestrians(c, hit_and_run_usa::kPedestriansTurn);
         case hit_and_run::kPropRest:
