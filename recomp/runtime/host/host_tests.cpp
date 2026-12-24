@@ -2877,10 +2877,10 @@ int main(int argc, char** argv) {
         // by it at 240 and so made here; the console's own standstill stays one.
         const float least_turn = std::sqrt(1e-7f);
         CHECK(!host::small_turn({0, 0.0002f, 0}, least_turn, 1.0f));
-        float turned = 0;
+        float slowly = 0;
         for (int i = 0; i < 240; ++i)
-            if (const auto t = host::small_turn({0, 0.06f / 240, 0}, least_turn, 0.25f)) turned += 2 * std::asin((*t)[2]);
-        CHECK(std::abs(turned - 0.06f) < 1e-4f);
+            if (const auto t = host::small_turn({0, 0.06f / 240, 0}, least_turn, 0.25f)) slowly += 2 * std::asin((*t)[2]);
+        CHECK(std::abs(slowly - 0.06f) < 1e-4f);
         CHECK(!host::small_turn({0.018f / 240, 0, 0}, least_turn, 0.25f));
         CHECK(!host::small_turn({0, 0, 0}, least_turn, 0.25f));
         host::HeldAnswer skids;
