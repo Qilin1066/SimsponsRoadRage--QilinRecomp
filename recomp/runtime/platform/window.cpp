@@ -451,7 +451,12 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
     }
     tell_left();
     // (SDL hides it only over this window.)
-    if (const bool show = cursor_.visible(SDL_GetTicks(), cursor_wanted_); show != cursor_shown_) {
+    // Kept while a button is held, and while another window has the focus.
+    bool wanted = cursor_wanted_ || SDL_GetMouseState(nullptr, nullptr) != 0;
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+    wanted |= !(SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS);
+#endif
+    if (const bool show = cursor_.visible(SDL_GetTicks(), wanted); show != cursor_shown_) {
         cursor_shown_ = show;
         if (show) SDL_ShowCursor();
         else SDL_HideCursor();

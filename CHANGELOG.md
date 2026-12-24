@@ -31,6 +31,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Fixed
 
+- The mouse cursor, hidden over the game after two seconds, stays while a mouse button is held and shows while another window has the focus.
 - Road Rage: on wide screens, the timer no longer flickers between two places behind the **Mission Over** board, and the mission's count and the money behind the pause menu no longer move next to the board (#11). With the custom HUD placement, the timer no longer sways as the clock beside it pulses.
 - Saves: a full disk no longer costs the save being written over, a save is written through to the disk as soon as the game closes it, a file held for a moment by a virus scanner or a cloud folder is tried again, and saving the same thing again no longer pushes older versions out of the save history.
 - Two copies of any of the games can no longer write over each other's saves; a data folder that can't be written to is reported before the game starts.
