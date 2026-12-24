@@ -993,6 +993,24 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         }
         CHECK(!gfx::library_state_valid(good, 0x10000, 0) && !gfx::library_state_valid(good, 1, 0x10000));
     }
+    // A compute pass against a device's limits: at Vulkan 1.3's least, one of
+    // FSR 3's shape has too many storage images or too large a workgroup.
+    {
+        const auto pass = [](uint32_t x, uint32_t y, uint32_t z, uint32_t capability) {
+            return std::vector<uint32_t>{0x07230203, 0x10300, 0, 9, 0, 2u << 16 | 17, 1, 2u << 16 | 17, capability, 6u << 16 | 16, 1, 17, x, y, z};
+        };
+        VkPhysicalDeviceLimits least{};
+        least.maxPerStageDescriptorStorageImages = 4, least.maxComputeWorkGroupInvocations = 128;
+        least.maxComputeWorkGroupSize[0] = least.maxComputeWorkGroupSize[1] = 128, least.maxComputeWorkGroupSize[2] = 64;
+        CHECK(gfx::compute_lacks(pass(8, 8, 1, 1), 4, least, 0).empty());
+        CHECK(!gfx::compute_lacks(pass(8, 8, 1, 1), 5, least, 0).empty());
+        CHECK(!gfx::compute_lacks(pass(256, 1, 1, 1), 1, least, 0).empty());
+        CHECK(!gfx::compute_lacks(pass(16, 16, 1, 1), 1, least, 0).empty());  // 256 in all
+        CHECK(!gfx::compute_lacks(pass(8, 8, 1, 63), 1, least, VK_SUBGROUP_FEATURE_BASIC_BIT).empty());
+        CHECK(gfx::compute_lacks(pass(8, 8, 1, 63), 1, least, VK_SUBGROUP_FEATURE_ARITHMETIC_BIT).empty());
+        least.maxPerStageDescriptorStorageImages = 12, least.maxComputeWorkGroupInvocations = least.maxComputeWorkGroupSize[0] = 256;
+        CHECK(gfx::compute_lacks(pass(256, 1, 1, 1), 12, least, 0).empty());
+    }
 
     // A combiner setup (one stage: r0 = t0 * v0, final r0 with alpha test), as SPIR-V.
     {

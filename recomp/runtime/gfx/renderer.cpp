@@ -3521,7 +3521,7 @@ void VulkanRenderer::start_scene() {
         dev.gpu = gpu_, dev.device = device_, dev.cache = pipeline_cache_;
         dev.storage_without_format = storage_without_format_;
         fsr3_upscale_init(dev);
-        if (!fsr3_upscale_available()) why = "no FSR 3 upscaler (its formats or features)";
+        if (!fsr3_upscale_available(&why) && why.empty()) why = "no FSR 3 upscaler (its formats or features)";
         fsr3_ready_ = why.empty() && fsr3_.init(gpu_, device_, pipeline_cache_, kSlots, &why) ? 1 : 0;
         if (!fsr3_ready_) {
             qilin::log_error("qilin: FSR 3 is off: this device has %s\n", why.c_str());
