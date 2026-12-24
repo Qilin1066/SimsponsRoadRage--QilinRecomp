@@ -144,6 +144,46 @@ void skid_mark(rt::Context& c) {
     laid[wheel] = now;
 }
 
+// The bobbing of the driver (0x1DB40) and the passenger (0x1DE10; thiscall, the
+// car's visual, the step in seconds): a spring between their place at rest and
+// where in the world they were left the frame before, so what pulls it is the
+// car's way in one frame. At 240 frames a second that is a quarter, and they
+// bobbed little more than half as far. A short frame leaves them where a
+// console's frame would have: as much further back along the car's way.
+constexpr uint32_t kVisualMatrix = 0x84, kDriverRest = 0x494, kDriverWas = 0x4A0, kPassengerRest = 0x4DC, kPassengerWas = 0x4E8;
+struct Seat {
+    uint32_t at = 0, time = 0;
+    std::array<float, 3> rest{};
+};
+
+void seat_bob(rt::Context& c, uint32_t rest_at, uint32_t was_at) {
+    static std::array<Seat, 32> seats{};
+    static uint32_t next = 0;
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t step = rt::ld32(m, kGameStep, 0), now = rt::ld32(m, kGameTime, 0), at = c.ecx + rest_at;
+    if (step >= car_steps::kShortestConsoleStep || step == 0) return;
+    std::array<float, 3> rest{};
+    for (uint32_t i = 0; i < 3; ++i) {
+        rest[i] = f32(m, c.ecx + kVisualMatrix + 0x30 + 4 * i);
+        for (uint32_t j = 0; j < 3; ++j) rest[i] += f32(m, at + 4 * j) * f32(m, c.ecx + kVisualMatrix + 0x10 * j + 4 * i);
+    }
+    Seat* seat = nullptr;
+    for (Seat& s : seats)
+        if (s.at == at) seat = &s;
+    if (!seat) {
+        seat = &seats[next++ % seats.size()];
+        *seat = {at, now - 1000, rest};
+    }
+    if (now != seat->time && now - seat->time <= 2 * car_steps::kShortestConsoleStep) {
+        const float more = car_steps::way_missing(now - seat->time);
+        for (uint32_t i = 0; i < 3; ++i) {
+            const uint32_t was = c.ecx + was_at + 4 * i;
+            set_f32(m, was, f32(m, was) - more * (rest[i] - seat->rest[i]));
+        }
+    }
+    seat->time = now, seat->rest = rest;
+}
+
 // Hit & Run's smoke: a damaged car's (0x1169A0) and the slot cars' in the
 // Android's Dungeon (0x1167B0) is added as each is drawn, some puffs a frame
 // whatever its length, to the 150 the game has for all of it. At 300 frames a
@@ -606,6 +646,10 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == cheat_spin) return host::cheat_spin(c);
     static const uint32_t skid_mark = host::find_build_address("skid mark");
     if (fn == skid_mark) return host::skid_mark(c);
+    static const uint32_t driver_bob = host::find_build_address("driver bob");
+    static const uint32_t passenger_bob = host::find_build_address("passenger bob");
+    if (fn == driver_bob) return host::seat_bob(c, host::kDriverRest, host::kDriverWas);
+    if (fn == passenger_bob) return host::seat_bob(c, host::kPassengerRest, host::kPassengerWas);
     static const uint32_t traffic_follow = host::find_build_address("traffic follow");
     if (fn == traffic_follow) return host::traffic_follow(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);

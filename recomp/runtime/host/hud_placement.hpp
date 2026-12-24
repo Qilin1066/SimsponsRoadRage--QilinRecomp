@@ -434,6 +434,10 @@ inline Offset corner_inset(Rect group, std::span<const Rect> layout, float width
 // display's sixtieths of a second, so a faster frame rate holds no less long). (The clock beside the timer
 // swells and shrinks by 1.6% of the frame, and took the timer with it.) Groups
 // further apart than that, or one that moves, each keep their own.
+//
+// When a piece comes to a corner that has stood, or leaves it (a head-to-head's
+// flag beside its holder's money), the corner glides to its new edge in a fifth
+// of a second: the money jumped there.
 class SteadyEdges {
 public:
     // The edge `x`, `y` of a group in the corner `left`, `top`, seen in `frame`.
@@ -444,23 +448,49 @@ public:
             return Offset{left ? std::min(a.x, b.x) : std::max(a.x, b.x), top ? std::min(a.y, b.y) : std::max(a.y, b.y)};
         };
         const Offset seen{x, y};
+        Held* held = nullptr;
         for (Held& h : held_) {
             const Offset edge = outer(h.before, h.now);
             if (h.left != left || h.top != top || std::fabs(edge.x - x) > 0.03f * width || std::fabs(edge.y - y) > 0.02f * height) continue;
-            if (h.span != span) h.before = h.now, h.now = seen, h.span = span;
-            h.now = outer(h.now, seen);
-            return outer(h.before, h.now);
+            held = &h;
+            break;
         }
-        held_.push_back({left, top, span, seen, seen});
-        return seen;
+        const bool back = !held || held->seen + kGone < frame;
+        // Where the corner has stood until now, if it has: this group's edge without (or with) the piece.
+        const Held* stood = nullptr;
+        float nearest = INFINITY;
+        if (back)
+            for (const Held& h : held_) {
+                const Offset edge = outer(h.before, h.now);
+                const float across = std::fabs(edge.x - x) / width, down = std::fabs(edge.y - y) / height;
+                if (&h == held || h.left != left || h.top != top || h.seen + kGone < frame || h.born + kStood > frame || across > 0.08f || down > 0.1f ||
+                    across + down >= nearest) continue;
+                stood = &h, nearest = across + down;
+            }
+        const Offset from = stood ? shown(*stood, outer(stood->before, stood->now), frame) : seen;
+        const uint64_t born = stood ? stood->born : frame, since = stood ? frame : kNoGlide;
+        if (!held) held_.push_back({left, top, span, seen, seen, from, born, since, frame}), held = &held_.back();
+        else if (back) held->from = from, held->born = born, held->since = since;
+        if (held->span != span) held->before = held->now, held->now = seen, held->span = span;
+        held->now = outer(held->now, seen);
+        held->seen = frame;
+        return shown(*held, outer(held->before, held->now), frame);
     }
 
 private:
+    static constexpr uint64_t kGone = 4, kStood = 30, kGlide = 12, kNoGlide = ~uint64_t{0};
     struct Held {
         bool left, top;
         uint64_t span;       // the 128 frames `now` is of
         Offset before, now;  // the outermost edge in the span before, and in this one
+        Offset from;         // the edge it glides from, since the frame `since`
+        uint64_t born, since, seen;  // `born`: since when the corner has stood; `seen`: the last frame that asked
     };
+    static Offset shown(const Held& h, Offset edge, uint64_t frame) {
+        if (h.since == kNoGlide || frame >= h.since + kGlide) return edge;
+        const float t = frame > h.since ? float(frame - h.since) / float(kGlide) : 0.0f, share = t * t * (3 - 2 * t);
+        return {h.from.x + (edge.x - h.from.x) * share, h.from.y + (edge.y - h.from.y) * share};
+    }
     std::vector<Held> held_;
 };
 

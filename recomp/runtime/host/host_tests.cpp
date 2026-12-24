@@ -267,6 +267,22 @@ int main(int argc, char** argv) {
             }
             CHECK(pieces >= 58 && pieces <= 64);
         }
+        // The driver's spring, pulled by the car's way in a frame: over the same
+        // hump it is stretched as far at 240 frames a second as at the console's rate.
+        const auto bob = [](int hz) {
+            const auto ground = [](double t) { return t < 0.5 ? 0.0 : 0.3 * (1.0 - std::cos(8.0 * (t - 0.5))); };
+            double at = 0.0, speed = 0.0, most = 0.0;
+            for (int i = 1; i <= hz; ++i) {
+                const double step = 1.0 / hz, way = ground(i * step) - ground((i - 1) * step);
+                const double missing = hz > 60 ? 1.0 / 60.0 / step - 1.0 : 0.0;
+                speed += (150.0 * (way * (1.0 + missing) - at) - 8.0 * speed) * step;
+                at += speed * step;
+                most = std::max(most, std::fabs(at));
+            }
+            return most;
+        };
+        CHECK(std::fabs(bob(240) / bob(60) - 1.0) < 0.1);
+        CHECK(steps::way_missing(15) == 0.0f && steps::way_missing(17) == 0.0f && steps::way_missing(0) == 0.0f && std::fabs(steps::way_missing(4) - 3.1708f) < 1e-3f);
         CHECK(steps::mark_due(100, 85, 15) && steps::mark_due(100, 100, 16) && steps::mark_due(4, 90000, 4) && !steps::mark_due(100, 92, 8));
     }
     // Destination texture stages select source UV sets independently of TEXn.
@@ -2860,7 +2876,29 @@ int main(int argc, char** argv) {
                 if (n == 999) CHECK(std::fabs(at.offset.x - (still - 5.5f)) < 0.01f);
             }
             // Another group in the same corner, further off, has its own edge.
-            CHECK(steady.hold(true, true, 90, 49, 999, 640, 480).x == 90 && steady.hold(true, true, 58, 49, 999, 640, 480).x == 58);
+            CHECK(steady.hold(true, true, 90, 109, 999, 640, 480).x == 90 && steady.hold(true, true, 58, 49, 999, 640, 480).x == 58);
+        }
+        // A head-to-head's flag comes to the money's corner and goes again: the
+        // corner glides there and back, and is the inset's both times.
+        {
+            host::hud::SteadyEdges steady;
+            const Rect money = {60, 130, 60, 84}, flag = {42, 74, 40, 72};
+            float x = 0, y = 0;
+            for (uint64_t n = 0; n < 700; ++n) {
+                const bool held = n >= 200 && n < 400;
+                std::vector<Rect> pieces{money};
+                if (n > 200 && n <= 400) pieces.push_back(flag);  // the layout is the last frame's
+                host::hud::Placement at, of;
+                CHECK(host::hud::corner_placement(money, pieces, 640, 480, 1, 3, 3, &at, &steady, n));
+                if (held) CHECK(host::hud::corner_placement(flag, pieces, 640, 480, 1, 3, 3, &of, &steady, n));
+                if (n) CHECK(std::fabs(at.offset.x - x) < 3 && std::fabs(at.offset.y - y) < 3);  // (18 and 20 at once before)
+                if (held && n > 200) CHECK(of.offset.x == at.offset.x && of.offset.y == at.offset.y);
+                x = at.offset.x, y = at.offset.y;
+                if (n == 199 || n == 699) CHECK(std::fabs(60 + x - 19.2f) < 0.01f && std::fabs(60 + y - 14.4f) < 0.01f);
+                if (n == 399) CHECK(std::fabs(42 + x - 19.2f) < 0.01f && std::fabs(40 + y - 14.4f) < 0.01f);
+            }
+            // At the start, and after a pause, a corner is in its place at once.
+            CHECK(steady.hold(true, true, 42, 40, 800, 640, 480).x == 42);
         }
         // Two players: each half of the frame is its player's view, and a
         // piece is placed in the one it lies in; one across both keeps the frame.

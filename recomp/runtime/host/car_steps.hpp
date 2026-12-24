@@ -42,4 +42,9 @@ inline bool mark_due(uint32_t now, uint32_t last, uint32_t step) {
     return step >= kShortestConsoleStep || now - last + step / 2 >= 16;
 }
 
+// The driver's bobbing is drawn by how far the car went since the frame
+// before. After a frame of `ms`, how many times that way is missing from what
+// one of the console's frames would have been; none after one as long.
+inline float way_missing(uint32_t ms) { return ms == 0 || ms >= kShortestConsoleStep ? 0.0f : 1001.0f / 60.0f / float(ms) - 1.0f; }
+
 }  // namespace qilin::host::car_steps
