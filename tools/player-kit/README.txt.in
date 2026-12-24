@@ -28,10 +28,12 @@ Playing
 -------
 1. Unzip the download anywhere. Building the game needs about 2 GB free.
 2. Open the folder and double-click "Play @TITLE@.exe".
-3. Select a game and choose its disc, or use Scan disc library to find
-   matching games in a ROMs folder. Select Use scanned disc to assign a match.
-   On first use, the launcher extracts an ISO/XISO inside the game's work
-   folder. Allow disk space for the extracted game as well as the build.
+3. Beside a game, click "Choose your disc" for its disc image, or "Choose an
+   extracted disc's folder". Or click "Scan a folder for discs" to look for
+   all the games in a folder, then "Use the disc found" beside each. You can
+   also drag a disc onto the window: the launcher sees which game it is.
+   On first use, an ISO/XISO is extracted to %LOCALAPPDATA%\qilin\discs.
+   Allow disk space for the extracted game as well as the build.
    For an image split in parts (.1.iso and .2.iso, or .001, .002 ...), keep
    the parts in one folder and choose the first. Unpack a .zip, .7z, .rar,
    CSO, CCI or CHD to an ISO first.
@@ -49,8 +51,9 @@ the results in that game's local cache. Each disc build has a startup
 route. Once it saves a cache for that route, later builds can reuse it.
 Play loads the existing cache and compiles more shaders as it finds them.
 
-Road Rage logs are in work\. The other games write into work\<game-key>\.
-Include run.log, run-errors.log or build.log when reporting a problem.
+Each game's logs are in its own folder in work\ (Road Rage's in
+work\@GAME@). Include run.log, run-errors.log and build.log when reporting
+a problem.
 
 If Windows says "Windows protected your PC": More info, then Run anyway.
 (The download isn't signed.) Or before unpacking, right-click the zip,
@@ -121,7 +124,8 @@ kit\lib, include    the prebuilt rest of the game: its runtime, the Xbox's
                     the settings menu (Dear ImGui)
 kit\toolchain       LLVM-MinGW, a C++ compiler for Windows (Clang)
 kit\files.txt       every file this release holds (see below)
-work\               made when building: the game (@EXE@), built from your
+work\               made when building, a folder for each game (Road Rage's
+                    work\@GAME@): the game (@EXE@), built from your
                     disc, the recompiled code, the build's files and the logs
 LICENSES\           the licences of everything included
 
@@ -144,6 +148,6 @@ nothing of yours is touched.
 The game is compiled for this PC's processor; moved to another PC, it is
 built again. Compiled files come from the cache when nothing they're made
 from has changed. A failed build leaves the working game as it was; the
-one before a new build is kept as work\@EXE@.previous until the new one has
-run and closed normally. "Build again from scratch" compiles everything
+one before a new build is kept beside it as @EXE@.previous until the new
+one has run and closed normally. "Build again from scratch" compiles everything
 anew.

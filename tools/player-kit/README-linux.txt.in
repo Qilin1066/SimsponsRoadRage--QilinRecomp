@@ -44,9 +44,10 @@ Playing
 2. Open the @PACKAGE@ folder and double-click "Play @TITLE@"
    (if your file manager asks, choose Execute or Run). From a terminal:
    ./"Play @TITLE@"
-3. Click "Choose your disc" and select the Xbox image or the extracted
-   disc folder. You can also drag either onto the window. The launcher
-   checks which game and release you selected.
+3. Beside the game, click "Choose your disc" and select the Xbox image, or
+   "Choose an extracted disc's folder". You can also drag either onto the
+   window. The launcher checks which game and release you selected. "Scan a
+   folder for discs" looks for all the games in a folder.
 4. Wait for the first build: a few minutes on a desktop PC. Your game
    files never leave your computer.
 5. Click Play. The window hides while the game runs. "Add to the
@@ -56,13 +57,13 @@ After that, Play @TITLE@ remembers your disc folder (even in a new
 download folder), and Play starts the game straight away. After an update
 it builds the game again first, recompiling only what changed.
 
-The game's output is in work/run.log and work/run-errors.log, and the
-build's in work/build.log (the other games': in work/<the game's folder>/).
-Send them when reporting a problem.
+Each game's logs are in its own folder in work/ (Road Rage's in
+work/@GAME@): the game's output in run.log and run-errors.log, and the
+build's in build.log. Send them when reporting a problem.
 
 Needs: a 64-bit Linux on x86-64 (the linux-x86_64 download) or ARM64 (the
-linux-arm64 download) with glibc 2.35 or later (Ubuntu 22.04, Debian 12,
-Fedora 36, Raspberry Pi OS Bookworm or later), and a graphics driver with
+linux-arm64 download) with glibc 2.35 or later (Ubuntu 22.04, Debian 12 or
+Fedora 36, or later; on a Raspberry Pi, see below), and a graphics driver with
 Vulkan 1.3: Mesa's Vulkan drivers (on Debian and Ubuntu, the
 mesa-vulkan-drivers package) or NVIDIA's. Before building, Play
 @TITLE@ checks that there is one and says what to install if not.
@@ -121,7 +122,7 @@ Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history/partition1/<relative file>/1.bin through
 5.bin (1 is the newest). If the save can't be read for its copy, the
 game's save fails (as on a full disk) and the old one is left as it was;
-if writing the copy fails afterwards, work/run-errors.log says so, and
+if writing the copy fails afterwards, run-errors.log says so, and
 each later save makes its copy first or fails. To restore one: quit the
 game, keep a separate copy of the current partition1, and copy the chosen
 snapshot back to partition1/<relative file>.
@@ -139,7 +140,8 @@ kit/lib, include    the prebuilt rest of the game: its runtime, the Xbox's
 kit/toolchain/zig   zig, a C++ compiler (Clang, with its own libc++)
 kit/icon.png        the menu entry's icon
 kit/files.txt       every file this release holds (see below)
-work/               made when building: the game (@EXE_LINUX@), built from
+work/               made when building, a folder for each game (Road Rage's
+                    work/@GAME@): the game (@EXE_LINUX@), built from
                     your disc, the recompiled code, the build's files and
                     the logs
 LICENSES/           the licences of everything included
@@ -166,5 +168,5 @@ The game is compiled for this computer's processor; moved to another
 computer, it is built again. Compiled files come from the cache when
 nothing they're made from has changed. A failed build leaves the working
 game as it was; the one before a new build is kept as
-work/@EXE_LINUX@.previous until the new one has run and closed normally.
+@EXE_LINUX@.previous beside it until the new one has run and closed normally.
 "Build again from scratch" compiles everything anew.
