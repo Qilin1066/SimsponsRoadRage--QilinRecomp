@@ -675,7 +675,7 @@ void test_identify() {
     put(others / "Third.iso", make_disc_with(with(kHitAndRun.title_id, 1, 4), {}));
     i = id(others / "Third.iso", {}, true);
     CHECK(i.code == 3 && i.game.empty() && i.message.contains("but another release of it") &&
-          i.message.ends_with(" Of this game, The Simpsons: Hit & Run (PAL) and The Simpsons: Hit & Run (USA, Japan) can be built."));
+          i.message.ends_with(" This download supports the PAL and USA, Japan releases of The Simpsons: Hit & Run (VU-021)."));
     fs::remove(others / "Third.iso", ec);
     i = id(others / "Other.iso", {}, true);
     CHECK(i.code == 3 && i.message.starts_with("This Xbox disc image is T"));
@@ -684,7 +684,7 @@ void test_identify() {
     const fs::path mine = top / "mine";
     fs::create_directories(mine);
     put(mine / "Short.iso", make_disc_with(right, {"art", "movies", "sound"}));
-    CHECK(id(mine / "Short.iso", {}, true).message.starts_with("This is the right build, but the disc image has no always.rcf"));
+    CHECK(id(mine / "Short.iso", {}, true).message.contains(" is the right one, The Simpsons: Road Rage (USA), but the image has no always.rcf: it isn't the whole disc."));
     fs::remove(mine / "Short.iso", ec);
     put(mine / "Road Rage.iso", make_disc_with(right, kDiscParts));
     i = id(mine / "Road Rage.iso");
@@ -901,7 +901,7 @@ void test_xiso() {
         };
         CHECK(refused({}).contains("an empty file"));
         CHECK(refused({'P', 'K', 3, 4, 0, 0}).contains("zip archive"));
-        CHECK(refused({'C', 'I', 'S', 'O', 0, 0}).contains("(CSO): convert it back to an .iso"));
+        CHECK(refused({'C', 'I', 'S', 'O', 0, 0}).contains("(CSO): turn it back into a plain .iso"));
         CHECK(refused({'X', 'B', 'E', 'H'}).contains("an Xbox program, not a disc"));
         std::vector<uint8_t> video(40 * 2048, 0);
         std::memcpy(&video[16 * 2048 + 1], "CD001", 5);

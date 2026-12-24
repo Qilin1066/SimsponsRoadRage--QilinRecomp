@@ -3054,11 +3054,11 @@ void copy_rects(rt::Context& c) {
                     }
                 };
                 if (from.rgb565) {
-                    if (sx == 2) rows.operator()<true, 2>();
-                    else rows.operator()<true, 1>();
+                    if (sx == 2) rows.template operator()<true, 2>();
+                    else rows.template operator()<true, 1>();
                 } else {
-                    if (sx == 2) rows.operator()<false, 2>();
-                    else rows.operator()<false, 1>();
+                    if (sx == 2) rows.template operator()<false, 2>();
+                    else rows.template operator()<false, 1>();
                 }
                 return;
             }

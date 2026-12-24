@@ -195,7 +195,7 @@ std::string format_of(const Xiso::ReadFn& read, uint64_t size) {
     if (starts("7z\xBC\xAF\x27\x1C")) return "a 7z archive" + std::string(unpack);
     if (starts("Rar!\x1A\x07")) return "a RAR archive" + std::string(unpack);
     if (starts("\x1F\x8B")) return "a gzip archive" + std::string(unpack);
-    constexpr std::string_view convert = ": convert it back to an .iso with the program that made it, then choose that";
+    constexpr std::string_view convert = ": turn it back into a plain .iso first, with the tool that made it";
     if (starts("CISO")) return "a compressed disc image (CSO)" + std::string(convert);
     if (starts("CCIM")) return "a compressed disc image (CCI)" + std::string(convert);
     if (starts("MComprHD")) return "a compressed disc image (CHD)" + std::string(convert);
@@ -208,8 +208,8 @@ std::string format_of(const Xiso::ReadFn& read, uint64_t size) {
     constexpr uint64_t kIsoVolume = 16 * uint64_t(Xiso::kSector);
     if (kIsoVolume + sizeof volume <= size && read(kIsoVolume, volume) && std::memcmp(volume + 1, "CD001", 5) == 0) {
         if (std::memcmp(volume + 8, "PLAYSTATION", 11) == 0) return "a PlayStation disc image: this needs the Xbox release's disc";
-        return "an ordinary DVD or CD image, with no Xbox game in it: an ordinary drive reads only an Xbox disc's short video "
-               "part, so the game has to be copied with an Xbox or a drive that can read the whole disc";
+        return "an ordinary CD or DVD image, without an Xbox game partition. Copied from an Xbox disc, it is only the short video every "
+               "Xbox disc starts with: most PC drives can't read further, so the copy has to be made with an Xbox or a drive that can";
     }
     return {};
 }
@@ -232,7 +232,7 @@ std::expected<uint64_t, std::string> find_volume_descriptor(
         }
         return part;
     }
-    if (!problem.empty()) return std::unexpected(std::move(problem) + ": the image is damaged, so copy or make it again");
+    if (!problem.empty()) return std::unexpected(std::move(problem) + ". The image is damaged or cut short: make a new copy of your disc.");
     if (const std::string other = format_of(read, size); !other.empty()) return std::unexpected("not an Xbox disc image but " + other);
     return std::unexpected(std::string("not an Xbox disc image: no volume descriptor (\"") + kMagic + "\") where one should be");
 }

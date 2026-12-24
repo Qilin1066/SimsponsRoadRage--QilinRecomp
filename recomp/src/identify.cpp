@@ -216,6 +216,20 @@ std::string buildable(uint32_t title_id) {
     return out;
 }
 
+// "the PAL and USA, Japan releases": those of one game that can be built, by what follows its name in their titles.
+std::string supported_releases(const SupportedBuild& build) {
+    std::vector<std::string> names;
+    for (const SupportedBuild* b : kGameBuilds) {
+        if (b->title_id != build.title_id) continue;
+        std::string_view name = b->title;
+        if (const size_t at = name.rfind('('); at != std::string_view::npos && name.ends_with(')')) name = name.substr(at + 1, name.size() - at - 2);
+        names.emplace_back(name);
+    }
+    std::string out;
+    for (size_t k = 0; k < names.size(); ++k) out += (k ? (k + 1 == names.size() ? " and " : ", ") : "") + names[k];
+    return "the " + out + (names.size() > 1 ? " releases" : " release");
+}
+
 std::string describe(const SupportedBuild& b) { return std::format("{}, {} (built {})", b.title, b.product, xbe_date(b.timestamp)); }
 
 // "the USA release": what the pinned description is, for the messages
@@ -246,7 +260,7 @@ std::string xbe_date(uint32_t timestamp) {
 
 Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, const SupportedBuild& build, std::string_view kind,
                       std::span<const game::BuildDescription> releases, bool any_game) {
-    const std::string wanted = any_game ? " Of this game, " + buildable(build.title_id) + " can be built."
+    const std::string wanted = any_game ? std::format(" This download supports {} of {} ({}).", supported_releases(build), build.game, build.product)
                                         : " This download is for " + describe(build) + ".";
     auto xbe = Xbe::parse(bytes);
     if (!xbe) {
@@ -358,9 +372,13 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, 
     if (!missing.empty()) {
         i.code = 2;
         i.ok = false;
-        i.message = std::format("This default.xbe is the right one, {}, but the folder has {} beside it: extract the whole disc, not "
-                                "just default.xbe, and choose the folder that holds both.",
-                                build.title, lacking(missing));
+        i.message = missing.contains('.')
+                        ? std::format("This default.xbe is the right one, {}, but the folder has no {} beside it: extract the whole disc, "
+                                      "not just default.xbe, and choose the folder that holds both.",
+                                      build.title, missing)
+                        : std::format("This default.xbe is the right one, {}, but the folder has no {} folder beside it: extract the whole "
+                                      "disc, not just default.xbe, and choose the folder that holds both.",
+                                      build.title, missing);
         return i;
     }
     i.message = std::format("This is {}, {} (built {}): {}.", build.title, i.id, xbe_date(xbe->timestamp),
@@ -440,9 +458,13 @@ Identity identify(const fs::path& chosen, std::string_view want, bool allow_disc
                 Identity result = identify_xbe(*bytes, {}, *build, "Xbox disc image", releases, any_game);
                 if (!result.ok) return result;
                 if (const auto missing = missing_disc_part(*build, *disc); !missing.empty()) {
-                    Identity incomplete = answer(2, std::format("This is the right build, but the disc image has {}: make a new copy of the "
-                                                                "whole disc.",
-                                                                lacking(missing)));
+                    Identity incomplete = answer(
+                        2, missing.contains('.')
+                               ? std::format("This disc image's default.xbe is the right one, {}, but the image has no {}: it isn't the whole disc.",
+                                             result.title, missing)
+                               : std::format("This disc image's default.xbe is the right one, {}, but the image has no {} folder: it isn't the "
+                                             "whole disc.",
+                                             result.title, missing));
                     incomplete.game = result.game;
                     return incomplete;
                 }

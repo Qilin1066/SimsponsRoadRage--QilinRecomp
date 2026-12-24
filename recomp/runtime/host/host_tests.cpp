@@ -248,32 +248,6 @@ int main(int argc, char** argv) {
         }
         std::set_new_handler(before);
     }
-    // The earlier save picked in the menu, put back as the game starts; what was there goes into the history.
-    {
-        namespace fs = std::filesystem;
-        const fs::path root = scratch() / "qilin_host_tests_earlier";
-        std::error_code ec;
-        fs::remove_all(root, ec);
-        const fs::path name = fs::path("UDATA") / "4541000d" / "1" / "game.sav";
-        const fs::path save = root / "partition1" / name, history = root / "save-history" / "partition1" / name;
-        fs::create_directories(save.parent_path());
-        fs::create_directories(history);
-        std::ofstream(save, std::ios::binary) << "new";
-        std::ofstream(history / "1.bin", std::ios::binary) << "old";
-        fs::last_write_time(history / "1.bin", fs::file_time_type::clock::now() - std::chrono::hours(2));
-        const auto list = platform::earlier_saves(root);
-        CHECK(list.size() == 1 && platform::ask_restore(root, list.at(0)));
-        host::register_kernel_io({root, root});
-        const auto bytes_of = [](const fs::path& p) {
-            std::ifstream in(p, std::ios::binary);
-            return std::string(std::istreambuf_iterator<char>(in), {});
-        };
-        CHECK(bytes_of(save) == "old" && bytes_of(history / "1.bin") == "new" && bytes_of(history / "2.bin") == "old");
-        CHECK(!platform::restore_asked(root));
-        host::register_kernel_io({root, root});
-        CHECK(bytes_of(save) == "old");
-        fs::remove_all(root, ec);
-    }
     // No lifted build here: the replacements find made-up addresses for what they look up.
     host::use_test_build_tables();
     // The build's line (build_line.hpp), the log's first: the game, the
@@ -588,6 +562,33 @@ int main(int argc, char** argv) {
     CHECK(host::hle_count() == 1);
     rt::call_unlifted(c, host::kernel_addr(190));
     CHECK(g_seen == 42 && c.eax == 42 && c.ret_to == 0x1234u && c.esp == 0x8000);
+
+    // The earlier save picked in the menu, put back as the game starts; what was there goes into the history.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = scratch() / "qilin_host_tests_earlier";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        const fs::path name = fs::path("UDATA") / "4541000d" / "1" / "game.sav";
+        const fs::path save = root / "partition1" / name, history = root / "save-history" / "partition1" / name;
+        fs::create_directories(save.parent_path());
+        fs::create_directories(history);
+        std::ofstream(save, std::ios::binary) << "new";
+        std::ofstream(history / "1.bin", std::ios::binary) << "old";
+        fs::last_write_time(history / "1.bin", fs::file_time_type::clock::now() - std::chrono::hours(2));
+        const auto list = platform::earlier_saves(root);
+        CHECK(list.size() == 1 && platform::ask_restore(root, list.at(0)));
+        host::register_kernel_io({root, root});
+        const auto bytes_of = [](const fs::path& p) {
+            std::ifstream in(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        CHECK(bytes_of(save) == "old" && bytes_of(history / "1.bin") == "new" && bytes_of(history / "2.bin") == "old");
+        CHECK(!platform::restore_asked(root));
+        host::register_kernel_io({root, root});
+        CHECK(bytes_of(save) == "old");
+        fs::remove_all(root, ec);
+    }
 
     // Hardware-only media verification is available only after executable
     // validation. Its no-argument ABI must preserve the caller's stack/registers.
