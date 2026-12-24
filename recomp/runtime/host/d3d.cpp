@@ -5912,6 +5912,10 @@ void translate_state(rt::Context& c, Device& d, const char* fn, uint32_t prim, c
     } else if (!ld(c, dev + draw_fields().pixel_shader + 4)) {
         default_final_combiner(rsv, cs);  // as the original's flush: fog and specular for shaders without one
     }
+    if (cs.alpha_func && is_hit_and_run_d3d() &&
+        hud::plain_fade(cs.texture_modes, rsv[kRsAlphaBlendEnable] && rsv[kRsSrcBlend] == 0x302 && rsv[kRsDestBlend] == 0x303,
+                        rsv[kRsZFunc] == 0x207, rsv[kRsZWriteEnable]))
+        cs.alpha_func = 0;
     const FogUnit fog = fog_unit(c, rsv);
     cs.fog_mode = fog.mode;
     cs.point_sprite = prim == 1 && rsv[kRsPointSpriteEnable];
@@ -6431,6 +6435,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                              flat_layer(c, d, fn, passthrough, fixed_function, display_target, vs_key, vsu.data());
     const bool flat = native_flat || (!g_d3d_addresses->newer_device &&
                          flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vs_key, vsu.data()));
+    if (hud::Rect map; !flat && display_target && hit_and_run_hud_viewport(c, d, target_w, target_h, &map) && !hud::dial_shown(d.flat_before, map))
+        return;
     // Preserve H&R's native HUD/menu/movie proportions in the middle of the
     // wider view. The 3D cameras and culling use the enlarged aspect above.
     if (native_flat && display_target && hit_and_run_wide) {
