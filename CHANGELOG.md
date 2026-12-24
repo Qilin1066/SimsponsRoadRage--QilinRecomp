@@ -16,6 +16,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - **F12**, or a button on the **Display** page, saves a screenshot in the data folder's `screenshots`, without the menu.
 - **Controls**: the keyboard can be player 2, 3 or 4 while controller 1 is connected, the sticks have a sensitivity, and **Try it** lets the rumble's strength be felt.
 - **Game → Pause when I leave the window**, off by default, pauses the game when another window takes the focus or controller 1 is unplugged.
+- **Touch controls** on Android, iPad and iPhone: with no controller connected, touch the screen for one drawn on it. Its size, how solid it is and a left-handed layout are on the settings menu's **Controls** page, and the menu works by touch. Not yet tried on a real device: reports are welcome.
 
 ### Changed
 
