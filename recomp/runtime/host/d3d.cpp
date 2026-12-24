@@ -2948,6 +2948,7 @@ void copy_rects(rt::Context& c) {
             const gfx::Image source = packed_source ? d.renderer->read_back_buffer_samples() : d.renderer->read_frame_buffer(frame);
             gfx::Image& part = d.frame_copy_pixels;
             for (const Move& move : moves) {
+                if (source.rgba.empty()) break;  // no memory to read it back
                 part.width = uint32_t(move.r - move.l);
                 part.height = uint32_t(move.b - move.t);
                 if (!part.width || !part.height) continue;
@@ -3117,6 +3118,7 @@ void copy_rects(rt::Context& c) {
     gfx::Image source;  // only for a frame buffer
     if (from.frame_buffer >= 0) {
         source = packed_source ? d.renderer->read_back_buffer_samples() : d.renderer->read_frame_buffer(frame);
+        if (source.rgba.empty()) return ret(c, 0, 20);  // no memory to read it back
         if (source.width != (packed_source ? from_w : from.width) || source.height != (packed_source ? from_h : from.height))
             unmodelled(fn, "a frame buffer whose image isn't the surface's size");
     }
@@ -4255,6 +4257,7 @@ bool cpu_supplied_depth_to_guest(rt::Context& c, Device& d) {
     }
     const gfx::Image packed = d.renderer->read_render_target(staging);
     d.renderer->destroy_texture(staging);
+    if (packed.width != frame.width || packed.height != frame.height) return false;  // no memory to read it back
     for (uint32_t y = 0; y < frame.height; ++y)
         for (uint32_t x = 0; x < frame.width; ++x) {
             const uint8_t* p = &packed.rgba[(size_t(y) * frame.width + x) * 4];
@@ -4405,6 +4408,7 @@ void image_to_guest(rt::Context& c, uint32_t data, bool linear, uint32_t pitch, 
 
 void read_target_to_guest(rt::Context& c, Device& d, uint32_t data, const Device::TargetTexture& t) {
     const gfx::Image pixels = d.renderer->read_render_target(t.texture.id);
+    if (pixels.rgba.empty()) return;  // no memory to read it back: the game's copy stays as it was
     image_to_guest(c, data, t.texture.linear, t.pitch, pixels);
     // A cached sampling view may predate the render target. Record the
     // readback as a memory write without changing the resource's lock state.

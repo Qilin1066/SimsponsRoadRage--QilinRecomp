@@ -184,6 +184,11 @@ std::string vk_result_text(VkResult r) {
 void check(VkResult r, const char* what) {
     if (r != VK_SUCCESS) fatal(what, r);
 }
+// The answers a smaller picture or one feature fewer can follow. (Too many
+// objects: the most allocations or samplers the driver keeps.)
+bool no_memory(VkResult r) {
+    return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS;
+}
 
 struct Target {
     VkImage image = VK_NULL_HANDLE;
@@ -624,6 +629,7 @@ private:
     VkBuffer readback_ = VK_NULL_HANDLE;
     VkDeviceMemory readback_memory_ = VK_NULL_HANDLE;
     VkDeviceSize readback_size_ = 0;
+    bool make_readback(VkDeviceSize bytes);
     uint64_t readback_frame_ = 0;                     // the frame last read back in
     static constexpr uint64_t kReadbackFrames = 600;  // kept that long after it
     void drop_readback();
@@ -642,7 +648,8 @@ public:
     // The device's maxImageDimension2D (Vulkan promises 4096; phones often
     // have 4096 or 8192): a larger texture is shrunk to it (shrink_to_fit).
     uint32_t max_image_2d_ = 4096;
-    bool told_shrunk_ = false;
+    uint32_t image_limit_ = UINT32_MAX;  // QILIN_MAX_IMAGE: the largest image as if the device's were this
+    bool told_shrunk_ = false, told_small_ = false;
     bool update_texture(uint32_t id, const TextureData& t) override;
 private:
     uint32_t unsaved_pipelines_ = 0;
@@ -937,7 +944,10 @@ private:
     std::unordered_map<uint32_t, Unpacked> unpacked_;
     VkImageView unpacked_view(uint32_t id);
     // The image, its memory (a piece of a block where one has room) and its view.
-    Texture make_texture(const TextureData& t, Packing packing);
+    uint32_t add_texture(const TextureData& t);
+    Texture make_texture(const TextureData& t, Packing packing);  // no image: no memory for it
+    VkResult make_texture_image(const VkImageCreateInfo& info, Texture& tex);
+    void destroy_unused(const Texture& t);
     // Textures' memory comes out of blocks of kPoolBlock bytes, shared out
     // first-fit and merged back as textures go: an allocation from the
     // driver for each texture took most of the 0.3-0.4 ms a new one cost on
@@ -956,7 +966,7 @@ private:
     // The texels into the image through the ring (or a staging buffer of
     // their own when larger than half of it), between barriers: from
     // nothing for a new image, else after the draws that sampled it.
-    void upload_texels(VkImage image, const TextureData& t, bool fresh, const std::vector<uint8_t>& texels, uint32_t texel_bytes);
+    bool upload_texels(VkImage image, const TextureData& t, bool fresh, const std::vector<uint8_t>& texels, uint32_t texel_bytes);
     std::unordered_map<uint32_t, Texture> textures_;
     // Textures' views by id, a direct-mapped table in front of textures_ for
     // the draws (ids aren't used again; destroy_texture forgets one).
@@ -1408,7 +1418,8 @@ VkResult VulkanRenderer::create_device() {
         vkGetPhysicalDeviceProperties(gpu_, &props);
         line_width_max_ = wide_lines_ ? props.limits.lineWidthRange[1] : 1.0f;
         lod_bias_max_ = props.limits.maxSamplerLodBias;
-        max_image_2d_ = std::max(4096u, props.limits.maxImageDimension2D);
+        if (const char* e = std::getenv("QILIN_MAX_IMAGE"); e && *e) image_limit_ = std::max(4096u, uint32_t(std::strtoul(e, nullptr, 10)));
+        max_image_2d_ = std::min(std::max(4096u, props.limits.maxImageDimension2D), image_limit_);
     }
     // BC1-3 sampled with filtering, where the device has them; QILIN_NO_BC=1 decodes them on the CPU instead.
     if (have.textureCompressionBC && !(std::getenv("QILIN_NO_BC") && *std::getenv("QILIN_NO_BC") == '1')) {
@@ -1486,9 +1497,8 @@ VkResult VulkanRenderer::allocate(const VkMemoryRequirements& req, VkMemoryPrope
     VkMemoryAllocateInfo info{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     info.allocationSize = req.size;
     info.memoryTypeIndex = memory_type(req.memoryTypeBits, wanted);
-    const auto full = [](VkResult r) { return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY; };
     VkResult made = vkAllocateMemory(device_, &info, nullptr, memory);
-    if (full(made) && drop_spare_targets()) {
+    if (no_memory(made) && drop_spare_targets()) {
         made = vkAllocateMemory(device_, &info, nullptr, memory);
     }
     // What the CPU maps must keep its flags; an image can be in the
@@ -1497,7 +1507,7 @@ VkResult VulkanRenderer::allocate(const VkMemoryRequirements& req, VkMemoryPrope
     constexpr VkMemoryPropertyFlags kSpecial = ~VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     const uint32_t first = info.memoryTypeIndex;
-    for (uint32_t i = 0; full(made) && i < memory_.memoryTypeCount; ++i) {
+    for (uint32_t i = 0; no_memory(made) && i < memory_.memoryTypeCount; ++i) {
         const VkMemoryPropertyFlags has = memory_.memoryTypes[i].propertyFlags;
         if (i == first || !(req.memoryTypeBits & (1u << i)) || (has & must) != must || (has & kSpecial)) continue;
         info.memoryTypeIndex = i;
@@ -1550,7 +1560,7 @@ Target VulkanRenderer::create_image(VkFormat format, VkImageUsageFlags usage, Vk
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     const auto allocated = [&](VkResult result, const char* operation) {
-        if (allow_allocation_failure && (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY)) {
+        if (allow_allocation_failure && no_memory(result)) {
             destroy_target(t);
             return false;
         }
@@ -1699,8 +1709,8 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(gpu_, &properties);
     const auto& limits = properties.limits;
-    frame_width_limit_ = std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth, limits.maxViewportDimensions[0]});
-    frame_height_limit_ = std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight, limits.maxViewportDimensions[1]});
+    frame_width_limit_ = std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth, limits.maxViewportDimensions[0], image_limit_});
+    frame_height_limit_ = std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight, limits.maxViewportDimensions[1], image_limit_});
     const uint32_t samples_x = config.packed_2x_back_buffer ? 2 : 1;
     config_.scale_x = std::min(config.scale_x, frame_width_limit_ / samples_x / config.width);
     config_.scale_y = std::min(config.scale_y, frame_height_limit_ / config.height);
@@ -1718,7 +1728,12 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
         TextureData blank;
         blank.width = blank.height = 1;
         blank.rgba = {0, 0, 0, 255};
-        blank_view_ = textures_.at(create_texture(blank)).view;
+        const uint32_t id = add_texture(blank);
+        if (!id) {
+            *error = "the graphics card has no memory left";
+            return false;
+        }
+        blank_view_ = textures_.at(id).view;
     }
     submit();
     start_library();
@@ -2686,10 +2701,16 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     if (const VkResult created = vkCreateSwapchainKHR(device_, &info, nullptr, &made); created == VK_ERROR_SURFACE_LOST_KHR) {
         surface_lost_ = true;  // (the old swapchain is retired either way: recreate_surface destroys it)
         return false;
-    } else if (created == VK_ERROR_INITIALIZATION_FAILED || created == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+    } else if (created == VK_ERROR_INITIALIZATION_FAILED || created == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR || no_memory(created)) {
         // Some drivers refuse one while the screen changes mode or another
         // program holds it full screen. The old one is retired all the same:
-        // it goes, this frame isn't shown, and the next asks again.
+        // it goes, this frame isn't shown, and the next asks again. No memory
+        // for a larger window's images: likewise, with what can be made again
+        // given up for them (the GPU is idle).
+        if (no_memory(created)) {
+            drop_spare_targets();
+            for (Target& t : fsr_images_) destroy_target(t), t = {};
+        }
         const auto now = std::chrono::steady_clock::now();
         if (!std::exchange(swapchain_refused_, true)) refused_since_ = now;
         if (now - refused_since_ > std::chrono::seconds(10)) fatal("vkCreateSwapchainKHR", created);
@@ -2976,9 +2997,6 @@ void VulkanRenderer::set_gamma_ramp(const uint8_t ramp[3][256]) {
             for (int i = 0; i < 256; ++i) identity = identity && ramp[k][i] == i;
         ++stats_.gamma_sets, stats_.gamma_identity += identity;
     }
-    std::memcpy(gamma_, ramp, sizeof gamma_);
-    gamma_set_ = true;
-    if (gamma_texture_) destroy_texture(gamma_texture_);
     TextureData t;
     t.width = 256;
     t.height = 1;
@@ -2989,7 +3007,13 @@ void VulkanRenderer::set_gamma_ramp(const uint8_t ramp[3][256]) {
         t.rgba[i * 4 + 2] = ramp[2][i];
         t.rgba[i * 4 + 3] = 255;
     }
-    gamma_texture_ = create_texture(t);
+    const uint32_t id = add_texture(t);
+    if (!id && gamma_texture_) return;  // no memory for a kilobyte: the ramp there is stays, and the next call tries again
+    if (!id) fatal("the gamma ramp", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    std::memcpy(gamma_, ramp, sizeof gamma_);
+    gamma_set_ = true;
+    if (gamma_texture_) destroy_texture(gamma_texture_);
+    gamma_texture_ = id;
 }
 
 VkPipeline VulkanRenderer::present_pipeline(VkFormat format, bool smooth, bool crt, uint32_t taps_x, uint32_t taps_y) {
@@ -3224,7 +3248,8 @@ Image VulkanRenderer::read_presented(uint32_t width, uint32_t height, bool with_
     // (A window format that isn't 4 bytes a pixel, 10-bit or half floats, is
     // drawn as B8G8R8A8 here: read() copies 4 bytes a pixel.)
     const VkFormat format = swap_format_ != VK_FORMAT_UNDEFINED && red_byte(swap_format_) >= 0 ? swap_format_ : VK_FORMAT_B8G8R8A8_UNORM;
-    Target t = create_image(format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, width, height);
+    Target t = create_image(format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT, width, height, true);
+    if (!t.image) return {};  // no memory for a screenshot: the caller says it couldn't be taken
     int32_t dx = 0, dy = 0;
     uint64_t dw = 0, dh = 0;
     fit(width, height, &dx, &dy, &dw, &dh);
@@ -3918,20 +3943,28 @@ void VulkanRenderer::finish_scene(const SceneEnd* s) {
 }
 
 
-// A staging buffer with `data`, freed after the submission.
+// A staging buffer with `data`, freed after the submission; none where there's no memory for it.
 VkBuffer VulkanRenderer::staging_buffer(const void* data, VkDeviceSize bytes) {
     VkBuffer staging = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = std::max<VkDeviceSize>(bytes, 4);
     bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    check(vkCreateBuffer(device_, &bi, nullptr, &staging), "vkCreateBuffer");
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(device_, staging, &req);
-    check(allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &memory), "vkAllocateMemory");
-    check(vkBindBufferMemory(device_, staging, memory, 0), "vkBindBufferMemory");
     void* mapped = nullptr;
-    check(vkMapMemory(device_, memory, 0, bi.size, 0, &mapped), "vkMapMemory");
+    VkResult r = vkCreateBuffer(device_, &bi, nullptr, &staging);
+    if (r == VK_SUCCESS) {
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device_, staging, &req);
+        r = allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &memory);
+        if (r == VK_SUCCESS) r = vkBindBufferMemory(device_, staging, memory, 0);
+        if (r == VK_SUCCESS) r = vkMapMemory(device_, memory, 0, bi.size, 0, &mapped);
+    }
+    if (r != VK_SUCCESS) {
+        if (r != VK_ERROR_MEMORY_MAP_FAILED && !no_memory(r)) fatal("a staging buffer", r);
+        if (staging) vkDestroyBuffer(device_, staging, nullptr);
+        if (memory) vkFreeMemory(device_, memory, nullptr);
+        return VK_NULL_HANDLE;
+    }
     std::memcpy(mapped, data, size_t(bytes));
     vkUnmapMemory(device_, memory);
     staging_.emplace_back(staging, memory);
@@ -3978,20 +4011,34 @@ void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0,
         fill(staged.data());
         return staging_buffer(staged.data(), staged.size());
     };
+    // No memory for a buffer that holds it all: the picture in two halves, and
+    // those in two, until the ring takes them (a row always fits it).
+    const auto in_halves = [&] {
+        for (uint32_t from = 0, rows = im.height / 2; from < im.height; from += rows, rows = im.height - from) {
+            Image part{im.width, rows, {}};
+            const auto first = im.rgba.begin() + ptrdiff_t(size_t(from) * im.width * 4);
+            part.rgba.assign(first, first + ptrdiff_t(size_t(rows) * im.width * 4));
+            write(t, part, x0, y0 + from, samples);
+        }
+        if (was_open) begin_pass();
+    };
     // Enlarged: the pixels go up at their own size (a sixteenth of the bytes
     // at 4x) and the GPU repeats each sx × sy times, a nearest blit by a
     // whole number being exact. Building the enlarged image on the CPU was
     // up to 25 ms at a scene's first frames in GBTGhoulies, where this is from.
     if (blits_ < 0) blits_ = can_blit(VK_FORMAT_B8G8R8A8_UNORM);
-    if ((sx > 1 || t.sy > 1) && t.format == VK_FORMAT_B8G8R8A8_UNORM && blits_) {
+    const bool enlarged = (sx > 1 || t.sy > 1) && t.format == VK_FORMAT_B8G8R8A8_UNORM && blits_;
+    if (enlarged) {
         if (upload_scratch_.width < im.width || upload_scratch_.height < im.height) {
             if (upload_scratch_.image) dead_targets_.push_back(upload_scratch_);
             // (SAMPLED too: create_image makes every image a view, which a transfer-only image can't have.)
             upload_scratch_ = create_image(VK_FORMAT_B8G8R8A8_UNORM,
                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                            VK_IMAGE_ASPECT_COLOR_BIT, std::max(upload_scratch_.width, im.width),
-                                           std::max(upload_scratch_.height, im.height));
+                                           std::max(upload_scratch_.height, im.height), true);
         }
+    }
+    if (enlarged && upload_scratch_.image) {  // (no memory for it: as without blits)
         const VkBuffer from = stage(VkDeviceSize(im.width) * im.height * 4, [&](uint8_t* bgra) {
             const uint8_t* p = im.rgba.data();
             for (size_t i = 0, n = size_t(im.width) * im.height; i < n; ++i, p += 4, bgra += 4) {
@@ -3999,6 +4046,7 @@ void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0,
                 std::memcpy(bgra, px, 4);
             }
         });
+        if (!from) return in_halves();
         Target& u = upload_scratch_;
         transition(u, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);  // (after the last blit's read of it)
         VkBufferImageCopy r{};
@@ -4036,6 +4084,7 @@ void VulkanRenderer::write(Target& t, const Image& im, uint32_t x0, uint32_t y0,
             for (uint32_t k = 0; k < t.sy; ++k) std::memcpy(bgra + (size_t(gy) * t.sy + k) * row_bytes, row.data(), row_bytes);
         }
     });
+    if (!from) return in_halves();
     const VkImageLayout before = t.layout;  // a render target goes back to being sampled
     transition(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkBufferImageCopy r{};
@@ -4066,18 +4115,14 @@ Image VulkanRenderer::read_shown(uint32_t width, uint32_t height) {
     return read(fsr ? run_fsr(smoothed) : smoothed);
 }
 
-Image VulkanRenderer::read(Target& t, bool full, bool samples) {
-    readback_frame_ = frames_;
-    // The read-back buffer, kept and grown to the largest image read.
-    const VkDeviceSize bytes = VkDeviceSize(t.width) * t.height * 4;
-    if (bytes > readback_size_) {
-        if (readback_) drop_readback();
-        readback_size_ = std::max(bytes, VkDeviceSize(config_.width) * config_.height * 4);
-        VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        info.size = readback_size_;
-        info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        check(vkCreateBuffer(device_, &info, nullptr, &readback_), "vkCreateBuffer");
+// The read-back buffer, of this size. False: no memory for it.
+bool VulkanRenderer::make_readback(VkDeviceSize bytes) {
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = bytes;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkResult r = vkCreateBuffer(device_, &info, nullptr, &readback_);
+    if (r == VK_SUCCESS) {
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device_, readback_, &req);
         VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -4095,42 +4140,71 @@ Image VulkanRenderer::read(Target& t, bool full, bool samples) {
         alloc.allocationSize = req.size;
         alloc.memoryTypeIndex = type;
         // (Out of memory: spare targets given up, then any visible type, as for images.)
-        if (vkAllocateMemory(device_, &alloc, nullptr, &readback_memory_) != VK_SUCCESS)
-            check(allocate(req, visible, &readback_memory_), "vkAllocateMemory");
-        check(vkBindBufferMemory(device_, readback_, readback_memory_, 0), "vkBindBufferMemory");
+        r = vkAllocateMemory(device_, &alloc, nullptr, &readback_memory_);
+        if (r != VK_SUCCESS) r = allocate(req, visible, &readback_memory_);
+        if (r == VK_SUCCESS) r = vkBindBufferMemory(device_, readback_, readback_memory_, 0);
     }
-    end_pass(EndWhy::Read);
-    record();
-    const VkImageLayout before = t.layout;
-    transition(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {t.width, t.height, 1};
-    vkCmdCopyImageToBuffer(cmd_, t.image, t.layout, readback_, 1, &region);
-    // The fence says the copy is done, not that the CPU sees what it wrote:
-    // without this the frame read back (a capture, the CPU's frame buffer
-    // lock, a screenshot) could hold an older picture's bytes on some GPUs.
-    VkMemoryBarrier2 seen{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-    seen.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-    seen.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    seen.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-    seen.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-    VkDependencyInfo to_host{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    to_host.memoryBarrierCount = 1;
-    to_host.pMemoryBarriers = &seen;
-    vkCmdPipelineBarrier2(cmd_, &to_host);
-    if (before == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) transition(t, before);
-    submit();
-    wait_idle();
+    if (r == VK_SUCCESS) {
+        readback_size_ = bytes;
+        return true;
+    }
+    if (!no_memory(r)) fatal("the read-back buffer", r);
+    if (readback_) vkDestroyBuffer(device_, readback_, nullptr);
+    if (readback_memory_) vkFreeMemory(device_, readback_memory_, nullptr);
+    readback_ = VK_NULL_HANDLE, readback_memory_ = VK_NULL_HANDLE;
+    return false;
+}
 
-    // Out of the mapping in one sequential copy, then worked on in ordinary
-    // memory: if the buffer had to be uncached, strided byte reads from it
-    // would each be a trip over the bus.
+Image VulkanRenderer::read(Target& t, bool full, bool samples) {
+    readback_frame_ = frames_;
+    // The read-back buffer, kept and grown to the largest image read. With no
+    // memory for that much, a smaller one, and the image in bands of rows.
+    const VkDeviceSize row = VkDeviceSize(t.width) * 4, bytes = row * t.height;
+    if (bytes > readback_size_) {
+        const VkDeviceSize had = readback_size_;
+        if (readback_) drop_readback();
+        VkDeviceSize size = std::max(bytes, VkDeviceSize(config_.width) * config_.height * 4);
+        while (!make_readback(size)) {
+            if (size == row) return {};  // not even a row
+            size = std::max(size / 2, row);
+        }
+        if (size < bytes && size != had) qilin::log_error("qilin: not enough memory to read a %ux%u picture back whole: read in parts\n", t.width, t.height);
+    }
+    const uint32_t band = uint32_t(std::min<VkDeviceSize>(readback_size_ / row, t.height));
+    end_pass(EndWhy::Read);
     std::vector<uint8_t> host(static_cast<size_t>(bytes));
-    {
+    const VkImageLayout before = t.layout;
+    for (uint32_t from = 0; from < t.height; from += band) {
+        const uint32_t rows = std::min(band, t.height - from);
+        record();
+        transition(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageOffset = {0, int32_t(from), 0};
+        region.imageExtent = {t.width, rows, 1};
+        vkCmdCopyImageToBuffer(cmd_, t.image, t.layout, readback_, 1, &region);
+        // The fence says the copy is done, not that the CPU sees what it wrote:
+        // without this the frame read back (a capture, the CPU's frame buffer
+        // lock, a screenshot) could hold an older picture's bytes on some GPUs.
+        VkMemoryBarrier2 seen{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        seen.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        seen.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        seen.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        seen.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo to_host{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        to_host.memoryBarrierCount = 1;
+        to_host.pMemoryBarriers = &seen;
+        vkCmdPipelineBarrier2(cmd_, &to_host);
+        if (from + rows == t.height && before == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) transition(t, before);
+        submit();
+        wait_idle();
+
+        // Out of the mapping in one sequential copy, then worked on in ordinary
+        // memory: if the buffer had to be uncached, strided byte reads from it
+        // would each be a trip over the bus.
         void* mapped = nullptr;
-        check(vkMapMemory(device_, readback_memory_, 0, bytes, 0, &mapped), "vkMapMemory");
-        std::memcpy(host.data(), mapped, host.size());
+        check(vkMapMemory(device_, readback_memory_, 0, row * rows, 0, &mapped), "vkMapMemory");
+        std::memcpy(host.data() + size_t(row) * from, mapped, size_t(row) * rows);
         vkUnmapMemory(device_, readback_memory_);
     }
     const uint8_t* bgra = host.data();
@@ -4354,7 +4428,13 @@ VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute, bool ahead
     // out: then host memory.)
     VkResult made = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     if (type != UINT32_MAX) alloc.memoryTypeIndex = type, made = vkAllocateMemory(device_, &alloc, nullptr, &p.memory);
-    if (made != VK_SUCCESS) check(allocate(req, visible, &p.memory), "vkAllocateMemory");
+    if (made != VK_SUCCESS) made = allocate(req, visible, &p.memory);
+    if (ahead && no_memory(made)) {  // no draw wants it yet: asked for again when one does
+        vkDestroyBuffer(device_, p.buffer, nullptr);
+        p.buffer = VK_NULL_HANDLE, p.memory = VK_NULL_HANDLE;
+        return p;
+    }
+    check(made, "vkAllocateMemory");
     check(vkBindBufferMemory(device_, p.buffer, p.memory, 0), "vkBindBufferMemory");
     void* mapped = nullptr;
     check(vkMapMemory(device_, p.memory, 0, bytes, 0, &mapped), "vkMapMemory");
@@ -4825,7 +4905,7 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pe
     }
     if (auto it = building_.find(k); it != building_.end()) {  // asked for already
         const std::shared_ptr<Build> b = it->second;
-        if (deferred_.empty() && b->done) return take_build(b);
+        if (deferred_.empty() && b->done && b->made) return take_build(b);
         *pending = b;
         return VK_NULL_HANDLE;
     }
@@ -4862,6 +4942,7 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pe
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++costs_.pipelines, costs_.pipeline_ms += ms;
     if (trace) qilin::log_error("qilin: pipeline %zu made for a draw in %.2f ms\n", pipelines_.size() + 1, ms);
+    if (!p) return p;
     pipelines_[k] = p;
     ++unsaved_pipelines_;
     last_pipeline_ = std::chrono::steady_clock::now();
@@ -4940,8 +5021,9 @@ VkPipeline VulkanRenderer::take_build(const std::shared_ptr<Build>& b) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++costs_.pipelines, costs_.pipeline_ms += ms;
     if (trace) qilin::log_error("qilin: pipeline %zu made for a draw, waited %.2f ms\n", pipelines_.size() + 1, ms);
-    pipelines_[b->key] = b->made;
     building_.erase(b->key);
+    if (!b->made) return b->made;
+    pipelines_[b->key] = b->made;
     ++unsaved_pipelines_;
     last_pipeline_ = std::chrono::steady_clock::now();
     return b->made;
@@ -4961,7 +5043,8 @@ void VulkanRenderer::flush_deferred() {
 }
 
 // A draw pipeline for the key's state and these shaders. Reads only what
-// stays the same after init, so the library's worker makes them too.
+// stays the same after init, so the library's worker makes them too. Null:
+// no memory for it, the draw is left out and the next like it asks again.
 VkPipeline VulkanRenderer::make_pipeline(const PipelineKey& k, VkShaderModule vs, VkShaderModule fs) const {
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -5037,7 +5120,13 @@ VkPipeline VulkanRenderer::make_pipeline(const PipelineKey& k, VkShaderModule vs
     info.pDynamicState = &dyn;
     info.layout = pipeline_layout_;
     VkPipeline p = VK_NULL_HANDLE;
-    check(vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &p), "vkCreateGraphicsPipelines");
+    const VkResult r = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &p);
+    if (no_memory(r)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) qilin::log_error("qilin: not enough memory for a draw's shaders: such draws are left out until there is (said once)\n");
+        return VK_NULL_HANDLE;
+    }
+    check(r, "vkCreateGraphicsPipelines");
     return p;
 }
 
@@ -5235,7 +5324,17 @@ VkSampler VulkanRenderer::sampler(const SamplerDesc& wanted) {
     const uint32_t a = d.border >> 24, l = ((d.border >> 16 & 0xFF) + (d.border >> 8 & 0xFF) + (d.border & 0xFF)) / 3;
     info.borderColor = a < 128 ? VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK : l < 128 ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
     VkSampler s = VK_NULL_HANDLE;
-    check(vkCreateSampler(device_, &info, nullptr, &s), "vkCreateSampler");
+    if (const VkResult r = vkCreateSampler(device_, &info, nullptr, &s); no_memory(r) && !samplers_.empty()) {
+        // The one that samples most alike (a driver keeps 4,000 at the
+        // least; a level-of-detail bias that keeps changing could fill it).
+        const auto unlike = [&](const SamplerDesc& o) {
+            return 8 * ((o.u != d.u) + (o.v != d.v) + (o.w != d.w)) + 4 * ((o.mag != d.mag) + (o.min != d.min)) + 2 * (o.mipmaps != d.mipmaps) +
+                   (o.mip != d.mip) + (o.anisotropy != d.anisotropy) + (o.min_level != d.min_level) + (o.max_level != d.max_level);
+        };
+        return std::ranges::min_element(samplers_, {}, [&](const auto& known) { return unlike(known.first); })->second;
+    } else {
+        check(r, "vkCreateSampler");
+    }
     samplers_.emplace_back(d, s);
     return s;
 }
@@ -5361,6 +5460,20 @@ VkComponentMapping packing_swizzle(Packing p) {
     return {I, I, I, I};
 }
 
+// The texture without its largest level, or at half its size where that is
+// its only one (a flat picture of plain texels: nothing else can be halved
+// here). False: as small as it gets.
+bool halve(TextureData& t) {
+    if (t.levels == 1) return std::max(t.width, t.height) > 1 && shrink_to_fit(t, std::max(t.width, t.height) / 2);
+    TextureData rest;
+    rest.width = t.level_width(1), rest.height = t.level_height(1), rest.depth = t.level_depth(1);
+    rest.levels = t.levels - 1, rest.faces = t.faces, rest.blocks = t.blocks, rest.linear = t.linear;
+    for (uint32_t f = 0; f < t.faces; ++f)
+        rest.rgba.insert(rest.rgba.end(), t.rgba.begin() + ptrdiff_t(t.level_offset(f, 1)), t.rgba.begin() + ptrdiff_t(t.level_offset(f + 1, 0)));
+    t = std::move(rest);
+    return true;
+}
+
 uint32_t VulkanRenderer::create_texture(const TextureData& data) {
     if (!data.has_complete_data() || (data.blocks != Blocks::None && (!takes_blocks_ || data.depth > 1))) return 0;
     // Larger than the device's images (a texture pack's replacement):
@@ -5379,20 +5492,35 @@ uint32_t VulkanRenderer::create_texture(const TextureData& data) {
         std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         ~Timed() { ++c.textures, c.texture_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
     } timed{costs_};
+    if (const uint32_t id = add_texture(t)) return id;
+    // No memory for it (a texture pack's, most likely): drawn at half its
+    // size, a quarter and so on, rather than the game ending. None at all: a
+    // stage without a texture.
+    if (!std::exchange(told_small_, true))
+        qilin::log_error("qilin: not enough video memory for a %ux%u texture: such textures are drawn smaller (said once)\n", t.width, t.height);
+    TextureData less = t;
+    while (halve(less))
+        if (const uint32_t id = add_texture(less)) return id;
+    return 0;
+}
+
+// A texture as it is, or 0 where there's no memory for it.
+uint32_t VulkanRenderer::add_texture(const TextureData& t) {
     const Packing packing = t.blocks == Blocks::None && swizzles_views_ ? packing_for(t.rgba) : Packing::Rgba;
     if (stats_.on && t.blocks == Blocks::None) {
         const size_t kind = size_t(packing);
         ++stats_.textures, stats_.texture_bytes += t.rgba.size();
         ++stats_.compact_textures[kind], stats_.compact_bytes[kind] += t.rgba.size();
     }
-    Texture tex = make_texture(t, packing);
-    if (packing == Packing::Rgba) {
-        upload_texels(tex.image, t, true, t.rgba, 4);
-    } else {
-        std::vector<uint8_t> packed = pack_texels(t.rgba, packing);
-        upload_texels(tex.image, t, true, packed, packed_bytes(packing));
-        unpacked_[next_texture_].packed = std::move(packed);
+    const Texture tex = make_texture(t, packing);
+    if (!tex.image) return 0;
+    std::vector<uint8_t> packed;
+    if (packing != Packing::Rgba) packed = pack_texels(t.rgba, packing);
+    if (!upload_texels(tex.image, t, true, packing == Packing::Rgba ? t.rgba : packed, packed_bytes(packing))) {
+        destroy_unused(tex);
+        return 0;
     }
+    if (packing != Packing::Rgba) unpacked_[next_texture_].packed = std::move(packed);
     const uint32_t id = next_texture_++;
     textures_[id] = tex;
     return id;
@@ -5421,17 +5549,15 @@ VulkanRenderer::Texture VulkanRenderer::make_texture(const TextureData& t, Packi
     info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     Texture tex;
-    check(vkCreateImage(device_, &info, nullptr, &tex.image), "vkCreateImage");
-    VkMemoryRequirements req{};
-    vkGetImageMemoryRequirements(device_, tex.image, &req);
-    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    alloc.allocationSize = req.size;
-    alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (pool_take(req, alloc.memoryTypeIndex, tex)) {
-        check(vkBindImageMemory(device_, tex.image, texture_blocks_[tex.pooled - 1].memory, tex.pool_offset), "vkBindImageMemory");
-    } else {
-        check(allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &tex.memory), "vkAllocateMemory");
-        check(vkBindImageMemory(device_, tex.image, tex.memory, 0), "vkBindImageMemory");
+    for (bool again = false;; again = true) {
+        const VkResult r = make_texture_image(info, tex);
+        if (r == VK_SUCCESS) break;
+        if (!no_memory(r)) fatal("a texture's image", r);
+        if (again) return {};
+        // What nothing draws with any more, once the GPU is done with it.
+        next_submission();
+        wait_idle();
+        drop_spare_targets();
     }
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = tex.image;
@@ -5445,8 +5571,37 @@ VulkanRenderer::Texture VulkanRenderer::make_texture(const TextureData& t, Packi
     return tex;
 }
 
+// A texture that nothing was recorded with.
+void VulkanRenderer::destroy_unused(const Texture& t) {
+    if (t.view) vkDestroyImageView(device_, t.view, nullptr);
+    if (t.image) vkDestroyImage(device_, t.image, nullptr);
+    if (t.pooled || t.memory) free_texture_memory(t);
+}
+
+// Its image and the memory for it, or neither.
+VkResult VulkanRenderer::make_texture_image(const VkImageCreateInfo& info, Texture& tex) {
+    tex = {};
+    VkResult r = vkCreateImage(device_, &info, nullptr, &tex.image);
+    if (r != VK_SUCCESS) return tex = {}, r;
+    VkMemoryRequirements req{};
+    vkGetImageMemoryRequirements(device_, tex.image, &req);
+    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (pool_take(req, alloc.memoryTypeIndex, tex)) {
+        r = vkBindImageMemory(device_, tex.image, texture_blocks_[tex.pooled - 1].memory, tex.pool_offset);
+    } else if ((r = allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &tex.memory)) == VK_SUCCESS) {
+        r = vkBindImageMemory(device_, tex.image, tex.memory, 0);
+    } else {
+        tex.memory = VK_NULL_HANDLE;
+    }
+    if (r != VK_SUCCESS) destroy_unused(tex), tex = {};
+    return r;
+}
+
 // A packed texture as RGBA8 with no swizzle, for a draw sampling it with
-// a border (made once, until its texels change).
+// a border (made once, until its texels change). Without the memory for it,
+// the packed one: only its border's colour may differ.
 VkImageView VulkanRenderer::unpacked_view(uint32_t id) {
     const Texture& tex = textures_.at(id);
     Unpacked& u = unpacked_.at(id);
@@ -5454,8 +5609,10 @@ VkImageView VulkanRenderer::unpacked_view(uint32_t id) {
         TextureData full;
         full.width = tex.width, full.height = tex.height, full.depth = tex.depth, full.levels = tex.levels, full.faces = tex.faces;
         full.rgba = unpack_texels(u.packed, tex.packing);
-        u.rgba = make_texture(full, Packing::Rgba);
-        upload_texels(u.rgba.image, full, true, full.rgba, 4);
+        const Texture made = make_texture(full, Packing::Rgba);
+        if (!made.image) return tex.view;
+        if (!upload_texels(made.image, full, true, full.rgba, 4)) return destroy_unused(made), tex.view;
+        u.rgba = made;
     }
     return u.rgba.view;
 }
@@ -5473,13 +5630,12 @@ bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
     if (x.width != t.width || x.height != t.height || x.depth != t.depth || x.levels != t.levels || x.faces != t.faces || x.blocks != t.blocks)
         return false;
     if (x.packing == Packing::Rgba) {  // takes any texels
-        upload_texels(x.image, t, false, t.rgba, 4);
-        return true;
+        return upload_texels(x.image, t, false, t.rgba, 4);  // (false, no memory for the upload: made again, smaller)
     }
     if (packing_for(t.rgba) != x.packing) return false;  // a texture of its own
     Unpacked& u = unpacked_.at(id);
     u.packed = pack_texels(t.rgba, x.packing);
-    upload_texels(x.image, t, false, u.packed, packed_bytes(x.packing));
+    if (!upload_texels(x.image, t, false, u.packed, packed_bytes(x.packing))) return false;
     if (u.rgba.view) {  // made again if a draw needs it
         if (texture_views_[id & 255].id == id) texture_views_[id & 255] = {};
         dead_textures_.push_back(u.rgba);
@@ -5488,7 +5644,8 @@ bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
     return true;
 }
 
-void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fresh, const std::vector<uint8_t>& texels, uint32_t texel_bytes) {
+// False, with nothing recorded, where there's no memory for the way there.
+bool VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fresh, const std::vector<uint8_t>& texels, uint32_t texel_bytes) {
     // A texture that's being written again waits for the draws before it:
     // let the next draw reopen rendering. (Consecutive uploads need no
     // attachment loads, stores, or empty visibility-query segments between
@@ -5508,20 +5665,8 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
         base = ring_alloc(bytes, 16, texels.empty() ? nullptr : texels.data());  // may submit first: then this goes in the next
         from = ring_;
     } else {
-        VkDeviceMemory staging_memory = VK_NULL_HANDLE;
-        VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bi.size = bytes;
-        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        check(vkCreateBuffer(device_, &bi, nullptr, &from), "vkCreateBuffer");
-        VkMemoryRequirements req{};
-        vkGetBufferMemoryRequirements(device_, from, &req);
-        check(allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &staging_memory), "vkAllocateMemory");
-        check(vkBindBufferMemory(device_, from, staging_memory, 0), "vkBindBufferMemory");
-        void* mapped = nullptr;
-        check(vkMapMemory(device_, staging_memory, 0, bytes, 0, &mapped), "vkMapMemory");
-        std::memcpy(mapped, texels.data(), texels.size());
-        vkUnmapMemory(device_, staging_memory);
-        staging_.emplace_back(from, staging_memory);
+        from = staging_buffer(texels.data(), texels.size());
+        if (!from) return false;
     }
     record();
     VkCommandBuffer cmd = cmd_;
@@ -5574,6 +5719,7 @@ void VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     vkCmdPipelineBarrier2(cmd, &dep);
+    return true;
 }
 
 void VulkanRenderer::destroy_texture(uint32_t id) {
@@ -6304,6 +6450,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
 
 // A draw's commands, with only the state the command buffer doesn't hold already.
 void VulkanRenderer::record_draw(const DrawRecord& r) {
+    if (!r.pipeline) return;  // no memory for it (make_pipeline)
     DrawState& was = drawn_;
     const bool all = !was.valid;
     if (all) {  // nothing bound in this command buffer yet (its first draw needn't be indexed)
