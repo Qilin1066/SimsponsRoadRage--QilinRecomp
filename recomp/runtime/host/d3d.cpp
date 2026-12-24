@@ -395,6 +395,8 @@ struct Device {
     // Whether any 2D was placed as the race's HUD, this frame and the last.
     bool race_hud_now = false, race_hud_before = false;
     std::optional<hud::Rect> hud_minimap;
+    // Hit & Run's mission card, this frame's and the last's (hud::mission_card).
+    std::optional<hud::Rect> card_now, card_before;
     uint32_t inset_noted = UINT32_MAX;  // the frame (swaps) whose map viewport is in flat_now (Road Rage)
     std::vector<uint32_t> frame_buffers;  // guest surfaces; frame_buffers[i] is the renderer's buffer i
     bool supplied_frames = false;
@@ -1501,6 +1503,7 @@ void reset(rt::Context& c) {
     d.race_now = d.race_before = false;
     d.race_hud_now = d.race_hud_before = false;
     d.hud_minimap.reset();
+    d.card_now.reset(), d.card_before.reset();
     d.split_now = d.split_before = hud::Split::None;
     d.steady_edges = {};  // (in the old frame's pixels)
     host::call_guest(c, g_d3d_addresses->set_render_target, {d.frame_buffers[d.renderer->back_index()], d.depth});
@@ -2728,6 +2731,7 @@ void swap(rt::Context& c) {
     }
     scripted_settings(d);
     update_aspect(c, d, std::exchange(d.settings_changed, false));
+    d.card_before = std::exchange(d.card_now, std::nullopt);
     d.flat_earlier.swap(d.flat_before);
     d.flat_before.swap(d.flat_now);
     d.flat_now.clear();
@@ -6527,6 +6531,12 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
         if (visible && hud::usable(bounds, float(target_w), float(target_h))) d.flat_now.push_back(bounds);
         hud_offset = hit_and_run_hud_offset(d, bounds, target_w, target_h);
+        if (hit_and_run_wide && !d.race_now && !d.race_before) {
+            if (!cs.texture_modes && prim == 5 && v.count == 6 && hud::mission_card(bounds, float(target_w), float(target_h))) d.card_now = bounds;
+            if (d.card_now && bounds[1] - bounds[0] < 0.8f * float(target_w))
+                hud_offset.x = hud::mission_card_offset(bounds, *d.card_now, d.card_before, d.flat_before, float(target_w), float(target_h),
+                                                        d.config.native_aspect / d.aspect);
+        }
         // The front end's television frame, across the whole picture, and the
         // pixel its artwork ends short of the right side. A row up, it ended
         // one short of the bottom too, where the credits' names flickered by.

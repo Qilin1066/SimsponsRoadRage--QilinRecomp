@@ -2796,6 +2796,41 @@ int main(int argc, char** argv) {
         CHECK(share(under[0], under) == 1.0f && share(under[1], under) == 1.0f);
         const std::array<Rect, 2> failed = {{{190, 330, 50, 80}, {345, 530, 50, 80}}};  // a line across the middle, at the top
         CHECK(share(failed[0], failed) < 0);
+        // A mission's card and the arms that bring and take it, at 21:9: at rest
+        // they stay, and what the game has off its own screen is off this one.
+        {
+            const Rect card = {144, 579, 56, 440}, title = {200, 500, 70, 95};
+            CHECK(host::hud::mission_card(card, 720, 480) && host::hud::mission_card({-460, -25, 56, 440}, 720, 480) &&
+                  !host::hud::mission_card({0, 720, 0, 480}, 720, 480) && !host::hud::mission_card({180, 540, 56, 300}, 720, 480));
+            const float k = 0.761905f;
+            const auto at = [](const Rect& r, float x) { return Rect{r[0] + x, r[1] + x, r[2], r[3]}; };
+            const auto shown = [&](const Rect& r, const Rect& c, std::span<const Rect> before) {
+                const float x = host::hud::mission_card_offset(r, c, c, before, 720, 480, k);
+                return std::array{360 + (r[0] - 360) * k + x, 360 + (r[1] - 360) * k + x};
+            };
+            CHECK(host::hud::mission_card_offset(title, card, card, {}, 720, 480, k) == 0.0f);
+            CHECK(shown(at(card, 576), at(card, 576), {})[0] >= 720 && shown(at(card, -580), at(card, -580), {})[1] <= 0);
+            // The card and all on it go together.
+            CHECK(host::hud::mission_card_offset(at(title, 200), at(card, 200), card, {}, 720, 480, k) ==
+                  host::hud::mission_card_offset(at(card, 200), at(card, 200), card, {}, 720, 480, k));
+            // An arm's tiles: its shaft and the plate that holds the card, over its edge.
+            const std::array<Rect, 3> arm = {{{100, 153, 75, 201}, {153, 178, 75, 201}, {73, 99, 123, 185}}};
+            for (const float x : {0.0f, -90.0f, -178.0f}) {
+                const std::array<Rect, 4> now = {at(arm[0], x), at(arm[1], x), at(arm[2], x), title};
+                const float moved = host::hud::mission_card_offset(now[0], card, card, now, 720, 480, k);
+                for (size_t i = 1; i < 3; ++i) CHECK(host::hud::mission_card_offset(now[i], card, card, now, 720, 480, k) == moved);
+                CHECK(host::hud::mission_card_offset(title, card, card, now, 720, 480, k) == 0.0f);
+                CHECK(x == 0 ? std::fabs(moved) < 0.5f : moved < -40);
+                if (x == -178) CHECK(shown(now[1], card, now)[1] < 0.5f);
+            }
+            // The arm nearer than it was: its tiles still go together.
+            const std::array<Rect, 3> was = {at(arm[0], -40), at(arm[1], -40), at(arm[2], -40)};
+            for (size_t i = 1; i < 3; ++i)
+                CHECK(host::hud::mission_card_offset(at(arm[i], -31), card, card, was, 720, 480, k) ==
+                      host::hud::mission_card_offset(at(arm[0], -31), card, card, was, 720, 480, k));
+            const std::array<Rect, 2> other = {{{720, 772, 294, 420}, {772, 797, 294, 420}}};  // the one from the right, about to come
+            CHECK(shown(other[0], card, other)[0] > 719.5f);
+        }
         const std::array<Rect, 2> portrait = {{{123, 160, 38, 110}, {160, 185, 38, 110}}};
         for (const float k : {1.0f, 0.75f, 0.5f}) {
             const auto a = host::hud::corner_inset(portrait[0], portrait, 720, 480, k, 5, 5);
