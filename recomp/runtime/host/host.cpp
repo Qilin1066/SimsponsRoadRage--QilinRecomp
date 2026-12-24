@@ -3,6 +3,7 @@
 #include "clock.hpp"
 #include "stop_notice.hpp"
 #include "strf.hpp"
+#include "log.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -102,7 +103,7 @@ uint32_t contiguous(uint32_t bytes, uint32_t lowest, uint32_t highest, uint32_t 
 // console, with what's in use, since what follows may be a fault elsewhere.
 void out_of_memory(const char* what, uint32_t bytes) {
     const VirtualMemory& v = vm();
-    std::printf("qilin_run: %s: no room for %u bytes (%llu KB of contiguous memory, %llu KB of virtual memory committed, of %u KB)\n", what, bytes,
+    qilin::log_out("qilin_run: %s: no room for %u bytes (%llu KB of contiguous memory, %llu KB of virtual memory committed, of %u KB)\n", what, bytes,
                 static_cast<unsigned long long>(v.reserved_bytes() / 1024),
                 static_cast<unsigned long long>(virtual_memory().committed_bytes() / 1024), (v.hi() - v.lo()) / 1024);
     std::fflush(stdout);
@@ -442,10 +443,10 @@ void call_unlifted(Context& c, uint32_t target) {
     if (hle) {
         if (trace_hle()) [[unlikely]] {
             const Mem m{c.mem, c.mem_size};
-            std::fprintf(stderr, "hle %08X %s(%08X %08X %08X %08X %08X %08X)", ld32(m, c.esp, 0), hle->name,
+            qilin::log_error("hle %08X %s(%08X %08X %08X %08X %08X %08X)", ld32(m, c.esp, 0), hle->name,
                          host::arg(c, 0), host::arg(c, 1), host::arg(c, 2), host::arg(c, 3), host::arg(c, 4), host::arg(c, 5));
             hle->fn(c);
-            std::fprintf(stderr, " = %08X\n", c.eax);
+            qilin::log_error(" = %08X\n", c.eax);
             return;
         }
         hle->fn(c);
@@ -478,9 +479,9 @@ void mmio_write32(uint32_t addr, uint32_t value, uint32_t at) {
 [[noreturn]] void trap(uint32_t guest_addr, const char* why) {
     std::fflush(stdout);
     say_build_line(stderr);
-    std::fprintf(stderr, "qilin: stopped at %08X: %s\n", guest_addr, why);
+    qilin::log_error("qilin: stopped at %08X: %s\n", guest_addr, why);
     if (const Context* c = host::g_current) {
-        std::fprintf(stderr, "  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X\n", c->eax,
+        qilin::log_error("  eax %08X ecx %08X edx %08X ebx %08X esp %08X ebp %08X esi %08X edi %08X\n", c->eax,
                      c->ecx, c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
         // Which guest thread was running (the KPCR's CurrentThread, its
         // ETHREAD's UniqueThread): the number the log's "thread N started"
@@ -492,7 +493,7 @@ void mmio_write32(uint32_t addr, uint32_t value, uint32_t at) {
         };
         uint32_t thread = 0, id = 0;
         if (c->fs_base && word(c->fs_base + 0x28, thread) && thread && word(thread + 0x12C, id) && id)
-            std::fprintf(stderr, "  on guest thread %u\n", id);
+            qilin::log_error("  on guest thread %u\n", id);
     }
     std::fflush(stderr);
 #if defined(QILIN_IOS)

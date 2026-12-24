@@ -26,6 +26,7 @@
 #include "gfx.hpp"
 #include "path.hpp"
 #include "profile_redaction.hpp"
+#include "log.hpp"
 
 namespace qilin::gfx::capture {
 namespace {
@@ -103,7 +104,7 @@ struct State {
     ~State() {
         if (!log) return;
         std::fclose(log);
-        std::fprintf(stderr, "qilin: unfinished capture files remain in %s\n", qilin::utf8_path(dir).c_str());
+        qilin::log_error("qilin: unfinished capture files remain in %s\n", qilin::utf8_path(dir).c_str());
     }
 };
 State& state() {
@@ -124,7 +125,7 @@ bool begin(const std::filesystem::path& data_folder, uint32_t first, const std::
     s.dir = reserve_folder(parent);
     if (!s.dir.empty()) s.log = qilin::open_file(s.dir / "trace.txt", "w");
     if (!s.log) {
-        std::printf("qilin_run: can't write a capture to %s\n", qilin::utf8_path(s.dir.empty() ? parent : s.dir).c_str());
+        qilin::log_out("qilin_run: can't write a capture to %s\n", qilin::utf8_path(s.dir.empty() ? parent : s.dir).c_str());
         std::fflush(stdout);
         return false;
     }
@@ -180,7 +181,7 @@ std::optional<std::string> end_if_done(uint32_t swap) {
     const std::string where = qilin::utf8_path(archive_for(s.dir));
     std::string message = pack(s.dir) ? "Captured " + std::to_string(kFrames) + " frames to " + where
                                       : "Captured " + std::to_string(kFrames) + " frames to " + qilin::utf8_path(s.dir) + " (they couldn't be packed)";
-    std::printf("qilin_run: %s\n", message.c_str());
+    qilin::log_out("qilin_run: %s\n", message.c_str());
     std::fflush(stdout);
     return message;
 }
@@ -190,7 +191,7 @@ void abandon() {
     if (!s.log) return;
     std::fclose(s.log);
     s.log = nullptr;
-    std::fprintf(stderr, "qilin: unfinished capture files remain in %s\n", qilin::utf8_path(s.dir).c_str());
+    qilin::log_error("qilin: unfinished capture files remain in %s\n", qilin::utf8_path(s.dir).c_str());
 }
 
 bool pack(const std::filesystem::path& folder) {

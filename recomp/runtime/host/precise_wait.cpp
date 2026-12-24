@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "clock.hpp"
+#include "log.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -78,7 +79,7 @@ void run_above_background() {
     const char* e = std::getenv("QILIN_PRIORITY");
     if (e && std::strcmp(e, "normal") == 0) return;
     if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
-        std::fprintf(stderr, "qilin: the process's priority stays normal (error %lu)\n", (unsigned long)GetLastError());
+        qilin::log_error("qilin: the process's priority stays normal (error %lu)\n", (unsigned long)GetLastError());
 #endif
 }
 

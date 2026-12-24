@@ -1,4 +1,5 @@
 #include "audio_out.hpp"
+#include "log.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -124,7 +125,7 @@ bool AudioOut::open(bool auto_layout) {
     if (!audio_initialized_) {
         const std::lock_guard lock(audio_subsystem_mutex);
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-            if (!retrying_quietly_) std::printf("qilin_run: no sound (SDL: %s); still trying every second\n", SDL_GetError());
+            if (!retrying_quietly_) qilin::log_out("qilin_run: no sound (SDL: %s); still trying every second\n", SDL_GetError());
             retrying_quietly_ = true;
             return false;
         }
@@ -143,13 +144,13 @@ bool AudioOut::open(bool auto_layout) {
             rejected_device_id_ = id;
         }
         if (!try_default_first && !retrying_quietly_)
-            std::printf("qilin_run: the selected sound device (%s) is unavailable; trying the system's default\n",
+            qilin::log_out("qilin_run: the selected sound device (%s) is unavailable; trying the system's default\n",
                         device_.c_str());
     }
     if (!try_default_first && open_device(system_default, auto_layout)) return true;
     // With no device to play on (unplugged, or the sound service stopped),
     // the retries every second would log the same failure each time.
-    if (!retrying_quietly_) std::printf("qilin_run: no sound device yet; still trying every second\n");
+    if (!retrying_quietly_) qilin::log_out("qilin_run: no sound device yet; still trying every second\n");
     retrying_quietly_ = true;
     return false;
 }
@@ -178,7 +179,7 @@ SDL_AudioStream* AudioOut::make_stream(uint32_t id, bool auto_layout, uint32_t r
     spec.freq = int(rate);
     if (refuse_opens.load() > 0 && refuse_opens.fetch_sub(1) > 0) return nullptr;
     SDL_AudioStream* stream = SDL_OpenAudioDeviceStream(id, &spec, nullptr, nullptr);
-    if (!stream && !quiet) std::printf("qilin_run: can't open the playback device (%s)\n", SDL_GetError());
+    if (!stream && !quiet) qilin::log_out("qilin_run: can't open the playback device (%s)\n", SDL_GetError());
     return stream;
 }
 
@@ -186,7 +187,7 @@ bool AudioOut::adopt(SDL_AudioStream* stream, uint32_t id, uint32_t channels) {
     const std::vector<float> silence(size_t(target_frames_) * channels, 0.0f);
     if (!SDL_PutAudioStreamData(stream, silence.data(), int(silence.size() * sizeof(float))) ||
         !SDL_ResumeAudioStreamDevice(stream)) {
-        if (!retrying_quietly_) std::printf("qilin_run: can't start the playback device (%s)\n", SDL_GetError());
+        if (!retrying_quietly_) qilin::log_out("qilin_run: can't start the playback device (%s)\n", SDL_GetError());
         SDL_DestroyAudioStream(stream);
         return false;
     }
@@ -204,7 +205,7 @@ bool AudioOut::adopt(SDL_AudioStream* stream, uint32_t id, uint32_t channels) {
     if (!uses_default) rejected_device_id_ = 0;
     next_device_check_ = SDL_GetTicks() + kDeviceCheckMs;
     const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(stream_));
-    std::printf("qilin_run: sound: %u Hz, %u channels, to %s%s\n", rate_, channels, name ? name : "the default device",
+    qilin::log_out("qilin_run: sound: %u Hz, %u channels, to %s%s\n", rate_, channels, name ? name : "the default device",
                 uses_default ? " (the system's default: followed if it changes)" : " (as the settings say)");
     return true;
 }
@@ -300,7 +301,7 @@ void AudioOut::close_device() {
     stream_ = nullptr;
 }
 void AudioOut::failed() {
-    std::printf("qilin_run: sound output interrupted (%s); retrying in one second\n", SDL_GetError());
+    qilin::log_out("qilin_run: sound output interrupted (%s); retrying in one second\n", SDL_GetError());
     fallback_on_retry_ = selected_device_id_ != 0;
     if (selected_device_id_) rejected_device_id_ = selected_device_id_;
     close_device();
@@ -399,7 +400,7 @@ void AudioOut::push(const float* frames, uint32_t count) {
             grown_ms_ += kGrowMs;
             dries_ = 0;
             target_frames_ = std::max(rate_ * (kCushionMs + grown_ms_) / 1000, 1u);
-            std::printf("qilin_run: the sound device ran short; keeping %u ms of sound queued for it\n", kCushionMs + grown_ms_);
+            qilin::log_out("qilin_run: the sound device ran short; keeping %u ms of sound queued for it\n", kCushionMs + grown_ms_);
         }
     }
     flowing_ = true;

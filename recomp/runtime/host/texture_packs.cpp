@@ -20,6 +20,7 @@
 
 #include "../platform/file_store.hpp"
 #include "path.hpp"
+#include "log.hpp"
 
 namespace qilin::host {
 
@@ -319,21 +320,21 @@ bool TexturePacks::update() {
                         auto ignored = it->path();
                         if (ignored.lexically_relative(load_).generic_u8string() < at->second.lexically_relative(load_).generic_u8string())
                             std::swap(at->second, ignored);
-                        std::fprintf(stderr, "qilin: texture packs: using %s for %s; ignoring %s\n",
+                        qilin::log_error("qilin: texture packs: using %s for %s; ignoring %s\n",
                                      qilin::utf8_path(at->second).c_str(), name.c_str(), qilin::utf8_path(ignored).c_str());
                     }
                 }
-                if (ec) std::fprintf(stderr, "qilin: texture packs: can't read all of %s: %s\n", qilin::utf8_path(load_).c_str(), ec.message().c_str());
-                std::fprintf(stderr, "qilin: texture packs: %zu replacements in %s\n", index_.size(), qilin::utf8_path(load_).c_str());
+                if (ec) qilin::log_error("qilin: texture packs: can't read all of %s: %s\n", qilin::utf8_path(load_).c_str(), ec.message().c_str());
+                qilin::log_error("qilin: texture packs: %zu replacements in %s\n", index_.size(), qilin::utf8_path(load_).c_str());
             }
             if (!dump_.empty()) {
                 ec.clear();
                 std::filesystem::create_directories(dump_, ec);
                 if (ec) {
-                    std::fprintf(stderr, "qilin: texture packs: can't make %s: %s; not dumping\n", qilin::utf8_path(dump_).c_str(), ec.message().c_str());
+                    qilin::log_error("qilin: texture packs: can't make %s: %s; not dumping\n", qilin::utf8_path(dump_).c_str(), ec.message().c_str());
                     dump_.clear();
                 } else {
-                    std::fprintf(stderr, "qilin: texture packs: dumping the textures drawn to %s\n", qilin::utf8_path(dump_).c_str());
+                    qilin::log_error("qilin: texture packs: dumping the textures drawn to %s\n", qilin::utf8_path(dump_).c_str());
                 }
             }
             return true;
@@ -425,7 +426,7 @@ void TexturePacks::run() {
             // (A file already there is kept: a pack's author may have edited it in place.)
             const bool failed = save_new_png(job.file, job.width, job.height, job.pixels.data(), error) == NewPng::failed;
             if (failed)
-                std::fprintf(stderr, "qilin: texture packs: %s can't be written: %s\n", qilin::utf8_path(job.file).c_str(), error.c_str());
+                qilin::log_error("qilin: texture packs: %s can't be written: %s\n", qilin::utf8_path(job.file).c_str(), error.c_str());
             const size_t bytes = job.pixels.capacity() * sizeof(uint32_t);
             std::vector<uint32_t>().swap(job.pixels);
             const std::lock_guard lock(m_);
@@ -441,7 +442,7 @@ void TexturePacks::run() {
             if (!mip_chain(image->pixels, image->width, image->height, image->levels)) image->levels = 1;
         } else {
             // (Null: the game's own texture stays.)
-            std::fprintf(stderr, "qilin: texture packs: %s can't be read: %s; the game's own texture is drawn\n", qilin::utf8_path(job.file).c_str(),
+            qilin::log_error("qilin: texture packs: %s can't be read: %s; the game's own texture is drawn\n", qilin::utf8_path(job.file).c_str(),
                          error.c_str());
             image.reset();
         }

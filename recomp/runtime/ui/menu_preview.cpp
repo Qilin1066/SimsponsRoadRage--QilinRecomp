@@ -41,6 +41,7 @@
 #include "path.hpp"
 #include "settings.hpp"
 #include "window.hpp"
+#include "log.hpp"
 
 using namespace qilin;
 
@@ -149,7 +150,7 @@ int main(int argc, char** argv) {
                 unsigned frame = 0;
                 if (std::sscanf(one.c_str(), "%u:%d:%f:%f", &frame, &t.finger, &t.x, &t.y) != 4) {
                     if (std::sscanf(one.c_str(), "%u:%d:%7[a-z]", &frame, &t.finger, what) != 3) {
-                        std::fprintf(stderr, "qilin_menu_preview: --touch can't read \"%s\"\n", one.c_str());
+                        qilin::log_error("qilin_menu_preview: --touch can't read \"%s\"\n", one.c_str());
                         return 2;
                     }
                     t.what = what;
@@ -162,14 +163,14 @@ int main(int argc, char** argv) {
         else if (a == "--open-menu") open_menu = true;
         else if (a == "--hidden") hidden = true;
         else {
-            std::fprintf(stderr, "usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]\n"
+            qilin::log_error("usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]\n"
                                  "  [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S] [--press KEY,KEY,...] [--shot FILE.png]\n"
                                  "  [--phone] [--touch FRAME:FINGER:X:Y,...]\n");
             return 2;
         }
     }
     static platform::Settings settings = platform::load_settings(folder);
-    std::printf("qilin_menu_preview: settings in %s\n", qilin::utf8_path(platform::settings_file(folder)).c_str());
+    qilin::log_out("qilin_menu_preview: settings in %s\n", qilin::utf8_path(platform::settings_file(folder)).c_str());
 
     const float aspect = platform::aspect_ratio(settings, platform::Window::main_screen_aspect());
     std::string why;
@@ -177,7 +178,7 @@ int main(int argc, char** argv) {
         "The Simpsons: Road Rage", uint32_t(480.0f * (aspect > 0 ? aspect : 4.0f / 3.0f) + 0.5f), 480, settings.fullscreen, &why, hidden,
         folder / "window.txt");
     if (!window) {
-        std::fprintf(stderr, "qilin_menu_preview: no window: %s\n", why.c_str());
+        qilin::log_error("qilin_menu_preview: no window: %s\n", why.c_str());
         return 77;  // nothing to show it on: skipped, not failed
     }
     if (width > 0 && height > 0) {
@@ -201,10 +202,10 @@ int main(int argc, char** argv) {
     };
     std::unique_ptr<gfx::Renderer> renderer = gfx::Renderer::create(gc, &why);
     if (!renderer) {
-        std::fprintf(stderr, "qilin_menu_preview: can't start the renderer: %s\n", why.c_str());
+        qilin::log_error("qilin_menu_preview: can't start the renderer: %s\n", why.c_str());
         return frames >= 0 ? 77 : 3;  // a check on a machine without Vulkan: skipped, not failed
     }
-    std::printf("qilin_menu_preview: %s\n", renderer->device_name().c_str());
+    qilin::log_out("qilin_menu_preview: %s\n", renderer->device_name().c_str());
     auto shape = [&] {
         const float a = platform::aspect_ratio(settings, window->screen_aspect());
         return a > 0 ? a : 4.0f / 3.0f;
@@ -283,9 +284,9 @@ int main(int argc, char** argv) {
             // (What the frame before's fingers made.)
             if (const platform::PadState now = input.state(0); now != read) {
                 read = now;
-                std::printf("pad at frame %llu: connected %d buttons %02x analog", static_cast<unsigned long long>(frame), int(now.connected), unsigned(now.buttons));
-                for (const uint8_t v : now.analog) std::printf(" %u", unsigned(v));
-                std::printf(" sticks %d %d %d %d\n", now.thumbs[0], now.thumbs[1], now.thumbs[2], now.thumbs[3]);
+                qilin::log_out("pad at frame %llu: connected %d buttons %02x analog", static_cast<unsigned long long>(frame), int(now.connected), unsigned(now.buttons));
+                for (const uint8_t v : now.analog) qilin::log_out(" %u", unsigned(v));
+                qilin::log_out(" sticks %d %d %d %d\n", now.thumbs[0], now.thumbs[1], now.thumbs[2], now.thumbs[3]);
             }
         }
         draw_card(*renderer, frame);
@@ -295,7 +296,7 @@ int main(int argc, char** argv) {
             uint32_t pw = 0, ph = 0;
             window->pixel_size(&pw, &ph);
             if (!gfx::write_png(shot, renderer->read_presented(pw, ph, true))) {
-                std::fprintf(stderr, "qilin_menu_preview: can't write %s\n", shot.c_str());
+                qilin::log_error("qilin_menu_preview: can't write %s\n", shot.c_str());
                 return 5;
             }
         }
@@ -309,7 +310,7 @@ int main(int argc, char** argv) {
                                                 [&](const platform::Settings& s) { apply(*renderer, input, s, shape()); },
                                                 "The Simpsons: Road Rage", false, false, &input);
             if (!m->ok()) {
-                std::fprintf(stderr, "qilin_menu_preview: the menu can't draw on this window\n");
+                qilin::log_error("qilin_menu_preview: the menu can't draw on this window\n");
                 return 4;
             }
             menu = std::move(m);
@@ -322,9 +323,9 @@ int main(int argc, char** argv) {
     renderer->flush();
     if (menu && !touches.empty()) {
         static const char* const kShown[] = {"auto", "always", "off"};
-        std::printf("qilin_menu_preview: controls on the screen: %s; the menu is %s\n", kShown[size_t(platform::load_settings(folder).touch)],
+        qilin::log_out("qilin_menu_preview: controls on the screen: %s; the menu is %s\n", kShown[size_t(platform::load_settings(folder).touch)],
                     menu->open() ? "open" : "shut");
     }
-    std::printf("qilin_menu_preview: closed\n");
+    qilin::log_out("qilin_menu_preview: closed\n");
     return 0;
 }

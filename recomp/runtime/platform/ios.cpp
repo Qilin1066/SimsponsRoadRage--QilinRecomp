@@ -22,6 +22,7 @@
 
 #include "build_line.hpp"
 #include "path.hpp"
+#include "log.hpp"
 
 // Calls fn(arg) with the stack pointer at `top` (rounded down to 16 bytes),
 // and puts the caller's back after it. The frame pointer chain runs on into
@@ -58,7 +59,7 @@ constexpr const char* kPreviousLog = "log-previous.txt";
 char g_last_stop_file[1024] = "";  // its path, made at the start: keep_stop may run in a fault handler
 
 [[noreturn]] void die(const char* what) {
-    std::fprintf(stderr, "qilin_run: %s\n", what);
+    qilin::log_error("qilin_run: %s\n", what);
     std::fflush(nullptr);
     show_fatal(what);
     std::_Exit(70);
@@ -78,7 +79,7 @@ void leave_out_of_backup(const std::filesystem::path& folder) {
                                                                  CFIndex(path.size()), true);
     if (!url) return;
     if (!CFURLSetResourcePropertyForKey(url, kCFURLIsExcludedFromBackupKey, kCFBooleanTrue, nullptr))
-        std::fprintf(stderr, "qilin_run: the disc folder stays in the device's backup\n");
+        qilin::log_error("qilin_run: the disc folder stays in the device's backup\n");
     CFRelease(url);
 }
 }  // namespace
@@ -135,7 +136,7 @@ void start(std::string_view title, const std::filesystem::path& data) {
     setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "0", 0);
 #endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
-        std::fprintf(stderr, "qilin_run: SDL can't start: %s\n", SDL_GetError());
+        qilin::log_error("qilin_run: SDL can't start: %s\n", SDL_GetError());
         std::_Exit(70);
     }
     std::error_code ec;
@@ -184,14 +185,14 @@ void start(std::string_view title, const std::filesystem::path& data) {
 }
 
 void tell(const char* title, const char* text) {
-    std::fprintf(stderr, "qilin_run: %s: %s\n", title, text);
+    qilin::log_error("qilin_run: %s: %s\n", title, text);
     if (self_test()) return;
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, title, text, nullptr))
-        std::fprintf(stderr, "qilin_run: can't show the message: %s\n", SDL_GetError());
+        qilin::log_error("qilin_run: can't show the message: %s\n", SDL_GetError());
 }
 
 bool ask(const char* title, const char* text, const char* yes, const char* no) {
-    std::fprintf(stderr, "qilin_run: %s: %s\n", title, text);
+    qilin::log_error("qilin_run: %s: %s\n", title, text);
     if (self_test()) return false;
     const SDL_MessageBoxButtonData buttons[] = {
         {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, yes},
@@ -205,7 +206,7 @@ bool ask(const char* title, const char* text, const char* yes, const char* no) {
     box.buttons = buttons;
     int pressed = 0;
     if (!SDL_ShowMessageBox(&box, &pressed)) {
-        std::fprintf(stderr, "qilin_run: can't show the message: %s\n", SDL_GetError());
+        qilin::log_error("qilin_run: can't show the message: %s\n", SDL_GetError());
         return false;
     }
     return pressed == 1;
@@ -239,7 +240,7 @@ void show_fatal(const char* message) {
     if (g_build_line_size) text += std::string("\n\n") + g_build_line;  // which build (build_line.hpp)
     const std::string title = g_title + " stopped";
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr))
-        std::fprintf(stderr, "qilin_run: can't show the message: %s\n", SDL_GetError());
+        qilin::log_error("qilin_run: can't show the message: %s\n", SDL_GetError());
 }
 
 int run_on_big_stack(int (*body)(void*), void* arg, size_t bytes) {
@@ -254,7 +255,7 @@ int run_on_big_stack(int (*body)(void*), void* arg, size_t bytes) {
 
 namespace {
 void say_where(const char* what) {
-    std::fprintf(stderr, "QILIN_IOS_SELFTEST: ended by %s\n", what);
+    qilin::log_error("QILIN_IOS_SELFTEST: ended by %s\n", what);
     void* frames[64];
     const int n = backtrace(frames, 64);
     backtrace_symbols_fd(frames, n, 2);

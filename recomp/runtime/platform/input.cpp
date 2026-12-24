@@ -1,6 +1,7 @@
 #include "input.hpp"
 
 #include "file_store.hpp"
+#include "log.hpp"
 
 #include <cmath>
 #include <SDL3/SDL.h>
@@ -82,10 +83,10 @@ struct XInputApi {
         if (present[slot] != was) sent_any[slot] = false;  // (a controller plugged in has its motors at rest)
         if (present[slot] && !said[slot]) {
             said[slot] = true;
-            std::printf("qilin_run: controller %u: Windows' XInput slot %u, read directly (SDL didn't list it)\n", slot + 1, slot + 1);
+            qilin::log_out("qilin_run: controller %u: Windows' XInput slot %u, read directly (SDL didn't list it)\n", slot + 1, slot + 1);
         } else if (was && !present[slot]) {
             said[slot] = false;
-            std::printf("qilin_run: controller %u removed\n", slot + 1);
+            qilin::log_out("qilin_run: controller %u removed\n", slot + 1);
         }
         return present[slot];
     }
@@ -206,7 +207,7 @@ bool Input::start() {
     // second screen or a overlay doesn't stop the game seeing them.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
-        std::printf("qilin_run: no controllers (SDL: %s); the keyboard is controller 1\n", SDL_GetError());
+        qilin::log_out("qilin_run: no controllers (SDL: %s); the keyboard is controller 1\n", SDL_GetError());
         return false;
     }
     started_ = true;
@@ -217,15 +218,15 @@ bool Input::start() {
     // that follow for them change nothing (attach skips a known id).
     int count = 0;
     SDL_JoystickID* sticks = SDL_GetJoysticks(&count);
-    if (count == 0) std::printf("qilin_run: no controllers connected (one plugged in later is picked up); the keyboard is controller 1\n");
+    if (count == 0) qilin::log_out("qilin_run: no controllers connected (one plugged in later is picked up); the keyboard is controller 1\n");
 #ifdef _WIN32
     if (count == 0) {
         // What Windows itself reports, so the log says where a controller went missing.
         uint32_t seen = 0;
         XiState st{};
         for (uint32_t slot = 0; slot < 4; ++slot) seen += xinput().read(slot, &st) ? 1 : 0;
-        if (!xinput().get_state) std::printf("qilin_run: Windows' XInput couldn't be loaded either\n");
-        else if (!seen) std::printf("qilin_run: Windows' XInput reports no controller in any of its four slots\n");
+        if (!xinput().get_state) qilin::log_out("qilin_run: Windows' XInput couldn't be loaded either\n");
+        else if (!seen) qilin::log_out("qilin_run: Windows' XInput reports no controller in any of its four slots\n");
     }
 #endif
     for (int k = 0; k < count; ++k) {
@@ -248,7 +249,7 @@ bool Input::start() {
             if (access(("/dev/input/" + pad.event).c_str(), R_OK) != 0 && errno == EACCES && std::ranges::find(refused, pad.name) == refused.end())
                 refused.push_back(pad.name);
         for (const std::string& name : refused)
-            std::printf("qilin_run: %s is connected, but this account may not read it, so it isn't used; the steam-devices package (or your "
+            qilin::log_out("qilin_run: %s is connected, but this account may not read it, so it isn't used; the steam-devices package (or your "
                         "distribution's udev rules for controllers) allows it\n", name.c_str());
     }
 #endif
@@ -261,7 +262,7 @@ void Input::say_unknown(uint32_t id) {
     if (std::ranges::find(unknown_, id) != unknown_.end()) return;
     unknown_.push_back(id);
     const char* name = SDL_GetJoystickNameForID(SDL_JoystickID(id));
-    std::printf("qilin_run: %s isn't known to SDL as a gamepad (no mapping), so it isn't used; a gamecontrollerdb.txt with its mapping, "
+    qilin::log_out("qilin_run: %s isn't known to SDL as a gamepad (no mapping), so it isn't used; a gamecontrollerdb.txt with its mapping, "
                 "in the data folder, makes it one\n", name ? name : "a joystick");
 }
 
@@ -272,12 +273,12 @@ int Input::add_mappings(const std::filesystem::path& file) {
     // (Read here: SDL's own reading of a path takes it in the system's code
     // page on Windows, and a data folder outside it wasn't found.)
     if (!read_file(file, text)) {
-        std::printf("qilin_run: gamecontrollerdb.txt can't be read\n");
+        qilin::log_out("qilin_run: gamecontrollerdb.txt can't be read\n");
         return -1;
     }
     const int n = SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(text.data(), text.size()), true);
-    if (n < 0) std::printf("qilin_run: gamecontrollerdb.txt can't be read (SDL: %s)\n", SDL_GetError());
-    else std::printf("qilin_run: gamecontrollerdb.txt: %d controller mappings for this system\n", n);
+    if (n < 0) qilin::log_out("qilin_run: gamecontrollerdb.txt can't be read (SDL: %s)\n", SDL_GetError());
+    else qilin::log_out("qilin_run: gamecontrollerdb.txt: %d controller mappings for this system\n", n);
     // A joystick it has made a gamepad is taken now (SDL says so with a
     // remap, not an addition, for one already there).
     int count = 0;
@@ -307,7 +308,7 @@ void Input::attach(uint32_t id) {
 #endif
         p.pad = SDL_OpenGamepad(SDL_JoystickID(id));
         if (!p.pad) {
-            std::printf("qilin_run: can't open a controller: %s\n", SDL_GetError());
+            qilin::log_out("qilin_run: can't open a controller: %s\n", SDL_GetError());
             return;
         }
 #ifdef _WIN32
@@ -323,14 +324,14 @@ void Input::attach(uint32_t id) {
         apply_rumble(n);
         SDL_SetGamepadPlayerIndex(p.pad, int(n));  // the player light, where the controller has one
         const char* name = SDL_GetGamepadName(p.pad);
-        std::printf("qilin_run: controller %u: %s\n", n + 1, name ? name : "(unnamed)");
+        qilin::log_out("qilin_run: controller %u: %s\n", n + 1, name ? name : "(unnamed)");
         return;
     }
     // Said once a controller: SDL announces each twice (as a joystick and a
     // gamepad), and every removal looks again for one to take the vacancy.
     if (std::ranges::find(unused_, id) == unused_.end()) {
         unused_.push_back(id);
-        std::printf("qilin_run: a fifth controller isn't used (the Xbox has four ports)\n");
+        qilin::log_out("qilin_run: a fifth controller isn't used (the Xbox has four ports)\n");
     }
 }
 
@@ -344,7 +345,7 @@ void Input::detach(uint32_t id) {
         const uint16_t left = p.left, right = p.right;
         p = Port{};
         if (!n) p.left = left, p.right = right;  // what the game still asks of port 1 (attach)
-        std::printf("qilin_run: controller %u removed\n", n + 1);
+        qilin::log_out("qilin_run: controller %u removed\n", n + 1);
         // A pad ignored while all four ports were occupied can now take the
         // vacancy. Existing pads keep their ports; no replug is required.
         int count = 0;
@@ -588,7 +589,7 @@ void Input::set_keys(const std::vector<std::string> (&names)[kControlCount]) {
             // repeated this line in the log dozens of times.
             static std::set<std::pair<std::string, uint32_t>> said;
             if (said.emplace(n, c).second)
-                std::printf("qilin_run: no key is called \"%s\" (for %s): it does nothing\n", n.c_str(), control_label(Control(c)));
+                qilin::log_out("qilin_run: no key is called \"%s\" (for %s): it does nothing\n", n.c_str(), control_label(Control(c)));
         }
     }
 }

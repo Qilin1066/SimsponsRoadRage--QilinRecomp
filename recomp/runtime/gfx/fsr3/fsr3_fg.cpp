@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "fsr3_spirv_types.hpp"
+#include "log.hpp"
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
@@ -293,7 +294,7 @@ struct Context {
 bool ok(VkResult r, const char* what, std::string* why = nullptr) {
     if (r == VK_SUCCESS) return true;
     if (why) *why = std::string(what) + " failed (" + std::to_string(int(r)) + ")";
-    else std::fprintf(stderr, "FSR 3 frame generation: %s failed (%d)\n", what, int(r));
+    else qilin::log_error("FSR 3 frame generation: %s failed (%d)\n", what, int(r));
     return false;
 }
 
@@ -571,7 +572,7 @@ void dispatch(PassId id, const Bindings& t, uint32_t x, uint32_t y, uint32_t z =
         if (kind == FSR3_UNIFORM) {
             const auto cb = t.cb.find(name);
             if (cb == t.cb.end()) {
-                std::fprintf(stderr, "FSR 3 frame generation: no constant buffer %s\n", c.names[i]);
+                qilin::log_error("FSR 3 frame generation: no constant buffer %s\n", c.names[i]);
                 g.failed = true;
                 return;
             }

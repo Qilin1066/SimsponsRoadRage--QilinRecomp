@@ -2,6 +2,7 @@
 
 #include "file_store.hpp"
 #include "input.hpp"
+#include "log.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -133,7 +134,7 @@ bool SDLCALL on_away_event(void*, SDL_Event* e) {
     if (e->type != SDL_EVENT_DID_ENTER_BACKGROUND && e->type != SDL_EVENT_DID_ENTER_FOREGROUND) return true;
     const bool away = e->type == SDL_EVENT_DID_ENTER_BACKGROUND;
     if (away) g_left.store(true);
-    std::printf("qilin_run: the app is %s\n", away ? "in the background: the game is paused" : "in front again: the game goes on");
+    qilin::log_out("qilin_run: the app is %s\n", away ? "in the background: the game is paused" : "in front again: the game goes on");
     std::fflush(stdout);
     if (const auto action = g_away.load()) action(away);
     return true;
@@ -150,7 +151,7 @@ bool SDLCALL on_app_event(void*, SDL_Event* e) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
         g_left.store(true);
         if (!g_background.exchange(true)) {
-            std::printf("qilin_run: the app is in the background: the game is paused\n");
+            qilin::log_out("qilin_run: the app is in the background: the game is paused\n");
             std::fflush(stdout);
         }
         break;
@@ -167,7 +168,7 @@ bool SDLCALL on_app_event(void*, SDL_Event* e) {
     }
     case SDL_EVENT_DID_ENTER_FOREGROUND:
         if (g_background.exchange(false)) {
-            std::printf("qilin_run: the app is in front again: the game goes on\n");
+            qilin::log_out("qilin_run: the app is in front again: the game goes on\n");
             std::fflush(stdout);
         }
         break;
@@ -359,7 +360,7 @@ void Window::apply_fullscreen(bool on) {
     if (!on) return;  // (the whole screen, always: the navigation bar laid over the game windowed)
 #endif
     if (on != fullscreen() && !SDL_SetWindowFullscreen(window_, on)) {
-        std::printf("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());
+        qilin::log_out("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());
         std::fflush(stdout);
         return;
     }
@@ -431,7 +432,7 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
         case SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED:
             if (!e.adevice.recording) {
                 const char* name = SDL_GetAudioDeviceName(e.adevice.which);
-                std::printf("qilin_run: sound device %s: %s\n",
+                qilin::log_out("qilin_run: sound device %s: %s\n",
                             e.type == SDL_EVENT_AUDIO_DEVICE_ADDED     ? "added"
                             : e.type == SDL_EVENT_AUDIO_DEVICE_REMOVED ? "removed"
                                                                        : "format changed",
@@ -513,7 +514,7 @@ void Window::note_place() {
     const bool opened = !std::exchange(place_kept_, true) && !(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED));
     if (!opened && !atomic_write(place_file_, place_text(now)) && !place_failed_) {
         place_failed_ = true;
-        std::printf("qilin_run: the window's place can't be kept in the data folder: the next start opens it as before\n");
+        qilin::log_out("qilin_run: the window's place can't be kept in the data folder: the next start opens it as before\n");
         std::fflush(stdout);
     }
 }

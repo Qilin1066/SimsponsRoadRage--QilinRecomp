@@ -45,6 +45,7 @@
 #include "host.hpp"
 #include "strf.hpp"
 #include "time.hpp"
+#include "log.hpp"
 
 namespace qilin::rt {
 void preempt();
@@ -103,7 +104,7 @@ void start_host_thread(F body) {
     pthread_attr_destroy(&attr);
     if (r != 0) {
         delete fn;
-        std::fprintf(stderr, "qilin_run: can't start a thread (%s)\n", std::strerror(r));
+        qilin::log_error("qilin_run: can't start a thread (%s)\n", std::strerror(r));
         std::fflush(nullptr);
         std::abort();
     }
@@ -850,7 +851,7 @@ void ps_create_system_thread_ex(rt::Context& c) {
         s().threads.push_back(std::move(t));
         if (!tp->suspend) make_ready(tp);
     }
-    std::printf("qilin_run: thread %u started (%08X, priority %d)\n", tp->id, system ? start : routine, tp->priority);
+    qilin::log_out("qilin_run: thread %u started (%08X, priority %d)\n", tp->id, system ? start : routine, tp->priority);
     std::fflush(stdout);
     st(c, phandle, new_handle(ethread));
     if (pid) st(c, pid, tp->id);
@@ -1840,7 +1841,7 @@ void register_kernel_sched() {
     for (const Fn& f : kFns) {
         const KernelExport* e = kernel_export(f.name);
         if (!e || e->arg_bytes != f.arg_bytes) {
-            std::fprintf(stderr, "qilin: kernel export %s: argument size mismatch\n", f.name);
+            qilin::log_error("qilin: kernel export %s: argument size mismatch\n", f.name);
             std::exit(3);
         }
         register_hle(kernel_addr(e->ordinal), e->name, f.fn);

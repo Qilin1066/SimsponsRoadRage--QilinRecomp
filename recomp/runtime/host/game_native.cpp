@@ -12,6 +12,7 @@
 #include "hit_and_run_usa_build.hpp"
 #include "scarface_build.hpp"
 #include "xapi_startup.hpp"
+#include "log.hpp"
 
 namespace qilin::host {
 namespace {
@@ -27,7 +28,7 @@ void output_debug_string_a(rt::Context& c) {
         text += ch;
     }
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
-    std::fprintf(stderr, "[guest] %s\n", text.c_str());
+    qilin::log_error("[guest] %s\n", text.c_str());
     ret(c, c.eax, 4);
 }
 

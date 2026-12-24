@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <cstdarg>
 #include <cstdio>
 #include <string>
 
@@ -33,6 +34,7 @@
 #include "car_steps.hpp"
 #include "clock.hpp"
 #include "crypto.hpp"
+#include "log.hpp"
 #include "path.hpp"
 #include "sched.hpp"
 #include "surface_memory.hpp"
@@ -1220,6 +1222,28 @@ int main(int argc, char** argv) {
 
     }
 
+    // A line of the log is whole at any length.
+    {
+        const std::filesystem::path path = scratch() / "qilin_host_tests_log.txt";
+        std::FILE* f = qilin::open_file(path, "wb");
+        CHECK(f != nullptr);
+        const auto log = [&](const char* format, ...) {
+            va_list arguments;
+            va_start(arguments, format);
+            qilin::log_whole(f, format, arguments);
+            va_end(arguments);
+        };
+        const std::string edge(1023, 'e'), longer(3000, 'l');
+        log("%s %d\n", "short", 7);
+        log("%s", edge.c_str());
+        log("%s%c", edge.c_str(), '\n');
+        log("%s|%u\n", longer.c_str(), 9u);
+        std::fclose(f);
+        std::ifstream in(path, std::ios::binary);
+        CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "short 7\n" + edge + edge + "\n" + longer + "|9\n");
+        in.close();
+        std::filesystem::remove(path);
+    }
     // A run that ended partway through a save (its handles dropped here, as a
     // crash or a power cut drops them): the next start puts the save back if
     // it is cut off, and only then. In a data folder so long that the save

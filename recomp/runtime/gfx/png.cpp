@@ -20,6 +20,7 @@
 
 #include "gfx.hpp"
 #include "path.hpp"
+#include "log.hpp"
 
 namespace qilin::gfx {
 namespace {
@@ -542,7 +543,7 @@ private:
             queue_.pop_front();
             busy_ = true;
             lock.unlock();
-            if (!write_png(path, image)) std::fprintf(stderr, "qilin: can't write %s\n", path.c_str());
+            if (!write_png(path, image)) qilin::log_error("qilin: can't write %s\n", path.c_str());
             lock.lock();
             queued_bytes_ -= image.rgba.size();
             busy_ = false;

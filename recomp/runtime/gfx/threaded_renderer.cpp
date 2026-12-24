@@ -24,6 +24,7 @@
 #include "nv2a_shaders.hpp"
 #include "texture.hpp"
 #include "vsh.hpp"
+#include "log.hpp"
 
 #include <algorithm>
 #include <array>
@@ -590,7 +591,7 @@ private:
     void print_stats_locked() {
         std::string why;
         for (const auto& [name, n] : waits_) why += " " + std::string(name) + " " + std::to_string(n);
-        std::fprintf(stderr, "qilin: render thread: %llu presents, the game's thread waited for it to be idle %s\n",
+        qilin::log_error("qilin: render thread: %llu presents, the game's thread waited for it to be idle %s\n",
                      (unsigned long long)presents_queued_, why.empty() ? "never" : ("for" + why).c_str());
     }
 

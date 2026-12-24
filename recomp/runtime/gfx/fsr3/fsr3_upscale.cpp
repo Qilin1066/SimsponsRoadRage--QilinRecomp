@@ -24,6 +24,7 @@
 
 #include "../fsr/fsr_constants.hpp"
 #include "fsr3_spirv_types.hpp"
+#include "log.hpp"
 
 // Vulkan structures are zero-initialised by naming only their sType
 // (VkFoo f{VK_STRUCTURE_TYPE_FOO}), which -Wextra would flag in GCC and Clang.
@@ -338,7 +339,7 @@ State g;
 constexpr VkDeviceSize kLutOffset = kRing * kCbBlocks * kCbSlot;
 
 void say(const char* what, VkResult r) {
-    std::fprintf(stderr, "qilin: FSR 3: %s failed (VkResult %d)\n", what, int(r));
+    qilin::log_error("qilin: FSR 3: %s failed (VkResult %d)\n", what, int(r));
 }
 
 uint32_t memory_type(uint32_t allowed, VkMemoryPropertyFlags wanted) {
@@ -514,7 +515,7 @@ bool make_variant(bool hdr) {
             for (const Name& n : kNames)
                 if (n.name == name) found = &n;
             if (!found || b.set >= kMaxSets || descriptor_type(b.kind) == VK_DESCRIPTOR_TYPE_MAX_ENUM) {
-                std::fprintf(stderr, "qilin: FSR 3: a pass names %.*s, which isn't known\n", int(name.size()), name.data());
+                qilin::log_error("qilin: FSR 3: a pass names %.*s, which isn't known\n", int(name.size()), name.data());
                 return false;
             }
             pl.srcs.push_back(found->src);
