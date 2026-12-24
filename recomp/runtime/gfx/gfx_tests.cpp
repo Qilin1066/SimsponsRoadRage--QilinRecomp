@@ -344,6 +344,19 @@ void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
     r.set_render_target(0, gfx::Renderer::kDeviceDepth);
     r.clear(nullptr, 0, gfx::kClearDepth | gfx::kClearStencil, black, .1f, 1);
     d.depth_test = true; check(cs, 0, 0, 0, 0);
+    // A depth bias counts in every command buffer: each reading ends one, and
+    // the next begins with a draw that has none, then has the bias the last
+    // command buffer had. Without it the second triangle, at the first one's
+    // depth, isn't nearer and isn't drawn.
+    d.depth_test = d.depth_write = true; d.depth_compare = gfx::Compare::Less;
+    for (int frame = 0; frame < 3; ++frame) {
+        r.clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, black, 1, 0);
+        front0[0] = 1; front0[1] = 0; d.depth_bias = 0; draw(cs);
+        front0[0] = 0; front0[1] = 1; d.depth_bias = -64; draw(cs);
+        CHECK(pixel_is(r.read_back_buffer(), 5, 5, 0, 255, 0, 255));
+    }
+    front0[0] = 1; front0[1] = 0; d.depth_bias = 0; d.depth_write = false; d.depth_compare = gfx::Compare::LessEqual;
+    r.clear(nullptr, 0, gfx::kClearDepth, black, .1f, 1);
     r.set_render_target(0, 0); check(cs, 255, 0, 0, 255);
     const auto depth = r.create_depth_target(cfg.width, cfg.height);
     r.set_render_target(0, depth);

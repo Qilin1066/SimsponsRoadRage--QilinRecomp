@@ -6309,6 +6309,9 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     }
     if (bind) ++counts_.vertex_bind_draws;
     while (bind) {
+        // No bias either: a command buffer begins with none of the last one's
+        // state, and its first draw may have no bias to set (NaN equals none).
+        was.bias = was.slope = std::numeric_limits<float>::quiet_NaN();
         const uint32_t lo = uint32_t(std::countr_zero(bind)), n = uint32_t(std::countr_one(bind >> lo));
         vkCmdBindVertexBuffers(cmd_, lo, n, r.buffers + lo, r.offsets + lo);
         std::copy(r.buffers + lo, r.buffers + lo + n, was.buffers + lo);
