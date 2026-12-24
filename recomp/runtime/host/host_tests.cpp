@@ -2811,6 +2811,15 @@ int main(int argc, char** argv) {
             }
             CHECK(changes <= 61);
         }
+        // A held button's work: at once, then 60 times a second at most, also after a long wait.
+        for (const double rate : {60.0, 144.0, 240.0, 1000.0}) {
+            host::FrameApart held;
+            CHECK(held.due(3.0) && held.due(5.0));
+            CHECK(!held.due(5.004) && !held.due(5.012));
+            int due = 0;
+            for (int i = 0; i < int(rate); ++i) due += held.due(9.0 + i / rate);
+            CHECK(std::abs(due - 60) <= 1);
+        }
         host::HeldAnswer skids;
         CHECK(skids.told(0.5f, false, 5.0) == 0.5f);  // the first is told at once
         CHECK(skids.told(0.0f, false, 5.002) == 0.5f && skids.told(0.0f, true, 5.016) == 0.0f);

@@ -29,6 +29,22 @@ private:
     bool started_ = false, due_ = true;
 };
 
+// The same for one thing done again on every frame while a button is held: the
+// first at once, and those after it no closer together than the console's.
+class FrameApart {
+public:
+    bool due(double now) {
+        const double since = now - last_;
+        if (since < kFrame - 0.002) return false;
+        last_ = since < 2 * kFrame ? last_ + kFrame : now;
+        return true;
+    }
+
+private:
+    static constexpr double kFrame = 1.0 / 60.0;
+    double last_ = -1.0;
+};
+
 // What the game works out anew each frame, told no more often than the
 // console could: the last answer stands until a frame that is due (above).
 // One not asked for lately is told at once.

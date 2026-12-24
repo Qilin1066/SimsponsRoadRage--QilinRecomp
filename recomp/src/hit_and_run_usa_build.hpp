@@ -41,6 +41,9 @@ inline constexpr uint32_t kFixedCameraPace = 0x038370, kFixedCameraPaceReturn = 
 inline constexpr uint32_t kSoundVolume = 0x0D0780, kClipServiced = 0x0D1000, kStreamServiced = 0x0D1180;
 // How much a car skids, as the sounds of its engine and tyres ask each frame.
 inline constexpr uint32_t kSkidHeard = 0x0F8650;
+// A rail camera's step along its rail towards the player (its stride at +0x344),
+// the cheat that makes cars jump, and the traffic hearing the player's horn.
+inline constexpr uint32_t kRailStep = 0x035E50, kCheatJump = 0x0F7D60, kTrafficEvent = 0x10EB20;
 inline constexpr uint32_t kJumpMove = 0x01E380;
 inline constexpr uint32_t kPropRest = 0x0ABA10, kCarRest = 0x0F7ED0, kCarParked = 0x0FB070, kCarFrame = 0x0FC540;
 // Where the world layer's calls of the three functions above return to.

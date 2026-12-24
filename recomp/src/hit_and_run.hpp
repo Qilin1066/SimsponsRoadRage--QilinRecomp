@@ -121,10 +121,11 @@ inline Conventions conventions() {
     c.before_entry = {kCameraSetFov, kCameraApply, kViewBegin, kViewEnd, kWorldSceneVisibility, kCarSmoke, kGagSmoke,
                       kFrameUpdate, kParticlesMove, kSparks, kCoinPull, kCoinThrown, kCoinsDrawn, kCarKnock, kEngineRevs, kCarDrawn,
                       kReversing, kLensFlareDrawn, kJumpMove, kPropRest, kCarRest, kCarParked, kCarFrame,
-                      kSoundVolume, kClipServiced, kStreamServiced, kFixedCameraPace, kSkidHeard};
+                      kSoundVolume, kClipServiced, kStreamServiced, kFixedCameraPace, kSkidHeard,
+                      kRailStep, kCheatJump, kTrafficEvent};
     c.after_return = {kCameraSetFov, kCameraApply, kWorldSceneVisibility, kParticlesMove, kCoinPull, kEngineRevs, kCarDrawn,
                       kReversing, kLensFlareDrawn, kJumpMove, kPropRest, kCarRest, kCarParked, kCarFrame,
-                      kSoundVolume, kClipServiced, kStreamServiced, kFixedCameraPace, kSkidHeard};
+                      kSoundVolume, kClipServiced, kStreamServiced, kFixedCameraPace, kSkidHeard, kRailStep};
     constexpr uint8_t ZF = 8;
     // The x87 argument readers return non-finite status in ZF. The
     // enclosing CRT functions call shared bodies which consume it.

@@ -390,7 +390,7 @@ struct Lent {
         at = {};
     }
 };
-Lent engine, rest;
+Lent engine, rest, rail;
 
 // The engine's revs, which its sound follows, rise by +0x26C and fall by
 // +0x270 once an update of the car.
@@ -553,6 +553,35 @@ void hit_and_run_camera_blended(rt::Context& c) {
     if (share > 0.0f && pace > 0.0) pace = (whole_ms(share * float(pace), blend_rest) + 0.5f) / share;
 }
 
+// A rail camera out of the player's reach goes a quarter of a stretch of its
+// rail towards the player each frame: from the rail's start, where a camera
+// begins, it came along four times as fast at 240 frames a second.
+constexpr uint32_t kRailStride = 0x344;
+void hit_and_run_rail_step(rt::Context& c) {
+    const float part = hit_and_run_frame_part();
+    if (part == 1.0f) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    rail.lend(m, 0, c.ecx + kRailStride, f32(m, c.ecx + kRailStride) * part);
+}
+
+// The cheat that makes cars jump pushes the car up (by the argument, how far
+// the horn's button is down) each frame until all its wheels are off the
+// ground: shorter frames got in more pushes, and a jump far higher.
+void hit_and_run_cheat_jump(rt::Context& c) {
+    static FrameApart pushes;
+    if (hit_and_run_frame_part() != 1.0f && !pushes.due(hit_and_run_seconds())) rt::st32(rt::Mem{c.mem, c.mem_size}, c.esp + 4, 0, 0);
+}
+
+// While the player's horn sounds, each car near it has one chance in ten each
+// frame to answer. The event is the first argument; 0 is none of the traffic's.
+constexpr uint32_t kHornEvent = 0xE7;
+void hit_and_run_traffic_event(rt::Context& c) {
+    static FrameApart rolls;
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.esp + 4, 0) != kHornEvent || hit_and_run_frame_part() == 1.0f) return;
+    if (!rolls.due(hit_and_run_seconds())) rt::st32(m, c.esp + 4, 0, 0);
+}
+
 void yield_for_dark_summit_opening(rt::Context& c) {
     if (!clock::is_virtual()) return;
     const rt::Mem m{c.mem, c.mem_size};
@@ -625,6 +654,8 @@ void after_return(Context& c, uint32_t fn) {
         case hit_and_run_usa::kClipServiced:
         case hit_and_run::kStreamServiced: return host::hit_and_run_sound_faded(c);
         case hit_and_run::kSoundVolume: return host::sound_volume_asked ? host::hit_and_run_sound_volume_set(c) : host::hit_and_run_sound_faded(c);
+        case hit_and_run::kRailStep:
+        case hit_and_run_usa::kRailStep: return host::rail.take_back({c.mem, c.mem_size});
         case hit_and_run::kPropRest:
         case hit_and_run_usa::kPropRest:
         case hit_and_run::kCarRest:
@@ -707,6 +738,12 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run::kSoundVolume:
             host::sound_volume_asked = rt::ld32(rt::Mem{c.mem, c.mem_size}, c.esp, 0) == hit_and_run::kSoundVolumeReturn;
             return host::sound_volume_asked ? host::hit_and_run_sound_volume(c) : host::hit_and_run_sound_serviced(c);
+        case hit_and_run::kRailStep:
+        case hit_and_run_usa::kRailStep: return host::hit_and_run_rail_step(c);
+        case hit_and_run::kCheatJump:
+        case hit_and_run_usa::kCheatJump: return host::hit_and_run_cheat_jump(c);
+        case hit_and_run::kTrafficEvent:
+        case hit_and_run_usa::kTrafficEvent: return host::hit_and_run_traffic_event(c);
         case hit_and_run::kPropRest:
         case hit_and_run_usa::kPropRest:
         case hit_and_run::kCarRest:
