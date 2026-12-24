@@ -284,6 +284,25 @@ int main(int argc, char** argv) {
         CHECK(std::fabs(bob(240) / bob(60) - 1.0) < 0.1);
         CHECK(steps::way_missing(15) == 0.0f && steps::way_missing(17) == 0.0f && steps::way_missing(0) == 0.0f && std::fabs(steps::way_missing(4) - 3.1708f) < 1e-3f);
         CHECK(steps::mark_due(100, 85, 15) && steps::mark_due(100, 100, 16) && steps::mark_due(4, 90000, 4) && !steps::mark_due(100, 92, 8));
+        // An emitter by the game's own rule (past 1 the sum is emitted, rounded,
+        // and the rest dropped) gives as many particles whatever the frame rate.
+        const auto emitted = [](float rate, int hz) {
+            float sum = 0.0f;
+            int particles = 0;
+            for (int i = 1, before = 0; i <= 10 * hz; ++i) {
+                const int now = int(int64_t(i) * 1000 / hz), step = now - before;
+                before = now;
+                sum += steps::particles_due(rate * float(step) / 1000.0f, uint32_t(now), uint32_t(step));
+                if (sum > 1.0f) particles += int(std::lround(sum)), sum = 0.0f;
+            }
+            return float(particles) / 10.0f;
+        };
+        for (const int hz : {72, 90, 120, 144, 240, 480}) {
+            CHECK(std::fabs(emitted(105.0f, hz) - 120.0f) < 2.0f);
+            CHECK(std::fabs(emitted(375.0f, hz) - 360.0f) < 6.0f);
+            CHECK(std::fabs(emitted(20.0f, hz) - 15.0f) < 6.0f);
+        }
+        CHECK(steps::particles_due(1.75f, 1000, 16) == 1.75f && steps::particles_due(1.75f, 1000, 15) == 1.75f && steps::particles_due(0.0f, 1000, 0) == 0.0f);
     }
     // Destination texture stages select source UV sets independently of TEXn.
     {
@@ -2515,6 +2534,33 @@ int main(int argc, char** argv) {
         CHECK(given(0x8000, 0.8378f, 0x3F888889) == 0x3FAAAAAB);
         CHECK(std::fabs(std::bit_cast<float>(given(0x8100, 1.2217f, 0x3FAAAAAB)) - 5.0f / 3.0f) < 1e-5f);
         CHECK(host::camera_aspect(4.0f / 3.0f) && host::camera_aspect(5.0f / 3.0f));
+        host::set_game_aspect(m, 4.0f / 3.0f, false);
+    }
+
+    // Road Rage's test of a point in view keeps the game's own margin on a
+    // wide picture, and is the game's own at 4:3.
+    for (const float shape : {4.0f / 3.0f, 21.0f / 9.0f}) {
+        Guest g;
+        const rt::Mem m{g.c.mem, g.c.mem_size};
+        platform::Settings settings;
+        host::D3dConfig cfg;
+        cfg.settings = &settings;
+        host::register_hit_and_run_d3d(cfg);
+        host::set_game_aspect(m, shape, false);
+        constexpr uint32_t camera = 0x8200;
+        constexpr float fov = 1.2217f;
+        g.c.ecx = camera, g.c.esp = 0xE0000;
+        g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(fov));
+        g.put32(g.c.esp + 8, 0x3FAAAAAB);
+        host::projection_built(g.c);
+        const uint32_t set = g.u32(g.c.esp + 4);  // what SetFOV then keeps
+        const float kept = 1.5707964f / std::bit_cast<float>(set);
+        g.put32(camera + 0x50, set);
+        for (const uint32_t at : {0x60u, 0x64u}) g.put32(camera + at, std::bit_cast<uint32_t>(kept));
+        host::road_rage_distance_begin(g.c);
+        host::road_rage_distance_end(g.c);
+        const float wanted = shape > 2 ? 1.5707964f / fov * (4.0f / 3.0f) / shape : kept;
+        for (const uint32_t at : {0x60u, 0x64u}) CHECK(std::fabs(std::bit_cast<float>(g.u32(camera + at)) - wanted) < 1e-5f);
         host::set_game_aspect(m, 4.0f / 3.0f, false);
     }
 

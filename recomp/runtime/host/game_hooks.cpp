@@ -184,6 +184,17 @@ void seat_bob(rt::Context& c, uint32_t rest_at, uint32_t was_at) {
     seat->time = now, seat->rest = rest;
 }
 
+// Before an emitter adds its new particles (0xD6AB0, thiscall, once a frame):
+// how many are due is at +0x158, set anew by its update (0xD7D80).
+constexpr uint32_t kParticlesDue = 0x158;
+
+void particle_emission(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const float due = f32(m, c.ecx + kParticlesDue);
+    const float now_due = car_steps::particles_due(due, rt::ld32(m, kGameTime, 0), rt::ld32(m, kGameStep, 0));
+    if (now_due != due) set_f32(m, c.ecx + kParticlesDue, now_due);
+}
+
 // Hit & Run's smoke: a damaged car's (0x1169A0) and the slot cars' in the
 // Android's Dungeon (0x1167B0) is added as each is drawn, some puffs a frame
 // whatever its length, to the 150 the game has for all of it. At 300 frames a
@@ -673,6 +684,8 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == passenger_bob) return host::seat_bob(c, host::kPassengerRest, host::kPassengerWas);
     static const uint32_t traffic_follow = host::find_build_address("traffic follow");
     if (fn == traffic_follow) return host::traffic_follow(c);
+    static const uint32_t particle_emission = host::find_build_address("particle emission");
+    if (fn == particle_emission) return host::particle_emission(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
     if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
     if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock

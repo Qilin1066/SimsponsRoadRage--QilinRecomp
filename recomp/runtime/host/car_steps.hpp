@@ -1,4 +1,4 @@
-// Road Rage's cars and traffic: what their update applies once an update,
+// Road Rage's cars, traffic and particles: what their update applies once an update,
 // however short the update is, made to go by its length (game_hooks.cpp).
 //
 // The game's loop steps up to 16 ms and a millisecond more (18 at the
@@ -46,5 +46,17 @@ inline bool mark_due(uint32_t now, uint32_t last, uint32_t step) {
 // before. After a frame of `ms`, how many times that way is missing from what
 // one of the console's frames would have been; none after one as long.
 inline float way_missing(uint32_t ms) { return ms == 0 || ms >= kShortestConsoleStep ? 0.0f : 1001.0f / 60.0f / float(ms) - 1.0f; }
+
+// How many particles an emitter has due (its rate by the frame's `step` ms)
+// goes to a sum; once that is past 1 the game emits it rounded and drops the
+// rest, so how many come in a second goes by the frame: of 105 a second, 120
+// at the console's rate, 80 at 240. Shorter frames keep the console's rule by
+// its own frames: one that enters the next of them, at the game's time `now`,
+// has the whole of a console frame's due, and the ones between have none.
+inline float particles_due(float due, uint32_t now, uint32_t step) {
+    if (step == 0 || step >= kShortestConsoleStep) return due;
+    const auto frame = [](uint32_t ms) { return uint64_t(ms) * 60 / 1001; };
+    return frame(now) == frame(now - step) ? 0.0f : due * (1001.0f / 60.0f / float(step));
+}
 
 }  // namespace qilin::host::car_steps

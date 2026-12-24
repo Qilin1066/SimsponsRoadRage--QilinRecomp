@@ -189,8 +189,9 @@ inline Conventions conventions() {
     // cheat gives the handbrake (0x208C0, thiscall, a float, ret 4), and
     // before a skidding wheel's mark gets its piece for the frame (0x6BFD0,
     // thiscall, ret 0x14). And before the driver's and the passenger's bobbing
-    // (0x1DB40, 0x1DE10, thiscall, a float, ret 4), once a frame.
-    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10};
+    // (0x1DB40, 0x1DE10, thiscall, a float, ret 4), once a frame. And before a
+    // particle emitter's new particles for the frame (0xD6AB0, thiscall).
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10, 0xD6AB0};
     return c;
 }
 
@@ -266,6 +267,7 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"skid mark", 0x6BFD0},             // game_hooks.cpp: before_entry
     {"driver bob", 0x1DB40},            // game_hooks.cpp: before_entry
     {"passenger bob", 0x1DE10},         // game_hooks.cpp: before_entry
+    {"particle emission", 0xD6AB0},     // game_hooks.cpp: before_entry
 };
 
 // XDK functions the symbol database doesn't name, identified by reading
