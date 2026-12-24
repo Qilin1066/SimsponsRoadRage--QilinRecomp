@@ -391,6 +391,7 @@ public:
     void set_resolution_scale(uint32_t x, uint32_t y) override;
     uint32_t resolution_scale_x() const override { return config_.scale_x; }
     uint32_t resolution_scale_y() const override { return config_.scale_y; }
+    Refusals refusals() const override { return refusals_; }
     void end_scene(const SceneEnd& s) override {
         scene_.asked = true;
         if (scene_.active && !scene_.ended) finish_scene(&s);
@@ -400,8 +401,22 @@ private:
     bool create_instance(std::string* error);
     bool pick_device(std::span<const VkPhysicalDevice> refused, std::string* error);
     VkResult create_device();
-    // An image of the game's width × height (0: the frame buffers'), made at the render resolution.
-    Target create_target(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width = 0, uint32_t height = 0);
+    // An image of the game's width × height, made at the render resolution:
+    // at a lower one, for everything, where the graphics card's largest
+    // image or its memory doesn't hold it. Outside any pass.
+    Target create_target(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height);
+    // Every image made again at another render resolution. False, with
+    // nothing changed, where there's no memory for them beside the old ones;
+    // `must`: the old ones then go first, one by one.
+    bool rescale(uint32_t x, uint32_t y, bool must);
+    bool lower_scale(Refusals::Why why, bool must);  // to the highest below this one that fits; false: none
+    void lowered(uint32_t from_x, uint32_t from_y, Refusals::Why why);
+    uint32_t most_scale_x() const { return std::max(1u, std::min(max_scale_x_, frame_width_limit_ / target_width_)); }
+    uint32_t most_scale_y() const { return std::max(1u, std::min(max_scale_y_, frame_height_limit_ / target_height_)); }
+    Refusals refusals_;
+    // A feature the device can't make its images or passes for: off until the
+    // game ends, said once. Returns false.
+    bool turn_off(Refusals::Why& which, const char* name, VkResult why);
     Target create_image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
                         bool allow_allocation_failure = false);
     uint32_t present_size_[3] = {0, 0, 0};  // the frame image's size and the frame's lines the present pass's shaders were made for
@@ -412,7 +427,8 @@ private:
     VkPipelineLayout fsr_layout_ = VK_NULL_HANDLE;
     VkPipeline fsr_pipelines_[2] = {};  // EASU, RCAS
     Target fsr_images_[2];              // their outputs
-    void fsr_objects(uint32_t width, uint32_t height);  // made, at this size, before the frame's commands
+    VkResult fsr_objects(uint32_t width, uint32_t height);  // made, at this size, before the frame's commands
+    bool fsr_ready(uint32_t width, uint32_t height);        // the same; false: the frame is shown without FSR 1
     Target& run_fsr(Target& frame);
     // SMAA 1x (smaa/): edge detection, blending weights and neighbourhood
     // blending, three full-screen passes over the frame at its own size,
@@ -422,7 +438,8 @@ private:
     VkPipeline smaa_pipelines_[3] = {};
     Target smaa_images_[3];  // the edges, the blending weights, the result
     uint32_t smaa_area_ = 0, smaa_search_ = 0;  // SMAA's lookup textures
-    void smaa_objects(const Target& frame);
+    VkResult smaa_objects(const Target& frame);
+    bool smaa_ready(const Target& frame);
     Target& run_smaa(Target& frame);
     // FSR 3 (fsr3/): in a frame after one whose scene the game's side ended
     // (end_scene), the draws into the back buffer are the scene's until it
@@ -438,6 +455,7 @@ private:
         bool active = false;  // this frame's back-buffer draws are FSR 3's scene
         bool ended = false;   // finish_scene ran this frame: draws are as they are
         bool asked = false;   // the game's side ended a scene this frame
+        bool drawn = false;   // something is in it (rescale: in the back buffer's top left)
         bool reset = true;    // the next run starts its history afresh
         uint32_t width = 0, height = 0;  // the render size, in the back buffer's top left
         float scale_x = 1, scale_y = 1;  // the render size over the back buffer's
@@ -461,6 +479,8 @@ private:
     Target* scene_depth();      // the depth the scene's draws used
     bool in_scene() const { return scene_.active && !scene_.ended && current_rt_ == 0; }
     void start_scene();                       // at a present, for the next frame
+    void size_scene();                        // its render size, at the back buffer's
+    bool prepare_scene();                     // FSR 3's images at that size, before anything is drawn small for it
     void drop_unused_images();                // at a present: those of the options turned off
     void finish_scene(const SceneEnd* s);     // FSR 3 over the scene (no camera, nothing known: s null)
     // Depth targets packed as the console's D24S8 words (pack_depth): one
@@ -622,6 +642,10 @@ private:
     Target packed_back_;        // separate raster attachment when the flip chain stores resolved pixels
     uint32_t max_scale_x_ = 8, max_scale_y_ = 8;
     uint32_t refused_scale_x_ = 0, refused_scale_y_ = 0;  // what there wasn't the memory for (set_resolution_scale)
+    uint32_t asked_scale_x_ = 1, asked_scale_y_ = 1;      // what the settings want
+    uint32_t target_width_ = 1, target_height_ = 1;       // the largest render or depth target the game has made
+    bool told_scale_ = false;
+    bool drawn_in_frame_ = false;  // something was, since the last present
     uint32_t frame_width_limit_ = 0, frame_height_limit_ = 0;
     uint32_t back_ = 0, front_ = 0;
     Target depth_;
@@ -2572,8 +2596,9 @@ void VulkanRenderer::present(bool flip, bool shown) {
 // makes only the images. After the present: nothing being recorded reads them.
 void VulkanRenderer::drop_unused_images() {
     const bool fsr = !picture_.fsr && fsr_images_[0].image, smaa = !picture_.smaa && smaa_images_[0].image;
-    const bool fsr3 = !picture_.fsr3 && fsr3_.has_images();
-    const bool between = !(picture_.fsr3 && picture_.fsr3_fg) && fg_hudless_.image;
+    // (Or turned off for want of memory: what one had made goes to the rest.)
+    const bool fsr3 = !(picture_.fsr3 && fsr3_ready_) && fsr3_.has_images();
+    const bool between = !(picture_.fsr3 && picture_.fsr3_fg && fsr3_ready_ && fg_ready_) && fg_hudless_.image;
     if (!fsr && !smaa && !fsr3 && !between) return;
     submit();
     wait_idle();  // a frame on its way may still read them
@@ -3142,7 +3167,9 @@ void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView vi
     }
     // FSR where the frame is shown larger than it is (not at whole multiples:
     // there it would only blur).
-    const bool fsr = picture_.fsr && picture_.scaling != Picture::Scaling::Integer && (dw > frame.width || dh > frame.height);
+    const bool fsr = picture_.fsr && picture_.scaling != Picture::Scaling::Integer && (dw > frame.width || dh > frame.height) &&
+                     fsr_ready(uint32_t(dw), uint32_t(dh));
+    const bool smaa = picture_.smaa && smaa_ready(frame);
     // Sampled as it is (smooth) where FSR made it the shown size, or with smooth pixels and no CRT.
     const bool crt = picture_.look == Picture::Look::Crt, smooth = fsr || (picture_.smooth && !crt);
     // Shown smaller than drawn (a render resolution above the window's): up
@@ -3151,15 +3178,13 @@ void VulkanRenderer::record_present(Target& frame, VkImage image, VkImageView vi
         return fsr || !shown || drawn <= shown ? 1u : uint32_t(std::min<uint64_t>((drawn + shown - 1) / shown, 4));
     };
     const VkPipeline pl = present_pipeline(format, smooth, crt, taps(frame.width, dw), taps(frame.height, dh));
-    if (fsr) fsr_objects(uint32_t(dw), uint32_t(dh));
-    if (picture_.smaa) smaa_objects(frame);
     // The vertices first: a full ring submits, which must come before the window's image is touched.
     const float sl = std::clamp(picture_.scanlines, 0.0f, 1.0f), mk = std::clamp(picture_.mask, 0.0f, 1.0f), on = crt ? 1.0f : 0.0f;
     const float tri[24] = {-1, -1, 0, 0, 0, on, sl, mk, 3, -1, 2, 0, 0, on, sl, mk, -1, 3, 0, 2, 0, on, sl, mk};
     const VkDeviceSize at = ring_alloc(sizeof tri, 16, tri);
     record();
     transition(frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    Target& smoothed = picture_.smaa ? run_smaa(frame) : frame;
+    Target& smoothed = smaa ? run_smaa(frame) : frame;
     Target& source = fsr ? run_fsr(smoothed) : smoothed;
     auto barrier = [&](VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 src, VkAccessFlags2 src_access,
                        VkPipelineStageFlags2 dst, VkAccessFlags2 dst_access) {
@@ -3263,7 +3288,32 @@ Image VulkanRenderer::read_presented(uint32_t width, uint32_t height, bool with_
     return im;
 }
 
-void VulkanRenderer::fsr_objects(uint32_t width, uint32_t height) {
+bool VulkanRenderer::turn_off(Refusals::Why& which, const char* name, VkResult why) {
+    which = no_memory(why) ? Refusals::Why::Memory : Refusals::Why::Device;
+    if (no_memory(why)) qilin::log_error("qilin: %s is off until the game is started again: not enough video memory for it\n", name);
+    else qilin::log_error("qilin: %s is off: the graphics driver can't run it (%s)\n", name, vk_result_text(why).c_str());
+    return false;
+}
+
+bool VulkanRenderer::fsr_ready(uint32_t width, uint32_t height) {
+    if (refusals_.fsr != Refusals::Why::No || width > max_image_2d_ || height > max_image_2d_) return false;
+    const VkResult made = fsr_objects(width, height);
+    if (made == VK_SUCCESS) return true;
+    for (Target& t : fsr_images_) destroy_target(t), t = {};
+    return turn_off(refusals_.fsr, "FSR 1", made);
+}
+
+bool VulkanRenderer::smaa_ready(const Target& frame) {
+    if (refusals_.smaa != Refusals::Why::No) return false;
+    const VkResult made = smaa_objects(frame);
+    if (made == VK_SUCCESS) return true;
+    for (Target& t : smaa_images_) destroy_target(t), t = {};
+    return turn_off(refusals_.smaa, "SMAA", made);
+}
+
+// (A failure partway leaves what was made to destroy(): it isn't tried again.)
+VkResult VulkanRenderer::fsr_objects(uint32_t width, uint32_t height) {
+    VkResult r = VK_SUCCESS;
     if (!fsr_layout_) {
         VkDescriptorSetLayoutBinding b[2]{};
         b[0].binding = 0;
@@ -3274,42 +3324,41 @@ void VulkanRenderer::fsr_objects(uint32_t width, uint32_t height) {
         VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         sl.bindingCount = 2;
         sl.pBindings = b;
-        check(vkCreateDescriptorSetLayout(device_, &sl, nullptr, &fsr_set_layout_), "vkCreateDescriptorSetLayout");
+        if ((r = vkCreateDescriptorSetLayout(device_, &sl, nullptr, &fsr_set_layout_)) != VK_SUCCESS) return r;
         const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1;
         pl.pSetLayouts = &fsr_set_layout_;
         pl.pushConstantRangeCount = 1;
         pl.pPushConstantRanges = &push;
-        check(vkCreatePipelineLayout(device_, &pl, nullptr, &fsr_layout_), "vkCreatePipelineLayout");
+        if ((r = vkCreatePipelineLayout(device_, &pl, nullptr, &fsr_layout_)) != VK_SUCCESS) return r;
         const std::span<const uint32_t> code[2] = {fsr_spirv::kFsr_easu, fsr_spirv::kFsr_rcas};
         for (int i = 0; i < 2; ++i) {
             VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
             mi.codeSize = code[i].size_bytes();
             mi.pCode = code[i].data();
             VkShaderModule module = VK_NULL_HANDLE;
-            check(vkCreateShaderModule(device_, &mi, nullptr, &module), "vkCreateShaderModule");
+            if ((r = vkCreateShaderModule(device_, &mi, nullptr, &module)) != VK_SUCCESS) return r;
             VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
             ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
             ci.stage.module = module;
             ci.stage.pName = "main";
             ci.layout = fsr_layout_;
-            check(vkCreateComputePipelines(device_, pipeline_cache_, 1, &ci, nullptr, &fsr_pipelines_[i]), "vkCreateComputePipelines");
+            r = vkCreateComputePipelines(device_, pipeline_cache_, 1, &ci, nullptr, &fsr_pipelines_[i]);
             vkDestroyShaderModule(device_, module, nullptr);
+            if (r != VK_SUCCESS) return r;
         }
     }
-    if (fsr_images_[0].width == width && fsr_images_[0].height == height) return;
+    if (fsr_images_[0].width == width && fsr_images_[0].height == height) return VK_SUCCESS;
     wait_idle();  // the old ones may still be read by a frame on its way
+    for (Target& t : fsr_images_) destroy_target(t), t = {};
     for (Target& t : fsr_images_) {
-        if (t.image) {
-            vkDestroyImageView(device_, t.view, nullptr);
-            vkDestroyImage(device_, t.image, nullptr);
-            vkFreeMemory(device_, t.memory, nullptr);
-        }
         t = create_image(VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                         VK_IMAGE_ASPECT_COLOR_BIT, width, height);
+                         VK_IMAGE_ASPECT_COLOR_BIT, width, height, true);
+        if (!t.image) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
+    return VK_SUCCESS;
 }
 
 Target& VulkanRenderer::run_fsr(Target& frame) {
@@ -3353,7 +3402,8 @@ Target& VulkanRenderer::run_fsr(Target& frame) {
     return fsr_images_[1];
 }
 
-void VulkanRenderer::smaa_objects(const Target& frame) {
+VkResult VulkanRenderer::smaa_objects(const Target& frame) {
+    VkResult r = VK_SUCCESS;
     if (!smaa_layout_) {
         VkDescriptorSetLayoutBinding b[3]{};
         for (uint32_t i = 0; i < 3; ++i) {
@@ -3365,14 +3415,14 @@ void VulkanRenderer::smaa_objects(const Target& frame) {
         VkDescriptorSetLayoutCreateInfo sl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         sl.bindingCount = 3;
         sl.pBindings = b;
-        check(vkCreateDescriptorSetLayout(device_, &sl, nullptr, &smaa_set_layout_), "vkCreateDescriptorSetLayout");
+        if ((r = vkCreateDescriptorSetLayout(device_, &sl, nullptr, &smaa_set_layout_)) != VK_SUCCESS) return r;
         const VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1;
         pl.pSetLayouts = &smaa_set_layout_;
         pl.pushConstantRangeCount = 1;
         pl.pPushConstantRanges = &push;
-        check(vkCreatePipelineLayout(device_, &pl, nullptr, &smaa_layout_), "vkCreatePipelineLayout");
+        if ((r = vkCreatePipelineLayout(device_, &pl, nullptr, &smaa_layout_)) != VK_SUCCESS) return r;
         const std::span<const uint32_t> code[3][2] = {{smaa_spirv::kSmaa1_vert, smaa_spirv::kSmaa1_frag},
                                                       {smaa_spirv::kSmaa2_vert, smaa_spirv::kSmaa2_frag},
                                                       {smaa_spirv::kSmaa3_vert, smaa_spirv::kSmaa3_frag}};
@@ -3383,7 +3433,7 @@ void VulkanRenderer::smaa_objects(const Target& frame) {
                 VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
                 mi.codeSize = code[pass][i].size_bytes();
                 mi.pCode = code[pass][i].data();
-                check(vkCreateShaderModule(device_, &mi, nullptr, &modules[i]), "vkCreateShaderModule");
+                if (r == VK_SUCCESS) r = vkCreateShaderModule(device_, &mi, nullptr, &modules[i]);
                 stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
                 stages[i].stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
                 stages[i].module = modules[i];
@@ -3427,8 +3477,10 @@ void VulkanRenderer::smaa_objects(const Target& frame) {
             info.pColorBlendState = &cb;
             info.pDynamicState = &dyn;
             info.layout = smaa_layout_;
-            check(vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &smaa_pipelines_[pass]), "vkCreateGraphicsPipelines");
-            for (VkShaderModule m : modules) vkDestroyShaderModule(device_, m, nullptr);
+            if (r == VK_SUCCESS) r = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &smaa_pipelines_[pass]);
+            for (VkShaderModule m : modules)
+                if (m) vkDestroyShaderModule(device_, m, nullptr);
+            if (r != VK_SUCCESS) return r;
         }
         // SMAA's tables: the area texture (two channels) and the search texture (one).
         TextureData area;
@@ -3436,28 +3488,27 @@ void VulkanRenderer::smaa_objects(const Target& frame) {
         area.rgba.resize(size_t(160) * 560 * 4);
         for (size_t i = 0; i < size_t(160) * 560; ++i)
             area.rgba[i * 4] = smaa_tables::areaTexBytes[i * 2], area.rgba[i * 4 + 1] = smaa_tables::areaTexBytes[i * 2 + 1];
-        smaa_area_ = create_texture(area);
+        smaa_area_ = add_texture(area);
         TextureData search;
         search.width = 64, search.height = 16;
         search.rgba.resize(size_t(64) * 16 * 4);
         for (size_t i = 0; i < size_t(64) * 16; ++i) search.rgba[i * 4] = smaa_tables::searchTexBytes[i];
-        smaa_search_ = create_texture(search);
+        smaa_search_ = add_texture(search);
+        if (!smaa_area_ || !smaa_search_) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
-    if (smaa_images_[0].width == frame.width && smaa_images_[0].height == frame.height) return;
+    if (smaa_images_[0].width == frame.width && smaa_images_[0].height == frame.height) return VK_SUCCESS;
     wait_idle();  // the old ones may still be read by a frame on its way
+    for (Target& t : smaa_images_) destroy_target(t), t = {};
     for (uint32_t i = 0; i < 3; ++i) {
         Target& t = smaa_images_[i];
-        if (t.image) {
-            vkDestroyImageView(device_, t.view, nullptr);
-            vkDestroyImage(device_, t.image, nullptr);
-            vkFreeMemory(device_, t.memory, nullptr);
-        }
         t = create_image(i == 0 ? VK_FORMAT_R8G8_UNORM : i == 1 ? VK_FORMAT_R8G8B8A8_UNORM : frame.format,
                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          VK_IMAGE_ASPECT_COLOR_BIT, frame.width,
-                         frame.height);
+                         frame.height, true);
+        if (!t.image) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
         t.sx = frame.sx, t.sy = frame.sy;
     }
+    return VK_SUCCESS;
 }
 
 Target& VulkanRenderer::run_smaa(Target& frame) {
@@ -3532,7 +3583,7 @@ Target& VulkanRenderer::run_smaa(Target& frame) {
 void VulkanRenderer::start_scene() {
     const bool wanted = picture_.fsr3 && scene_.asked && depth_.image && depth_sampled_ && !packed_back_.image;
     const bool was = scene_.active;
-    scene_.asked = scene_.ended = scene_.active = false;
+    scene_.asked = scene_.ended = scene_.active = scene_.drawn = false;
     object_motion_.clear();
     if (!wanted) {
         scene_.reset = true;
@@ -3549,16 +3600,26 @@ void VulkanRenderer::start_scene() {
         if (!fsr3_ready_) {
             qilin::log_error("qilin: FSR 3 is off: this device has %s\n", why.c_str());
             fsr3_.destroy();
+            refusals_.fsr3 = Refusals::Why::Device;
         }
     }
     if (fsr3_ready_ != 1) return;
+    if (!was) scene_.reset = true;
+    size_scene();
+    if (!prepare_scene()) return;
+    fsr3_upscale_jitter(int32_t(scene_.index++), std::max(fsr3_upscale_phase_count(scene_.width, color_[back_].width), 1), &scene_.jitter_x,
+                        &scene_.jitter_y);
+    scene_.depth = Renderer::kDeviceDepth;
+    scene_.active = true;
+}
+
+void VulkanRenderer::size_scene() {
     const Target& back = color_[back_];
     const float ratio = std::clamp(picture_.fsr3_ratio, 1.0f, 3.0f);
     const uint32_t w = std::max(uint32_t(float(back.width) / ratio), 1u), h = std::max(uint32_t(float(back.height) / ratio), 1u);
-    if (!was || w != scene_.width || h != scene_.height) scene_.reset = true;
+    if (w != scene_.width || h != scene_.height) scene_.reset = true;
     scene_.width = w, scene_.height = h;
     scene_.scale_x = float(w) / float(back.width), scene_.scale_y = float(h) / float(back.height);
-    fsr3_upscale_jitter(int32_t(scene_.index++), std::max(fsr3_upscale_phase_count(w, back.width), 1), &scene_.jitter_x, &scene_.jitter_y);
     // Its textures sampled from sharper levels, by AMD's rule for FSR's
     // upscalers: log2(render size / shown size) - 1. The size drawn at picks
     // the levels, so a scene drawn at half the size had every texture a level
@@ -3566,8 +3627,28 @@ void VulkanRenderer::start_scene() {
     // QILIN_FSR3_LOD_BIAS=<n> in its place, to compare.
     static const char* const asked_bias = std::getenv("QILIN_FSR3_LOD_BIAS");
     scene_.lod_bias = asked_bias && *asked_bias ? float(std::atof(asked_bias)) : std::log2(std::max(scene_.scale_x, scene_.scale_y)) - 1.0f;
-    scene_.depth = Renderer::kDeviceDepth;
-    scene_.active = true;
+}
+
+// FSR 3's images (a few dozen) before the scene is drawn: found missing at
+// its end, they left it as it was drawn, small in the picture's corner.
+bool VulkanRenderer::prepare_scene() {
+    const Target& back = color_[back_];
+    if (!fsr3_.needs_images(scene_.width, scene_.height, back.width, back.height)) return true;
+    submit();
+    wait_idle();  // the old ones may still be read by a frame on its way
+    drop_spare_targets();
+    fsr3_.drop_images();
+    fsr3_upscale_release();
+    record();
+    const bool made = fsr3_.make_images(cmd_, scene_.width, scene_.height, back.width, back.height);
+    scene_.reset = true;
+    if (made && fsr3_upscale_prepare(scene_.width, scene_.height, back.width, back.height, false)) return true;
+    submit();  // (their first barriers)
+    wait_idle();
+    fsr3_.drop_images();
+    fsr3_upscale_release();
+    fsr3_ready_ = 0;
+    return turn_off(refusals_.fsr3, "FSR 3", VK_ERROR_OUT_OF_DEVICE_MEMORY);
 }
 
 // The scene upscaled into the back buffer by FSR 3, from its colour, the
@@ -3588,7 +3669,7 @@ void VulkanRenderer::make_frame_between() {
     if (fg_ready_ < 0) {
         std::string why;
         fg_ready_ = fsr3_fg_init(gpu_, device_, pipeline_cache_, kSlots, &why) ? 1 : 0;
-        if (!fg_ready_) qilin::log_error("qilin: FSR 3 frame generation is off: %s\n", why.c_str());
+        if (!fg_ready_) qilin::log_error("qilin: FSR 3 frame generation is off: %s\n", why.c_str()), refusals_.fsr3_fg = Refusals::Why::Device;
     }
     if (fg_ready_ != 1 || !fg_hudless_.image) return;
     Target& back = color_[back_];
@@ -3616,12 +3697,13 @@ void VulkanRenderer::make_frame_between() {
     if (fsr3_fg_needs_images(in)) {
         submit();
         wait_idle();
+        drop_spare_targets();
         record();
     }
     in.slot = slot_;
-    if (!fsr3_fg_record(cmd_, in)) {
-        qilin::log_error("qilin: FSR 3 frame generation is off: it failed\n");
+    if (!fsr3_fg_record(cmd_, in)) {  // (what it made goes at the end of this present: drop_unused_images)
         fg_ready_ = 0;
+        turn_off(refusals_.fsr3_fg, "FSR 3 frame generation", VK_ERROR_OUT_OF_DEVICE_MEMORY);
         return;
     }
     // Not after a cut or a reset: nothing to go from (the made frame is this one).
@@ -3846,8 +3928,8 @@ void VulkanRenderer::finish_scene(const SceneEnd* s) {
         wait_idle();  // the old images may still be read by a frame on its way
         record();
         if (!fsr3_.make_images(cmd_, scene_.width, scene_.height, back.width, back.height)) {
-            qilin::log_error("qilin: FSR 3 is off: its images couldn't be made\n");
             fsr3_ready_ = 0;
+            turn_off(refusals_.fsr3, "FSR 3", VK_ERROR_OUT_OF_DEVICE_MEMORY);
             return;
         }
         scene_.reset = true;
@@ -3891,8 +3973,8 @@ void VulkanRenderer::finish_scene(const SceneEnd* s) {
     in.sharpness = picture_.sharpness;
     if (!fsr3_upscale_record(cmd_, in)) {
         // Off from the next frame (this one's scene stays as it was drawn).
-        qilin::log_error("qilin: FSR 3 is off: the upscaler failed\n");
         fsr3_ready_ = 0;
+        turn_off(refusals_.fsr3, "FSR 3", VK_ERROR_INITIALIZATION_FAILED);
         return;
     }
     scene_.reset = false;
@@ -3922,16 +4004,24 @@ void VulkanRenderer::finish_scene(const SceneEnd* s) {
                 if (t->image) destroy_target(*t), *t = {};
             const VkImageUsageFlags use = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                                           VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            bool made = true;
             for (Target* t : {&fg_hudless_, &fg_with_hud_, &fg_out_})
-                *t = create_target(VK_FORMAT_R8G8B8A8_UNORM, use, VK_IMAGE_ASPECT_COLOR_BIT);
+                made = made && (*t = create_image(VK_FORMAT_R8G8B8A8_UNORM, use, VK_IMAGE_ASPECT_COLOR_BIT, back.width, back.height, true)).image;
+            if (!made) {
+                for (Target* t : {&fg_hudless_, &fg_with_hud_, &fg_out_}) destroy_target(*t), *t = {};
+                fg_ready_ = 0;
+                turn_off(refusals_.fsr3_fg, "FSR 3 frame generation", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+            }
         }
-        transition(fg_hudless_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        VkImageCopy copy{};
-        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.extent = {back.width, back.height, 1};
-        vkCmdCopyImage(cmd_, fsr3_.output_image(), VK_IMAGE_LAYOUT_GENERAL, fg_hudless_.image, fg_hudless_.layout, 1, &copy);
-        fg_due_ = true;
-        fg_last_ = in;
+        if (fg_hudless_.image) {
+            transition(fg_hudless_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkImageCopy copy{};
+            copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            copy.extent = {back.width, back.height, 1};
+            vkCmdCopyImage(cmd_, fsr3_.output_image(), VK_IMAGE_LAYOUT_GENERAL, fg_hudless_.image, fg_hudless_.layout, 1, &copy);
+            fg_due_ = true;
+            fg_last_ = in;
+        }
     }
     // This blit's read before the next frame's upscaler writes the output again.
     VkMemoryBarrier2 m{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
@@ -4106,12 +4196,11 @@ Image VulkanRenderer::read_shown(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0 || width > std::min(16384u, max_image_2d_) || height > std::min(16384u, max_image_2d_)) return {};
     end_pass(EndWhy::Read);
     Target& frame = color_[front_];
-    const bool fsr = picture_.fsr && (width > frame.width || height > frame.height);
-    if (fsr) fsr_objects(width, height);
-    if (picture_.smaa) smaa_objects(frame);
+    const bool fsr = picture_.fsr && (width > frame.width || height > frame.height) && fsr_ready(width, height);
+    const bool smaa = picture_.smaa && smaa_ready(frame);
     record();
     transition(frame, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    Target& smoothed = picture_.smaa ? run_smaa(frame) : frame;
+    Target& smoothed = smaa ? run_smaa(frame) : frame;
     return read(fsr ? run_fsr(smoothed) : smoothed);
 }
 

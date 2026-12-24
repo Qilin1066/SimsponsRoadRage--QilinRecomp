@@ -440,6 +440,17 @@ public:
     virtual void set_resolution_scale(uint32_t x, uint32_t y) = 0;
     virtual uint32_t resolution_scale_x() const = 0;
     virtual uint32_t resolution_scale_y() const = 0;
+    // What was asked for and the graphics card couldn't give: the settings
+    // menu says so beside each, or it would name what isn't running. The
+    // options stay off until the renderer is made again.
+    struct Refusals {
+        enum class Why : uint8_t { No, Memory, Device };  // running (or never tried), no memory for it, not to be had on this device
+        Why smaa = Why::No, fsr = Why::No, fsr3 = Why::No, fsr3_fg = Why::No;
+        uint32_t scale_x = 0, scale_y = 0;  // the render resolution asked for where less is in use (0: what was asked for is)
+        Why scale = Why::No;                // Device: larger than its images can be
+        bool operator==(const Refusals&) const = default;
+    };
+    virtual Refusals refusals() const = 0;
 
     // Returns once every overlay callback of the frames presented so far has
     // run: what it draws from (the menu's draw data) can change after that.

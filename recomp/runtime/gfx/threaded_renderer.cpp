@@ -175,8 +175,8 @@ public:
     }
 
     const std::string& device_name() const override { return device_name_; }
-    // (Changed only by set_resolution_scale and reconfigure_frame_buffers, which wait.)
-    const Config& config() const override { return r_->config(); }
+    // (This side's copy: the render thread lowers the resolution where a target the game makes has no room at it.)
+    const Config& config() const override { return config_; }
 
     void clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) override {
         Batch& b = *cur_;
@@ -239,9 +239,9 @@ public:
     // under a packed back buffer that stays buffer 0.
     void rotate_packed_display() override {
         cur_->cmds.push_back({Op::RotatePackedDisplay});
-        if (r_->config().packed_2x_back_buffer && buffers_ == 3 && back_ == 0) front_ = 3 - front_;
+        if (config_.packed_2x_back_buffer && buffers_ == 3 && back_ == 0) front_ = 3 - front_;
     }
-    // (Its answer reads the device's limits and the configuration, which change only while this thread waits.)
+    // (Its answer reads the device's limits, which don't change.)
     bool supports_frame_buffers(uint32_t width, uint32_t height, uint32_t back_buffers, bool packed_2x) const override {
         return r_->supports_frame_buffers(width, height, back_buffers, packed_2x);
     }
@@ -489,8 +489,10 @@ public:
         r_->set_resolution_scale(x, y);
         resync();
     }
-    uint32_t resolution_scale_x() const override { return scale_x_; }
-    uint32_t resolution_scale_y() const override { return scale_y_; }
+    uint32_t resolution_scale_x() const override { return config_.scale_x; }
+    uint32_t resolution_scale_y() const override { return config_.scale_y; }
+    // As the render thread had them a present ago.
+    Refusals refusals() const override { return now_.refusals; }
 
 private:
     enum class Kind : uint8_t { Texture, RenderTarget, DepthTarget };
@@ -553,6 +555,7 @@ private:
         // QILIN_FRAMES_AHEAD=2 (more lag, for measuring).
         static const uint64_t ahead = [] { const char* e = std::getenv("QILIN_FRAMES_AHEAD"); return e && *e == '2' ? 2ull : 1ull; }();
         to_producer_.wait(hold, [&] { return presents_queued_ - presents_done_ <= ahead; });
+        take_posted();
         if (stats_ && presents_queued_ % 600 == 0) print_stats_locked();
     }
     // Everything queued done, and the render thread waiting for more: the
@@ -578,11 +581,20 @@ private:
     }
     // What this side mirrors, as the renderer has it (on this thread, the render thread idle).
     void resync() {
-        buffers_ = r_->config().back_buffers + 1;
+        config_ = r_->config();
+        {
+            std::lock_guard<std::mutex> hold(m_);  // (or a batch's older answer would be taken at the next present)
+            posted_ = now_ = {config_.scale_x, config_.scale_y, r_->refusals()};
+        }
+        buffers_ = config_.back_buffers + 1;
         back_ = r_->back_index(), front_ = r_->front_index();
-        scale_x_ = r_->resolution_scale_x(), scale_y_ = r_->resolution_scale_y();
         frames_ = r_->frames_presented();
         picture_ = r_->picture();
+    }
+    // What the render thread last posted (under m_).
+    void take_posted() {
+        now_ = posted_;
+        config_.scale_x = now_.scale_x, config_.scale_y = now_.scale_y;
     }
     void print_stats() {
         std::lock_guard<std::mutex> hold(m_);
@@ -615,6 +627,7 @@ private:
             }
             run(*b);
             const Costs k = r_->take_costs();
+            const Posted posted{r_->resolution_scale_x(), r_->resolution_scale_y(), r_->refusals()};
             done_now_.clear();
             if (b->presents)
                 for (auto it = visibility_asked_.begin(); it != visibility_asked_.end();) {
@@ -637,6 +650,7 @@ private:
                 for (const auto& [index, done] : done_now_) visibility_done_[index] = done;
                 costs_.pipelines += k.pipelines, costs_.textures += k.textures;
                 costs_.pipeline_ms += k.pipeline_ms, costs_.texture_ms += k.texture_ms;
+                posted_ = posted;
                 presents_done_ += presents;
                 texels_waiting_ -= texels;
                 busy_ = false;
@@ -737,6 +751,11 @@ private:
         }
     }
 
+    // What the renderer may change by itself: the resolution in use, what it refused.
+    struct Posted {
+        uint32_t scale_x = 1, scale_y = 1;
+        Refusals refusals;
+    };
     std::unique_ptr<Renderer> r_;
     // The game's thread's: what it mirrors, and its batch.
     std::string device_name_;
@@ -746,7 +765,9 @@ private:
     // End's number, counting them all.
     std::unordered_map<uint32_t, uint64_t> visibility_ended_;
     uint64_t visibility_ends_ = 0;
-    uint32_t max_anisotropy_ = 1, buffers_ = 2, back_ = 0, front_ = 0, scale_x_ = 1, scale_y_ = 1;
+    uint32_t max_anisotropy_ = 1, buffers_ = 2, back_ = 0, front_ = 0;
+    Config config_;
+    Posted now_;
     uint64_t frames_ = 0, presents_queued_ = 0;
     Picture picture_;
     uint32_t next_id_ = 1;
@@ -770,6 +791,7 @@ private:
     std::deque<std::unique_ptr<Batch>> queue_;
     std::vector<std::unique_ptr<Batch>> spare_;
     uint64_t presents_done_ = 0;
+    Posted posted_;
     size_t texels_waiting_ = 0;  // bytes of texels in the batches queued and the one being done
     std::unordered_map<uint32_t, VisibilityDone> visibility_done_;  // by index
     bool busy_ = false, stop_ = false;
