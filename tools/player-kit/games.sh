@@ -27,10 +27,10 @@ fill() {
 # recomp/src/identify.hpp's supported build, which `qilin identify --build`
 # checks); how it is recompiled (one step: qilin lift of the folder, which
 # finds its default.xbe whatever its case); what one compile needs at its
-# peak (800 MB: the largest lifted file, lifted_060.cpp, took 573 MB with
-# zig 0.17.1's Clang at the kit's flags on x86-64 and 169 MB with
-# LLVM-MinGW's; the rest allows for ARM64's code generator, not yet
-# measured); how the game
+# peak (500 MB: the largest lifted file, lifted_060.cpp, took 316 MB with
+# zig 0.17.1's Clang at the kit's flags for ARM64 and 81 MB with
+# LLVM-MinGW's; the launcher compiles as many files at once as fit, so a
+# figure too high keeps a Raspberry Pi's cores idle); how the game
 # starts (the disc's folder, as qilin_run takes it); and where releases are
 # published (tags vX.Y.Z). This project had no downloads before the
 # launcher, so there is no old_files or old_input_file.
@@ -41,7 +41,7 @@ write_game_txt() {
         printf 'package=%s\nrepo=%s\nrelease_tag_prefix=v\nrelease_asset_prefix=%s-\n' "$PACKAGE" "$REPO" "$PACKAGE"
         write_xbox_disc_input
         printf 'step.1={qilin} lift {input} --out {gen}\n'
-        printf 'compile_memory_mb=800\nbuild_space_mb=2048\ncache_mb=2048\n'
+        printf 'compile_memory_mb=500\nbuild_space_mb=2048\ncache_mb=2048\n'
         printf 'run_args={input}\n'
         # Launcher 16's optional features, which Road Rage's own launcher had:
         # a shader warm-up after a build, the crash report (with the newest F9
@@ -70,7 +70,9 @@ write_windows_game_profile() (
         printf 'release=%s, %s\n' "$build" "$product"
         write_xbox_disc_input
         printf 'step.1={qilin} lift {input} --any-build --out {gen}\n'
-        printf 'compile_memory_mb=1200\n'
+        # Hit & Run's largest took 258 MB as above. The others are divided the
+        # same way, a file for each 16 KB of code, but not measured with zig.
+        printf 'compile_memory_mb=500\n'
         printf 'ios=%s\n' "${GAME_TXT_IOS:-0}"
         if [ "${GAME_TXT_IOS:-0}" = 1 ]; then
             printf 'ios_settings=QILIN_GAME=%s "QILIN_DISPLAY_NAME=%s" PRODUCT_NAME=%s\n' "$key" "$title" "${exe%.exe}"
