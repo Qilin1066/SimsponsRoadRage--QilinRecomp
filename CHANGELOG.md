@@ -84,6 +84,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The settings menu keeps Close, Quit and its tabs in sight as a page scrolls.
 - Touch controls: a short tap on the camera's side clicks the right stick, for Hit & Run's camera.
 - In The Simpsons: Hit & Run, a fade to black no longer flashes bright when a coin glints, and the radar's roads and houses no longer stay behind on their own as a film begins.
+- **RecompLauncher** shows a whole disc image that matches Redump's record as verified, for every game, and knows all the games' saves for its backups and cloud saves.
 - **Android app**: it says when a game stops by itself and what to do, and when a copy or build is done, also by a notification. It counts the space Android can free, reads folders and files kept online more reliably, keeps clear of the clock and buttons on Android 15, has an icon, works better with TalkBack and builds Crash Tag Team Racing and Scarface faster. A backup of a game you never saved in can't replace your saves. Not yet tried on a real device.
 - The downloads' instructions name the launcher's buttons and folders as they are, and the Raspberry Pi system that is needed.
 

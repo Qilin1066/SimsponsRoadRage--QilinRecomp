@@ -62,6 +62,14 @@ One APK builds and plays every game in `Game.java`, which are `games.sh`'s (`Gam
 
 No device has run this yet: the emulator check builds the stand-ins only, and before a release only.
 
+## RecompLauncher
+
+`recomplauncher.json`, in every desktop download, is what the RecompLauncher frontend reads: the discs, the setup step, the settings it shows and the saves it backs up.
+
+- **Known dumps** (`dumps`): the size and CRC-32 of each supported release's whole disc image, from Redump's Xbox list of 14 November 2026 (libretro-database's `metadat/redump/Microsoft - Xbox.dat`), where each release has one entry. An image that matches is shown as verified. Any other copy (a trimmed XISO, a split image, a folder) is accepted as before and checked by `qilin identify`.
+- **Saves:** each game names its own folder. `saves` at the top names the same ones, in the same order: the frontend matches copies by position, so add new games at the end and never reorder them.
+- `tools/tests/recomplauncher_json_test.py` checks that the file and the supported builds agree.
+
 ## Touch controls
 
 Android and iPadOS play without a controller: one is drawn on the screen. Everything is in the shared runtime, so any desktop can show it (`touch_controls = always`), and by default none does.

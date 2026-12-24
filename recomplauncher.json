@@ -22,6 +22,13 @@
             "xbe"
           ]
         }
+      ],
+      "dumps": [
+        {
+          "name": "The Simpsons: Road Rage (USA)",
+          "size": 7825162240,
+          "crc32": "a5c29c6c"
+        }
       ]
     },
     {
@@ -41,6 +48,13 @@
             "001",
             "xbe"
           ]
+        }
+      ],
+      "dumps": [
+        {
+          "name": "Crash Tag Team Racing (USA)",
+          "size": 7825162240,
+          "crc32": "9f62750f"
         }
       ]
     },
@@ -62,6 +76,13 @@
             "xbe"
           ]
         }
+      ],
+      "dumps": [
+        {
+          "name": "Dark Summit (USA)",
+          "size": 7825162240,
+          "crc32": "24fd9048"
+        }
       ]
     },
     {
@@ -81,6 +102,13 @@
             "001",
             "xbe"
           ]
+        }
+      ],
+      "dumps": [
+        {
+          "name": "The Simpsons: Hit & Run (Europe)",
+          "size": 7825162240,
+          "crc32": "b1f700fc"
         }
       ]
     },
@@ -102,6 +130,13 @@
             "xbe"
           ]
         }
+      ],
+      "dumps": [
+        {
+          "name": "The Simpsons: Hit & Run (USA, Japan)",
+          "size": 7825162240,
+          "crc32": "45e36895"
+        }
       ]
     },
     {
@@ -121,6 +156,13 @@
             "001",
             "xbe"
           ]
+        }
+      ],
+      "dumps": [
+        {
+          "name": "Scarface: The World Is Yours (USA, Europe)",
+          "size": 7825162240,
+          "crc32": "1e4c0208"
         }
       ]
     }
@@ -375,6 +417,13 @@
         "step": 1
       }
     }
+  ],
+  "saves": [
+    "{data}/roadrage/partition1",
+    "{data}/crash-tag-team-racing/partition1",
+    "{data}/dark-summit/partition1",
+    "{data}/hit-and-run/partition1",
+    "{data}/scarface/partition1"
   ],
   "games": [
     {
