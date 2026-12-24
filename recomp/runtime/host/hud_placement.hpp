@@ -67,6 +67,15 @@ inline std::array<uint32_t, 4> filled_view(const std::array<uint32_t, 4>& v, uin
     return v;
 }
 
+// Whether a draw is Hit & Run's fade to or from black: a plain colour blended
+// over whatever the depth. It doesn't set the alpha test, and drew with the
+// test at one half a coin's glint had left on: for the fifth of a second a
+// coin glints, a fade under half dark wasn't there and the scene flashed up
+// bright. A fade has nothing to test.
+inline bool plain_fade(bool textured, bool alpha_blend, bool depth_always, bool depth_write) {
+    return !textured && alpha_blend && depth_always && !depth_write;
+}
+
 // Whether a row-major projection is Hit & Run's GUI camera (cotangent 1 at
 // 4:3, w from z). Its half-pixel shift has the wrong sign down the screen,
 // so all it draws lies one row low: the front end's television frame left

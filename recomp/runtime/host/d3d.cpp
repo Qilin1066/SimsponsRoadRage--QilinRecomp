@@ -5912,6 +5912,10 @@ void translate_state(rt::Context& c, Device& d, const char* fn, uint32_t prim, c
     } else if (!ld(c, dev + draw_fields().pixel_shader + 4)) {
         default_final_combiner(rsv, cs);  // as the original's flush: fog and specular for shaders without one
     }
+    if (cs.alpha_func && is_hit_and_run_d3d() &&
+        hud::plain_fade(cs.texture_modes, rsv[kRsAlphaBlendEnable] && rsv[kRsSrcBlend] == 0x302 && rsv[kRsDestBlend] == 0x303,
+                        rsv[kRsZFunc] == 0x207, rsv[kRsZWriteEnable]))
+        cs.alpha_func = 0;
     const FogUnit fog = fog_unit(c, rsv);
     cs.fog_mode = fog.mode;
     cs.point_sprite = prim == 1 && rsv[kRsPointSpriteEnable];

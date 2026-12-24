@@ -2775,6 +2775,12 @@ int main(int argc, char** argv) {
         CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, true, true));
         CHECK(!host::hud::gui_projection(1, 16.0f / 9.0f, false, true));
         CHECK(!host::hud::gui_projection(1, 4.0f / 3.0f, false, false));
+        // Its fade to black takes no alpha test; its other draws keep theirs.
+        CHECK(host::hud::plain_fade(false, true, true, false));
+        CHECK(!host::hud::plain_fade(true, true, true, false));
+        CHECK(!host::hud::plain_fade(false, false, true, false));
+        CHECK(!host::hud::plain_fade(false, true, false, false));
+        CHECK(!host::hud::plain_fade(false, true, true, true));
         // Hit & Run's 3D view, short of the frame by one each way, fills it;
         // the minimap's, a film's or a half's stays.
         using View = std::array<uint32_t, 4>;
