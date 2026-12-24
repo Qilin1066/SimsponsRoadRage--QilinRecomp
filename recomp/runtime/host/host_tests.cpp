@@ -267,6 +267,22 @@ int main(int argc, char** argv) {
             }
             CHECK(pieces >= 58 && pieces <= 64);
         }
+        // The driver's spring, pulled by the car's way in a frame: over the same
+        // hump it is stretched as far at 240 frames a second as at the console's rate.
+        const auto bob = [](int hz) {
+            const auto ground = [](double t) { return t < 0.5 ? 0.0 : 0.3 * (1.0 - std::cos(8.0 * (t - 0.5))); };
+            double at = 0.0, speed = 0.0, most = 0.0;
+            for (int i = 1; i <= hz; ++i) {
+                const double step = 1.0 / hz, way = ground(i * step) - ground((i - 1) * step);
+                const double missing = hz > 60 ? 1.0 / 60.0 / step - 1.0 : 0.0;
+                speed += (150.0 * (way * (1.0 + missing) - at) - 8.0 * speed) * step;
+                at += speed * step;
+                most = std::max(most, std::fabs(at));
+            }
+            return most;
+        };
+        CHECK(std::fabs(bob(240) / bob(60) - 1.0) < 0.1);
+        CHECK(steps::way_missing(15) == 0.0f && steps::way_missing(17) == 0.0f && steps::way_missing(0) == 0.0f && std::fabs(steps::way_missing(4) - 3.1708f) < 1e-3f);
         CHECK(steps::mark_due(100, 85, 15) && steps::mark_due(100, 100, 16) && steps::mark_due(4, 90000, 4) && !steps::mark_due(100, 92, 8));
     }
     // Destination texture stages select source UV sets independently of TEXn.
