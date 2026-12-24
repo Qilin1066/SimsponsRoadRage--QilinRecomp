@@ -29,6 +29,23 @@ private:
     bool started_ = false, due_ = true;
 };
 
+// What the game works out anew each frame, told no more often than the
+// console could: the last answer stands until a frame that is due (above).
+// One not asked for lately is told at once.
+class HeldAnswer {
+public:
+    float told(float answer, bool due, double now) {
+        if (due || now - asked_ > kLately) answer_ = answer;
+        asked_ = now;
+        return answer_;
+    }
+
+private:
+    static constexpr double kLately = 0.05;
+    double asked_ = -1.0;
+    float answer_ = 0.0f;
+};
+
 // How much of one of the console's frames one of `ms` milliseconds is, for
 // what the game adds or takes once a frame. A frame of 15 ms and up is the
 // console's own (its clock counts whole milliseconds), and nothing changes.

@@ -35,6 +35,8 @@ inline constexpr uint32_t kReversing = 0x01C390, kLensFlareDrawn = 0x0AF630;
 // its next volume, then its service as a clip or as a stream.
 inline constexpr uint32_t kFixedCameraPace = 0x0384B0, kFixedCameraPaceReturn = 0x0397CC;
 inline constexpr uint32_t kSoundVolume = 0x0D1180, kClipServiced = 0x0D19B0, kStreamServiced = 0x0D1B30, kSoundVolumeReturn = 0x0D1CED;
+// How much a car skids, as the sounds of its engine and tyres ask each frame.
+inline constexpr uint32_t kSkidHeard = 0x0F9390;
 inline constexpr uint32_t kJumpMove = 0x01E460;
 inline constexpr uint32_t kPropRest = 0x0AC3A0, kCarRest = 0x0F8C10, kCarParked = 0x0FBDD0, kCarFrame = 0x0FD2A0;
 // Where the world layer's calls of the three functions above return to.

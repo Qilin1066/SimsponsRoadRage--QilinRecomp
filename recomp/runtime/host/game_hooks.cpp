@@ -455,6 +455,23 @@ void hit_and_run_sound_faded(rt::Context& c) {
     sound = {};
 }
 
+// A car sliding with its brakes on and no throttle is found to skid on one
+// frame and not on the next, over and over, and the sounds of its engine and
+// tyres go by it: stopped and begun anew. A stopped sound takes some 60 ms to
+// be done with, so at several hundred frames a second the game ran out of its
+// 64 and stopped with a fault. How much a car (in ecx) skids, this function's
+// result, changes no more often than the console's.
+uint32_t skid_heard_car = 0;
+void hit_and_run_skid_heard(rt::Context& c) {
+    static FrameShare share;
+    static std::unordered_map<uint32_t, HeldAnswer> cars;
+    if (hit_and_run_frame_part() == 1.0f) return;
+    if (cars.size() > 256) cars.clear();
+    const double now = hit_and_run_seconds();
+    double& skid = c.st[c.ftop & 7];
+    skid = cars[skid_heard_car].told(float(skid), share.due(frames_shown(), now), now);
+}
+
 // The camera's move to a rail's or a fixed place's camera is timed by the
 // frame's milliseconds times 30, the camera's own share and its pace (this
 // function's result), truncated each frame: 0.6 of a frame's length as a rule,
@@ -542,6 +559,8 @@ void after_return(Context& c, uint32_t fn) {
         case hit_and_run::kFixedCameraPace:
         case hit_and_run_usa::kFixedCameraPace: return host::hit_and_run_camera_blended(c);
         case hit_and_run_usa::kSoundVolume: return host::hit_and_run_sound_volume_set(c);
+        case hit_and_run::kSkidHeard:
+        case hit_and_run_usa::kSkidHeard: return host::hit_and_run_skid_heard(c);
         case hit_and_run::kClipServiced:
         case hit_and_run_usa::kClipServiced:
         case hit_and_run::kStreamServiced: return host::hit_and_run_sound_faded(c);
@@ -618,6 +637,8 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run::kFixedCameraPace:
         case hit_and_run_usa::kFixedCameraPace: return host::hit_and_run_camera_blend(c);
         case hit_and_run_usa::kSoundVolume: return host::hit_and_run_sound_volume(c);
+        case hit_and_run::kSkidHeard:
+        case hit_and_run_usa::kSkidHeard: host::skid_heard_car = c.ecx; return;
         case hit_and_run::kClipServiced:
         case hit_and_run_usa::kClipServiced:
         case hit_and_run::kStreamServiced: return host::hit_and_run_sound_serviced(c);

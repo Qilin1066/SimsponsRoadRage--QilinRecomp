@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -257,6 +258,48 @@ inline Offset native_margin_offset(const Rect& group, float width, float height,
     if (centre >= width / 3 && centre <= width * 2 / 3) return {};
     const float edge = group[centre < width / 3 ? 0 : 1];
     return {(edge - width * 0.5f) * (1.0f - squeeze), 0};
+}
+
+// The board of a mission's card, a plain panel of a size of its own. It is the
+// first piece of the card's page drawn, at rest in the middle or sliding.
+inline bool mission_card(const Rect& r, float width, float height) {
+    return std::fabs(r[1] - r[0] - 0.604f * width) < 0.01f * width && std::fabs(r[2] - 0.117f * height) < 0.01f * height &&
+           std::fabs(r[3] - 0.917f * height) < 0.01f * height;
+}
+
+// How far across a piece of that page goes on a wider picture, squeezed about
+// the middle by `squeeze`. An arm pushes the card in from the left and lets
+// go, and one from the right pulls it away; each came and went at the native
+// screen's sides, an eighth of the picture short of them at 21:9. So what
+// slides goes to the wide picture's side by the time the game has it off its
+// own: the card with the arm that holds it, or an arm by itself. `card_before`
+// and `before` are the last frame's card and pieces: an arm is drawn in tiles,
+// and all of them go by the end of it that takes hold of the card.
+inline float mission_card_offset(const Rect& r, const Rect& card, const std::optional<Rect>& card_before, std::span<const Rect> before,
+                                 float width, float height, float squeeze) {
+    const float full = (1.0f - squeeze) * width * 0.5f, middle = (card[0] + card[1]) * 0.5f;
+    const auto slid = [&](const Rect& c) {  // from rest, 0, to off the screen on one side or the other
+        const float from = (c[0] + c[1] - width) * 0.5f;
+        return std::fabs(from) < 0.005f * width ? 0.0f : std::clamp(from / ((width + c[1] - c[0]) * 0.5f), -1.0f, 1.0f);
+    };
+    if (const float share = slid(card); share != 0.0f) return share * full;
+    if (!card_before || slid(*card_before) != 0.0f) return 0.0f;
+    const bool left = (r[0] + r[1]) * 0.5f < middle;
+    const auto beside = [&](const Rect& p) {  // past the card and its border
+        return p[1] > p[0] && p[3] - p[2] < 0.5f * height && (left ? p[0] < card[0] - 0.028f * width : p[1] > card[1] + 0.055f * width);
+    };
+    const auto level = [](const Rect& a, const Rect& b) { return std::fabs(a[2] - b[2]) < 0.5f && std::fabs(a[3] - b[3]) < 0.5f; };
+    const auto arm = [&](const Rect& p) {  // beside the card, or level with a tile that is
+        return beside(p) || std::ranges::any_of(before, [&](const Rect& q) { return level(p, q) && ((q[0] + q[1]) * 0.5f < middle) == left && beside(q); });
+    };
+    if (!arm(r)) return 0.0f;
+    float end = left ? -INFINITY : INFINITY;
+    for (const Rect& p : before)
+        if (((p[0] + p[1]) * 0.5f < middle) == left && arm(p)) end = left ? std::max(end, p[1]) : std::min(end, p[0]);
+    if (!std::isfinite(end)) end = left ? r[1] : r[0];  // its first frame
+    // Where the arm takes hold: over the card's edge.
+    const float hold = left ? card[0] + 0.047f * width : card[1] - 0.015f * width;
+    return left ? -full * std::clamp((hold - end) / hold, 0.0f, 1.0f) : full * std::clamp((end - hold) / (width - hold), 0.0f, 1.0f);
 }
 
 // Hit & Run's mission corner: the objective's icon at the top left, and right
