@@ -2876,7 +2876,29 @@ int main(int argc, char** argv) {
                 if (n == 999) CHECK(std::fabs(at.offset.x - (still - 5.5f)) < 0.01f);
             }
             // Another group in the same corner, further off, has its own edge.
-            CHECK(steady.hold(true, true, 90, 49, 999, 640, 480).x == 90 && steady.hold(true, true, 58, 49, 999, 640, 480).x == 58);
+            CHECK(steady.hold(true, true, 90, 109, 999, 640, 480).x == 90 && steady.hold(true, true, 58, 49, 999, 640, 480).x == 58);
+        }
+        // A head-to-head's flag comes to the money's corner and goes again: the
+        // corner glides there and back, and is the inset's both times.
+        {
+            host::hud::SteadyEdges steady;
+            const Rect money = {60, 130, 60, 84}, flag = {42, 74, 40, 72};
+            float x = 0, y = 0;
+            for (uint64_t n = 0; n < 700; ++n) {
+                const bool held = n >= 200 && n < 400;
+                std::vector<Rect> pieces{money};
+                if (n > 200 && n <= 400) pieces.push_back(flag);  // the layout is the last frame's
+                host::hud::Placement at, of;
+                CHECK(host::hud::corner_placement(money, pieces, 640, 480, 1, 3, 3, &at, &steady, n));
+                if (held) CHECK(host::hud::corner_placement(flag, pieces, 640, 480, 1, 3, 3, &of, &steady, n));
+                if (n) CHECK(std::fabs(at.offset.x - x) < 3 && std::fabs(at.offset.y - y) < 3);  // (18 and 20 at once before)
+                if (held && n > 200) CHECK(of.offset.x == at.offset.x && of.offset.y == at.offset.y);
+                x = at.offset.x, y = at.offset.y;
+                if (n == 199 || n == 699) CHECK(std::fabs(60 + x - 19.2f) < 0.01f && std::fabs(60 + y - 14.4f) < 0.01f);
+                if (n == 399) CHECK(std::fabs(42 + x - 19.2f) < 0.01f && std::fabs(40 + y - 14.4f) < 0.01f);
+            }
+            // At the start, and after a pause, a corner is in its place at once.
+            CHECK(steady.hold(true, true, 42, 40, 800, 640, 480).x == 42);
         }
         // Two players: each half of the frame is its player's view, and a
         // piece is placed in the one it lies in; one across both keeps the frame.
