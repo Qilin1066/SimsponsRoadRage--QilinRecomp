@@ -46,6 +46,7 @@
 #include "sha256.hpp"
 #include "window.hpp"
 #include "xbe.hpp"
+#include "log.hpp"
 
 #if defined(__ANDROID__)
 #include <SDL3/SDL_main.h>
@@ -190,7 +191,7 @@ uint32_t tls_size(const rt::Mem& m, uint32_t dir) {
 // Said in the log, and in a box where there's a screen: the player started
 // the game from an icon and sees no log.
 void tell_player(const std::string& text, bool headless) {
-    std::fprintf(stderr, "qilin_run: %s\n", text.c_str());
+    qilin::log_error("qilin_run: %s\n", text.c_str());
     if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(kRunnerBuild.game).c_str(), text.c_str(), nullptr);
 }
 
@@ -209,7 +210,7 @@ bool claim_data_folder(const std::filesystem::path& folder, bool headless) {
                     headless);
         return false;
     }
-    if (!note.empty()) std::printf("qilin_run: %s\n", note.c_str());
+    if (!note.empty()) qilin::log_out("qilin_run: %s\n", note.c_str());
     // A folder nothing can be written to (under Program Files, on a
     // write-protected drive, a full disk) showed only as the game's own
     // save error, after a race or a mission: said before it's played.
@@ -228,7 +229,7 @@ bool claim_data_folder(const std::filesystem::path& folder, bool headless) {
     // What a crash or a power cut in the middle of a write left (the
     // settings, the pipeline cache): the folder is this run's alone now.
     if (const size_t stale = note.empty() ? platform::remove_stale_temporaries(folder) : 0)
-        std::printf("qilin_run: removed %zu unfinished temporary file%s left in the data folder by an earlier run\n", stale,
+        qilin::log_out("qilin_run: removed %zu unfinished temporary file%s left in the data folder by an earlier run\n", stale,
                     stale == 1 ? "" : "s");
     return true;
 }
@@ -271,7 +272,7 @@ int main(int argc, char** argv) {
         const std::string_view a = argv[k];
         if (options && a == "--") { options = false; continue; }
         if (!options) {
-            if (path || a.empty()) { std::fprintf(stderr, "qilin_run: expected one game path\n"); return 2; }
+            if (path || a.empty()) { qilin::log_error("qilin_run: expected one game path\n"); return 2; }
             path = argv[k];
             continue;
         }
@@ -279,26 +280,26 @@ int main(int argc, char** argv) {
                                       "--press", "--press-port", "--dump-frames", "--dump-every", "--frames", "--gpu"};
         constexpr std::array switches = {"--mute", "--headless", "--virtual-time", "--fullscreen", "--any-build"};
         if (a.starts_with('-') && !std::ranges::contains(valued, a) && !std::ranges::contains(switches, a)) {
-            std::fprintf(stderr, "qilin_run: unknown option %s\n", argv[k]); return 2;
+            qilin::log_error("qilin_run: unknown option %s\n", argv[k]); return 2;
         }
         // (--press "" too: an empty variable in a script ran with no presses, unsaid.)
         if (std::ranges::contains(valued, a) &&
             (k + 1 >= argc || std::string_view(argv[k + 1]).starts_with("--") || std::string_view(argv[k + 1]).empty())) {
-            std::fprintf(stderr, "qilin_run: missing value for %s\n", argv[k]); return 2;
+            qilin::log_error("qilin_run: missing value for %s\n", argv[k]); return 2;
         }
         // An option given twice: the second replaced the first, unsaid
         // (--frames twice, --data-dir twice).
         if (a.starts_with("--") && a != "--press" && a != "--press-port") {
             if (std::ranges::contains(given, a)) {
-                std::fprintf(stderr, "qilin_run: %s given twice\n", argv[k]);
+                qilin::log_error("qilin_run: %s given twice\n", argv[k]);
                 return 2;
             }
             given.push_back(a);
         }
-        if (a.empty()) { std::fprintf(stderr, "qilin_run: empty game path\n"); return 2; }
+        if (a.empty()) { qilin::log_error("qilin_run: empty game path\n"); return 2; }
         if (a == "--ram-mb" && k + 1 < argc) {
             if (!number(argv[++k], ram_mb) || ram_mb < host::kRetailRamMb || ram_mb > host::kMaxRamMb || ram_mb % 4) {
-                std::fprintf(stderr, "qilin_run: --ram-mb takes a multiple of 4 from %u to %u\n", host::kRetailRamMb, host::kMaxRamMb);
+                qilin::log_error("qilin_run: --ram-mb takes a multiple of 4 from %u to %u\n", host::kRetailRamMb, host::kMaxRamMb);
                 return 2;
             }
         } else if (a == "--game-dir" && k + 1 < argc) {
@@ -313,7 +314,7 @@ int main(int argc, char** argv) {
             mute = true;
         } else if (a == "--audio-channels" && k + 1 < argc) {
             if (!number(argv[++k], audio_channels) || (audio_channels != 2 && audio_channels != 6)) {
-                std::fprintf(stderr, "qilin_run: --audio-channels takes 2 or 6\n");
+                qilin::log_error("qilin_run: --audio-channels takes 2 or 6\n");
                 return 2;
             }
         } else if (a == "--press" || a == "--press-port") {
@@ -321,23 +322,23 @@ int main(int argc, char** argv) {
             if (a == "--press-port") {
                 const std::string_view value = k + 1 < argc ? std::string_view(argv[++k]) : std::string_view();
                 if (value.size() != 1 || value.front() < '1' || value.front() > '4') {
-                    std::fprintf(stderr, "qilin_run: --press-port takes a controller port from 1 to 4\n");
+                    qilin::log_error("qilin_run: --press-port takes a controller port from 1 to 4\n");
                     return 2;
                 }
                 port = uint32_t(value.front() - '1');
             }
             if (k + 1 >= argc || !*argv[k + 1]) {
-                std::fprintf(stderr, "qilin_run: controller presses require a script\n");
+                qilin::log_error("qilin_run: controller presses require a script\n");
                 return 2;
             }
             if (std::exchange(pressed[port], true)) {
                 // The second replaced the first, unsaid.
-                std::fprintf(stderr, "qilin_run: two scripts for controller port %u: give one\n", port + 1);
+                qilin::log_error("qilin_run: two scripts for controller port %u: give one\n", port + 1);
                 return 2;
             }
             std::string why;
             if (!host::set_input_script(argv[++k], &why, port)) {
-                std::fprintf(stderr, "qilin_run: controller script on port %u: %s\n", port + 1, why.c_str());
+                qilin::log_error("qilin_run: controller script on port %u: %s\n", port + 1, why.c_str());
                 return 2;
             }
         } else if (a == "--headless") {
@@ -351,15 +352,15 @@ int main(int argc, char** argv) {
             d3d.dump_dir = argv[++k];
         } else if (a == "--dump-every" && k + 1 < argc) {
             if (!number(argv[++k], d3d.dump_every) || !d3d.dump_every) {
-                std::fprintf(stderr, "qilin_run: --dump-every requires a positive integer\n"); return 2;
+                qilin::log_error("qilin_run: --dump-every requires a positive integer\n"); return 2;
             }
         } else if (a == "--frames" && k + 1 < argc) {
             if (!number(argv[++k], d3d.max_frames) || !d3d.max_frames) {  // (0 meant never stopping)
-                std::fprintf(stderr, "qilin_run: --frames requires a positive integer\n"); return 2;
+                qilin::log_error("qilin_run: --frames requires a positive integer\n"); return 2;
             }
         } else if (a == "--gpu" && k + 1 < argc) {
             if (!number(argv[++k], d3d.gpu) || d3d.gpu < 0) {
-                std::fprintf(stderr, "qilin_run: --gpu requires a nonnegative device index\n"); return 2;
+                qilin::log_error("qilin_run: --gpu requires a nonnegative device index\n"); return 2;
             }
         } else if (a == "--any-build") {
             any_build = true;
@@ -367,18 +368,17 @@ int main(int argc, char** argv) {
             path = argv[k];
         } else {
             // Said, not only the usage: most often a path with a space in it, unquoted.
-            std::fprintf(stderr, "qilin_run: one game path only: \"%s\" and \"%s\" (a path with spaces needs quotes)\n", path, argv[k]);
+            qilin::log_error("qilin_run: one game path only: \"%s\" and \"%s\" (a path with spaces needs quotes)\n", path, argv[k]);
             path = nullptr;
             break;
         }
     }
     if (d3d.dump_every > 1 && d3d.dump_dir.empty()) {
-        std::fprintf(stderr, "qilin_run: --dump-every goes with --dump-frames DIR\n");
+        qilin::log_error("qilin_run: --dump-every goes with --dump-frames DIR\n");
         return 2;
     }
     if (!path) {
-        std::fprintf(stderr,
-                     "usage: qilin_run [--ram-mb N] [--game-dir DIR] [--data-dir DIR] [--dump-audio FILE.wav] [--mute] [--audio-channels 2|6]\n"
+        qilin::log_error("usage: qilin_run [--ram-mb N] [--game-dir DIR] [--data-dir DIR] [--dump-audio FILE.wav] [--mute] [--audio-channels 2|6]\n"
                      "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT]\n"
                      "                 [--press-port N SCRIPT] [--prepare-shaders DIR] [--virtual-time] [--gpu N] [--any-build] [--] <game>\n"
                      "  <game>           an extracted disc's folder, or its default.xbe\n"
@@ -405,12 +405,12 @@ int main(int argc, char** argv) {
     }
     // The executable, and that it is the one the lifted code was made from.
     if (is_disc_image(path)) {
-        std::fprintf(stderr, "qilin_run: %s is a disc image: the runtime reads an extracted disc (qilin extract <image> --out <folder>)\n", path);
+        qilin::log_error("qilin_run: %s is a disc image: the runtime reads an extracted disc (qilin extract <image> --out <folder>)\n", path);
         return 2;
     }
     auto file = load_game_executable(path);
     if (!file) {
-        std::fprintf(stderr, "qilin_run: %s\n", file.error().c_str());
+        qilin::log_error("qilin_run: %s\n", file.error().c_str());
         return 2;
     }
     const std::string sha256 = sha256_hex(*file);
@@ -425,8 +425,7 @@ int main(int argc, char** argv) {
     const bool matches = kRunnerBuild.matches_hash(sha256) || lifted_release;
     const bool supported = matches && kRunnerBuild.key == kRoadRage.key;
     if (!matches && (shader_disk || !any_build || kRunnerBuild.key != kRoadRage.key)) {
-        std::fprintf(stderr,
-                     "qilin_run: this is not the build the game was made from, %s: its SHA-256 is %s, not %s.\n"
+        qilin::log_error("qilin_run: this is not the build the game was made from, %s: its SHA-256 is %s, not %s.\n"
                      "  Give that release's extracted disc folder%s.\n",
                      lifted_name.c_str(), sha256.c_str(), road_rage_lift ? gen::kBuildSha256 : std::string(kRunnerBuild.sha256).c_str(),
                      !shader_disk && kRunnerBuild.key == kRoadRage.key ? ", or --any-build to try this one all the same" : "");
@@ -436,14 +435,14 @@ int main(int argc, char** argv) {
     // opens a file from it, as that file missing (the game's disc-error
     // screen): said here instead, before the window and the sound device open.
     if (std::error_code ec; game_dir && !std::filesystem::is_directory(native_path(game_dir), ec)) {
-        std::fprintf(stderr, "qilin_run: the disc folder %s isn't a folder%s%s\n", game_dir, ec ? ": " : "", ec ? ec.message().c_str() : "");
+        qilin::log_error("qilin_run: the disc folder %s isn't a folder%s%s\n", game_dir, ec ? ": " : "", ec ? ec.message().c_str() : "");
         return 2;
     }
     // A folder that isn't the extracted disc (its parent, or another game's)
     // shows only as the game's disc-error screen: every extracted disc has
     // its default.xbe at the top.
     if (std::error_code ec; game_dir && !std::filesystem::exists(qilin::existing_any_case(native_path(game_dir) / "default.xbe"), ec))
-        std::fprintf(stderr, "qilin_run: the disc folder %s has no default.xbe: is it the extracted disc's own folder?\n", game_dir);
+        qilin::log_error("qilin_run: the disc folder %s has no default.xbe: is it the extracted disc's own folder?\n", game_dir);
     namespace fs = std::filesystem;
     const fs::path player_data = data_dir ? native_path(data_dir) : runner_data_folder();
     // The data folder holds the saves, the settings and the game's caches.
@@ -473,10 +472,10 @@ int main(int argc, char** argv) {
         const std::string text = "The data folder " + utf8_path(absolute_ec ? player_data : shown) + " can't be used (" + why +
                                  "): the game's saves, settings and caches are kept there.";
         if (data_dir) {
-            std::fprintf(stderr, "qilin_run: %s Give --data-dir a folder that can be written to.\n", text.c_str());
+            qilin::log_error("qilin_run: %s Give --data-dir a folder that can be written to.\n", text.c_str());
             return 2;
         }
-        std::fprintf(stderr, "qilin_run: %s The game runs without them.\n", text.c_str());
+        qilin::log_error("qilin_run: %s The game runs without them.\n", text.c_str());
     }
     fs::path data = player_data;
     if (matches) d3d.pipeline_cache = utf8_path(player_data / "vulkan_pipelines.cache");
@@ -484,32 +483,32 @@ int main(int argc, char** argv) {
         data = native_path(shader_disk);
         std::error_code ec;
         if (!fs::is_directory(data, ec) || !fs::is_empty(data, ec) || ec) {
-            std::fprintf(stderr, "qilin_run: --prepare-shaders requires an existing empty hard disk directory\n");
+            qilin::log_error("qilin_run: --prepare-shaders requires an existing empty hard disk directory\n");
             return 2;
         }
         if (fs::exists(player_data, ec) && fs::equivalent(data, player_data, ec)) {
-            std::fprintf(stderr, "qilin_run: --prepare-shaders requires a separate hard disk directory\n");
+            qilin::log_error("qilin_run: --prepare-shaders requires a separate hard disk directory\n");
             return 2;
         }
         if (ec) {
-            std::fprintf(stderr, "qilin_run: could not check shader preparation paths: %s\n", ec.message().c_str());
+            qilin::log_error("qilin_run: could not check shader preparation paths: %s\n", ec.message().c_str());
             return 2;
         }
         const auto stamp = player_data / native_path("shader-warmup-" + std::string(kShaderWarmupRevision) + "-" + sha256 + ".done");
         if (fs::is_regular_file(stamp, ec) && gfx::has_pipeline_library(d3d.pipeline_cache)) {
-            std::printf("qilin_run: this startup shader profile already ran\n");
+            qilin::log_out("qilin_run: this startup shader profile already ran\n");
             return 0;
         }
         fs::create_directories(player_data, ec);
         if (ec) {
-            std::fprintf(stderr, "qilin_run: could not create shader cache directory: %s\n", ec.message().c_str());
+            qilin::log_error("qilin_run: could not create shader cache directory: %s\n", ec.message().c_str());
             return 2;
         }
         constexpr ShaderWarmup warmup = shader_warmup(kRunnerBuild.sha256);
         if (!warmup.input.empty()) {
             std::string why;
             if (!host::set_input_script(warmup.input, &why, 0)) {
-                std::fprintf(stderr, "qilin_run: invalid shader warm-up input: %s\n", why.c_str());
+                qilin::log_error("qilin_run: invalid shader warm-up input: %s\n", why.c_str());
                 return 2;
             }
         }
@@ -525,12 +524,12 @@ int main(int argc, char** argv) {
         std::error_code error;
         std::filesystem::create_directories(native_path(d3d.dump_dir), error);
         if (error) {
-            std::fprintf(stderr, "qilin_run: cannot create frame output directory: %s\n", error.message().c_str()); return 2;
+            qilin::log_error("qilin_run: cannot create frame output directory: %s\n", error.message().c_str()); return 2;
         }
     }
     auto loaded = Xbe::parse(*file);
     if (!loaded) {
-        std::fprintf(stderr, "qilin_run: %s: %s\n", path, loaded.error().c_str());
+        qilin::log_error("qilin_run: %s: %s\n", path, loaded.error().c_str());
         return 2;
     }
     const Xbe& xbe = *loaded;
@@ -548,7 +547,7 @@ int main(int argc, char** argv) {
     host::set_memory_map(host::MemoryMap{ram_mb << 20});
     const host::MemoryMap& mm = host::memory_map();
     if (xbe.image_end() > mm.stack_bottom()) {
-        std::fprintf(stderr, "qilin_run: the image ends at %08X, inside the stack\n", xbe.image_end());
+        qilin::log_error("qilin_run: the image ends at %08X, inside the stack\n", xbe.image_end());
         return 2;
     }
 
@@ -558,7 +557,7 @@ int main(int argc, char** argv) {
     std::string ram_error;
     uint8_t* const ram_base = host::map_guest_ram(mm.ram_size, &ram_error);
     if (!ram_base) {
-        std::fprintf(stderr, "qilin_run: can't set up %u MB of guest RAM: %s\n", ram_mb, ram_error.c_str());
+        qilin::log_error("qilin_run: can't set up %u MB of guest RAM: %s\n", ram_mb, ram_error.c_str());
         return 2;
     }
     struct {
@@ -616,7 +615,7 @@ int main(int argc, char** argv) {
         if (!s.preload() || s.writable() || s.code) continue;
         std::string why;
         if (!host::protect_guest_pages(s.va, s.vsize, &why)) {
-            std::fprintf(stderr, "qilin_run: can't make %s read-only: %s\n", s.name.c_str(), why.c_str());
+            qilin::log_error("qilin_run: can't make %s read-only: %s\n", s.name.c_str(), why.c_str());
             return 2;
         }
     }
@@ -674,7 +673,7 @@ int main(int argc, char** argv) {
                 tell_player("The game's window can't be opened (" + why + "). Check the graphics driver supports Vulkan 1.3.", headless);
                 return 3;
             }
-            if (!runner_window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
+            if (!runner_window) qilin::log_out("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
         }
         if (runner_window) {
             runner_input = std::make_unique<platform::Input>();
@@ -726,7 +725,7 @@ int main(int argc, char** argv) {
                 tell_player("The game's window can't be opened (" + why + "). Check the graphics driver supports Vulkan 1.3.", headless);
                 return 3;
             }
-            if (!window) std::printf("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
+            if (!window) qilin::log_out("qilin_run: no window (%s); running without one\n", why.c_str()), headless = true;
         }
         // Controllers, read through the window's events; without a window, none.
         static std::unique_ptr<platform::Input> input;
@@ -766,6 +765,8 @@ int main(int argc, char** argv) {
     if (std::error_code ec; data.is_relative()) {
         if (auto whole = std::filesystem::absolute(data, ec); !ec) data = whole;
     }
+    disc = qilin::long_folder(disc);
+    data = qilin::long_folder(data);
     // A test run (selftest.txt, which the Direct3D side plays) gets a hard
     // disk of its own, empty each time: the player's saves aren't touched,
     // and the run starts the same way every time.
@@ -777,7 +778,7 @@ int main(int argc, char** argv) {
     // With a window, the disc's files are read through once in the background (kernel_io.cpp, warm_disc);
     // a headless run (a test, virtual time) reads only what the game does.
     host::register_kernel_io({disc, data, !headless});
-    std::printf("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
+    qilin::log_out("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
 
     // The first thread: its information block (fs:[0] = end of the exception
     // chain) and the x87 control word the kernel starts a thread with. The
@@ -794,7 +795,7 @@ int main(int argc, char** argv) {
     push(c, host::kReturnSentinel);
     host::set_current(&c);
 
-    std::printf("qilin_run: %u MB of guest RAM, %zu replacements registered; calling the entry point at %08X\n", ram_mb, host::hle_count(),
+    qilin::log_out("qilin_run: %u MB of guest RAM, %zu replacements registered; calling the entry point at %08X\n", ram_mb, host::hle_count(),
                 xbe.entry);
     std::fflush(stdout);
     rt::call(c, xbe.entry);
@@ -842,7 +843,7 @@ std::string disc_folder_in_documents() {
             text += " Leave only one in the app's folder in Files, then press Check again.";
         }
         if (platform::ios::self_test()) {
-            std::fprintf(stderr, "QILIN_IOS_SELFTEST: no game data: %s\n", text.c_str());
+            qilin::log_error("QILIN_IOS_SELFTEST: no game data: %s\n", text.c_str());
             return {};
         }
         if (!platform::ios::ask(found.empty() ? "No game data" : "More than one game folder", text.c_str(), "Check again", "Quit"))
@@ -864,7 +865,7 @@ bool self_test_memory() {
     const uint32_t ram = host::kRetailRamMb << 20;
     volatile uint8_t* const base = host::map_guest_ram(ram, &why);
     if (!base) {
-        std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: %s\n", why.c_str());
+        qilin::log_error("QILIN_IOS_SELFTEST: guest memory: %s\n", why.c_str());
         return false;
     }
     const uint64_t views[3] = {0, rt::kRamCachedAlias, rt::kRamWriteCombinedAlias};
@@ -874,7 +875,7 @@ bool self_test_memory() {
             base[written + at] = ++value;
             for (const uint64_t read : views)
                 if (base[read + at] != value) {
-                    std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: a write at %08llX isn't seen at %08llX\n",
+                    qilin::log_error("QILIN_IOS_SELFTEST: guest memory: a write at %08llX isn't seen at %08llX\n",
                                  static_cast<unsigned long long>(written + at), static_cast<unsigned long long>(read + at));
                     return false;
                 }
@@ -883,11 +884,11 @@ bool self_test_memory() {
     host::commit_guest_pages(above, 0x1000);
     base[above] = value;
     if (base[above] != value) {
-        std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: a committed page of the virtual memory doesn't keep a write\n");
+        qilin::log_error("QILIN_IOS_SELFTEST: guest memory: a committed page of the virtual memory doesn't keep a write\n");
         return false;
     }
     host::free_guest_pages(above, 0x10000);
-    std::fprintf(stderr, "QILIN_IOS_SELFTEST: guest memory: 4 GB reserved, %u MB of RAM at 3 addresses\n", host::kRetailRamMb);
+    qilin::log_error("QILIN_IOS_SELFTEST: guest memory: 4 GB reserved, %u MB of RAM at 3 addresses\n", host::kRetailRamMb);
     return true;
 }
 
@@ -897,7 +898,7 @@ int self_test_display() {
     std::string why;
     std::unique_ptr<platform::Window> window = platform::Window::create(std::string(game::kTitle), 640, 480, true, &why);
     if (!window) {
-        std::fprintf(stderr, "QILIN_IOS_SELFTEST: no window: %s\n", why.c_str());
+        qilin::log_error("QILIN_IOS_SELFTEST: no window: %s\n", why.c_str());
         return 1;
     }
     platform::Window* w = window.get();
@@ -908,22 +909,22 @@ int self_test_display() {
     gc.surface.size = [w](uint32_t* pw, uint32_t* ph) { w->pixel_size(pw, ph); };
     std::unique_ptr<gfx::Renderer> renderer = gfx::Renderer::create(gc, &why);
     if (!renderer) {
-        std::fprintf(stderr, "QILIN_IOS_SELFTEST: no renderer: %s\n", why.c_str());
+        qilin::log_error("QILIN_IOS_SELFTEST: no renderer: %s\n", why.c_str());
         return 1;
     }
-    std::fprintf(stderr, "QILIN_IOS_SELFTEST: drawing with %s\n", renderer->device_name().c_str());
+    qilin::log_error("QILIN_IOS_SELFTEST: drawing with %s\n", renderer->device_name().c_str());
     static const float grey[4] = {0.2f, 0.2f, 0.2f, 1.0f};
     for (int frame = 0; frame < 60; ++frame) {
         w->pump();
         if (w->quit_requested()) {
-            std::fprintf(stderr, "QILIN_IOS_SELFTEST: the window was closed at frame %d\n", frame);
+            qilin::log_error("QILIN_IOS_SELFTEST: the window was closed at frame %d\n", frame);
             break;
         }
-        if (frame < 3 || frame % 20 == 0) std::fprintf(stderr, "QILIN_IOS_SELFTEST: frame %d\n", frame);
+        if (frame < 3 || frame % 20 == 0) qilin::log_error("QILIN_IOS_SELFTEST: frame %d\n", frame);
         renderer->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, grey, 1.0f, 0);
         renderer->present();
     }
-    std::fprintf(stderr, "QILIN_IOS_SELFTEST: passed\n");
+    qilin::log_error("QILIN_IOS_SELFTEST: passed\n");
     std::fflush(nullptr);
     std::_Exit(0);  // what a quit does: no teardown
 }
@@ -937,7 +938,7 @@ int main(int argc, char** argv) {
     host::announce_build(std::string(kRunnerBuild.game).c_str());  // log.txt's first line once start has made it the output
     const auto data = runner_data_folder();
     platform::ios::start(kRunnerBuild.game, data);
-    std::printf("qilin_run: %s for iOS and iPadOS; data folder %s\n", std::string(kRunnerBuild.game).c_str(),
+    qilin::log_out("qilin_run: %s for iOS and iPadOS; data folder %s\n", std::string(kRunnerBuild.game).c_str(),
                 qilin::utf8_path(data).c_str());
     g_folder = disc_folder_in_documents();
     if (platform::ios::self_test()) {
@@ -945,7 +946,7 @@ int main(int argc, char** argv) {
         platform::ios::log_endings();
         platform::ios::run_on_big_stack([](void*) { return self_test_memory() ? self_test_display() : 1; }, nullptr, size_t(16) << 20);
         // (A pass ends the program itself. Returning would leave UIKit's app running.)
-        std::fprintf(stderr, "QILIN_IOS_SELFTEST: ended by a failed check\n");
+        qilin::log_error("QILIN_IOS_SELFTEST: ended by a failed check\n");
         std::fflush(nullptr);
         std::_Exit(1);
     }
@@ -958,9 +959,9 @@ int main(int argc, char** argv) {
         try {
             return qilin_run_main(2, g_args);
         } catch (const std::exception& e) {  // nothing may be thrown past the stack's switch
-            std::fprintf(stderr, "qilin_run: %s\n", e.what());
+            qilin::log_error("qilin_run: %s\n", e.what());
         } catch (...) {
-            std::fprintf(stderr, "qilin_run: an exception nobody caught\n");
+            qilin::log_error("qilin_run: an exception nobody caught\n");
         }
         return 70;
     }, nullptr, size_t(16) << 20);

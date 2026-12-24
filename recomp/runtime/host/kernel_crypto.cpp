@@ -20,6 +20,7 @@
 #include "crypto.hpp"
 #include "host.hpp"
 #include "strf.hpp"
+#include "log.hpp"
 
 namespace qilin::host {
 
@@ -182,7 +183,7 @@ void register_kernel_crypto() {
     for (const Fn& f : kFns) {
         const KernelExport* e = kernel_export(f.name);
         if (!e || e->data || e->arg_bytes != f.arg_bytes) {
-            std::fprintf(stderr, "qilin: kernel replacement %s doesn't match the export table\n", f.name);
+            qilin::log_error("qilin: kernel replacement %s doesn't match the export table\n", f.name);
             std::abort();
         }
         register_hle(kernel_addr(e->ordinal), e->name, f.fn);

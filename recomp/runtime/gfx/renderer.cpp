@@ -51,6 +51,7 @@
 #include "texture.hpp"
 #include "vsh.hpp"
 #include "volk.h"
+#include "log.hpp"
 #include <vulkan/vulkan_beta.h>  // VkPhysicalDevicePortabilitySubsetFeaturesKHR (MoltenVK)
 
 // Vulkan structures are zero-initialised by naming only their sType
@@ -165,7 +166,7 @@ std::string vk_result_text(VkResult r) {
 [[noreturn]] void fatal(const char* what, VkResult r) {
     std::fflush(stdout);
     qilin::say_build_line(stderr);
-    std::fprintf(stderr, "qilin: Vulkan: %s failed: %s\n", what, vk_result_text(r).c_str());
+    qilin::log_error("qilin: Vulkan: %s failed: %s\n", what, vk_result_text(r).c_str());
     std::fflush(stderr);
     qilin::notify_stop((std::string("The graphics driver failed: ") + what + ": " + vk_result_text(r)).c_str());
     // At once, without exit's destructors: they wait on the render thread
@@ -239,7 +240,7 @@ void layout_use(VkImageLayout layout, VkPipelineStageFlags2& stage, VkAccessFlag
 VKAPI_ATTR VkBool32 VKAPI_CALL on_debug_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
                                                 const VkDebugUtilsMessengerCallbackDataEXT* data, void* user) {
     if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ++*static_cast<uint32_t*>(user);
-    std::fprintf(stderr, "qilin: Vulkan validation: %s\n", data && data->pMessage ? data->pMessage : "(no message)");
+    qilin::log_error("qilin: Vulkan validation: %s\n", data && data->pMessage ? data->pMessage : "(no message)");
     return VK_FALSE;
 }
 
@@ -1340,7 +1341,7 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
     }
     static std::atomic<bool> listed{false};
     if (!listed.exchange(true) || !refused.empty())
-        std::fprintf(stderr, "qilin: Vulkan devices: %s; drawing with %u%s\n", listing.c_str(), *chosen,
+        qilin::log_error("qilin: Vulkan devices: %s; drawing with %u%s\n", listing.c_str(), *chosen,
                      devices.size() > 1 && config_.gpu < 0 ? " (--gpu N picks another)" : "");
     vkGetPhysicalDeviceMemoryProperties(gpu_, &memory_);
     uint32_t e = 0;
@@ -1692,7 +1693,7 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
         const VkResult made = create_device();
         if (made == VK_SUCCESS) break;
         refusals += (refusals.empty() ? "" : "; ") + device_name_ + ": vkCreateDevice: " + vk_result_text(made);
-        std::fprintf(stderr, "qilin: %s can't be used: vkCreateDevice failed: %s\n", device_name_.c_str(), vk_result_text(made).c_str());
+        qilin::log_error("qilin: %s can't be used: vkCreateDevice failed: %s\n", device_name_.c_str(), vk_result_text(made).c_str());
         refused.push_back(gpu_);
     }
     VkPhysicalDeviceProperties properties{};
@@ -2034,8 +2035,7 @@ void VulkanRenderer::print_stats() {
     GpuStats& s = stats_;
     if (!s.on || s.frames % 300 != 0) return;
     const double f = double(s.frames);
-    std::fprintf(stderr,
-                 "qilin: gpu stats, %llu frames: %.2f passes a frame (%.2f into textures; colour %.2f loaded, %.2f cleared; "
+    qilin::log_error("qilin: gpu stats, %llu frames: %.2f passes a frame (%.2f into textures; colour %.2f loaded, %.2f cleared; "
                  "depth %.2f loaded, %.2f cleared); %.2f MB loaded, %.2f MB stored a frame (%.2f MB of it depth); "
                  "%.2f clears inside passes, %.2f texture uploads (%.1f KB) a frame; gamma ramps %llu (%llu the identity); "
                  "depth stored and never read %.2f MB a frame\n",
@@ -2044,15 +2044,15 @@ void VulkanRenderer::print_stats() {
                  s.upload_bytes / f / 1e3, (unsigned long long)s.gamma_sets, (unsigned long long)s.gamma_identity,
                  s.depth_stored_unread / f / 1e6);
     if (times_)
-        std::fprintf(stderr, "qilin: gpu stats: the GPU busy %.2f ms a frame, the present pass (SMAA, FSR, scaling, the menu) %.2f ms of it\n",
+        qilin::log_error("qilin: gpu stats: the GPU busy %.2f ms a frame, the present pass (SMAA, FSR, scaling, the menu) %.2f ms of it\n",
                      s.gpu_ms / f, s.present_ms / f);
-    if (fg_made_) std::fprintf(stderr, "qilin: gpu stats: frame generation has made %llu frames\n", (unsigned long long)fg_made_);
+    if (fg_made_) qilin::log_error("qilin: gpu stats: frame generation has made %llu frames\n", (unsigned long long)fg_made_);
     static const char* const kWhy[] = {"other", "present", "show", "flush", "write", "read", "submission", "upload", "destroy",
                                        "copy", "scale", "create target", "pack depth", "set target", "sample target"};
     std::string ends;
     for (size_t i = 0; i < size_t(EndWhy::Count); ++i)
         if (s.ends[i]) ends += std::string(ends.empty() ? "" : ", ") + kWhy[i] + " " + std::to_string(s.ends[i]);
-    std::fprintf(stderr, "qilin: gpu stats: passes ended by %s; textures %llu (%.1f MB as RGBA8): colour %llu (%.1f MB), grey %llu (%.1f MB), "
+    qilin::log_error("qilin: gpu stats: passes ended by %s; textures %llu (%.1f MB as RGBA8): colour %llu (%.1f MB), grey %llu (%.1f MB), "
                  "grey and alpha %llu (%.1f MB), alpha alone %llu (%.1f MB), red and green %llu (%.1f MB)\n",
                  ends.c_str(), (unsigned long long)s.textures, s.texture_bytes / 1e6, (unsigned long long)s.compact_textures[0],
                  s.compact_bytes[0] / 1e6, (unsigned long long)s.compact_textures[1], s.compact_bytes[1] / 1e6,
@@ -2190,7 +2190,7 @@ void VulkanRenderer::load_pipeline_cache() {
     const std::filesystem::path note = data.empty() ? std::filesystem::path{} : qilin::native_path(config_.pipeline_cache + ".reading");
     std::error_code ec;
     if (!note.empty() && std::filesystem::exists(note, ec)) {
-        std::fprintf(stderr, "qilin: Vulkan: the last run ended while the driver read its pipeline cache; making a new one\n");
+        qilin::log_error("qilin: Vulkan: the last run ended while the driver read its pipeline cache; making a new one\n");
         data.clear();
         ++unsaved_pipelines_;
     } else if (!note.empty()) {
@@ -2339,8 +2339,8 @@ bool VulkanRenderer::recreate_surface() {
                 fatal("the window's surface (lost again and again for half a minute)", VK_ERROR_SURFACE_LOST_KHR);
             std::this_thread::sleep_for(std::chrono::milliseconds(100));  // (not at once again: the display needs its time)
         }
-        if (surface_losses_ <= 5) std::fprintf(stderr, "qilin: Vulkan: the window's surface was lost; making it again\n");
-        if (surface_losses_ == 6) std::fprintf(stderr, "qilin: Vulkan: the window's surface keeps being lost: trying for half a minute\n");
+        if (surface_losses_ <= 5) qilin::log_error("qilin: Vulkan: the window's surface was lost; making it again\n");
+        if (surface_losses_ == 6) qilin::log_error("qilin: Vulkan: the window's surface keeps being lost: trying for half a minute\n");
     }
     drop_early_image();
     check(vkDeviceWaitIdle(device_), "vkDeviceWaitIdle");
@@ -2363,7 +2363,7 @@ bool VulkanRenderer::recreate_surface() {
     if (surface_) vkGetPhysicalDeviceSurfaceSupportKHR(gpu_, queue_family_, surface_, &presents);
     if (!surface_ || !presents) {
         std::fflush(stdout);
-        std::fprintf(stderr, "qilin: Vulkan: the window's surface was lost and can't be made again on %s%s%s\n", device_name_.c_str(),
+        qilin::log_error("qilin: Vulkan: the window's surface was lost and can't be made again on %s%s%s\n", device_name_.c_str(),
                      error.empty() ? "" : ": ", error.c_str());
         give_up();
     }
@@ -2602,7 +2602,7 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     }
     if (extent.width == 0 || extent.height == 0) return false;  // minimised
     if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
-        std::fprintf(stderr, "qilin: Vulkan: the window's images can't be copied into on %s\n", device_name_.c_str());
+        qilin::log_error("qilin: Vulkan: the window's images can't be copied into on %s\n", device_name_.c_str());
         give_up();
     }
 
@@ -2623,13 +2623,13 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
             return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
         });
         if (!chosen) {
-            std::fprintf(stderr, "qilin: Vulkan: the window has no image format the renderer can copy into\n");
+            qilin::log_error("qilin: Vulkan: the window has no image format the renderer can copy into\n");
             give_up();
         }
         if (chosen->format != swap_format_ && encodes_srgb(chosen->format))
-            std::fprintf(stderr, "qilin: the window has only sRGB formats; colours will be lighter than the console's\n");
+            qilin::log_error("qilin: the window has only sRGB formats; colours will be lighter than the console's\n");
         if (chosen->colorSpace != swap_space_ && chosen->colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
-            std::fprintf(stderr, "qilin: the window has only HDR colour spaces; colours will be off (turn HDR off for this screen)\n");
+            qilin::log_error("qilin: the window has only HDR colour spaces; colours will be off (turn HDR off for this screen)\n");
         swap_format_ = chosen->format, swap_space_ = chosen->colorSpace;
         window_format_ = uint32_t(swap_format_);
     }
@@ -3519,7 +3519,7 @@ void VulkanRenderer::start_scene() {
         if (!fsr3_upscale_available()) why = "no FSR 3 upscaler (its formats or features)";
         fsr3_ready_ = why.empty() && fsr3_.init(gpu_, device_, pipeline_cache_, kSlots, &why) ? 1 : 0;
         if (!fsr3_ready_) {
-            std::fprintf(stderr, "qilin: FSR 3 is off: this device has %s\n", why.c_str());
+            qilin::log_error("qilin: FSR 3 is off: this device has %s\n", why.c_str());
             fsr3_.destroy();
         }
     }
@@ -3560,7 +3560,7 @@ void VulkanRenderer::make_frame_between() {
     if (fg_ready_ < 0) {
         std::string why;
         fg_ready_ = fsr3_fg_init(gpu_, device_, pipeline_cache_, kSlots, &why) ? 1 : 0;
-        if (!fg_ready_) std::fprintf(stderr, "qilin: FSR 3 frame generation is off: %s\n", why.c_str());
+        if (!fg_ready_) qilin::log_error("qilin: FSR 3 frame generation is off: %s\n", why.c_str());
     }
     if (fg_ready_ != 1 || !fg_hudless_.image) return;
     Target& back = color_[back_];
@@ -3592,7 +3592,7 @@ void VulkanRenderer::make_frame_between() {
     }
     in.slot = slot_;
     if (!fsr3_fg_record(cmd_, in)) {
-        std::fprintf(stderr, "qilin: FSR 3 frame generation is off: it failed\n");
+        qilin::log_error("qilin: FSR 3 frame generation is off: it failed\n");
         fg_ready_ = 0;
         return;
     }
@@ -3731,7 +3731,7 @@ VkPipeline VulkanRenderer::object_motion_pipeline(const ObjectMotion& m) {
         if (vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
         vkDestroyShaderModule(device_, vs, nullptr);
     }
-    if (!p) std::fprintf(stderr, "qilin: FSR 3: no object motion for vertex program %016llx\n", (unsigned long long)m.vs_key);
+    if (!p) qilin::log_error("qilin: FSR 3: no object motion for vertex program %016llx\n", (unsigned long long)m.vs_key);
     motion_pipelines_[key] = p;  // (none: not tried again)
     return p;
 }
@@ -3743,7 +3743,7 @@ void VulkanRenderer::draw_object_motion(Target& depth) {
     std::erase_if(object_motion_, [&](const ObjectMotion& m) { return m.submission != submissions_; });
     if (object_motion_.empty() || motion_off_) return;
     if (!motion_layout_ && !make_object_motion()) {
-        std::fprintf(stderr, "qilin: FSR 3: no object motion (its pipeline layout couldn't be made)\n");
+        qilin::log_error("qilin: FSR 3: no object motion (its pipeline layout couldn't be made)\n");
         motion_off_ = true;
         return;
     }
@@ -3818,7 +3818,7 @@ void VulkanRenderer::finish_scene(const SceneEnd* s) {
         wait_idle();  // the old images may still be read by a frame on its way
         record();
         if (!fsr3_.make_images(cmd_, scene_.width, scene_.height, back.width, back.height)) {
-            std::fprintf(stderr, "qilin: FSR 3 is off: its images couldn't be made\n");
+            qilin::log_error("qilin: FSR 3 is off: its images couldn't be made\n");
             fsr3_ready_ = 0;
             return;
         }
@@ -3863,7 +3863,7 @@ void VulkanRenderer::finish_scene(const SceneEnd* s) {
     in.sharpness = picture_.sharpness;
     if (!fsr3_upscale_record(cmd_, in)) {
         // Off from the next frame (this one's scene stays as it was drawn).
-        std::fprintf(stderr, "qilin: FSR 3 is off: the upscaler failed\n");
+        qilin::log_error("qilin: FSR 3 is off: the upscaler failed\n");
         fsr3_ready_ = 0;
         return;
     }
@@ -4855,7 +4855,7 @@ VkPipeline VulkanRenderer::pipeline(const DrawCmd& c, std::shared_ptr<Build>* pe
     static const bool trace = std::getenv("QILIN_TRACE_PIPELINES") != nullptr;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++costs_.pipelines, costs_.pipeline_ms += ms;
-    if (trace) std::fprintf(stderr, "qilin: pipeline %zu made for a draw in %.2f ms\n", pipelines_.size() + 1, ms);
+    if (trace) qilin::log_error("qilin: pipeline %zu made for a draw in %.2f ms\n", pipelines_.size() + 1, ms);
     pipelines_[k] = p;
     ++unsaved_pipelines_;
     last_pipeline_ = std::chrono::steady_clock::now();
@@ -4933,7 +4933,7 @@ VkPipeline VulkanRenderer::take_build(const std::shared_ptr<Build>& b) {
     static const bool trace = std::getenv("QILIN_TRACE_PIPELINES") != nullptr;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++costs_.pipelines, costs_.pipeline_ms += ms;
-    if (trace) std::fprintf(stderr, "qilin: pipeline %zu made for a draw, waited %.2f ms\n", pipelines_.size() + 1, ms);
+    if (trace) qilin::log_error("qilin: pipeline %zu made for a draw, waited %.2f ms\n", pipelines_.size() + 1, ms);
     pipelines_[b->key] = b->made;
     building_.erase(b->key);
     ++unsaved_pipelines_;
@@ -5048,7 +5048,7 @@ void VulkanRenderer::write_library() {
     for (const PipelineKey& k : library_.order) write_library_entry(out, k, library_.sources[k]);
     const std::string bytes = std::move(out).str();
     if (!platform::atomic_write(library_.path, {bytes.data(), bytes.size()}))
-        std::fprintf(stderr, "qilin: Vulkan: the pipeline library couldn't be written again; the old one is kept\n");
+        qilin::log_error("qilin: Vulkan: the pipeline library couldn't be written again; the old one is kept\n");
 }
 
 void VulkanRenderer::write_library_entry(std::ostream& out, const PipelineKey& k, const std::string& sources) {
@@ -5161,7 +5161,7 @@ void VulkanRenderer::start_library() {
         for (const auto& [key, handle] : fragment_modules)
             if (handle) vkDestroyShaderModule(device_, handle, nullptr);
         if (std::getenv("QILIN_TRACE_PIPELINES"))
-            std::fprintf(stderr, "qilin: %u of the library's %zu pipelines made ahead in %.2f s, using %u shader modules\n", count, entries.size(),
+            qilin::log_error("qilin: %u of the library's %zu pipelines made ahead in %.2f s, using %u shader modules\n", count, entries.size(),
                          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), shader_count);
     });
 }
@@ -5188,7 +5188,7 @@ void VulkanRenderer::save_shader_cache() {
     shader_cache_.save();
     if (shader_cache_.enabled() && std::getenv("QILIN_TRACE_PIPELINES")) {
         const auto counts = shader_cache_.counts();
-        std::fprintf(stderr, "qilin: translated shader cache: %zu hits, %zu translations\n", counts.hits, counts.translations);
+        qilin::log_error("qilin: translated shader cache: %zu hits, %zu translations\n", counts.hits, counts.translations);
     }
 }
 
@@ -5364,7 +5364,7 @@ uint32_t VulkanRenderer::create_texture(const TextureData& data) {
         shrunk = data;
         if (!shrink_to_fit(shrunk, max_image_2d_)) return 0;  // (blocks: nothing the game makes)
         if (!std::exchange(told_shrunk_, true))
-            std::fprintf(stderr, "qilin: a %ux%u texture is larger than %s's %u-texel images: drawn at %ux%u (said once)\n", data.width,
+            qilin::log_error("qilin: a %ux%u texture is larger than %s's %u-texel images: drawn at %ux%u (said once)\n", data.width,
                          data.height, device_name_.c_str(), max_image_2d_, shrunk.width, shrunk.height);
     }
     const TextureData& t = shrunk.width ? shrunk : data;
@@ -5404,7 +5404,7 @@ VulkanRenderer::Texture VulkanRenderer::make_texture(const TextureData& t, Packi
                   : packing != Packing::Rgba      ? VK_FORMAT_R8_UNORM
                                                   : VK_FORMAT_R8G8B8A8_UNORM;
     if (t.blocks != Blocks::None && (!takes_blocks_ || t.dims() == 3)) {
-        std::fprintf(stderr, "qilin: renderer: BC blocks for a device or shape that doesn't take them\n");
+        qilin::log_error("qilin: renderer: BC blocks for a device or shape that doesn't take them\n");
         give_up();
     }
     info.extent = {t.width, t.height, t.depth};
@@ -6071,7 +6071,7 @@ bool VulkanRenderer::unpack_depth(uint32_t rt_id, uint32_t depth_id) {
 void VulkanRenderer::set_render_target(uint32_t id, uint32_t depth) {
     if (id == current_rt_ && depth == rt_depth_) return;
     if (id && !render_targets_.count(id)) {
-        std::fprintf(stderr, "qilin: renderer: no render target %u\n", id);
+        qilin::log_error("qilin: renderer: no render target %u\n", id);
         give_up();
     }
     if (depth && !(id == 0 && depth == kDeviceDepth)) {  // (the back buffer with the device's depth buffer, or none if it has none)
@@ -6079,7 +6079,7 @@ void VulkanRenderer::set_render_target(uint32_t id, uint32_t depth) {
         const Target* dt = depth == kDeviceDepth ? (depth_.image ? &depth_ : nullptr)
                                                   : (depth_targets_.count(depth) ? &depth_targets_.at(depth) : nullptr);
         if (!dt || dt->width < rt.width || dt->height < rt.height) {
-            std::fprintf(stderr, "qilin: renderer: depth buffer %u doesn't fit render target %u\n", depth, id);
+            qilin::log_error("qilin: renderer: depth buffer %u doesn't fit render target %u\n", depth, id);
             give_up();
         }
     }
@@ -6106,7 +6106,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         if (!c.textures[i]) continue;
         if (c.textures[i] == DrawCmd::kBackBufferTexture) {
             if (!current_rt_ || packed_back_.image) {
-                std::fprintf(stderr, "qilin: renderer: a draw needs a snapshot of the back buffer\n");
+                qilin::log_error("qilin: renderer: a draw needs a snapshot of the back buffer\n");
                 give_up();
             }
             views[i] = sample_target(color_[back_]);
@@ -6123,7 +6123,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         auto rt = render_targets_.find(c.textures[i]);
         if (rt == render_targets_.end()) continue;
         if (c.textures[i] == current_rt_) {
-            std::fprintf(stderr, "qilin: renderer: a draw samples the texture it draws into\n");
+            qilin::log_error("qilin: renderer: a draw samples the texture it draws into\n");
             give_up();
         }
         views[i] = sample_target(rt->second);

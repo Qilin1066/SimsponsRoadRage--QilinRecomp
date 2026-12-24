@@ -1,5 +1,6 @@
 // QILIN_PROFILE: see profiler.hpp.
 #include "profiler.hpp"
+#include "log.hpp"
 
 #if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
 #define WIN32_LEAN_AND_MEAN
@@ -331,7 +332,7 @@ void report() {
         top(f, "Slowest 1% of frames:", slow_lines, slow_total, 40);
     }
     std::fclose(f);
-    std::fprintf(stderr, "qilin: profile written to %s\n", s.path.c_str());
+    qilin::log_error("qilin: profile written to %s\n", s.path.c_str());
 }
 
 }  // namespace
@@ -349,13 +350,13 @@ void frame(double total_ms, double game_ms, bool aside) {
         const char* which = std::getenv("QILIN_PROFILE_THREAD");
         if (which && std::strcmp(which, "render") == 0) {
             if (void* r = gfx::render_thread_handle()) sampled = static_cast<HANDLE>(r);
-            else std::fprintf(stderr, "qilin: QILIN_PROFILE_THREAD=render, but there's no render thread: the game thread instead\n");
+            else qilin::log_error("qilin: QILIN_PROFILE_THREAD=render, but there's no render thread: the game thread instead\n");
         }
         DuplicateHandle(GetCurrentProcess(), sampled, GetCurrentProcess(), &g->game,
                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
         g->sampler = std::thread(sample_loop, std::ref(*g));
         std::atexit(report);
-        std::fprintf(stderr, "qilin: profiling the game thread into %s\n", g->path.c_str());
+        qilin::log_error("qilin: profiling the game thread into %s\n", g->path.c_str());
         return;  // the first frame's time runs from before the profile began
     }
     g->frames.push_back({float(total_ms), float(game_ms), aside, g->sched_late_ms, g->late_ms});

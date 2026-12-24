@@ -30,6 +30,7 @@
 
 #include "build_line.hpp"
 #include "host.hpp"
+#include "log.hpp"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -105,8 +106,9 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
         static char why[600];  // (not on what is left of the stack)
         std::snprintf(why, sizeof why, "crashed: exception %08lX%s at %p (%s+0x%llX), thread %lu", static_cast<unsigned long>(code), access,
                       at, name, offset, static_cast<unsigned long>(GetCurrentThreadId()));
-        std::fprintf(stderr, "qilin: %s\n", why);
+        qilin::log_error("qilin: %s\n", why);
         std::fflush(stderr);
+        finish_file_work_within(std::chrono::seconds(2));  // a save just written, and the history's copy of it
         show_stop_reason(why);
     }
     return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
@@ -176,7 +178,7 @@ void last_words() {
         }
     }
     say_build_line(stderr);
-    std::fprintf(stderr, "qilin: stopped by %s\n", why);
+    qilin::log_error("qilin: stopped by %s\n", why);
     std::fflush(stdout);
     std::fflush(stderr);
     finish_file_work_within(std::chrono::seconds(2));
@@ -216,7 +218,7 @@ void announce_build(const char* title) {
 #else
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
 #endif
-    std::printf("%s\n", g_build_line);
+    qilin::log_out("%s\n", g_build_line);
     std::fflush(stdout);
     say_build_line(stderr);
 #endif

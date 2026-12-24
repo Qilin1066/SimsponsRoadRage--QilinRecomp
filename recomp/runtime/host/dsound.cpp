@@ -61,6 +61,7 @@
 #include "scarface_audio.hpp"
 #include "strf.hpp"
 #include "time.hpp"
+#include "log.hpp"
 
 namespace qilin::host {
 namespace {
@@ -198,7 +199,7 @@ struct DirectSound {
             wake.notify_all();
             mixer.join();
         }
-        if (wav && !wav->close()) std::fprintf(stderr, "qilin: %s: %s\n", dump_path.c_str(), wav->error().c_str());
+        if (wav && !wav->close()) qilin::log_error("qilin: %s: %s\n", dump_path.c_str(), wav->error().c_str());
         wav.reset();
         out = nullptr;
     }
@@ -367,7 +368,7 @@ void mix_block(DirectSound& d, uint32_t n) {
     }
     d.limiter.process(d.stereo.data(), n);
     if (d.wav && !d.wav->write(d.stereo.data(), n)) {
-        std::fprintf(stderr, "qilin: %s: %s; capture stopped, playback continues\n", d.dump_path.c_str(), d.wav->error().c_str());
+        qilin::log_error("qilin: %s: %s; capture stopped, playback continues\n", d.dump_path.c_str(), d.wav->error().c_str());
         d.wav.reset();
     }
     for (float x : d.stereo) d.peak = std::max(d.peak, std::fabs(x));
@@ -845,12 +846,12 @@ void direct_sound_create(rt::Context& c) {
             d.capture_started = true;
             d.wav = std::make_unique<audio::WavWriter>(d.dump_path);
             if (!d.wav->ok()) {
-                std::fprintf(stderr, "qilin: %s: %s\n", d.dump_path.c_str(), d.wav->error().c_str());
+                qilin::log_error("qilin: %s: %s\n", d.dump_path.c_str(), d.wav->error().c_str());
                 d.wav.reset();
             }
         }
         d.wake.notify_all();
-        std::printf("qilin_run: DirectSound: %u Hz software mix %s, to %s%s%s\n", audio::kOutputRate,
+        qilin::log_out("qilin_run: DirectSound: %u Hz software mix %s, to %s%s%s\n", audio::kOutputRate,
                     host::clock::is_virtual() ? "on guest threads" : "on its own thread",
                     d.out && d.out->channels() == 6 ? "5.1" : "stereo", d.wav ? ", written to " : "", d.wav ? d.dump_path.c_str() : "");
     }
@@ -896,7 +897,7 @@ void download_effects_image(rt::Context& c) {
     if (desc_out) st(c, desc_out, 0);
     const int32_t reverb = loc ? int32_t(ld(c, loc)) : -1;
     if (reverb != -1) unmodelled("IDirectSound_DownloadEffectsImage", strf("an image with an I3DL2 reverb (effect %d)", reverb));
-    std::printf("qilin_run: DirectSound: effects image of %u bytes (no reverb, crosstalk canceller at effect %d), not run\n", size,
+    qilin::log_out("qilin_run: DirectSound: effects image of %u bytes (no reverb, crosstalk canceller at effect %d), not run\n", size,
                 loc ? int32_t(ld(c, loc + 4)) : -1);
     ret(c, kDsOk, 20);
 }
@@ -921,7 +922,7 @@ void download_i3dl2_effects_image(rt::Context& c, uint32_t expected_size, const 
     d.reverb->set(d.i3dl2_listener);
     // The callers discard the local descriptor. The host mixer owns the reverb state.
     if (desc_out) st(c, desc_out, 0);
-    std::printf("qilin_run: DirectSound: %s uses native I3DL2 reverb (effect 0)\n", image_name);
+    qilin::log_out("qilin_run: DirectSound: %s uses native I3DL2 reverb (effect 0)\n", image_name);
     ret(c, kDsOk, 20);
 }
 
@@ -1540,7 +1541,7 @@ void pump_audio(rt::Context&) {
             list += strf(" %08X(%uch %uHz vol %d%s)", addr, b->voice.format().channels, b->voice.format().rate, b->voice.volume,
                          b->block3d ? " 3D" : "");
         }
-        std::printf("qilin_run: audio: %d buffers playing, %d of them 3D;%s\n", playing, three_d, list.c_str());
+        qilin::log_out("qilin_run: audio: %d buffers playing, %d of them 3D;%s\n", playing, three_d, list.c_str());
     }
     // The sound log: for the first two minutes, every 10 s, what's playing,
     // how loud the mix was, and whether the device is taking it (frames
@@ -1554,7 +1555,7 @@ void pump_audio(rt::Context&) {
         int playing = 0;
         for (auto& [addr, b] : d.buffers)
             if (b->voice.playing()) ++playing;
-        std::printf("qilin_run: sound at %.0f s: %d voices playing, %llu frames mixed, peak %.3f; the device: %llu frames taken, "
+        qilin::log_out("qilin_run: sound at %.0f s: %d voices playing, %llu frames mixed, peak %.3f; the device: %llu frames taken, "
                     "%llu dropped, %d queued, trim %.4f\n",
                     std::chrono::duration<double>(now - started).count(), playing, (unsigned long long)d.mixed, double(d.peak),
                     (unsigned long long)(d.out ? d.out->pushed() : 0), (unsigned long long)(d.out ? d.out->dropped() : 0),
@@ -1708,7 +1709,7 @@ void register_dsound(const std::string& dump_wav, platform::AudioOut* out) {
         if (!s) continue;
         const int pops = xdk_ret_bytes(f.name);
         if (pops >= 0 && uint32_t(pops) != f.arg_bytes) {
-            std::fprintf(stderr, "qilin: DirectSound replacement %s pops %u argument bytes, this build's function %d\n", f.name, f.arg_bytes, pops);
+            qilin::log_error("qilin: DirectSound replacement %s pops %u argument bytes, this build's function %d\n", f.name, f.arg_bytes, pops);
             std::abort();
         }
         register_hle(s->address, f.name, f.fn);

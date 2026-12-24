@@ -79,6 +79,7 @@
 #include "settings.hpp"
 #include "strf.hpp"
 #include "texture_packs.hpp"
+#include "log.hpp"
 #if defined(QILIN_IOS)
 #include "ios.hpp"
 #endif
@@ -1094,7 +1095,7 @@ void deliver_frame(Device& d) {
                 char* end = nullptr;
                 w = uint32_t(std::strtoul(e, &end, 10));
                 h = *end == 'x' ? uint32_t(std::strtoul(end + 1, nullptr, 10)) : 0;
-                if (!w || !h || w > 8192 || h > 8192) std::fprintf(stderr, "qilin: QILIN_DUMP_SHOWN=%s isn't WIDTHxHEIGHT; ignored\n", e), w = h = 0;
+                if (!w || !h || w > 8192 || h > 8192) qilin::log_error("qilin: QILIN_DUMP_SHOWN=%s isn't WIDTHxHEIGHT; ignored\n", e), w = h = 0;
             }
             return std::pair<uint32_t, uint32_t>{w, h};
         }();
@@ -1130,18 +1131,18 @@ void deliver_frame(Device& d) {
         const std::string cache = d.config.pipeline_cache;
         host::shutdown_player();
         if (!gfx::has_pipeline_library(cache)) {
-            std::fprintf(stderr, "qilin_run: shader preparation did not produce a pipeline library\n");
+            qilin::log_error("qilin_run: shader preparation did not produce a pipeline library\n");
             std::exit(1);
         }
         if (!platform::atomic_write(stamp, std::to_string(n) + "\n"))
-            std::fprintf(stderr, "qilin_run: could not save the shader warm-up completion marker\n");
-        std::printf("qilin_run: saved startup pipeline library after %llu frames (%s)\n", (unsigned long long)n,
+            qilin::log_error("qilin_run: could not save the shader warm-up completion marker\n");
+        qilin::log_out("qilin_run: saved startup pipeline library after %llu frames (%s)\n", (unsigned long long)n,
                     frame_limit ? "profile complete" : "time budget reached");
         std::exit(0);
     }
     if (frame_limit && !g_stop_asked) {
         std::fflush(stderr);
-        std::printf("qilin_run: %llu frames presented; stopping as asked (--frames)\n", (unsigned long long)n);
+        qilin::log_out("qilin_run: %llu frames presented; stopping as asked (--frames)\n", (unsigned long long)n);
         std::fflush(stdout);
         stop_run(d);
     }
@@ -1349,7 +1350,7 @@ void create_device(rt::Context& c) {
     if (!d->renderer) {
         std::fflush(stdout);
         qilin::say_build_line(stderr);
-        std::fprintf(stderr, "qilin: can't start the renderer: %s\n", error.c_str());
+        qilin::log_error("qilin: can't start the renderer: %s\n", error.c_str());
         host::shutdown_player();  // the sound and controllers, which are up already
         qilin::notify_stop(("The game can't draw: " + error).c_str());
 #if defined(QILIN_IOS)
@@ -1425,7 +1426,7 @@ void create_device(rt::Context& c) {
         clear_target(c, dv, 0, 0, kClearTarget | kClearZBuffer | kClearStencil, 0, 1.0f, 0);
     }
 
-    std::printf("qilin_run: D3D device %ux%u, %u back buffer%s, %s, presentation interval %u, multisample type %#x, swap effect %u; Vulkan on %s\n",
+    qilin::log_out("qilin_run: D3D device %ux%u, %u back buffer%s, %s, presentation interval %u, multisample type %#x, swap effect %u; Vulkan on %s\n",
                 width, height, count, count == 1 ? "" : "s",
                 !auto_depth ? "no depth buffer" : depth_format == kFmtD16 || depth_format == kFmtLinD16 ? "D16 depth" : "D24S8 depth",
                 dv.interval, multisample, ld(c, pp + 20), dv.renderer->device_name().c_str());
@@ -1673,7 +1674,7 @@ void track_resource(rt::Context& c, Device& d, uint32_t resource, bool destroy) 
     // Index buffers and push buffers aren't kept (indices are read at each
     // draw), nor palettes (a palettized texture's key has its entries).
     if (trace_locks())
-        std::fprintf(stderr, "qilin: lock %u %s thread=%08X res=%08X common=%08X data=%08X bytes=%llu%s\n", d.swaps,
+        qilin::log_error("qilin: lock %u %s thread=%08X res=%08X common=%08X data=%08X bytes=%llu%s\n", d.swaps,
                      destroy ? "destroy" : "lock", c.fs_base, resource, common, data, static_cast<unsigned long long>(bytes),
                      stack_trail(c).c_str());
 }
@@ -1738,7 +1739,7 @@ void block_on_resource(rt::Context& c) {
     const bool destroy = from == calls[0];
     const bool lock = from == calls[1] || from == calls[2];
     if (!destroy && !lock && trace_locks())
-        std::fprintf(stderr, "qilin: D3D_BlockOnResource from %08X\n", from);
+        qilin::log_error("qilin: D3D_BlockOnResource from %08X\n", from);
     cpu_may_write(c, arg(c, 0), destroy);
     ret(c, c.eax, 4);
 }
@@ -1991,7 +1992,7 @@ void test_run(Device& d) {
         std::ranges::stable_sort(steps, {}, &TestStep::at);
         std::error_code ec;
         std::filesystem::rename(file, std::filesystem::path(file).replace_extension(".ran"), ec);
-        std::printf("qilin_run: a test run from %s: %zu steps\n", qilin::utf8_path(file).c_str(), steps.size());
+        qilin::log_out("qilin_run: a test run from %s: %zu steps\n", qilin::utf8_path(file).c_str(), steps.size());
         std::fflush(stdout);
         return true;
     }();
@@ -2010,12 +2011,12 @@ void test_run(Device& d) {
             case TestStep::Down:
             case TestStep::Up:
                 if (!platform::hold_key(s.key, s.what == TestStep::Down))
-                    std::printf("qilin_run: the test run names a key SDL doesn't know: %s\n", s.key.c_str());
+                    qilin::log_out("qilin_run: the test run names a key SDL doesn't know: %s\n", s.key.c_str());
                 break;
             case TestStep::Capture: g_capture_wanted = true; break;
             case TestStep::Quit:
                 std::fflush(stderr);
-                std::printf("qilin_run: the test run ended after %u frames\n", d.swaps);
+                qilin::log_out("qilin_run: the test run ended after %u frames\n", d.swaps);
                 std::fflush(stdout);
                 stop_run(d);
                 break;
@@ -2407,7 +2408,7 @@ void pump_window(const Device& d) {
         // its own close saves them (they were lost).
         if (d.menu && d.menu->open()) d.menu->close_and_save();
         std::fflush(stderr);
-        if (!g_stop_asked) std::printf("qilin_run: the window was closed after %u frames\n", d.swaps);
+        if (!g_stop_asked) qilin::log_out("qilin_run: the window was closed after %u frames\n", d.swaps);
         std::fflush(stdout);
         host::shutdown_player();
         std::exit(0);
@@ -2542,8 +2543,7 @@ void long_frames(Device& d, std::chrono::steady_clock::time_point present_from) 
         const bool dropped = !host::clock::is_virtual() && usual > 0 && total > 10 && total > usual * 2.5 && this_second < 40 && logged < 2000;
         if ((total > 50 && total > usual * 1.5) || dropped) {
             ++logged, ++this_second;
-            std::fprintf(stderr,
-                         "qilin: frame %u took %.1f ms (usually %.1f): the game %.1f ms (reading files %.1f ms; %u pipelines made for draws, %.1f "
+            qilin::log_error("qilin: frame %u took %.1f ms (usually %.1f): the game %.1f ms (reading files %.1f ms; %u pipelines made for draws, %.1f "
                          "ms; %u textures made or written, %.1f ms), presenting %.1f ms, capturing %.1f ms; ended at %.3f s on the steady clock\n",
                          d.swaps, total, usual, ms(present_from - d.frame_began - capture), read_ms, costs.pipelines, costs.pipeline_ms, costs.textures,
                          costs.texture_ms, ms(now - present_from), ms(capture), std::chrono::duration<double>(now.time_since_epoch()).count());
@@ -2759,7 +2759,7 @@ void swap(rt::Context& c) {
         const auto now = std::chrono::steady_clock::now();
         if (now - since >= std::chrono::seconds(1)) {
             const double s = std::chrono::duration<double>(now - since).count();
-            std::fprintf(stderr, "qilin: %.1f frames a second, the game's clock %u-%u ms a frame\n", (d.swaps - from) / s,
+            qilin::log_error("qilin: %.1f frames a second, the game's clock %u-%u ms a frame\n", (d.swaps - from) / s,
                          step_min == UINT32_MAX ? 0u : step_min, step_max);
             since = now, from = d.swaps, step_min = UINT32_MAX, step_max = 0;
         }
@@ -2770,12 +2770,11 @@ void swap(rt::Context& c) {
     if (draw_stats && d.swaps % 300 == 0) {
         static double cpu_from = 0;  // the game thread's CPU time per frame, its waits left out
         const double cpu = host::thread_cpu_ms();
-        std::fprintf(stderr, "qilin: the game thread worked %.2f ms a frame over the last 300\n", (cpu - cpu_from) / 300);
+        qilin::log_error("qilin: the game thread worked %.2f ms a frame over the last 300\n", (cpu - cpu_from) / 300);
         cpu_from = cpu;
         const gfx::Renderer::Counts k = d.renderer->counts();
         const double per = k.draws ? 100.0 / double(k.draws) : 0.0;
-        std::fprintf(stderr,
-                     "qilin: frame %u: %llu draws; pipeline binds %.1f%%, descriptor-set binds %.1f%%, vertex-buffer binds in %.1f%% (%llu calls); "
+        qilin::log_error("qilin: frame %u: %llu draws; pipeline binds %.1f%%, descriptor-set binds %.1f%%, vertex-buffer binds in %.1f%% (%llu calls); "
                      "arena at most %u vertices (full %u times, %llu pressure sweeps), %u attribute planes; draws' own vertices in the arena %u times; "
                      "submissions for room %u; runs admitted to the arena %llu, drawn in one frame only %llu (%zu waiting)\n",
                      d.swaps, static_cast<unsigned long long>(k.draws), double(k.pipeline_binds) * per, double(k.set_binds) * per,
@@ -3312,7 +3311,7 @@ void consume_dirty_state(rt::Context& c, uint32_t base_vertex) {
 void notice_once(Device& d, const std::string& what) {
     if (std::ranges::find(d.said, what) != d.said.end()) return;
     d.said.push_back(what);
-    std::printf("qilin_run: D3D: %s isn't drawn yet\n", what.c_str());
+    qilin::log_out("qilin_run: D3D: %s isn't drawn yet\n", what.c_str());
 }
 
 
@@ -3664,7 +3663,7 @@ Vertices& vertex_arrays(rt::Context& c, const char* fn, uint32_t base, uint32_t 
     Device& d = device(fn);
     if (c.fs_base != d.track.draw_thread && d.track.exact) {  // the tracking's premise: one thread draws
         d.track.exact = false;
-        std::printf("qilin_run: D3D: a draw from a second thread (%08X): every texture and vertex run is compared each frame from now on\n", c.fs_base);
+        qilin::log_out("qilin_run: D3D: a draw from a second thread (%08X): every texture and vertex run is compared each frame from now on\n", c.fs_base);
     }
     Vertices& v = take_vertices();
     v.count = count;
@@ -4947,7 +4946,7 @@ void lighting_program(gfx::vsh::Program& p, const Lighting& l) {
         in.mac = op, in.a = a.o, in.b = b.o, in.c = cc.o;
         const int reg = a.c >= 0 ? a.c : b.c >= 0 ? b.c : cc.c;
         if ((a.c >= 0 && b.c >= 0 && a.c != b.c) || (cc.c >= 0 && reg != cc.c)) {  // one constant an instruction: a bug here
-            std::fprintf(stderr, "qilin: the lighting program reads two constants in one instruction\n");
+            qilin::log_error("qilin: the lighting program reads two constants in one instruction\n");
             std::abort();
         }
         if (reg >= 0) in.constant = uint8_t(reg);
@@ -6157,7 +6156,7 @@ void compare_translations(const Device& d, const char* fn, StateCache& sc, const
     ++sc.checked;
     if (what.empty()) return;
     if (++sc.differed <= 20)
-        std::fprintf(stderr, "qilin: state cache: draw %llu of frame %u (%s) kept a translation that differs in %s\n",
+        qilin::log_error("qilin: state cache: draw %llu of frame %u (%s) kept a translation that differs in %s\n",
                      (unsigned long long)(sc.hits + sc.misses), d.swaps, fn, what.c_str());
 }
 
@@ -6188,7 +6187,7 @@ void end_fsr3_scene(Device& d) {
     e.fov_y = cam.fov_y, e.near_plane = cam.near_plane, e.far_plane = cam.far_plane;
     static const bool trace = std::getenv("QILIN_FSR3_TRACE") != nullptr;
     if (trace)
-        std::fprintf(stderr, "qilin: FSR 3 frame %u: %zu camera matrices, the most drawn %u times%s%s; fov %.1f, planes %.2f to %.0f; %u draws moved on their own\n",
+        qilin::log_error("qilin: FSR 3 frame %u: %zu camera matrices, the most drawn %u times%s%s; fov %.1f, planes %.2f to %.0f; %u draws moved on their own\n",
                      d.swaps, d.scene.cameras.size(), now ? now->draws : 0u, cam.found ? "" : ", no motion", cam.cut ? ", a cut" : "",
                      double(cam.fov_y) * 57.29578, double(cam.near_plane), double(cam.far_plane), d.scene.moved);
     d.renderer->end_scene(e);
@@ -6321,7 +6320,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     }
     static const bool stats = std::getenv("QILIN_DRAW_STATS") != nullptr;
     if (stats && (sc.hits + sc.misses) % 100000 == 0)
-        std::fprintf(stderr, "qilin: state cache: %llu draws, %.1f%% translated as the one before, %.1f%% as an earlier one%s\n",
+        qilin::log_error("qilin: state cache: %llu draws, %.1f%% translated as the one before, %.1f%% as an earlier one%s\n",
                      (unsigned long long)(sc.hits + sc.misses), 100.0 * double(sc.hits - sc.again) / double(sc.hits + sc.misses),
                      100.0 * double(sc.again) / double(sc.hits + sc.misses),
                      check_state_cache() ? strf(" (%llu checked, %llu differed)", (unsigned long long)sc.checked, (unsigned long long)sc.differed).c_str() : "");
@@ -7595,7 +7594,7 @@ namespace {
 // out. A stop names one that is missing or laid out otherwise.
 void find_road_rage_d3d_globals() {
     const auto fail = [](const std::string& why) {
-        std::fprintf(stderr, "qilin: %s\n", why.c_str());
+        qilin::log_error("qilin: %s\n", why.c_str());
         std::abort();
     };
     const auto symbol = [&](const char* name) {
@@ -7640,12 +7639,12 @@ void register_d3d(const D3dConfig& config) {
     const auto place = [](const char* name, uint32_t arg_bytes, HleFn fn) {
         const XdkSymbol* s = xdk_symbol(name);
         if (!s) {
-            std::fprintf(stderr, "qilin: D3D replacement %s: this build has no such function\n", name);
+            qilin::log_error("qilin: D3D replacement %s: this build has no such function\n", name);
             std::abort();
         }
         const int pops = xdk_ret_bytes(name);
         if (pops >= 0 && uint32_t(pops) != arg_bytes) {
-            std::fprintf(stderr, "qilin: D3D replacement %s pops %u argument bytes, this build's function %d\n", name, arg_bytes, pops);
+            qilin::log_error("qilin: D3D replacement %s pops %u argument bytes, this build's function %d\n", name, arg_bytes, pops);
             std::abort();
         }
         register_hle(s->address, name, fn);

@@ -24,6 +24,7 @@
 #include "path.hpp"
 #include "screenshot_name.hpp"
 #include "window.hpp"
+#include "log.hpp"
 
 #ifndef QILIN_VERSION
 #define QILIN_VERSION "?"
@@ -81,7 +82,7 @@ void warn(const std::string& text) {
 VkFormat g_format = VK_FORMAT_UNDEFINED;  // the window's, which ImGui's pipeline info points at while it lives
 
 void check_vk(VkResult r) {
-    if (r != VK_SUCCESS) std::fprintf(stderr, "qilin: Vulkan error %d in the settings menu\n", int(r));
+    if (r != VK_SUCCESS) qilin::log_error("qilin: Vulkan error %d in the settings menu\n", int(r));
 }
 
 constexpr const char* kHint = "F1 or Esc (controller: Back + Start): settings";
@@ -456,13 +457,13 @@ void Menu::save() {
     // once, not as a failure each time.
     if (s_.unread) {
         if (!std::exchange(told_unread_, true))
-            std::printf("qilin_run: %s couldn't be read at the start, so this run's changes aren't saved to it\n",
+            qilin::log_out("qilin_run: %s couldn't be read at the start, so this run's changes aren't saved to it\n",
                         qilin::utf8_path(platform::settings_file(folder_)).c_str()),
                 banner("The settings file couldn't be read at the start: changes last until the game is closed.");
         return;
     }
     const std::string file = qilin::utf8_path(platform::settings_file(folder_));
-    std::printf("qilin_run: the settings can't be saved to %s\n", file.c_str());
+    qilin::log_out("qilin_run: the settings can't be saved to %s\n", file.c_str());
     banner("The settings couldn't be saved to " + file + ": is the disk full, or the file read-only?");
 }
 
@@ -824,7 +825,7 @@ void Menu::save_screenshot() {
             });
     }
     if (file.empty()) {
-        std::printf("qilin_run: the screenshot can't be saved to %s\n", qilin::utf8_path(folder).c_str());
+        qilin::log_out("qilin_run: the screenshot can't be saved to %s\n", qilin::utf8_path(folder).c_str());
         screenshot_note_ = "The screenshot couldn't be saved.";
     } else {
         last_screenshot_ = file;

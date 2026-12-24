@@ -21,6 +21,7 @@
 #include "sched.hpp"
 #include "strf.hpp"
 #include "time.hpp"
+#include "log.hpp"
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -261,7 +262,7 @@ void mm_free_contiguous_memory(rt::Context& c) {
         rt::trap(kernel_addr(171), why.c_str());
 #else
         static bool said = false;  // a release build leaves it alone (a leak at worst) and says so once
-        if (!std::exchange(said, true)) std::fprintf(stderr, "qilin: %s (left alone; said once)\n", why.c_str());
+        if (!std::exchange(said, true)) qilin::log_error("qilin: %s (left alone; said once)\n", why.c_str());
 #endif
     }
     ret(c, c.eax, 4);
@@ -1156,7 +1157,7 @@ void rtl_ansi_string_to_unicode_string(rt::Context& c) {
 void hal_return_to_firmware(rt::Context& c) {
     static constexpr const char* kRoutines[] = {"halt", "reboot", "quick reboot", "debugger reboot", "fatal error reboot"};
     const uint32_t routine = arg(c, 0);
-    std::printf("qilin_run: the game left (HalReturnToFirmware: %s); the console would restart now\n",
+    qilin::log_out("qilin_run: the game left (HalReturnToFirmware: %s); the console would restart now\n",
                 routine < std::size(kRoutines) ? kRoutines[routine] : "unknown routine");
     std::fflush(stdout);
     shutdown_player();
@@ -1289,7 +1290,7 @@ void register_kernel() {
     for (const KernelFn& k : kKernel) {
         const KernelExport* e = kernel_export(k.name);
         if (!e || e->data || e->arg_bytes != k.arg_bytes) {
-            std::fprintf(stderr, "qilin: kernel replacement %s doesn't match the export table\n", k.name);
+            qilin::log_error("qilin: kernel replacement %s doesn't match the export table\n", k.name);
             std::abort();
         }
         register_hle(kernel_addr(e->ordinal), e->name, k.fn);

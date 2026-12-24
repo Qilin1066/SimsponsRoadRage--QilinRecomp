@@ -19,6 +19,7 @@
 
 #include "file_store.hpp"
 #include "path.hpp"
+#include "log.hpp"
 
 namespace qilin::platform {
 namespace {
@@ -858,7 +859,7 @@ Settings load_settings(const std::filesystem::path& folder) {
         if (!read_file(path, text)) {
             Settings unread = defaults;
             unread.unread = std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
-            std::printf("qilin_run: can't read or initialize the settings in %s; using defaults%s\n", named(path).c_str(),
+            qilin::log_out("qilin_run: can't read or initialize the settings in %s; using defaults%s\n", named(path).c_str(),
                         unread.unread ? " (the file is left as it is: changes made in this run aren't saved to it)" : "");
             return unread;
         }
@@ -874,22 +875,22 @@ Settings load_settings(const std::filesystem::path& folder) {
         std::filesystem::path aside = path;
         aside += ".damaged";
         const bool kept = atomic_write(aside, text);
-        std::printf("qilin_run: %s was damaged%s; the settings of the last start are used\n", named(path).c_str(),
+        qilin::log_out("qilin_run: %s was damaged%s; the settings of the last start are used\n", named(path).c_str(),
                     kept ? (" (kept as " + named(aside) + ")").c_str() : "");
         text = std::move(last);
         if (atomic_write(path, text)) seen(path, text);
     }
     std::vector<std::string> warnings;
     Settings s = parse_settings(text, warnings);
-    for (const std::string& w : warnings) std::printf("qilin_run: %s, %s\n", named(path).c_str(), w.c_str());
-    for (const std::string& k : shared_keys(s)) std::printf("qilin_run: %s: the keyboard's %s\n", named(path).c_str(), k.c_str());
+    for (const std::string& w : warnings) qilin::log_out("qilin_run: %s, %s\n", named(path).c_str(), w.c_str());
+    for (const std::string& k : shared_keys(s)) qilin::log_out("qilin_run: %s: the keyboard's %s\n", named(path).c_str(), k.c_str());
     // The lines that couldn't be read go when the menu next writes the file:
     // the file as it was is kept beside it, so a hand edit isn't lost.
     if (s.dropped_lines) {
         std::filesystem::path backup = path;
         backup += ".bak";
         if (atomic_write(backup, text))
-            std::printf("qilin_run: the settings file as it was is kept in %s\n", named(backup).c_str());
+            qilin::log_out("qilin_run: the settings file as it was is kept in %s\n", named(backup).c_str());
     } else if (std::string last; !damaged && (!read_file(good, last) || last != text)) {
         atomic_write(good, text);  // (a good start's, for the next damaged one)
     }
@@ -924,7 +925,7 @@ bool save_settings(const std::filesystem::path& folder, const Settings& s) {
             std::filesystem::path aside = file;
             aside += ".edited";
             if (atomic_write(aside, there))
-                std::printf("qilin_run: %s was changed while the game ran; that copy is kept as %s\n", named(file).c_str(), named(aside).c_str());
+                qilin::log_out("qilin_run: %s was changed while the game ran; that copy is kept as %s\n", named(file).c_str(), named(aside).c_str());
         }
     }
     std::error_code ec;
