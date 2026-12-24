@@ -2518,6 +2518,33 @@ int main(int argc, char** argv) {
         host::set_game_aspect(m, 4.0f / 3.0f, false);
     }
 
+    // Road Rage's test of a point in view keeps the game's own margin on a
+    // wide picture, and is the game's own at 4:3.
+    for (const float shape : {4.0f / 3.0f, 21.0f / 9.0f}) {
+        Guest g;
+        const rt::Mem m{g.c.mem, g.c.mem_size};
+        platform::Settings settings;
+        host::D3dConfig cfg;
+        cfg.settings = &settings;
+        host::register_hit_and_run_d3d(cfg);
+        host::set_game_aspect(m, shape, false);
+        constexpr uint32_t camera = 0x8200;
+        constexpr float fov = 1.2217f;
+        g.c.ecx = camera, g.c.esp = 0xE0000;
+        g.put32(g.c.esp + 4, std::bit_cast<uint32_t>(fov));
+        g.put32(g.c.esp + 8, 0x3FAAAAAB);
+        host::projection_built(g.c);
+        const uint32_t set = g.u32(g.c.esp + 4);  // what SetFOV then keeps
+        const float kept = 1.5707964f / std::bit_cast<float>(set);
+        g.put32(camera + 0x50, set);
+        for (const uint32_t at : {0x60u, 0x64u}) g.put32(camera + at, std::bit_cast<uint32_t>(kept));
+        host::road_rage_distance_begin(g.c);
+        host::road_rage_distance_end(g.c);
+        const float wanted = shape > 2 ? 1.5707964f / fov * (4.0f / 3.0f) / shape : kept;
+        for (const uint32_t at : {0x60u, 0x64u}) CHECK(std::fabs(std::bit_cast<float>(g.u32(camera + at)) - wanted) < 1e-5f);
+        host::set_game_aspect(m, 4.0f / 3.0f, false);
+    }
+
     // World render distance is scoped to the world view and visibility query,
     // at the addresses of the release that runs.
     for (const bool usa : {false, true}) {

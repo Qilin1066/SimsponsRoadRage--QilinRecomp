@@ -170,7 +170,27 @@ bool is_road_rage_distance_hook(uint32_t address) {
 // clouds, which have no fog, white in a black sky.
 constexpr uint32_t kCheats = 0x207B8C, kCheatNight = 8;
 
+// Whether a point is in view (0xD3D10, which decides if a waiting passenger
+// is drawn and animated) is told by two factors SetFOV keeps in the camera,
+// across at +0x60 and up at +0x64: 90 degrees over the fov, which stands in
+// for the cotangent of its half and is the smaller up to 90 degrees. The
+// game's own cameras stay under that (70: a point counts to 11% past the
+// picture's side), but at 21:9 the widened one is 101 degrees, and they
+// vanished 8% inside the picture's sides and foot. The factors are the
+// game's own, widened as the picture is.
+constexpr uint32_t kCameraInView = 0x60;
+void widen_point_test(const rt::Mem& m, uint32_t camera) {
+    if (std::fabs(g_aspect - k43) <= 1e-4f) return;
+    const auto it = g_cameras.find(camera);
+    if (it == g_cameras.end() || rt::ld32(m, camera + kCameraFov, 0) != it->second.set_fov) return;
+    const uint32_t factor = std::bit_cast<uint32_t>(1.5707964f / std::bit_cast<float>(it->second.fov) * (k43 / g_aspect));
+    if (rt::ld32(m, camera + kCameraInView, 0) == factor) return;
+    rt::st32(m, camera + kCameraInView, factor, 0);
+    rt::st32(m, camera + kCameraInView + 4, factor, 0);
+}
+
 void road_rage_distance_begin(rt::Context& c) {
+    widen_point_test({c.mem, c.mem_size}, c.ecx);
     const auto* settings = d3d_config().settings;
     if (!settings || settings->draw_distance == 1 || (rt::ld32(rt::Mem{c.mem, c.mem_size}, kCheats, 0) & kCheatNight)) {
         if (!g_road_rage_distances.empty()) g_road_rage_distances.push_back({0, 0, 0});
