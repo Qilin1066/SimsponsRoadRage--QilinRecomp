@@ -2619,6 +2619,21 @@ int main(int argc, char** argv) {
             CHECK(std::abs(left - std::pow(0.7f, 4.8f)) < 1e-3f);
             CHECK(std::abs(fade - 0.48f) < 1e-3f);
         }
+        // A sound's volume goes to its new level by at most a tenth a frame, and no further.
+        const auto quieter = [](float part) {
+            float now = 1.0f;
+            uint32_t frames = 0;
+            for (; now != 0.25f && frames < 1000; ++frames) now = host::stepped(now, std::max(now - 0.1f, 0.25f), 0.1f, part);
+            return float(frames) * part;
+        };
+        CHECK(quieter(1.0f) == 8.0f && std::abs(quieter(0.24f) - 7.5f) < 0.3f && std::abs(quieter(0.12f) - 7.5f) < 0.3f);
+        CHECK(host::stepped(0.2f, 0.25f, 0.1f, 1.0f) == 0.25f && host::stepped(0.2f, 0.21f, 0.1f, 0.5f) == 0.21f);
+        const auto blend = [](float ms) {  // a camera's move of 600 ms at 0.6 of the frames' time
+            float lost = 0.0f, done = 0.0f, passed = 0.0f;
+            while (done < 600.0f && passed < 5000.0f) done += host::whole_ms(ms * 0.6f, lost), passed += ms;
+            return passed;
+        };
+        for (const float ms : {1.0f, 3.0f, 8.0f, 16.0f}) CHECK(std::abs(blend(ms) - 1000.0f) <= 2.0f * ms);
         const auto jump = [](float step) {  // Homer's: 9.747 m/s up, 25 m/s2 down
             float rise = 9.747f, height = 0.0f, top = 0.0f;
             while (rise > -9.0f) rise -= 25.0f * step, height += (rise + host::jump_step(-25.0f, step)) * step, top = std::max(top, height);

@@ -35,6 +35,10 @@ inline constexpr uint32_t kFrameUpdate = 0x044E80, kParticlesMove = 0x1155E0, kS
 inline constexpr uint32_t kCoinPull = 0x113CD0, kCoinThrown = 0x113DF0, kCoinsDrawn = 0x113F50, kCoinPullGlint = 0x2EA314, kCoinDrawnGlint = 0x2EA31C;
 inline constexpr uint32_t kCarKnock = 0x0F8EF0, kEngineRevs = 0x0F8270, kCarDrawn = 0x0EE500;
 inline constexpr uint32_t kReversing = 0x01C300, kLensFlareDrawn = 0x0AECE0;
+// A playing sound's volume and pitch, and its fade as it starts and stops:
+// its next volume, then its service as a clip or as a stream.
+inline constexpr uint32_t kFixedCameraPace = 0x038370, kFixedCameraPaceReturn = 0x03969C;
+inline constexpr uint32_t kSoundVolume = 0x0D0780, kClipServiced = 0x0D1000, kStreamServiced = 0x0D1180;
 inline constexpr uint32_t kJumpMove = 0x01E380;
 inline constexpr uint32_t kPropRest = 0x0ABA10, kCarRest = 0x0F7ED0, kCarParked = 0x0FB070, kCarFrame = 0x0FC540;
 // Where the world layer's calls of the three functions above return to.
