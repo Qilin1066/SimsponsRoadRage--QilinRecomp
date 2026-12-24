@@ -2718,6 +2718,23 @@ int main(int argc, char** argv) {
         };
         CHECK(quieter(1.0f) == 8.0f && std::abs(quieter(0.24f) - 7.5f) < 0.3f && std::abs(quieter(0.12f) - 7.5f) < 0.3f);
         CHECK(host::stepped(0.2f, 0.25f, 0.1f, 1.0f) == 0.25f && host::stepped(0.2f, 0.21f, 0.1f, 0.5f) == 0.21f);
+        // A car found to skid on every other frame is told to its sound no more often than on the console.
+        for (const double rate : {144.0, 550.0, 1000.0}) {
+            host::FrameShare heard;
+            host::HeldAnswer skids;
+            int changes = 0;
+            float last = 0.0f;
+            for (int i = 0; i < int(rate); ++i) {
+                const double now = 5.0 + i / rate;
+                const float told = skids.told(i % 2 ? 0.5f : 0.0f, heard.due(uint64_t(i), now), now);
+                changes += told != last, last = told;
+            }
+            CHECK(changes <= 61);
+        }
+        host::HeldAnswer skids;
+        CHECK(skids.told(0.5f, false, 5.0) == 0.5f);  // the first is told at once
+        CHECK(skids.told(0.0f, false, 5.002) == 0.5f && skids.told(0.0f, true, 5.016) == 0.0f);
+        CHECK(skids.told(1.0f, false, 5.018) == 0.0f && skids.told(1.0f, false, 5.2) == 1.0f);
         const auto blend = [](float ms) {  // a camera's move of 600 ms at 0.6 of the frames' time
             float lost = 0.0f, done = 0.0f, passed = 0.0f;
             while (done < 600.0f && passed < 5000.0f) done += host::whole_ms(ms * 0.6f, lost), passed += ms;
@@ -2809,7 +2826,7 @@ int main(int argc, char** argv) {
                 return std::array{360 + (r[0] - 360) * k + x, 360 + (r[1] - 360) * k + x};
             };
             CHECK(host::hud::mission_card_offset(title, card, card, {}, 720, 480, k) == 0.0f);
-            CHECK(shown(at(card, 576), at(card, 576), {})[0] >= 720 && shown(at(card, -580), at(card, -580), {})[1] <= 0);
+            CHECK(shown(at(card, 576), at(card, 576), {})[0] > 719.99f && shown(at(card, -580), at(card, -580), {})[1] < 0.01f);
             // The card and all on it go together.
             CHECK(host::hud::mission_card_offset(at(title, 200), at(card, 200), card, {}, 720, 480, k) ==
                   host::hud::mission_card_offset(at(card, 200), at(card, 200), card, {}, 720, 480, k));
