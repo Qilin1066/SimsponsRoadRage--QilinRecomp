@@ -6,7 +6,7 @@
 //
 //   qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]
 //                      [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S]
-//                      [--press KEY,KEY,...] [--shot FILE.png]
+//                      [--press KEY,KEY,...] [--shot FILE.png] [--phone] [--touch FRAME:FINGER:X:Y,...]
 //
 // --frames N stops after N frames (for checks without a person);
 // --open-menu opens the menu at start, as F1 would; --hidden never shows the
@@ -15,8 +15,15 @@
 // --size is the window's, --page and --scroll what is open and how far down,
 // --screen-scale a dense screen's (1.5: Windows' 150%), --press keys pressed
 // one after another (SDL's names, "Alt+Return"; leave: another window takes the focus), --shot the last frame saved, menu and all.
+// --phone: as on a phone or tablet, the controls on the screen come up when
+// it is touched. --touch: fingers, as real events: from that frame (the menu
+// is there from the first) finger 1, 2, ... is at X, Y (0 to 1 across the
+// window), or FRAME:FINGER:up, or :cancel (the system took it), or FRAME:0:leave
+// (the app goes to the background). What player 1's controller reads is then
+// printed whenever it changes.
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -100,7 +107,14 @@ int main(int argc, char** argv) {
     argv = command_line.values();
     std::filesystem::path folder = platform::default_data_folder();
     long frames = -1;
-    bool open_menu = false, hidden = false;
+    bool open_menu = false, hidden = false, phone = false;
+    struct Touch {
+        uint64_t frame = 0;
+        int finger = 0;
+        float x = 0, y = 0;
+        std::string what;  // empty: at x, y
+    };
+    std::vector<Touch> touches;
     int gpu = -1, page = -1, width = 0, height = 0;
     float scroll = -1, screen_scale = 0;
     std::string shot;
@@ -125,11 +139,32 @@ int main(int argc, char** argv) {
                 presses.push_back(list.substr(at, end - at));
                 at = end + 1;
             }
-        } else if (a == "--open-menu") open_menu = true;
+        } else if (a == "--touch" && k + 1 < argc) {
+            const std::string list = argv[++k];
+            for (size_t at = 0; at <= list.size();) {
+                const size_t end = std::min(list.find(',', at), list.size());
+                const std::string one = list.substr(at, end - at);
+                Touch t;
+                char what[8] = {};
+                unsigned frame = 0;
+                if (std::sscanf(one.c_str(), "%u:%d:%f:%f", &frame, &t.finger, &t.x, &t.y) != 4) {
+                    if (std::sscanf(one.c_str(), "%u:%d:%7[a-z]", &frame, &t.finger, what) != 3) {
+                        std::fprintf(stderr, "qilin_menu_preview: --touch can't read \"%s\"\n", one.c_str());
+                        return 2;
+                    }
+                    t.what = what;
+                }
+                t.frame = frame;
+                touches.push_back(std::move(t));
+                at = end + 1;
+            }
+        } else if (a == "--phone") phone = true;
+        else if (a == "--open-menu") open_menu = true;
         else if (a == "--hidden") hidden = true;
         else {
             std::fprintf(stderr, "usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]\n"
-                                 "  [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S] [--press KEY,KEY,...] [--shot FILE.png]\n");
+                                 "  [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S] [--press KEY,KEY,...] [--shot FILE.png]\n"
+                                 "  [--phone] [--touch FRAME:FINGER:X:Y,...]\n");
             return 2;
         }
     }
@@ -197,9 +232,42 @@ int main(int argc, char** argv) {
         e.key.windowID = SDL_GetWindowID(window->sdl());
         SDL_PushEvent(&e);
     };
+    std::vector<int> fingers_down;
+    const auto touch_event = [&](const Touch& t) {
+        SDL_Event e;
+        std::memset(&e, 0, sizeof e);
+        if (t.what == "leave") {  // (as SDL tells it: to the watchers, never through the queue)
+            e.type = SDL_EVENT_DID_ENTER_BACKGROUND;
+            SDL_PushEvent(&e);
+            return;
+        }
+        const auto there = std::ranges::find(fingers_down, t.finger);
+        const bool was = there != fingers_down.end();
+        if (!t.what.empty()) {
+            e.type = t.what == "cancel" ? SDL_EVENT_FINGER_CANCELED : SDL_EVENT_FINGER_UP;
+            if (was) fingers_down.erase(there);
+        } else {
+            e.type = was ? SDL_EVENT_FINGER_MOTION : SDL_EVENT_FINGER_DOWN;
+            if (!was) fingers_down.push_back(t.finger);
+        }
+        static float at_x[16] = {}, at_y[16] = {};
+        const size_t n = size_t(t.finger) % 16;
+        if (t.what.empty()) at_x[n] = t.x, at_y[n] = t.y;
+        e.tfinger.touchID = 77;
+        e.tfinger.fingerID = SDL_FingerID(t.finger);
+        e.tfinger.x = at_x[n], e.tfinger.y = at_y[n];
+        e.tfinger.pressure = 1;
+        e.tfinger.windowID = SDL_GetWindowID(window->sdl());
+        SDL_PushEvent(&e);
+    };
+    platform::PadState read{};
+    read.connected = true;
     auto last = std::chrono::steady_clock::now();
     for (uint64_t frame = 0; frames < 0 || frame < uint64_t(frames); ++frame) {
-        if (menu) window->pump(&input, [&](const SDL_Event& e) { return menu->handle(e); });
+        if (menu) window->pump(&input, [&](const SDL_Event& e) {
+            // (--touch's leave as pushed, which no system does: only what the window makes of it, untimed, counts.)
+            return e.type == SDL_EVENT_DID_ENTER_BACKGROUND && e.common.timestamp ? false : menu->handle(e);
+        });
         else window->pump(&input);
         if (window->quit_requested() || (menu && menu->quit_requested())) {
             // The window closed with the menu up: its changes saved, as the game does (d3d.cpp), not lost.
@@ -209,6 +277,17 @@ int main(int argc, char** argv) {
         // (From the tenth frame, one every six: pressed for three.)
         if (const uint64_t at = frame - 10; menu && frame >= 10 && at / 6 < presses.size() && at % 3 == 0)
             key_event(presses[size_t(at / 6)], at % 6 == 0);
+        if (menu && !touches.empty()) {
+            for (const Touch& t : touches)
+                if (t.frame == frame) touch_event(t);
+            // (What the frame before's fingers made.)
+            if (const platform::PadState now = input.state(0); now != read) {
+                read = now;
+                std::printf("pad at frame %llu: connected %d buttons %02x analog", static_cast<unsigned long long>(frame), int(now.connected), unsigned(now.buttons));
+                for (const uint8_t v : now.analog) std::printf(" %u", unsigned(v));
+                std::printf(" sticks %d %d %d %d\n", now.thumbs[0], now.thumbs[1], now.thumbs[2], now.thumbs[3]);
+            }
+        }
         draw_card(*renderer, frame);
         if (menu) menu->tick();
         renderer->present();
@@ -235,11 +314,17 @@ int main(int argc, char** argv) {
             }
             menu = std::move(m);
             menu->preview_view(page, scroll, screen_scale);
+            if (phone) menu->phone();
             if (open_menu) key_event("F1", true);
         }
         if (!settings.vsync) std::this_thread::sleep_for(std::chrono::milliseconds(4));  // unpaced otherwise: this is a preview
     }
     renderer->flush();
+    if (menu && !touches.empty()) {
+        static const char* const kShown[] = {"auto", "always", "off"};
+        std::printf("qilin_menu_preview: controls on the screen: %s; the menu is %s\n", kShown[size_t(platform::load_settings(folder).touch)],
+                    menu->open() ? "open" : "shut");
+    }
     std::printf("qilin_menu_preview: closed\n");
     return 0;
 }
