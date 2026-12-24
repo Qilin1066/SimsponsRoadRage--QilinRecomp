@@ -75,6 +75,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Hit & Run at high frame rates: sounds fade and change pitch at the right speed instead of cutting off, and the camera takes the right time to move to a fixed or rail view.
 - A save cut off by a power cut or a crash is put back from its newest copy when the game next starts.
 - Windows: saving works in a data folder with a very long path.
+- Road Rage: drivers bob in their seats as much at high frame rates as at 60.
+- Road Rage: with custom HUD placement, the money in a head-to-head no longer jumps when the flag appears.
+- FSR 1 sharpens the picture right to its edges.
 
 - Graphics: the game no longer quits when the screen is switched off, the driver restarts or a remote session takes over (it waits up to 30 seconds for the window to come back). The picture fills 16:9 and other screens to the exact pixel, and thin lines no longer flicker when the render resolution is above the window's. Textures stay sharp under FSR 3 and use the game's own anisotropic filtering. Decals and shadows no longer fight with the surfaces under them on high-precision depth buffers. A minimised game drops to 30 fps instead of running flat out. Video memory is freed when SMAA, FSR or frame generation is turned off and after a screenshot, and running low on it no longer ends the run in several more places. On NVIDIA, quitting right after starting no longer crashes, and the pipeline cache is written only when it has changed.
 - Texture packs: large replacements no longer shimmer in the distance, turning texture dumping on or off no longer reloads the whole pack, and a scene with many replacements no longer hitches.
