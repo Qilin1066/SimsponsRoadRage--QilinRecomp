@@ -173,8 +173,10 @@ inline Conventions conventions() {
     // menu's choice instead.
     // Before and after a traffic car's speed goes by the car ahead of it
     // (0x343E0, thiscall): once an update too. And after a car's knocked
-    // objects are slowed (0x2B020, thiscall, ret 4), once a frame.
-    c.after_return = {0x14870, 0x14C40, 0x15170, 0xD3C10, 0xD3D10, 0xD3DD0, 0x343E0, 0x2B020};
+    // objects are slowed (0x2B020, thiscall, ret 4), once a frame. And after
+    // a body's turn in one update is made a quaternion (0xA61E0, cdecl), which
+    // leaves out the smallest.
+    c.after_return = {0x14870, 0x14C40, 0x15170, 0xD3C10, 0xD3D10, 0xD3DD0, 0x343E0, 0x2B020, 0xA61E0};
     // Native code before the cameras' SetFOV (0xD39D0, thiscall, ret 8; the
     // D3D work's finding, docs/graphics.md): its field of view and aspect
     // are widened there for pictures wider than 4:3 (host/aspect.cpp).
@@ -193,7 +195,10 @@ inline Conventions conventions() {
     // (0x1DB40, 0x1DE10, thiscall, a float, ret 4), once a frame. And before a
     // particle emitter's new particles for the frame (0xD6AB0, thiscall),
     // and before a car's knocked objects are looked through (0x2BAD0, thiscall).
-    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10, 0xD6AB0, 0x2BAD0};
+    // And before a knocked object's speed is noted for its coming to rest
+    // (0x2AAB0, thiscall, a float, ret 4), once an update, and before the
+    // arrow's aim is eased (0x363F0, thiscall, a place, ret 0xC), once a frame.
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10, 0xD6AB0, 0x2BAD0, 0x2AAB0, 0x363F0};
     return c;
 }
 
@@ -272,6 +277,9 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"particle emission", 0xD6AB0},     // game_hooks.cpp: before_entry
     {"knocked objects", 0x2BAD0},       // game_hooks.cpp: before_entry
     {"knocked objects slowed", 0x2B020},  // game_hooks.cpp: after_return
+    {"knocked object speed", 0x2AAB0},    // game_hooks.cpp: before_entry
+    {"body turn", 0xA61E0},               // game_hooks.cpp: after_return
+    {"arrow aim", 0x363F0},               // game_hooks.cpp: before_entry
 };
 
 // XDK functions the symbol database doesn't name, identified by reading

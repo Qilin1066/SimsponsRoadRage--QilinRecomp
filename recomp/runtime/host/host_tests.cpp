@@ -320,6 +320,37 @@ int main(int argc, char** argv) {
         CHECK(steps::slowed_too_much(5.0f, 4.0f, 16) == 1.0f && steps::slowed_too_much(5.0f, 4.0f, 15) == 1.0f && steps::slowed_too_much(5.0f, 4.0f, 0) == 1.0f);
         CHECK(steps::slowed_too_much(0.0f, 0.0f, 4) == 1.0f && steps::slowed_too_much(5.0f, 0.0f, 4) == 1.0f && steps::slowed_too_much(5.0f, 5.0f, 4) == 1.0f);
         CHECK(std::fabs(-4.0f * steps::slowed_too_much(-5.0f, -4.0f, 8) + 5.0f * std::sqrt(0.8f)) < 1e-5f);
+        // A body turning slowly turns as fast however short the updates are, by
+        // the game's own rule (none at a squared length of 1e-7 or less) and the hook.
+        const auto turned = [](float spin, float update) {
+            float angle = 0.0f;
+            for (int i = 0; i < int(std::lround(1.0f / update)); ++i) {
+                const float turn = spin * update;
+                if (turn * turn > 1e-7f) angle += turn;
+                else if (const auto made = steps::small_turn({0.0f, turn, 0.0f}, update)) angle += 2.0f * std::asin((*made)[2]);
+            }
+            return angle;
+        };
+        for (const float spin : {0.05f, 0.07f, 0.2f})
+            for (const float update : {0.008f, 0.007f, 0.005f, 0.004f, 0.002f}) CHECK(std::fabs(turned(spin, update) / spin - 1.0f) < 0.01f);
+        for (const float update : {0.008f, 0.005f, 0.004f, 0.002f}) CHECK(turned(0.035f, update) == 0.0f);
+        CHECK(!steps::small_turn({1.0f, 0.0f, 0.0f}, 0.0085f) && !steps::small_turn({1.0f, 0.0f, 0.0f}, 0.0f) && !steps::small_turn({0.0f, 0.0f, 0.0f}, 0.004f));
+        // Ten speeds noted go back 80 ms, on the console's updates and on shorter ones.
+        for (const float update : {0.0085f, 0.008f, 0.0075f, 0.007f, 0.006f, 0.005f, 0.004f, 0.002f}) {
+            float since = 0.0f;
+            int noted = 0;
+            const int updates = int(std::lround(8.0f / update));
+            for (int i = 0; i < updates; ++i) noted += steps::sample_due(since, update);
+            CHECK(update >= 0.008f ? noted == updates : std::abs(noted - 1000) <= 1);
+        }
+        // What keeps 0.2 a frame comes as near in as long, whatever the frame rate.
+        const auto aim = [](int step) {
+            float at = 10.0f;
+            for (int i = 0; i < 48 / step; ++i) at = 0.2f * steps::eased_from(at, 2.0f, 0.2f, uint32_t(step)) + 0.8f * 2.0f;
+            return at;
+        };
+        for (const int step : {2, 4, 6, 8, 12}) CHECK(std::fabs(aim(step) - aim(16)) < 1e-4f);
+        CHECK(steps::eased_from(5.0f, 1.0f, 0.2f, 15) == 5.0f && steps::eased_from(5.0f, 1.0f, 0.2f, 0) == 5.0f);
         CHECK(steps::particles_due(1.75f, 1000, 16) == 1.75f && steps::particles_due(1.75f, 1000, 15) == 1.75f && steps::particles_due(0.0f, 1000, 0) == 0.0f);
     }
     // Destination texture stages select source UV sets independently of TEXn.

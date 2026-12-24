@@ -174,6 +174,54 @@ void knocked_slowed(rt::Context& c) {
     knocked.clear();
 }
 
+// Whether what was knocked over has come to rest goes by the mean of its speed
+// in the last ten updates (0x2A990; the ring's index is at +0x28), under 0.3:
+// 80 ms at the console's rate, 40 at 240 frames a second. Before a speed is
+// noted (0x2AAB0, thiscall, the speed, ret 4; it moves on a place first): it
+// takes the last one's place until the console's 8 ms have gone by.
+constexpr uint32_t kSpeedIndex = 0x28, kSpeedsKept = 10;
+
+void rest_speed(rt::Context& c) {
+    static std::unordered_map<uint32_t, float> since;  // by ring: the game has 100
+    const rt::Mem m{c.mem, c.mem_size};
+    const float update = short_update(m);
+    if (update == 0.0f) return;
+    if (since.size() > 256) since.clear();
+    if (car_steps::sample_due(since[c.ecx], update)) return;
+    const uint32_t index = rt::ld32(m, c.ecx + kSpeedIndex, 0);
+    rt::st32(m, c.ecx + kSpeedIndex, index == 0 ? kSpeedsKept - 1 : index - 1, 0);
+}
+
+// After the physics made a body's turn in one update (cars' and knocked
+// objects' alike) into a quaternion (0xA61E0, cdecl: the turn, where to put
+// it; al says whether there is one): the slow turns that only a short update
+// is too short for are made here.
+void body_turned(rt::Context& c) {
+    if (c.eax & 0xFF) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    const auto turn = car_steps::small_turn(vector_at(m, rt::ld32(m, c.esp, 0)), short_update(m));
+    if (!turn) return;
+    const uint32_t to = rt::ld32(m, c.esp + 4, 0);
+    for (uint32_t i = 0; i < 4; ++i) set_f32(m, to + 4 * i, (*turn)[i]);
+    c.eax |= 1;
+}
+
+// The arrow over the car points at a place (+8) that keeps 0.2 of what it was
+// each frame and takes the rest from the one wanted (0x363F0, thiscall, the
+// place, ret 0xC), or all of it when the byte at +0x5D is not 1.
+constexpr uint32_t kArrowAim = 8, kArrowEased = 0x5D;
+constexpr float kArrowKept = 0.2f;
+
+void arrow_aim(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t step = rt::ld32(m, kGameStep, 0);
+    if (step >= car_steps::kShortestConsoleStep || rt::ld8(m, c.ecx + kArrowEased, 0) != 1) return;
+    for (uint32_t i = 0; i < 3; ++i) {
+        const uint32_t at = c.ecx + kArrowAim + 4 * i;
+        set_f32(m, at, car_steps::eased_from(f32(m, at), f32(m, c.esp + 4 + 4 * i), kArrowKept, step));
+    }
+}
+
 // A skidding wheel's mark on the road (0x6BFD0, thiscall: the place, half its
 // width, how strong, which wheel's, the ground; once a frame a wheel) is a
 // ring of some 25 pieces, a new one for each frame the wheel moved 0.35: at
@@ -679,6 +727,8 @@ void after_return(Context& c, uint32_t fn) {
     if (fn == traffic_follow) return host::traffic_followed(c);
     static const uint32_t knocked_slowed = host::find_build_address("knocked objects slowed");
     if (fn == knocked_slowed) return host::knocked_slowed(c);
+    static const uint32_t body_turn = host::find_build_address("body turn");
+    if (fn == body_turn) return host::body_turned(c);
     if (fn == settings_reset || fn == settings_loaded) return host::language_set(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_end(c);
     trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");
@@ -777,6 +827,10 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == particle_emission) return host::particle_emission(c);
     static const uint32_t knocked_objects = host::find_build_address("knocked objects");
     if (fn == knocked_objects) return host::knocked_slowing(c);
+    static const uint32_t rest_speed = host::find_build_address("knocked object speed");
+    if (fn == rest_speed) return host::rest_speed(c);
+    static const uint32_t arrow_aim = host::find_build_address("arrow aim");
+    if (fn == arrow_aim) return host::arrow_aim(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
     if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
     if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock

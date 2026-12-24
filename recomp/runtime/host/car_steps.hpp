@@ -8,8 +8,10 @@
 // frames a second, 4 and 5 at 240. The traffic, on its rails, takes the
 // frame's step whole.
 #pragma once
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 namespace qilin::host::car_steps {
 
@@ -43,6 +45,39 @@ inline float slowed_too_much(float before, float after, uint32_t step) {
     if (step == 0 || step >= kShortestConsoleStep || before == 0.0f) return 1.0f;
     const float left = after / before;
     return left > 0.0f && left < 1.0f ? std::pow(left, float(step) / 16.0f) / left : 1.0f;
+}
+
+// The physics turns a body by its spin times the update, and leaves out a turn
+// whose squared length is 1e-7 or less (0x1A7F0, 0xA61E0). In the console's
+// 8 ms that is a spin of 0.04 rad/s; in 4 ms it was one of 0.08, and what
+// turned slower than that stood still. The turn (cosine of its half, then the
+// axis by the sine) that an update of `update` seconds should have made of
+// `turn`, which the game left out; none if the console would leave it out too.
+inline constexpr float kLeastTurn = 3.1622776e-4f;  // rad
+inline std::optional<std::array<float, 4>> small_turn(const std::array<float, 3>& turn, float update) {
+    const float s = share(update), angle = std::hypot(turn[0], turn[1], turn[2]);
+    if (s == 1.0f || !(angle > kLeastTurn * s)) return std::nullopt;
+    const float sine = std::sin(angle * 0.5f) / angle;
+    return std::array<float, 4>{std::cos(angle * 0.5f), turn[0] * sine, turn[1] * sine, turn[2] * sine};
+}
+
+// Whether something noted once an update, for a mean over the last ten, moves
+// on to its next place: about every 8 ms, on the nearest update. `since` is
+// its own, 0 to begin with.
+inline bool sample_due(float& since, float update) {
+    if (share(update) == 1.0f) return true;
+    since += update;
+    if (since < kConsoleUpdate - update * 0.5f) return false;
+    since -= kConsoleUpdate;
+    return true;
+}
+
+// Something eased once a frame, which keeps `kept` of what it was and takes
+// the rest from `wanted`: what to put for `was` before a frame of `step` ms
+// does so, for that frame to do its share only.
+inline float eased_from(float was, float wanted, float kept, uint32_t step) {
+    if (step == 0 || step >= kShortestConsoleStep) return was;
+    return wanted + (was - wanted) * (std::pow(kept, float(step) / 16.0f) / kept);
 }
 
 // Whether a skidding wheel's mark may get its next piece in this frame of
