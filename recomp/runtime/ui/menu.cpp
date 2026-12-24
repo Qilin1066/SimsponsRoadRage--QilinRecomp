@@ -1017,7 +1017,6 @@ void Menu::draw_menu() {
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) select_page_ = (page_ + 1) % 3;
     }
     ImGui::Separator();
-    ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
     if (ImGui::BeginTabBar("pages")) {
         const std::pair<const char*, void (Menu::*)()> pages[] = {
             {"Controls", &Menu::controls_page}, {"Display", &Menu::display_page}, {"Game", &Menu::game_page}};
@@ -1027,13 +1026,19 @@ void Menu::draw_menu() {
                 // (Turned with the mouse while a key was awaited, the next key
                 // pressed went to a control out of sight.)
                 if (std::exchange(page_, k) != k) capture_ = -1, note_.clear();
+                // The page alone scrolls: Close, Quit and the tabs went off the top with it, and a finger or a mouse had to
+                // come all the way back for them. (In a window of a few lines the whole menu scrolls: they'd leave the page no room.)
+                const bool own = ImGui::GetContentRegionAvail().y >= 8 * ImGui::GetFrameHeightWithSpacing();
+                if (own) ImGui::BeginChild("page", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_NavFlattened);
+                ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
                 (this->*pages[k].second)();
+                ImGui::PopItemWidth();
+                if (preview_scroll_ >= 0) ImGui::SetScrollY(preview_scroll_ * ImGui::GetScrollMaxY());
+                if (own) ImGui::EndChild();
                 ImGui::EndTabItem();
             }
         ImGui::EndTabBar();
     }
-    ImGui::PopItemWidth();
-    if (preview_scroll_ >= 0) ImGui::SetScrollY(preview_scroll_ * ImGui::GetScrollMaxY());
     nav_busy_ = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || capture_ >= 0 || pad_quiet_;
     ImGui::End();
     if (quit) {
