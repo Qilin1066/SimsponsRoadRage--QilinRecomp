@@ -255,6 +255,296 @@ bool read_png_back(const std::string& file, gfx::Image& out, std::array<uint32_t
     return true;
 }
 
+// A graphics card short of memory: while one of these lives, every allocation
+// larger than `most` bytes is refused.
+struct ShortOfMemory {
+    explicit ShortOfMemory(VkDeviceSize bytes) {
+        most = bytes, allocate = vkAllocateMemory;
+        vkAllocateMemory = [](VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* with, VkDeviceMemory* memory) {
+            return info->allocationSize <= most ? allocate(device, info, with, memory) : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        };
+    }
+    ~ShortOfMemory() { vkAllocateMemory = allocate; }
+    ShortOfMemory(const ShortOfMemory&) = delete;
+    ShortOfMemory& operator=(const ShortOfMemory&) = delete;
+    static inline PFN_vkAllocateMemory allocate = nullptr;
+    static inline VkDeviceSize most = 0;
+};
+
+// What the renderer goes on without, or with less of, where the graphics card
+// has no memory for it or can't have an image as large: each in a renderer
+// of its own, as an option refused stays off for good.
+void goes_on_with_less(bool threaded) {
+    using Why = gfx::Renderer::Refusals::Why;
+    constexpr VkDeviceSize kMegabyte = VkDeviceSize(1) << 20;
+    const auto make = [&](uint32_t sx, uint32_t sy) {
+        gfx::Config cfg;
+        cfg.scale_x = sx, cfg.scale_y = sy;
+        cfg.validation = true;
+        std::string error;
+        auto r = gfx::Renderer::create(cfg, &error);
+        CHECK(r != nullptr);
+        return r && threaded ? gfx::make_threaded(std::move(r)) : std::move(r);
+    };
+    const auto limit_images = [](const char* most) {
+#if defined(_WIN32)
+        _putenv_s("QILIN_MAX_IMAGE", most);
+#else
+        if (*most) setenv("QILIN_MAX_IMAGE", most, 1);
+        else unsetenv("QILIN_MAX_IMAGE");
+#endif
+    };
+    const float grey[4] = {128 / 255.0f, 128 / 255.0f, 128 / 255.0f, 1}, red[4] = {1, 0, 0, 1};
+    gfx::Image pattern{640, 480, {}};
+    for (uint32_t y = 0; y < 480; ++y)
+        for (uint32_t x = 0; x < 640; ++x)
+            for (uint8_t v : {uint8_t(x), uint8_t(y), uint8_t(x * 7 + y * 3), uint8_t(255)}) pattern.rgba.push_back(v);
+
+    // The largest image 4096 across: a target 1024 wide at 5 times would be
+    // 5120. All of it goes to 4 times, the picture and an earlier target
+    // kept, and copies between the frame and either are exact.
+    {
+        limit_images("4096");
+        auto r = make(5, 4);
+        limit_images("");
+        if (!r) return;
+        CHECK(r->resolution_scale_x() == 5 && r->resolution_scale_y() == 4 && r->refusals().scale == Why::No);
+        const uint32_t early = r->create_render_target(256, 256);
+        gfx::Image small{256, 256, {}};
+        for (uint32_t i = 0; i < 256 * 256; ++i)
+            for (uint8_t v : {uint8_t(200), uint8_t(40), uint8_t(90), uint8_t(255)}) small.rgba.push_back(v);
+        r->write_render_target(early, small);
+        r->write_frame_buffer(r->back_index(), pattern);
+        const uint32_t wide = r->create_render_target(1024, 512), depth = r->create_depth_target(1024, 512);
+        r->present(false);
+        r->finish();
+        r->present(false);  // (the render thread's news comes with a present)
+        CHECK(r->resolution_scale_x() == 4 && r->resolution_scale_y() == 4 && r->config().scale_x == 4);
+        CHECK(r->refusals().scale == Why::Device && r->refusals().scale_x == 5 && r->refusals().scale_y == 4);
+        CHECK(r->read_render_target(early).rgba == small.rgba);
+        const gfx::Renderer::CopyRegion region{0, 0, 640, 480, 100, 10};
+        r->write_frame_buffer(r->back_index(), pattern);
+        r->copy_frame_to_target(r->back_index(), wide, std::span(&region, 1), 1, 1);
+        const gfx::Image copied = r->read_render_target(wide);
+        CHECK(copied.width == 1024 && copied.height == 512);
+        CHECK(copied.width == 1024 && std::equal(&copied.rgba[(size_t(110) * 1024 + 100) * 4], &copied.rgba[(size_t(110) * 1024 + 740) * 4],
+                                                 &pattern.rgba[size_t(100) * 640 * 4]));
+        r->set_render_target(wide, depth);
+        r->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, red, 1.0f, 0);
+        CHECK(pixel_is(r->read_render_target(wide), 1023, 511, 255, 0, 0, 255));
+        r->set_render_target(0, gfx::Renderer::kDeviceDepth);
+        // Asked for again: the same answer. Another: that one, nothing refused.
+        r->set_resolution_scale(5, 4);
+        CHECK(r->resolution_scale_x() == 4 && r->refusals().scale_x == 5);
+        r->set_resolution_scale(2, 2);
+        CHECK(r->resolution_scale_x() == 2 && r->refusals().scale == Why::No && r->refusals().scale_x == 0);
+        // A new mode of the game's too wide at the resolution in use.
+        r->set_resolution_scale(4, 4);
+        using Status = gfx::Renderer::FrameBufferStatus;
+        CHECK(r->supports_frame_buffers(1280, 720, 1, false) && !r->supports_frame_buffers(4100, 720, 1, false));
+        CHECK(r->reconfigure_frame_buffers(1280, 720, 1, true, false, false) == Status::Ready);
+        CHECK(r->resolution_scale_x() == 3 && r->resolution_scale_y() == 4 && r->refusals().scale == Why::Device);
+        CHECK(r->read_back_buffer().width == 1280);
+        CHECK(r->validation_errors() == 0);
+    }
+
+    // No memory for a target at twice the game's resolution: at once it, the frame included.
+    {
+        auto r = make(2, 2);
+        if (!r) return;
+        r->write_frame_buffer(r->back_index(), pattern);
+        uint32_t target = 0;
+        {
+            const ShortOfMemory low(8 * kMegabyte);
+            target = r->create_render_target(1024, 1024);
+            r->present(false);
+            r->finish();
+        }
+        r->present(false);
+        CHECK(r->resolution_scale_x() == 1 && r->resolution_scale_y() == 1 && r->refusals().scale == Why::Memory);
+        CHECK(r->read_back_buffer().rgba == pattern.rgba);
+        CHECK(r->read_render_target(target).width == 1024);
+        r->set_resolution_scale(2, 2);  // (asked again every second or so: not tried again)
+        CHECK(r->resolution_scale_x() == 1 && r->refusals().scale_x == 2);
+        CHECK(r->validation_errors() == 0);
+    }
+
+    // Uploads and read-backs in parts: the frame at four times the game's
+    // resolution (19 MB) with nothing larger than 100 KB to be had.
+    {
+        auto r = make(4, 4);
+        if (!r) return;
+        gfx::Image back;
+        {
+            const ShortOfMemory low(100 * 1024);
+            r->write_frame_buffer(r->back_index(), pattern);
+            back = r->read_back_buffer();
+        }
+        CHECK(back.rgba == pattern.rgba);
+        {
+            const ShortOfMemory low(0);
+            CHECK(r->read_presented(640, 480).rgba.empty());  // a screenshot that can't be taken
+        }
+        CHECK(r->read_presented(640, 480).width == 640);
+        CHECK(r->validation_errors() == 0);
+    }
+
+    // SMAA, FSR 1 and FSR 3 with no memory for their images: off, the picture
+    // as without them, and they stay off.
+    {
+        auto r = make(1, 1);
+        if (!r) return;
+        r->write_frame_buffer(r->front_index(), pattern);
+        const gfx::Image plain = r->read_shown(1280, 960), presented = r->read_presented(1280, 960);
+        gfx::Picture p;
+        p.smaa = p.fsr = true;
+        r->set_picture(p);
+        {
+            const ShortOfMemory low(kMegabyte / 2);
+            CHECK(r->read_shown(1280, 960).rgba == plain.rgba);
+        }
+        CHECK(r->refusals().smaa == Why::No || r->refusals().smaa == Why::Memory);
+        r->present(false);
+        r->finish();
+        r->present(false);
+        CHECK(r->refusals().smaa == Why::Memory && r->refusals().fsr == Why::Memory && r->refusals().fsr3 == Why::No);
+        CHECK(r->read_shown(1280, 960).rgba == plain.rgba && r->read_presented(1280, 960).rgba == presented.rgba);
+        CHECK(r->counts().picture_images == 0);
+        r->set_picture({});
+
+        // FSR 3's scene drawn whole (a rectangle over the right half reaches
+        // the right edge), first where its images can be had and frame
+        // generation's can't, then at another size with no memory at all.
+        const gfx::Rect right{320, 0, 320, 480};
+        const auto scenes = [&](const gfx::Picture& picture) {
+            r->set_picture(picture);
+            for (int k = 0; k < 4; ++k) {
+                r->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, red, 1.0f, 0);
+                r->clear(&right, 1, gfx::kClearColor, grey, 1.0f, 0);
+                r->end_scene({});
+                r->present(true);
+            }
+            r->finish();
+            const gfx::Image im = r->read_front_buffer();
+            const auto near_grey = [&](uint32_t x, uint32_t y) {
+                const uint8_t* px = &im.rgba[(size_t(y) * im.width + x) * 4];
+                return std::abs(px[0] - 128) <= 3 && std::abs(px[1] - 128) <= 3 && std::abs(px[2] - 128) <= 3;
+            };
+            CHECK(near_grey(630, 470) && near_grey(360, 10) && !near_grey(280, 470) && !near_grey(10, 10));
+        };
+        p = {};
+        p.fsr3 = true, p.fsr3_ratio = 2.0f;
+        scenes(p);
+        if (r->refusals().fsr3 == Why::Device) {
+            std::puts("no FSR 3 on this device: its refusal for want of memory not checked");
+        } else {
+            CHECK(r->refusals().fsr3 == Why::No && r->counts().picture_images == 2);
+            {
+                const ShortOfMemory low(0);
+                p.fsr3_fg = true;
+                scenes(p);
+            }
+            CHECK(r->refusals().fsr3 == Why::No && r->refusals().fsr3_fg == Why::Memory);
+            scenes(p);
+            CHECK(r->counts().picture_images == 2);
+            {
+                const ShortOfMemory low(0);
+                p.fsr3_ratio = 1.5f;
+                scenes(p);
+            }
+            scenes(p);
+            CHECK(r->refusals().fsr3 == Why::Memory && r->counts().picture_images == 0);
+        }
+        CHECK(r->validation_errors() == 0);
+    }
+
+    // Textures there is no memory for at their size, a draw whose pipeline
+    // or sampler can't be made: drawn smaller, left out, sampled alike.
+    {
+        auto r = make(1, 1);
+        if (!r) return;
+        gfx::vsh::Program prog;
+        gfx::vsh::Instruction pos{};
+        pos.mac = gfx::vsh::Mac::Mov;
+        pos.a.kind = gfx::vsh::Src::Input;
+        pos.out_mask = 0xF;
+        pos.out_address = gfx::vsh::kPos;
+        gfx::vsh::Instruction uv = pos;
+        uv.a.index = 9;
+        uv.out_address = gfx::vsh::kT0;
+        uv.final = true;
+        prog.code = {pos, uv};
+        const auto vs = gfx::nv2a::vertex_program(prog, 1u | 1u << 9);
+        gfx::nv2a::CombinerSetup cs{};
+        cs.texture_modes = 1;
+        cs.texture_dims[0] = 2;
+        cs.final_abcd = 0x00000008u;
+        cs.final_efgh = 0x00001800u;
+        const auto fs = gfx::nv2a::combiners(cs);
+        const float pos_v[4][4] = {{0, 0, 0.5f, 1}, {64, 0, 0.5f, 1}, {0, 64, 0.5f, 1}, {64, 64, 0.5f, 1}};
+        const float uv_v[4][4] = {{0, 0, 0, 1}, {1, 0, 0, 1}, {0, 1, 0, 1}, {1, 1, 0, 1}};
+        std::vector<float> vsu(gfx::nv2a::kVsUniformVec4s * 4, 0.0f), fsu(gfx::nv2a::kFsUniformVec4s * 4, 0.0f);
+        vsu[gfx::nv2a::kVsPixels * 4] = vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;
+        vsu[gfx::nv2a::kVsScreen * 4 + 0] = 2.0f / 640.0f;
+        vsu[gfx::nv2a::kVsScreen * 4 + 1] = 2.0f / 480.0f;
+        vsu[gfx::nv2a::kVsScreen * 4 + 2] = 1.0f;
+        for (uint32_t k = 0; k < 4; ++k) fsu[gfx::nv2a::kFsTexScale * 4 + k] = 1;
+        gfx::DrawCmd d;
+        d.vs_key = 900, d.fs_key = 901, d.vs_code = &vs, d.fs_code = &fs;
+        d.inputs = 1u | 1u << 9;
+        d.vertex_count = 4;
+        d.primitive = gfx::Primitive::TriangleStrip;
+        d.attributes[0] = &pos_v[0][0], d.attributes[9] = &uv_v[0][0];
+        d.vs_uniforms = vsu.data(), d.fs_uniforms = fsu.data();
+        d.scissor = {0, 0, 640, 480};
+        d.samplers[0].mag = d.samplers[0].min = gfx::Filter::Nearest;
+        const auto drawn = [&](uint32_t tex) {
+            const float black[4] = {0, 0, 0, 1};
+            d.textures[0] = tex;
+            r->clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
+            r->draw(d);
+            return r->read_back_buffer();
+        };
+        // Red on the left, blue on the right; one level, then two (the smaller one's left green).
+        gfx::TextureData big;
+        big.width = big.height = 2048, big.levels = 2;
+        big.rgba.resize(size_t(2048) * 2048 * 4 + size_t(1024) * 1024 * 4);
+        for (size_t i = 0; i < big.rgba.size() / 4; ++i) {
+            const bool first = i < size_t(2048) * 2048, left = first ? i % 2048 < 1024 : (i - size_t(2048) * 2048) % 1024 < 512;
+            const uint8_t texel[4] = {uint8_t(left && first ? 255 : 0), uint8_t(left && !first ? 255 : 0), uint8_t(left ? 0 : 255), 255};
+            std::copy(texel, texel + 4, &big.rgba[i * 4]);
+        }
+        gfx::TextureData single = big;
+        single.levels = 1, single.rgba.resize(size_t(2048) * 2048 * 4);
+        uint32_t one = 0, two = 0;
+        {
+            const ShortOfMemory low(8 * kMegabyte);
+            one = r->create_texture(single), two = r->create_texture(big);
+            r->finish();
+        }
+        static PFN_vkCreateGraphicsPipelines pipelines = nullptr;
+        pipelines = vkCreateGraphicsPipelines;
+        vkCreateGraphicsPipelines = [](VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline* out) {
+            *out = VK_NULL_HANDLE;
+            return VK_ERROR_OUT_OF_HOST_MEMORY;
+        };
+        CHECK(pixel_is(drawn(one), 5, 5, 0, 0, 0, 255));  // left out
+        vkCreateGraphicsPipelines = pipelines;
+        const gfx::Image smaller = drawn(one);
+        CHECK(pixel_is(smaller, 5, 5, 255, 0, 0, 255) && pixel_is(smaller, 60, 60, 0, 0, 255, 255));
+        const gfx::Image second = drawn(two);
+        CHECK(pixel_is(second, 5, 5, 0, 255, 0, 255) && pixel_is(second, 60, 60, 0, 0, 255, 255));
+        static PFN_vkCreateSampler samplers = nullptr;
+        samplers = vkCreateSampler;
+        vkCreateSampler = [](VkDevice, const VkSamplerCreateInfo*, const VkAllocationCallbacks*, VkSampler*) { return VK_ERROR_TOO_MANY_OBJECTS; };
+        d.samplers[0].lod_bias = 0.25f;
+        CHECK(drawn(one).rgba == smaller.rgba);
+        vkCreateSampler = samplers;
+        CHECK(r->validation_errors() == 0);
+    }
+    std::puts("short of memory and of image size: the picture goes on with less");
+}
+
 // Synthetic readback regressions: lighting, transparent effects, temporary
 // depth attachments, texture detail and submission rollover, without a disc.
 void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
@@ -2253,6 +2543,9 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         r->destroy_texture(last);
         CHECK(r->validation_errors() == 0);
     }
+
+    r.reset();
+    goes_on_with_less(threaded);
 
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
     else std::printf("all renderer tests passed\n");

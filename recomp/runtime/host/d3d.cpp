@@ -616,6 +616,7 @@ struct Device {
         bool guest_current = false;  // the GPU image has no unmirrored writes
     };
     std::map<uint32_t, TargetTexture> targets;
+    uint32_t scale_x = 0, scale_y = 0;  // the render resolution the targets' copies were last made at (update_aspect)
     // Depth surfaces other than the device's, as the renderer's depth
     // targets, by the guest address of their data.
     struct DepthTarget {
@@ -2368,7 +2369,8 @@ void apply_settings(Device& d, const platform::Settings& s) {
 // looked at as often), the renderer's images made again at it when it changes.
 void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     const platform::Settings* s = d.config.settings;
-    if (!s || (!settings_changed && d.aspect && d.swaps % 64)) return;
+    const bool rescaled = d.renderer->resolution_scale_x() != d.scale_x || d.renderer->resolution_scale_y() != d.scale_y;
+    if (!s || (!settings_changed && !rescaled && d.aspect && d.swaps % 64)) return;
     const float screen = d.config.window ? d.config.window->screen_aspect() : 0.0f;
     const float aspect = d.config.boot_aspect ? d.config.boot_aspect : game_aspect_ratio(platform::aspect_ratio(*s, screen));
     if (aspect != d.aspect) {
@@ -2389,11 +2391,15 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     uint32_t sx = 1, sy = 1;
     platform::resolution_scale(*s, aspect, shown, &sx, &sy);
     const auto& current = d.renderer->config();
-    const uint32_t was_x = current.scale_x, was_y = current.scale_y;
-    if (sx == was_x && sy == was_y) return;
-    d.renderer->set_resolution_scale(sx, sy);
-    // Kept as it was, asked for again each time: more than the graphics card's images or memory can hold.
-    if (current.scale_x == was_x && current.scale_y == was_y) return;
+    // More than the graphics card's images or memory hold: refused, or less
+    // in use. Not asked for again (each time stopped the render thread) until
+    // another is.
+    const gfx::Renderer::Refusals refused = d.renderer->refusals();
+    const bool settled = refused.scale_x ? sx == refused.scale_x && sy == refused.scale_y : sx == current.scale_x && sy == current.scale_y;
+    if (!settled) d.renderer->set_resolution_scale(sx, sy);
+    // Changed here, or by the renderer itself since the last look.
+    if (current.scale_x == d.scale_x && current.scale_y == d.scale_y) return;
+    d.scale_x = current.scale_x, d.scale_y = current.scale_y;
     d.back_buffer_snapshot_valid = false;
     for (auto& [data, target] : d.targets) target.guest_current = false;
     // Depth attachments are recreated at the new scale. Their packed
