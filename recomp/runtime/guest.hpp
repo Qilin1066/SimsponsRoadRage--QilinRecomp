@@ -1048,18 +1048,19 @@ QILIN_HOT uint32_t sqrtss(uint32_t a) {
 
 // ---------------------------------------------------------------- x87
 // Registers hold doubles. That is exact for what the game does:
-//  - It runs with precision control at 24 bits (_controlfp(_PC_24) at
-//    startup), so every add, subtract, multiply, divide and square root rounds
-//    its result to a 24-bit significand, while the exponent keeps the
-//    register's range (unlike a C++ float). x87_round does that rounding.
+//  - Both Simpsons games run with precision control at 53 bits, the setting
+//    the kernel and the C runtime start a thread with (counted over a race
+//    and a drive: not one operation at 24): double arithmetic is the x87's.
+//  - A game may set 24 bits (_controlfp(_PC_24)): every add, subtract,
+//    multiply, divide and square root then rounds its result to a 24-bit
+//    significand, while the exponent keeps the register's range (unlike a
+//    C++ float). x87_arith does that rounding, out of line.
 //  - When both operands have at most 24 significant bits, computing in double
 //    and rounding once to 24 bits gives the correctly rounded result (53 >=
 //    2*24 + 2). When one is wider (a loaded double or integer, a constant, a
 //    transcendental result), the double result is first made round-to-odd
 //    using its exact error (fma / TwoSum), which makes the second rounding
 //    exact too.
-//  - With precision control at 53 bits (the C runtime's setting before the
-//    game changes it), double arithmetic is the x87 arithmetic.
 // Not exact: values wider than 53 bits (fild of a 64-bit integer above 2^53,
 // the 64-bit constants such as fldpi, and transcendental results, which the
 // x87 computes to 64 bits; these use the host's double maths), precision
@@ -1108,7 +1109,36 @@ QILIN_COLD inline double fld32_nan(float f) { return quiet64(f32_nan(u32(f))); }
 // signalling bit it may change: that one case is redone from the bits. Testing
 // the converted value keeps the load in a floating-point register (AArch64
 // otherwise loads into a general register, tests it and moves it across).
+// On x86-64 and AArch64 the instruction gives fld's result for a NaN too:
+// quietened, with its sign and payload. It is written as assembly there,
+// because a compiler may join a conversion to the one back (float to double
+// to float), and that would leave a signalling NaN signalling.
+#if defined(__GNUC__) && defined(QILIN_MMX_SSE2)
+#define QILIN_CONVERT(to, from, x86, arm)                           \
+    to r;                                                           \
+    if constexpr (kAvx) __asm__("v" x86 " %1, %1, %0" : "=x"(r) : "x"(from)); \
+    else __asm__("xorps %0, %0\n\t" x86 " %1, %0" : "=&x"(r) : "x"(from));  \
+    return r
+#if defined(__AVX__)
+inline constexpr bool kAvx = true;
+#else
+inline constexpr bool kAvx = false;
+#endif
+#elif defined(__GNUC__) && defined(__aarch64__)
+#define QILIN_CONVERT(to, from, x86, arm) \
+    to r;                                 \
+    __asm__(arm : "=w"(r) : "w"(from));   \
+    return r
+#endif
+#if defined(QILIN_CONVERT)
+QILIN_HOT double fld32(uint32_t u) {
+    const float f = f32(u);
+    if (__builtin_constant_p(u)) return f == f ? double(f) : fld32_nan(f);
+    QILIN_CONVERT(double, f, "cvtss2sd", "fcvt %d0, %s1");
+}
+#else
 QILIN_HOT double fld32(uint32_t u) { const float f = f32(u); const double d = f; return d == d ? d : fld32_nan(f); }
+#endif
 QILIN_HOT double fld64(uint64_t u) { const double d = dfrom(u); return d == d ? d : quiet64(d); }
 // fst m32: round to single precision and range (nearest); a NaN keeps the
 // top of its payload.
@@ -1120,10 +1150,19 @@ QILIN_COLD inline uint32_t fst32_nan(double d) {
     const uint64_t b = dbits(d);
     return uint32_t(b >> 63) << 31 | 0x7FC00000u | uint32_t((b >> 29) & 0x3FFFFFu);
 }
+#if defined(QILIN_CONVERT)
+QILIN_HOT float fst32_convert(double d) { QILIN_CONVERT(float, d, "cvtsd2ss", "fcvt %s0, %d1"); }
+QILIN_HOT uint32_t fst32(double d) {
+    if (__builtin_constant_p(d)) return d == d ? u32(float(d)) : fst32_nan(d);
+    return u32(fst32_convert(d));
+}
+#undef QILIN_CONVERT
+#else
 QILIN_HOT uint32_t fst32(double d) {
     const float f = float(d);  // for a NaN, redone from the bits
     return d == d ? u32(f) : fst32_nan(d);
 }
+#endif
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
@@ -1149,22 +1188,7 @@ QILIN_HOT double round24(double x) {
     b += 0x0FFFFFFFull + ((b >> 29) & 1u);
     return dfrom(b & ~0x1FFFFFFFull);
 }
-// round24 of a value known to be finite.
-QILIN_HOT double round24_finite(double x) {
-    const uint64_t b = dbits(x);
-    return dfrom((b + 0x0FFFFFFFull + ((b >> 29) & 1u)) & ~0x1FFFFFFFull);
-}
 QILIN_HOT bool narrow24(double x) { return (dbits(x) & 0x1FFFFFFFull) == 0; }
-// round24(x) by the host's conversion to float and back, where that is the
-// same rounding: x from 2^-126 (the smallest normal float) up to 2^127, so
-// that the float is normal and can't overflow. There both round to a 24-bit
-// significand, to nearest even, on the same steps (the host runs with
-// round-to-nearest and without flush-to-zero, as fst32 also assumes). The
-// value then stays in floating-point registers: on AArch64 moving it to a
-// general register and back, as round24's bit arithmetic does, costs
-// several cycles each way, and the test reads only the exponent, whose
-// limits fit the instructions' immediates (no constants kept in registers).
-QILIN_HOT bool float_rounds(double x) { return ((uint32_t(dbits(x) >> 52) & 0x7FFu) - 0x381u) <= 0x47Du - 0x381u; }
 // Neither infinite nor NaN, by its bits: std::isfinite is a call into the C
 // runtime under MSVC (_dclass), which cost every x87 operation one.
 QILIN_HOT bool finite64(double x) { return (dbits(x) & 0x7FF0000000000000ull) != 0x7FF0000000000000ull; }
@@ -1175,22 +1199,25 @@ inline double to_odd(double r, double e) {
 }
 QILIN_HOT unsigned x87_pc(uint32_t cw) { return (cw >> 8) & 3u; }  // 0: 24 bits, 2: 53, 3: 64
 
-// The precision-controlled operations, in two parts. The common cases are
-// inline and small: precision control at 24 bits, both operands already
-// 24-bit (anything loaded from a float, or the result of an earlier
-// operation) and a finite result: then the double result rounded once is the
-// x87's (see above); or precision control at 53 or 64 bits and no NaN: the
-// double result. Everything else (other precisions, a wider
-// operand needing the exact error, NaNs and infinities) is the whole
-// computation, out of line: those are rare, and inlining them at each of the
-// game's ten thousand x87 operations made compilers stop inlining anything
-// (MSVC called even the common case, saving three registers each time).
-QILIN_HOT bool x87_common(uint32_t cw, double a, double b, double r) {
-    return x87_pc(cw) == 0u && narrow24(a) && narrow24(b) && finite64(r);
+// The precision-controlled operations, in two parts. The common case is
+// inline and small: precision control at 53 or 64 bits and a result that
+// isn't a NaN is the double result. Everything else is the whole
+// computation, out of line: a NaN, whose choice between two NaN operands is
+// the x87's own, and precision control at 24 bits. That one had its own
+// inline case beside this, for a game that runs at 24 bits; neither of these
+// does, and it was most of the code of every operation.
+//
+// Both conditions in one: r is compared with x87_gate(cw), a NaN at 24 bits,
+// else a zero, and is unordered with it if either is a NaN. The gate depends
+// on the control word alone, so a compiler works it out once.
+QILIN_HOT double x87_gate(uint32_t cw) { return x87_pc(cw) != 0u ? 0.0 : std::numeric_limits<double>::quiet_NaN(); }
+QILIN_HOT bool x87_plain(uint32_t cw, double r) {
+#if defined(__GNUC__)
+    return !__builtin_isunordered(r, x87_gate(cw));
+#else
+    return x87_pc(cw) != 0u && r == r;  // MSVC has no unordered comparison in one instruction
+#endif
 }
-// At 53 or 64 bits (the C runtime's setting, and Direct3D's code), the double
-// result as it is unless it is a NaN.
-QILIN_HOT bool x87_plain(uint32_t cw, double r) { return x87_pc(cw) != 0u && r == r; }
 // The whole of it: the result r = op(a, b) is given; err gives its exact error.
 template <class Err>
 inline double x87_arith(uint32_t cw, double a, double b, double r, Err err) {
@@ -1240,91 +1267,43 @@ QILIN_HOT double x87_all(uint32_t cw, double a, double b, double r) {
     else if constexpr (O == X87Op::mul) return fmul_all(cw, a, b, r);
     else return fdiv_all(cw, a, b, r);
 }
-// a op b. N says what the lifter proved of the operands (kNarrowA, kNarrowB):
-// with precision control at 24 bits, that operand is narrow24 or a NaN, so
-// its test can go. A NaN operand makes the result a NaN, which fails the
-// finite test the fast case keeps, so the result is the same either way:
-// with N = 0 this is exactly x87_common / x87_plain / the whole computation.
-inline constexpr unsigned kNarrowA = 1u, kNarrowB = 2u;
-// Whether both operands are narrow24, testing only those not proven so.
-template <unsigned N>
-QILIN_HOT bool x87_narrow(double a, double b) {
-    if constexpr ((N & (kNarrowA | kNarrowB)) == (kNarrowA | kNarrowB)) return true;
-    else if constexpr ((N & kNarrowA) != 0) return narrow24(b);
-    else if constexpr ((N & kNarrowB) != 0) return narrow24(a);
-    else return ((dbits(a) | dbits(b)) & 0x1FFFFFFFull) == 0;
-}
-// The fast case's rounding at 24 bits, of a result r of narrow24 operands:
-// a float's range above (float_rounds), a zero (round24 leaves it), and the
-// rest out of line: round24 if r is finite, else the whole computation.
+// a op b in the rare cases, from the start: the result itself needs no
+// passing on.
 template <X87Op O>
-QILIN_COLD double x87_rest(uint32_t cw, double a, double b, double r) {
-    return finite64(r) ? round24_finite(r) : x87_all<O>(cw, a, b, r);
-}
-template <X87Op O, unsigned N>
+QILIN_COLD double x87_rare(uint32_t cw, double a, double b) { return x87_all<O>(cw, a, b, x87_apply<O>(a, b)); }
+template <X87Op O>
 QILIN_HOT double x87_binop(uint32_t cw, double a, double b) {
     const double r = x87_apply<O>(a, b);
-    if (x87_pc(cw) == 0u) [[likely]] {
-        if (x87_narrow<N>(a, b)) [[likely]] {
-            if (float_rounds(r)) [[likely]] return double(float(r));
-            if (r == 0) return r;
-            return x87_rest<O>(cw, a, b, r);
-        }
-    } else if (r == r) {
-        return r;
-    }
-    return x87_all<O>(cw, a, b, r);
+    if (x87_plain(cw, r)) [[likely]] return r;
+    return x87_rare<O>(cw, a, b);
 }
-template <unsigned N = 0>
-QILIN_HOT double fadd(uint32_t cw, double a, double b) { return x87_binop<X87Op::add, N>(cw, a, b); }
-template <unsigned N = 0>
-QILIN_HOT double fsub(uint32_t cw, double a, double b) { return x87_binop<X87Op::sub, N>(cw, a, b); }
-template <unsigned N = 0>
-QILIN_HOT double fmul(uint32_t cw, double a, double b) { return x87_binop<X87Op::mul, N>(cw, a, b); }
-template <unsigned N = 0>
-QILIN_HOT double fdiv(uint32_t cw, double a, double b) { return x87_binop<X87Op::div, N>(cw, a, b); }
+QILIN_HOT double fadd(uint32_t cw, double a, double b) { return x87_binop<X87Op::add>(cw, a, b); }
+QILIN_HOT double fsub(uint32_t cw, double a, double b) { return x87_binop<X87Op::sub>(cw, a, b); }
+QILIN_HOT double fmul(uint32_t cw, double a, double b) { return x87_binop<X87Op::mul>(cw, a, b); }
+QILIN_HOT double fdiv(uint32_t cw, double a, double b) { return x87_binop<X87Op::div>(cw, a, b); }
 // With a 32-bit float from memory (u, its bits) as the operand: a op m32, or
 // m32 op a reversed (fsubr, fdivr). The same as the above on f32_raw(u),
-// with the host's conversion of u, which is exact for every float but a NaN
-// and narrow24; a NaN makes the result a NaN, and the whole computation then
-// starts again from f32_raw(u), as it always did.
+// with the host's conversion of u, which is exact for every float but a NaN;
+// a NaN makes the result one, and the rare case starts again from the bits.
 template <X87Op O, bool R>
-QILIN_COLD double x87_m32_all(uint32_t cw, double a, float f) {
+QILIN_COLD double x87_m32_rare(uint32_t cw, double a, float f) {
     const double b = f32_raw(u32(f));
-    return R ? x87_all<O>(cw, b, a, x87_apply<O>(b, a)) : x87_all<O>(cw, a, b, x87_apply<O>(a, b));
+    return R ? x87_rare<O>(cw, b, a) : x87_rare<O>(cw, a, b);
 }
 template <X87Op O, bool R>
-QILIN_COLD double x87_m32_rest(uint32_t cw, double a, float f, double r) {
-    return finite64(r) ? round24_finite(r) : x87_m32_all<O, R>(cw, a, f);  // finite: f wasn't a NaN
-}
-template <X87Op O, bool R, unsigned N>
 QILIN_HOT double x87_m32(uint32_t cw, double a, uint32_t u) {
     const float f = f32(u);
     const double b = f;
     const double r = R ? x87_apply<O>(b, a) : x87_apply<O>(a, b);
-    if (x87_pc(cw) == 0u) [[likely]] {
-        if (x87_narrow<N | kNarrowB>(a, 0.0)) [[likely]] {
-            if (float_rounds(r)) [[likely]] return double(float(r));
-            if (r == 0) return r;
-            return x87_m32_rest<O, R>(cw, a, f, r);
-        }
-    } else if (r == r) {
-        return r;
-    }
-    return x87_m32_all<O, R>(cw, a, f);
+    if (x87_plain(cw, r)) [[likely]] return r;
+    return x87_m32_rare<O, R>(cw, a, f);
 }
-template <unsigned N = 0>
-QILIN_HOT double fadd_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::add, false, N>(cw, a, u); }
-template <unsigned N = 0>
-QILIN_HOT double fsub_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::sub, false, N>(cw, a, u); }
-template <unsigned N = 0>
-QILIN_HOT double fsubr_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::sub, true, N>(cw, a, u); }
-template <unsigned N = 0>
-QILIN_HOT double fmul_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::mul, false, N>(cw, a, u); }
-template <unsigned N = 0>
-QILIN_HOT double fdiv_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::div, false, N>(cw, a, u); }
-template <unsigned N = 0>
-QILIN_HOT double fdivr_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::div, true, N>(cw, a, u); }
+QILIN_HOT double fadd_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::add, false>(cw, a, u); }
+QILIN_HOT double fsub_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::sub, false>(cw, a, u); }
+QILIN_HOT double fsubr_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::sub, true>(cw, a, u); }
+QILIN_HOT double fmul_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::mul, false>(cw, a, u); }
+QILIN_HOT double fdiv_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::div, false>(cw, a, u); }
+QILIN_HOT double fdivr_m32(uint32_t cw, double a, uint32_t u) { return x87_m32<X87Op::div, true>(cw, a, u); }
 QILIN_COLD inline double fsqrt_all(uint32_t cw, double a, double r) {
     if (r != r) [[unlikely]] return x87_nan1(a);
     if (x87_pc(cw) != 0u || !finite64(r)) return r;
@@ -1332,18 +1311,9 @@ QILIN_COLD inline double fsqrt_all(uint32_t cw, double a, double r) {
     const double rem = std::fma(-r, r, a);  // a - r*r, exact
     return round24(to_odd(r, rem));
 }
-template <unsigned N = 0>
 QILIN_HOT double fsqrt(uint32_t cw, double a) {
     const double r = host_sqrt(a);
-    if (x87_pc(cw) == 0u) [[likely]] {
-        if (x87_narrow<N | kNarrowB>(a, 0.0)) [[likely]] {
-            if (float_rounds(r)) [[likely]] return double(float(r));
-            if (r == 0) return r;
-            if (finite64(r)) return round24_finite(r);
-        }
-    } else if (r == r) {
-        return r;
-    }
+    if (x87_plain(cw, r)) [[likely]] return r;
     return fsqrt_all(cw, a, r);
 }
 // Transcendentals (precision control doesn't apply): x87_math.hpp, the same
