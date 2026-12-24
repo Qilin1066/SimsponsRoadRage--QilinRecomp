@@ -219,7 +219,7 @@ void note_due(Clock::time_point t) {
     }
 }
 void request_preempt() {
-    rt::g_preempt.store(true, std::memory_order_relaxed);
+    rt::g_preempt.store(true);
     g_switch.store(true, std::memory_order_relaxed);
 }
 
@@ -1878,7 +1878,7 @@ void preempt() {
         process_time(lk, host::clock::now());
         update_due();
     } else {
-        g_preempt.store(false, std::memory_order_relaxed);
+        g_preempt.store(false);
     }
     if (!S.dpcs.empty() && !S.dpc_running) {
         S.dpc_running = true;
