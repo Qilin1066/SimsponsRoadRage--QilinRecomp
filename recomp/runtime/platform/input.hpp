@@ -26,10 +26,13 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "quick_presses.hpp"
 #include "settings.hpp"
 
 union SDL_Event;
@@ -44,6 +47,7 @@ struct PadState {
                                  // LEFT_THUMB 0x40, RIGHT_THUMB 0x80
     uint8_t analog[8] = {};      // A, B, X, Y, BLACK, WHITE, LEFT_TRIGGER, RIGHT_TRIGGER: 0 (released) to 255
     int16_t thumbs[4] = {};      // left x, left y, right x, right y; y is positive up
+    uint8_t extras = 0;          // bit n: the controller's own button kExtraPaddle1 + n (settings.hpp); never the game's
     bool operator==(const PadState&) const = default;
 };
 
@@ -117,6 +121,13 @@ public:
     // it's asked, so one the game set once and left (as XInput's motors run
     // until changed) is asked for again before then.
     void keep_rumbling();
+    // What the game may see of a controller's Back and Start (kBack 1, kStart
+    // 2: ui/menu_shortcut.hpp), `physical` as they are held now, `id` SDL's of
+    // it, or kDirectId + port for one read through Windows' XInput directly.
+    // Set by the settings menu before the game runs; called on the game's thread.
+    static constexpr uint32_t kDirectId = 0xFFFFFFF0u;  // apart from SDL's joystick ids (counted up from 1)
+    using ChordFilter = std::function<unsigned(uint32_t id, unsigned physical)>;
+    void set_chord_filter(ChordFilter filter) { chord_filter_ = std::move(filter); }
     // Every port's buttons and triggers read as let go until they are (the
     // settings menu just closed by a press: Start, or A on Close, was the
     // game's too as it resumed, and paused it or chose in its menus). The
@@ -150,6 +161,17 @@ private:
     uint32_t rumble_strength_ = 100, stick_deadzone_ = 0, stick_sensitivity_ = 100;
     uint32_t keyboard_port_ = 0;
     uint64_t try_until_ = 0;  // try_rumble's end, in SDL's milliseconds (0: none under way)
+    ChordFilter chord_filter_;
+    // Presses too short for the game to see (quick_presses.hpp): the
+    // controllers' by control, the keyboard's by scancode.
+    mutable std::mutex quick_mutex_;
+    mutable std::array<QuickPresses<kPadInputCount>, kPorts> quick_pads_{};
+    mutable QuickPresses<512> quick_keys_;
+    void quick_press(const SDL_Event& e);
+    void drop_quick();
+    void add_quick(uint32_t port, PadState& s) const;
+    std::vector<uint32_t> mapped_wheels_;  // steering wheels given a layout this run (wheel.hpp): each once
+    bool map_wheel(uint32_t id);
     std::array<std::vector<int>, kControlCount> keys_;  // SDL scancodes
     PadMap pad_ = default_pad_map();
     mutable std::mutex touch_mutex_;  // (on iPadOS the events' thread isn't the game's)

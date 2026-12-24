@@ -16,6 +16,10 @@
 namespace qilin::platform {
 // All of a regular file; false (and `bytes` untouched) if it can't be read.
 bool read_file(const std::filesystem::path& path, std::string& bytes);
+#if !defined(_WIN32)
+// An open file's bytes on the drive itself; false if the system refused.
+bool sync_descriptor(int fd);
+#endif
 // `text` as the whole of `destination`, through the checked replacement.
 bool atomic_write(const std::filesystem::path& destination, std::string_view text);
 // Publish a complete new file only if no entry already exists at the destination.

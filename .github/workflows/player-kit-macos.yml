@@ -15,7 +15,8 @@ name: macOS download
 on:
   push:
     branches: ['**']
-    tags: ['v*']
+    tags: ['v*']   # (whatever changed: GitHub applies paths-ignore to branches only)
+    paths-ignore: ['README.md', 'CHANGELOG.md', 'docs/**', '*.bat', 'tools/player-kit/android/**', 'tools/player-kit/*android*']   # in no download
   workflow_dispatch:
 
 permissions:
@@ -54,7 +55,7 @@ jobs:
   # carries, and for the Simulator; an app linked from each by the kit's
   # Xcode project (unsigned), and the Simulator's run there in its self test.
   ios-kit:
-    runs-on: ${{ startsWith(github.ref, 'refs/tags/') && 'macos-26' || 'macos-15' }} # Apple silicon
+    runs-on: ${{ startsWith(github.ref, 'refs/tags/') && 'macos-26' || 'avrea-macos-latest-8-vcpu' }} # Apple silicon
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
@@ -98,7 +99,7 @@ jobs:
 
   package:
     needs: ios-kit
-    runs-on: ${{ startsWith(github.ref, 'refs/tags/') && 'macos-26' || 'macos-15' }} # Apple silicon
+    runs-on: ${{ startsWith(github.ref, 'refs/tags/') && 'macos-26' || 'avrea-macos-latest-8-vcpu' }} # Apple silicon
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5

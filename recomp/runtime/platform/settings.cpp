@@ -234,6 +234,20 @@ bool read_aspect(const std::string& v, uint32_t* w, uint32_t* h) {
 
 const char* control_name(Control c) { return info(c).name; }
 const char* control_label(Control c) { return info(c).label; }
+
+static constexpr std::pair<const char*, const char*> kExtraInputs[] = {
+    {"paddle1", "Paddle 1"}, {"paddle2", "Paddle 2"}, {"paddle3", "Paddle 3"},
+    {"paddle4", "Paddle 4"}, {"touchpad", "Touchpad"}, {"misc", "Share button"},
+};
+static_assert(std::size(kExtraInputs) == kPadInputCount - kExtraPaddle1);
+const char* pad_input_label(Control input) {
+    if (input < kControlCount) return control_label(input);
+    return input > kControlCount && uint32_t(input) < kPadInputCount ? kExtraInputs[uint32_t(input) - kExtraPaddle1].second : "None";
+}
+const char* pad_input_name(Control input) {
+    if (input < kControlCount) return control_name(input);
+    return input > kControlCount && uint32_t(input) < kPadInputCount ? kExtraInputs[uint32_t(input) - kExtraPaddle1].first : "none";
+}
 bool key_reserved(const std::string& name) {
     // F3 too: every press switches the frame times on or off (and saves the
     // settings), so a control on it did that each time it was pressed.
@@ -295,6 +309,7 @@ void default_game(Settings& s) {
     s.draw_distance = d.draw_distance;
     s.holiday_costume = d.holiday_costume;
     s.auto_pause = d.auto_pause;
+    s.pause_asleep = d.pause_asleep;
     s.volume = d.volume;
     s.mute_unfocused = d.mute_unfocused;
     s.channels = d.channels;
@@ -458,6 +473,9 @@ std::string settings_text(const Settings& s) {
          "hud_inset_y = " << s.hud_inset_y << "\n"
          "# Simpsons world draw distance multiplier, 1-16 (1 is original).\n"
          "draw_distance = " << s.draw_distance << "\n";
+    o << "# The graphics card that draws, by its name as the settings menu lists it; empty:\n"
+         "# the best one. From the next start.\n"
+         "graphics_card = " << write_string(s.graphics_card) << "\n";
     kept("display");
     o << "\n[controls]\n"
          "# The controllers' rumble: on or off.\n"
@@ -476,6 +494,8 @@ std::string settings_text(const Settings& s) {
          "# on: the game pauses, with the settings menu up, when another window takes\n"
          "# the focus or controller 1 is unplugged.\n"
          "auto_pause = " << on(s.auto_pause) << "\n"
+         "# on: the same once the computer is awake again after it slept.\n"
+         "pause_asleep = " << on(s.pause_asleep) << "\n"
          "# The controller drawn on the screen, for fingers: auto (on a phone or tablet,\n"
          "# once it is touched with no controller connected), always, or off. Its size,\n"
          "# 50-150 percent, how solid it is, 10-100, and on: its sides swapped.\n"
@@ -492,9 +512,10 @@ std::string settings_text(const Settings& s) {
         o << "\n";
     }
     o << "# The controllers' button (or stick direction, or trigger) for each control:\n"
-         "# one of the names above (the controller's own, in the Xbox layout), or none.\n";
+         "# one of the names above (the controller's own, in the Xbox layout), or none, or a\n"
+         "# button only some controllers have: paddle1 to paddle4, touchpad, misc (share).\n";
     for (uint32_t c = 0; c < kControlCount; ++c)
-        o << "pad_" << control_name(Control(c)) << " = " << (s.pad[c] < kControlCount ? control_name(s.pad[c]) : "none") << "\n";
+        o << "pad_" << control_name(Control(c)) << " = " << pad_input_name(s.pad[c]) << "\n";
     kept("controls");
     o << "\n[sound]\n"
          "# 0-100.\n"
@@ -580,7 +601,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         // Names and words are read whatever their case ("Scaling = Fit", as a
         // hand edit may have it); the keyboard keys and the sound device keep theirs.
         const std::string key = lower(trim(line.substr(0, eq))), written = trim(line.substr(eq + 1));
-        const bool text_value = (section == "sound" && key == "device") ||
+        const bool text_value = (section == "sound" && key == "device") || (section == "display" && key == "graphics_card") ||
                                 (section == "controls" && std::ranges::any_of(std::views::iota(0u, uint32_t(kControlCount)), [&](uint32_t c) {
                                      return key == control_name(Control(c));
                                  }));
@@ -639,6 +660,10 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             } else if (key == "low_latency") ok = flag(&s.low_latency);
             else if (key == "performance_overlay") ok = flag(&s.performance_overlay);
+            else if (key == "graphics_card") {
+                ok = read_string(v, s.graphics_card);
+                expect = "a graphics card's name, any quotes closed";
+            }
             else if (key == "anisotropy") {
                 uint32_t asked = 0;
                 ok = read_uint(v, 1, 16, &asked) && std::has_single_bit(asked);
@@ -682,6 +707,8 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = number(1, 4, &s.keyboard_player);
             } else if (key == "auto_pause") {
                 ok = flag(&s.auto_pause);
+            } else if (key == "pause_asleep") {
+                ok = flag(&s.pause_asleep);
             } else if (key == "touch_controls") {
                 const auto at = std::ranges::find(kTouch, std::string_view(lv));
                 ok = at != std::end(kTouch);
@@ -699,10 +726,12 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                     while (c < kControlCount && name != control_name(Control(c))) ++c;
                     return c;
                 };
-                const uint32_t c = control_named(std::string_view(key).substr(4)), from = lv == "none" ? uint32_t(kControlCount) : control_named(lv);
+                const uint32_t c = control_named(std::string_view(key).substr(4));
+                uint32_t from = 0;  // (kControlCount's own name is none)
+                while (from < kPadInputCount && lv != pad_input_name(Control(from))) ++from;
                 known = c < kControlCount;
-                expect = "a control's name (as in the key lines) or none";
-                ok = known && (from < kControlCount || lv == "none");
+                expect = "a control's name (as in the key lines), paddle1-4, touchpad, misc or none";
+                ok = known && from < kPadInputCount;
                 if (ok) s.pad[c] = Control(from);
             } else {
                 uint32_t c = 0;
@@ -895,6 +924,27 @@ Settings load_settings(const std::filesystem::path& folder) {
         atomic_write(good, text);  // (a good start's, for the next damaged one)
     }
     return s;
+}
+
+std::vector<std::string> changed_settings(const Settings& s) {
+    Settings shown = s;
+    shown.sound_device.clear();
+    shown.unknown.clear();
+    const auto lines = [](const Settings& of) {
+        std::vector<std::string> found;
+        std::string section;
+        std::istringstream in(settings_text(of));
+        for (std::string line; std::getline(in, line);) {
+            if (line.starts_with('[')) section = line;
+            else if (!line.empty() && !line.starts_with('#')) found.push_back(section + line);
+        }
+        return found;
+    };
+    const std::vector<std::string> usual = lines(default_settings());
+    std::vector<std::string> changed;
+    for (const std::string& line : lines(shown))
+        if (std::ranges::find(usual, line) == usual.end()) changed.push_back(line.substr(line.find(']') + 1));
+    return changed;
 }
 
 bool save_settings(const std::filesystem::path& folder, const Settings& s) {

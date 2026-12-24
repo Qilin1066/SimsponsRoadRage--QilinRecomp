@@ -12,6 +12,7 @@
 #include <functional>
 #include <mutex>
 #include <new>
+#include <system_error>
 #include <queue>
 #include <span>
 #include <stdexcept>
@@ -508,7 +509,15 @@ public:
 
     void add(std::string path, Image image) {
         std::unique_lock lock(mutex_);
-        if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+        if (!thread_.joinable()) {
+            try {
+                thread_ = std::thread([this] { run(); });
+            } catch (const std::system_error&) {  // no thread to be had: written here, not the game's end
+                lock.unlock();
+                if (!write_png(path, image)) qilin::log_error("qilin: can't write %s\n", path.c_str());
+                return;
+            }
+        }
         constexpr size_t kMaxImages = 64;
         const size_t bytes = image.rgba.size();
         done_.wait(lock, [&] {

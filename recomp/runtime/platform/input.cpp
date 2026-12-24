@@ -2,11 +2,13 @@
 
 #include "file_store.hpp"
 #include "log.hpp"
+#include "wheel.hpp"
 
 #include <cmath>
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <bitset>
 #include <utility>
 #include <chrono>
 #include <cstdio>
@@ -142,6 +144,24 @@ bool xinput_pad(uint32_t port, PadState& s) {
 }
 #endif
 
+// The buttons only some controllers have. (The paddles by SDL's numbers:
+// right upper, left upper, right lower, left lower.)
+constexpr std::pair<uint32_t, SDL_GamepadButton> kExtras[] = {
+    {kExtraPaddle1, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1}, {kExtraPaddle2, SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
+    {kExtraPaddle3, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2}, {kExtraPaddle4, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
+    {kExtraTouchpad, SDL_GAMEPAD_BUTTON_TOUCHPAD},     {kExtraMisc, SDL_GAMEPAD_BUTTON_MISC1}};
+
+// SDL's buttons and triggers as the controls they are (not the sticks).
+constexpr std::pair<uint32_t, SDL_GamepadButton> kSdlButtons[] = {
+    {kCtlA, SDL_GAMEPAD_BUTTON_SOUTH}, {kCtlB, SDL_GAMEPAD_BUTTON_EAST}, {kCtlX, SDL_GAMEPAD_BUTTON_WEST}, {kCtlY, SDL_GAMEPAD_BUTTON_NORTH},
+    {kCtlWhite, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER}, {kCtlBlack, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER}, {kCtlStart, SDL_GAMEPAD_BUTTON_START},
+    {kCtlBack, SDL_GAMEPAD_BUTTON_BACK}, {kCtlUp, SDL_GAMEPAD_BUTTON_DPAD_UP}, {kCtlDown, SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+    {kCtlLeft, SDL_GAMEPAD_BUTTON_DPAD_LEFT}, {kCtlRight, SDL_GAMEPAD_BUTTON_DPAD_RIGHT}, {kCtlLeftThumb, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+    {kCtlRightThumb, SDL_GAMEPAD_BUTTON_RIGHT_STICK}};
+constexpr std::pair<uint32_t, uint16_t> kDigital[] = {
+    {kCtlUp, kPadUp}, {kCtlDown, kPadDown}, {kCtlLeft, kPadLeft}, {kCtlRight, kPadRight}, {kCtlStart, kPadStart},
+    {kCtlBack, kPadBack}, {kCtlLeftThumb, kPadLeftThumb}, {kCtlRightThumb, kPadRightThumb}};
+
 // SDL's trigger axes run 0 to 32767; the Xbox's analog buttons 0 to 255.
 uint8_t trigger(int16_t v) { return uint8_t(std::clamp(int(v), 0, 32767) * 255 / 32767); }
 
@@ -157,7 +177,8 @@ std::array<bool, SDL_SCANCODE_COUNT> g_held{};
 
 // The keyboard, as a controller, by the settings' keys (the defaults: settings.cpp's control table, and the
 // players' READMEs' Controls).
-PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, bool focused, std::atomic<bool>& alt_enter) {
+// `quick`: the keys pressed and let go since the game's last look.
+PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, const std::bitset<512>& quick, bool focused, std::atomic<bool>& alt_enter) {
     PadState k;
     int key_count = 0;
     const bool* key = focused ? SDL_GetKeyboardState(&key_count) : nullptr;
@@ -178,7 +199,7 @@ PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, bool 
             const bool held = g_held[static_cast<size_t>(s)];
             if ((alt || alt_held_enter) && (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER) && !held) return false;
             if (alt && s == SDL_SCANCODE_TAB && !held) return false;
-            return (key && s < key_count && key[s]) || g_held[static_cast<size_t>(s)];
+            return (key && s < key_count && (key[s] || quick[static_cast<size_t>(s)])) || g_held[static_cast<size_t>(s)];
         });
     };
     auto axis = [&](Control neg, Control pos) { return int16_t((down(pos) ? 32767 : 0) - (down(neg) ? 32767 : 0)); };
@@ -230,7 +251,7 @@ bool Input::start() {
     }
 #endif
     for (int k = 0; k < count; ++k) {
-        if (SDL_IsGamepad(sticks[k])) attach(uint32_t(sticks[k]));
+        if (SDL_IsGamepad(sticks[k]) || map_wheel(uint32_t(sticks[k]))) attach(uint32_t(sticks[k]));
         else say_unknown(uint32_t(sticks[k]));
     }
     SDL_free(sticks);
@@ -264,6 +285,39 @@ void Input::say_unknown(uint32_t id) {
     const char* name = SDL_GetJoystickNameForID(SDL_JoystickID(id));
     qilin::log_out("qilin_run: %s isn't known to SDL as a gamepad (no mapping), so it isn't used; a gamecontrollerdb.txt with its mapping, "
                 "in the data folder, makes it one\n", name ? name : "a joystick");
+}
+
+// A steering wheel, which SDL lists only as a joystick: its layout made from
+// what it has (wheel.hpp), so that it is a controller like any other. True if
+// it now is one. (A gamecontrollerdb.txt of the player's still replaces it.)
+bool Input::map_wheel(uint32_t id) {
+    const SDL_JoystickID which = SDL_JoystickID(id);
+    if (SDL_GetJoystickTypeForID(which) != SDL_JOYSTICK_TYPE_WHEEL || std::ranges::find(mapped_wheels_, id) != mapped_wheels_.end()) return false;
+    mapped_wheels_.push_back(id);
+    SDL_Joystick* const j = SDL_OpenJoystick(which);
+    if (!j) {
+        qilin::log_out("qilin_run: can't open a steering wheel: %s\n", SDL_GetError());
+        return false;
+    }
+    const int axes = std::max(SDL_GetNumJoystickAxes(j), 0), buttons = std::max(SDL_GetNumJoystickButtons(j), 0), hats = std::max(SDL_GetNumJoystickHats(j), 0);
+    std::vector<int16_t> rest(size_t(axes), int16_t(0));
+    for (int a = 0; a < axes; ++a) {
+        Sint16 v = 0;
+        rest[size_t(a)] = SDL_GetJoystickAxisInitialState(j, a, &v) ? v : SDL_GetJoystickAxis(j, a);
+    }
+    const char* const given = SDL_GetJoystickName(j);
+    const std::string name = given ? given : "";
+    SDL_CloseJoystick(j);
+    char guid[33]{};
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(which), guid, sizeof guid);
+    const std::string line = wheel_mapping(guid, name, axes, buttons, hats, rest);
+    if (SDL_AddGamepadMapping(line.c_str()) < 0) {
+        qilin::log_out("qilin_run: the steering wheel \"%s\" can't be given a layout: %s\n", name.c_str(), SDL_GetError());
+        return false;
+    }
+    qilin::log_out("qilin_run: \"%s\" is a steering wheel (%d axes, %d buttons): it steers as the left stick, its pedals are the triggers\n",
+                name.c_str(), axes, buttons);
+    return SDL_IsGamepad(which);
 }
 
 int Input::add_mappings(const std::filesystem::path& file) {
@@ -364,12 +418,75 @@ void Input::on_event(const SDL_Event& e) {
     if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
         focused_ = e.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
         for (uint32_t n = 0; n < kPorts; ++n) apply_rumble(n);
+        if (!focused_) drop_quick();
     }
+    quick_press(e);
     if (!started_) return;
     if (e.type == SDL_EVENT_GAMEPAD_ADDED) attach(uint32_t(e.gdevice.which));
-    else if (e.type == SDL_EVENT_JOYSTICK_ADDED) SDL_IsGamepad(e.jdevice.which) ? attach(uint32_t(e.jdevice.which)) : say_unknown(uint32_t(e.jdevice.which));
+    else if (e.type == SDL_EVENT_JOYSTICK_ADDED) {
+        const uint32_t id = uint32_t(e.jdevice.which);
+        if (SDL_IsGamepad(e.jdevice.which) || map_wheel(id)) attach(id);
+        else say_unknown(id);
+    }
     else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) detach(uint32_t(e.gdevice.which));
     else if (e.type == SDL_EVENT_JOYSTICK_REMOVED) std::erase(unknown_, uint32_t(e.jdevice.which)), detach(uint32_t(e.jdevice.which));
+}
+
+// A key, button or trigger that went down, for one let go again before the
+// game looks.
+void Input::quick_press(const SDL_Event& e) {
+    if (!focused_) return;
+    if (e.type == SDL_EVENT_KEY_DOWN) {
+        // (Enter with Alt is the window's.)
+        if (e.key.repeat || ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT))) return;
+        const std::lock_guard lock(quick_mutex_);
+        quick_keys_.press(size_t(e.key.scancode));
+        return;
+    }
+    size_t input = kPadInputCount;
+    int port = -1;
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        port = port_of(uint32_t(e.gbutton.which));
+        for (const auto& [c, b] : kSdlButtons)
+            if (b == SDL_GamepadButton(e.gbutton.button)) input = c;
+        for (const auto& [c, b] : kExtras)
+            if (b == SDL_GamepadButton(e.gbutton.button)) input = c;
+    } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.value >= 16384) {
+        port = port_of(uint32_t(e.gaxis.which));
+        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER) input = kCtlLeftTrigger;
+        else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) input = kCtlRightTrigger;
+    }
+    // (A tap of Back or Start is the chord filter's to give the game.)
+    if (port < 0 || (chord_filter_ && (input == kCtlBack || input == kCtlStart))) return;
+    const std::lock_guard lock(quick_mutex_);
+    quick_pads_[size_t(port)].press(input);
+}
+
+// What the menu took, or another program: no press of the game's.
+void Input::drop_quick() {
+    const std::lock_guard lock(quick_mutex_);
+    quick_keys_.drop();
+    for (auto& quick : quick_pads_) quick.drop();
+}
+
+// The presses the game's looks missed, as held at this one.
+void Input::add_quick(uint32_t port, PadState& s) const {
+    std::bitset<kPadInputCount> down;
+    for (uint32_t a = 0; a < 8; ++a) down[a] = s.analog[a] >= 128;  // (Control's first eight, in PadAnalog's order)
+    for (const auto& [c, bit] : kDigital) down[c] = (s.buttons & bit) != 0;
+    for (const auto& [c, b] : kExtras) down[c] = (s.extras >> (c - kExtraPaddle1) & 1) != 0;
+    std::bitset<kPadInputCount> more;
+    {
+        const std::lock_guard lock(quick_mutex_);
+        more = quick_pads_[port].look(down, SDL_GetTicks());
+    }
+    if (more.none()) return;
+    for (uint32_t a = 0; a < 8; ++a)
+        if (more[a]) s.analog[a] = 255;
+    for (const auto& [c, bit] : kDigital)
+        if (more[c]) s.buttons |= bit;
+    for (const auto& [c, b] : kExtras)
+        if (more[c]) s.extras |= uint8_t(1u << (c - kExtraPaddle1));
 }
 
 bool Input::any_sdl_pad() const {
@@ -475,11 +592,19 @@ PadState Input::state(uint32_t port) const {
         s.thumbs[1] = flip(axis(SDL_GAMEPAD_AXIS_LEFTY));
         s.thumbs[2] = axis(SDL_GAMEPAD_AXIS_RIGHTX);
         s.thumbs[3] = flip(axis(SDL_GAMEPAD_AXIS_RIGHTY));
+        for (const auto& [c, b] : kExtras)
+            if (button(b)) s.extras |= uint8_t(1u << (c - kExtraPaddle1));
+        add_quick(port, s);
     }
+    uint32_t id = ports_[port].id;
 #ifdef _WIN32
     // No controller through SDL: Windows' XInput slot of the same number.
-    if (PadState xi; !any_sdl_pad() && xinput_pad(port, xi)) s = xi;
+    if (PadState xi; !any_sdl_pad() && xinput_pad(port, xi)) s = xi, id = kDirectId + port;
 #endif
+    if (s.connected && chord_filter_) {
+        const unsigned shown = chord_filter_(id, ((s.buttons & kPadBack) ? 1u : 0u) | ((s.buttons & kPadStart) ? 2u : 0u));
+        s.buttons = uint16_t((s.buttons & ~(kPadBack | kPadStart)) | ((shown & 1) ? kPadBack : 0) | ((shown & 2) ? kPadStart : 0));
+    }
     if (stick_deadzone_) {  // the controller's sticks (not the keyboard's, added below)
         stick_dead_zone(&s.thumbs[0], &s.thumbs[1], stick_deadzone_);
         stick_dead_zone(&s.thumbs[2], &s.thumbs[3], stick_deadzone_);
@@ -489,6 +614,7 @@ PadState Input::state(uint32_t port) const {
         stick_response(&s.thumbs[2], &s.thumbs[3], stick_sensitivity_);
     }
     s = remap_pad(s, pad_, pad_held_[port].load(std::memory_order_relaxed));
+    s.extras = 0;
     pad_held_[port].store(s.buttons, std::memory_order_relaxed);
     if (!focused_) {  // connected, with nothing held (the keyboard's keys SDL has already let go)
         const bool connected = s.connected;
@@ -497,7 +623,15 @@ PadState Input::state(uint32_t port) const {
     }
     if (port == 0) s.connected = true;  // (never unplugged: connection_id)
     if (port == keyboard_port()) {
-        const PadState k = keyboard(keys_, focused_, alt_enter_);
+        std::bitset<512> held, quick;
+        int count = 0;
+        if (const bool* const key = SDL_GetKeyboardState(&count))
+            for (int n = 0; n < std::min(count, int(held.size())); ++n) held[size_t(n)] = key[n];
+        {
+            const std::lock_guard lock(quick_mutex_);
+            quick = quick_keys_.look(held, SDL_GetTicks());
+        }
+        const PadState k = keyboard(keys_, quick, focused_, alt_enter_);
         s.connected = true;
         s.buttons |= k.buttons;
         for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], k.analog[i]);
@@ -533,6 +667,7 @@ void Input::set_touch(const PadState& s) {
 
 void Input::hold_until_released() {
     for (auto& wait : wait_release_) wait.store(true, std::memory_order_relaxed);
+    drop_quick();
 }
 
 PadState remap_pad(const PadState& raw, const PadMap& map, uint16_t held) {
@@ -551,6 +686,7 @@ PadState remap_pad(const PadState& raw, const PadMap& map, uint16_t held) {
             return std::min(std::max(positive ? v : -v, 0), 32767);
         }
         if (c < kControlCount) return (raw.buttons & kThumbBits[c - kCtlLeftThumb]) ? 32767 : 0;
+        if (c >= kExtraPaddle1 && c < kPadInputCount) return (raw.extras >> (c - kExtraPaddle1) & 1) ? 32767 : 0;
         return 0;
     };
     PadState s;

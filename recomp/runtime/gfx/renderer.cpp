@@ -42,11 +42,15 @@
 #include "gfx.hpp"
 #include "nv2a_shaders.hpp"
 #include "build_line.hpp"
+#include "cache_seal.hpp"
+#include "card_choice.hpp"
 #include "device_rules.hpp"
 #include "file_store.hpp"
+#include "overlay_layers.hpp"
 #include "path.hpp"
 #include "shader_cache.hpp"
 #include "spirv.hpp"
+#include "show_watch.hpp"
 #include "stop_notice.hpp"
 #include "texture.hpp"
 #include "vsh.hpp"
@@ -184,6 +188,32 @@ std::string vk_result_text(VkResult r) {
 void check(VkResult r, const char* what) {
     if (r != VK_SUCCESS) fatal(what, r);
 }
+
+// A frame's work done, waited for a second at a time and counted (not by the
+// clock: a PC asleep part way isn't the GPU's time). A driver that hung, or an
+// overlay holding the GPU, left the game standing for good with nothing said.
+void wait_fence(VkDevice device, VkFence fence) {
+    constexpr unsigned kSaid = 5, kGiveUp = 30;
+    for (unsigned waited = 0;; ++waited) {
+        const VkResult r = vkWaitForFences(device, 1, &fence, VK_TRUE, 1'000'000'000);
+        if (r == VK_SUCCESS) {
+            if (waited >= kSaid) qilin::log_error("qilin: Vulkan: the graphics card finished a frame after %u s\n", waited);
+            return;
+        }
+        if (r != VK_TIMEOUT) fatal("vkWaitForFences", r);
+        if (waited + 1 == kSaid) qilin::log_error("qilin: Vulkan: the graphics card hasn't finished a frame in %u s (still waiting)\n", kSaid);
+        if (waited + 1 == kGiveUp) {
+            constexpr const char* kWhy =
+                "The graphics card hasn't finished a frame in 30 seconds: its driver has hung, or another program's overlay or recorder "
+                "(Steam's, OBS's, RivaTuner's; the log lists them) holds it. Start the game again. If it happens again, close those "
+                "programs or start the game with QILIN_VULKAN_LAYERS=off, and update the graphics driver.";
+            qilin::log_error("qilin: Vulkan: %s\n", kWhy);
+            std::fflush(nullptr);
+            qilin::notify_stop(kWhy);
+            std::_Exit(3);
+        }
+    }
+}
 // The answers a smaller picture or one feature fewer can follow. (Too many
 // objects: the most allocations or samplers the driver keeps.)
 bool no_memory(VkResult r) {
@@ -263,6 +293,7 @@ public:
     bool init(const Config& config, std::string* error);
 
     const std::string& device_name() const override { return device_name_; }
+    const std::vector<std::string>& cards() const override { return cards_; }
     const Config& config() const override { return config_; }
     std::vector<uint32_t> vertex_shader(const vsh::Program& program, uint32_t inputs) override;
     std::vector<uint32_t> fragment_shader(const nv2a::CombinerSetup& setup) override;
@@ -564,6 +595,7 @@ private:
     bool make_swapchain(uint32_t width, uint32_t height);
     bool recreate_surface();                         // after VK_ERROR_SURFACE_LOST_KHR
     void presented(VkResult shown);                  // what vkQueuePresentKHR's answer asks for
+    void not_shown(const std::string& why);          // a frame that didn't get as far as the window
     void suboptimal();                               // the swapchain still works but no longer matches the surface
     void create_draw_objects();
     VkDeviceSize ring_alloc(VkDeviceSize bytes, VkDeviceSize align, const void* data);  // into this submission's ring
@@ -629,8 +661,9 @@ private:
     // over needs seconds, which five losses in a row didn't give it.
     std::chrono::steady_clock::time_point surface_made_{}, losing_since_{};
     bool acquire_starved_ = false;       // the last acquire timed out
-    bool swapchain_refused_ = false;     // since refused_since_, the driver has made none
-    std::chrono::steady_clock::time_point refused_since_;
+    ShowWatch show_watch_;               // for the log: why nothing comes to the window, if nothing does
+    std::string swap_why_ = "none";      // the display's last answer other than success
+    FailingFor swapchain_refused_;       // for how long the driver has made none (device_rules.hpp)
     std::chrono::steady_clock::time_point surface_gone_since_, surface_asked_;  // recreate_surface, while the window has none
     VkColorSpaceKHR swap_space_ = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     // Memory for `req` of a type with `wanted`. Out of it: the spare targets
@@ -680,6 +713,8 @@ private:
     uint32_t unsaved_pipelines_ = 0;
     std::chrono::steady_clock::time_point last_pipeline_{};
     std::atomic<size_t> cache_written_{0};  // a hash of the bytes the cache file holds (0: unknown)
+    std::string cache_file_;                // config_.pipeline_cache, or this card's own beside it (load_pipeline_cache)
+    std::vector<std::string> cards_;        // those that can draw (cards())
     void load_pipeline_cache();
     void save_pipeline_cache();  // now, on this thread (at the end)
     bool write_pipeline_cache();
@@ -1221,6 +1256,14 @@ bool VulkanRenderer::create_instance(std::string* error) {
     std::vector<VkLayerProperties> layers(n);
     vkEnumerateInstanceLayerProperties(&n, layers.data());
     layers.resize(n);
+    // Another program's layer comes into the game unasked, and one that
+    // misbehaves can keep its window black: a report's log names them.
+    static std::atomic<bool> layers_said{false};
+    if (std::string overlays; !layers_said.exchange(true)) {
+        for (const VkLayerProperties& l : layers)
+            if (overlay_layer(l.layerName)) overlays += (overlays.empty() ? "" : ", ") + std::string(l.layerName);
+        if (!overlays.empty()) qilin::log_error("qilin: Vulkan: other programs' overlays or recorders here: %s\n", overlays.c_str());
+    }
 
     std::vector<const char*> extensions, enabled_layers;
     VkInstanceCreateFlags flags = 0;
@@ -1300,9 +1343,11 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
     // shows what there was to choose from.
     std::string listing;
     bool old_driver = false;
+    std::vector<Card> cards(devices.size());  // the same again, by name (Config::card)
     for (uint32_t i = 0; i < devices.size(); ++i) {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(devices[i], &props);
+        cards[i].name = props.deviceName, cards[i].software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
         const char* kind = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU     ? "discrete"
                            : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated"
                            : props.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU    ? "virtual"
@@ -1310,7 +1355,18 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
                                                                                         : "other";
         listing += (listing.empty() ? "" : "; ") + std::to_string(i) + " " + props.deviceName + " (" + kind + ", Vulkan " +
                    std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "." + std::to_string(VK_API_VERSION_MINOR(props.apiVersion)) +
-                   "." + std::to_string(VK_API_VERSION_PATCH(props.apiVersion)) + ")";
+                   "." + std::to_string(VK_API_VERSION_PATCH(props.apiVersion));
+        if (props.apiVersion >= VK_API_VERSION_1_2) {  // the driver by name and version, as its maker writes them
+            VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+            VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            driver.pNext = &id;
+            VkPhysicalDeviceProperties2 more{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            more.pNext = &driver;
+            vkGetPhysicalDeviceProperties2(devices[i], &more);
+            if (driver.driverName[0]) listing += std::string(", ") + driver.driverName + (driver.driverInfo[0] ? " " : "") + driver.driverInfo;
+            std::copy_n(id.deviceUUID, cards[i].id.size(), cards[i].id.begin());
+        }
+        listing += ")";
         if (config_.gpu >= 0 && uint32_t(config_.gpu) != i) continue;
         std::string why;
         uint32_t family = UINT32_MAX;
@@ -1355,10 +1411,22 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
             continue;
         }
         choices[i] = {props.deviceType, true};
+        cards[i].score = 1;  // (it can; which is the best of them best_device says)
         queue_families[i] = family;
         computes[i] = compute;
     }
-    const std::optional<uint32_t> chosen = best_device(choices);
+    std::optional<uint32_t> chosen = best_device(choices);
+    label_cards(cards);
+    cards_.clear();
+    for (const Card& c : cards)
+        if (c.score > 0 && !c.label.empty() && std::ranges::find(cards_, c.label) == cards_.end()) cards_.push_back(c.label);
+    // The one the player chose in the menu, where it is there and can draw.
+    if (chosen && config_.gpu < 0 && !config_.card.empty()) {
+        if (std::ranges::find(cards_, config_.card) != cards_.end()) chosen = uint32_t(choose_card(cards, config_.card));
+        else
+            qilin::log_error("qilin: the graphics card chosen in the settings (%s) can't be used now; drawing with the best there is\n",
+                             config_.card.c_str());
+    }
     if (!chosen) {
         *error = config_.gpu >= 0 && uint32_t(config_.gpu) >= devices.size()
                      ? "there is no Vulkan device number " + std::to_string(config_.gpu) + " (there are: " + listing + ")"
@@ -1796,11 +1864,14 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
     submit();
     start_library();
     start_builder();
-    if (config_.vertex_planes)
-        plane_maker_ = std::thread([this, wanted = config_.vertex_planes] {
-            for (uint32_t a = 0; a < 16; ++a)
-                if (wanted >> a & 1) make_plane(a, true);
-        });
+    if (config_.vertex_planes) {
+        try {
+            plane_maker_ = std::thread([this, wanted = config_.vertex_planes] {
+                for (uint32_t a = 0; a < 16; ++a)
+                    if (wanted >> a & 1) make_plane(a, true);
+            });
+        } catch (const std::system_error&) {}  // no thread to be had: each is made when it is wanted
+    }
     return true;
 }
 
@@ -2247,27 +2318,47 @@ void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
 // a file from another GPU or driver is left unread, as the driver would
 // ignore it anyway, and some drivers don't take foreign data well.
 void VulkanRenderer::load_pipeline_cache() {
-    std::vector<char> data;
+    std::string file;        // its bytes, the driver's data in them (cache_seal.hpp)
+    std::string_view data;
     if (!config_.pipeline_cache.empty()) {
-        std::ifstream in(qilin::native_path(config_.pipeline_cache), std::ios::binary);
-        if (in) data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(gpu_, &props);
         uint32_t header[4] = {};
-        if (data.size() >= 32) std::memcpy(header, data.data(), sizeof header);
+        const auto read = [&] {
+            file.clear(), data = {};
+            (void)platform::read_file(qilin::native_path(cache_file_), file);
+            const std::optional<std::string_view> whole = unsealed_cache(file);
+            if (whole) data = *whole;
+            else qilin::log_error("qilin: Vulkan: the pipeline cache on the disk is damaged; making a new one\n"), ++unsaved_pipelines_;
+            std::ranges::fill(header, 0u);
+            if (data.size() >= 32) std::memcpy(header, data.data(), sizeof header);
+        };
+        cache_file_ = config_.pipeline_cache;
+        read();
+        // Another card's: it stays for that one, and this one has a file of
+        // its own (a laptop's two, a card chosen in the menu: each change
+        // threw the other's away). Another driver's of the same card is
+        // written over.
+        if (data.size() >= 32 && header[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && (header[2] != props.vendorID || header[3] != props.deviceID)) {
+            char card[32];
+            std::snprintf(card, sizeof card, "-%04x-%04x", props.vendorID, props.deviceID);
+            const size_t dot = cache_file_.find_last_of("./\\");
+            cache_file_.insert(dot != std::string::npos && cache_file_[dot] == '.' ? dot : cache_file_.size(), card);
+            read();
+        }
         const bool ours = data.size() >= 32 && header[0] >= 32 && header[0] <= data.size() && header[1] == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
                           header[2] == props.vendorID && header[3] == props.deviceID &&
                           std::memcmp(data.data() + 16, props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
-        if (!ours) data.clear();
+        if (!ours) data = {};
     }
     // A damaged file with a sound header can crash the driver that reads it,
     // at every start. A note beside it for as long as the driver does: still
     // there at the next start, the cache is left unread and made afresh.
-    const std::filesystem::path note = data.empty() ? std::filesystem::path{} : qilin::native_path(config_.pipeline_cache + ".reading");
+    const std::filesystem::path note = data.empty() ? std::filesystem::path{} : qilin::native_path(cache_file_ + ".reading");
     std::error_code ec;
     if (!note.empty() && std::filesystem::exists(note, ec)) {
         qilin::log_error("qilin: Vulkan: the last run ended while the driver read its pipeline cache; making a new one\n");
-        data.clear();
+        data = {};
         ++unsaved_pipelines_;
     } else if (!note.empty()) {
         std::ofstream(note, std::ios::binary) << "reading\n";
@@ -2278,7 +2369,7 @@ void VulkanRenderer::load_pipeline_cache() {
     const VkResult made = vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_);
     if (!note.empty()) std::filesystem::remove(note, ec);
     if (made == VK_SUCCESS) {
-        if (!data.empty()) cache_written_ = std::hash<std::string_view>{}({data.data(), data.size()});
+        if (!data.empty()) cache_written_ = std::hash<std::string_view>{}(data);
         return;
     }
     // The driver refused the file (damaged, say): an empty cache, saved over it.
@@ -2299,19 +2390,22 @@ void VulkanRenderer::save_pipeline_cache() {
 bool VulkanRenderer::write_pipeline_cache() {
     size_t size = 0;
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS || !size) return false;
-    std::vector<char> data(size);
-    const VkResult result = vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data());
-    if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size()) return false;
-    const std::filesystem::path to = qilin::native_path(config_.pipeline_cache);
+    std::vector<char> data(kCacheSealBytes + size);  // (the seal goes before the driver's bytes)
+    char* const bytes = data.data() + kCacheSealBytes;
+    const VkResult result = vkGetPipelineCacheData(device_, pipeline_cache_, &size, bytes);
+    if ((result != VK_SUCCESS && result != VK_INCOMPLETE) || size == 0 || size > data.size() - kCacheSealBytes) return false;
+    const std::filesystem::path to = qilin::native_path(cache_file_);
     std::error_code ec;
     // As the file holds it already: a pipeline made for a draw counts as
     // unsaved though the driver mostly had it from the file, so every run
     // wrote (and synced) the same megabytes again.
-    const size_t now = std::hash<std::string_view>{}({data.data(), size});
+    const size_t now = std::hash<std::string_view>{}({bytes, size});
     if (cache_written_ == now && std::filesystem::exists(to, ec)) return true;
     ec.clear();
     std::filesystem::create_directories(to.parent_path(), ec);
-    if (ec || !platform::atomic_write(to, {data.data(), size})) return false;
+    const auto seal = cache_seal({bytes, size});
+    std::ranges::copy(seal, data.begin());
+    if (ec || !platform::atomic_write(to, {data.data(), kCacheSealBytes + size})) return false;
     cache_written_ = now;
     return true;
 }
@@ -2319,17 +2413,19 @@ bool VulkanRenderer::write_pipeline_cache() {
 void VulkanRenderer::start_saver() {
     if (!pipeline_cache_ || config_.pipeline_cache.empty() || saver_.worker.joinable()) return;
     saver_.stop = false;
-    saver_.worker = std::thread([this] {
-        std::unique_lock<std::mutex> hold(saver_.lock);
-        for (;;) {
-            saver_.wake.wait(hold, [&] { return saver_.stop || saver_.wanted; });
-            if (saver_.stop) return;
-            saver_.wanted = false;
-            hold.unlock();
-            if (!write_pipeline_cache()) saver_.failed = true;
-            hold.lock();
-        }
-    });
+    try {
+        saver_.worker = std::thread([this] {
+            std::unique_lock<std::mutex> hold(saver_.lock);
+            for (;;) {
+                saver_.wake.wait(hold, [&] { return saver_.stop || saver_.wanted; });
+                if (saver_.stop) return;
+                saver_.wanted = false;
+                hold.unlock();
+                if (!write_pipeline_cache()) saver_.failed = true;
+                hold.lock();
+            }
+        });
+    } catch (const std::system_error&) {}  // no thread to be had: saved in place (present)
 }
 
 // Waits for a save under way; the caller saves what is left itself.
@@ -2373,6 +2469,12 @@ void VulkanRenderer::drop_early_image() {
 // the answer (the specification's rule for out of date and a lost surface
 // too), so nothing is left signalled.
 void VulkanRenderer::presented(VkResult shown) {
+    if (shown == VK_SUCCESS || shown == VK_SUBOPTIMAL_KHR) {
+        if (const std::string said = show_watch_.shown(std::chrono::steady_clock::now()); !said.empty()) qilin::log_error("qilin: window: %s\n", said.c_str());
+    } else {
+        not_shown("a present was answered " + vk_result_text(shown));
+    }
+    if (shown != VK_SUCCESS) swap_why_ = vk_result_text(shown);
     if (shown == VK_ERROR_SURFACE_LOST_KHR) {
         surface_lost_ = swap_stale_ = true;
     } else if (shown == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -2385,6 +2487,11 @@ void VulkanRenderer::presented(VkResult shown) {
         surface_losses_ = 0;
         if (!acquired_suboptimal_) suboptimal_remakes_ = 0;
     }
+}
+
+void VulkanRenderer::not_shown(const std::string& why) {
+    if (const std::string said = show_watch_.missed(std::chrono::steady_clock::now(), why); !said.empty())
+        qilin::log_error("qilin: window: %s\n", said.c_str());
 }
 
 void VulkanRenderer::suboptimal() {
@@ -2678,7 +2785,10 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
         extent.width = std::clamp(width, caps.minImageExtent.width, caps.maxImageExtent.width);
         extent.height = std::clamp(height, caps.minImageExtent.height, caps.maxImageExtent.height);
     }
-    if (extent.width == 0 || extent.height == 0) return false;  // minimised
+    if (extent.width == 0 || extent.height == 0) {  // minimised
+        show_watch_.idle();
+        return false;
+    }
     if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         qilin::log_error("qilin: Vulkan: the window's images can't be copied into on %s\n", device_name_.c_str());
         give_up();
@@ -2747,6 +2857,11 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
                                                                                            : caps.currentTransform;
+    extent = unturned_extent(extent, width, height, info.preTransform, caps.currentTransform, caps.maxImageExtent);
+    info.imageExtent = extent;
+    // (Such a surface answers every present as suboptimal, which is what is
+    // wanted here: no swapchain is made again for it.)
+    if (info.preTransform != caps.currentTransform) suboptimal_remakes_ = 3;
     info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     for (const VkCompositeAlphaFlagBitsKHR a : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
                                                 VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR})
@@ -2771,9 +2886,7 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
             drop_spare_targets();
             for (Target& t : fsr_images_) destroy_target(t), t = {};
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (!std::exchange(swapchain_refused_, true)) refused_since_ = now;
-        if (now - refused_since_ > std::chrono::seconds(10)) fatal("vkCreateSwapchainKHR", created);
+        if (swapchain_refused_.failed(std::chrono::steady_clock::now()) > std::chrono::seconds(10)) fatal("vkCreateSwapchainKHR", created);
         for (VkImageView v : swap_views_) vkDestroyImageView(device_, v, nullptr);
         swap_views_.clear();
         swap_images_.clear();
@@ -2783,7 +2896,10 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     } else {
         check(created, "vkCreateSwapchainKHR");
     }
-    swapchain_refused_ = false;
+    swapchain_refused_.worked();
+    if (swapchain_ && extent.width == swap_extent_.width && extent.height == swap_extent_.height)
+        if (const std::string again = show_watch_.made_again(std::chrono::steady_clock::now(), swap_why_); !again.empty())
+            qilin::log_error("qilin: window: %s\n", again.c_str());
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     swapchain_ = made;
     swap_extent_ = extent;
@@ -2845,11 +2961,15 @@ void VulkanRenderer::fit(uint64_t sw, uint64_t sh, int32_t* dx, int32_t* dy, uin
 void VulkanRenderer::show(Target& frame) {
     uint32_t w = 0, h = 0;
     if (config_.surface.size) config_.surface.size(&w, &h);
-    if (w == 0 || h == 0) return submit();  // minimised: nothing to show
+    if (w == 0 || h == 0) return show_watch_.idle(), submit();  // minimised: nothing to show
     const bool resized = w != swap_asked_.width || h != swap_asked_.height;
     if (resized) suboptimal_remakes_ = 0;  // a new size: a new count
     if (!swapchain_ || swap_stale_ || surface_lost_ || resized)
-        if (!make_swapchain(w, h)) return submit();
+        if (!make_swapchain(w, h)) {
+            if (surface_lost_) not_shown("its surface was lost");
+            else if (!swapchain_) not_shown("the driver makes no images for it");
+            return submit();
+        }
     uint32_t index = 0;
     if (early_index_ >= 0) {  // taken already (acquire_early)
         index = uint32_t(early_index_);
@@ -2868,6 +2988,12 @@ void VulkanRenderer::show(Target& frame) {
             acquire_starved_ = got == VK_TIMEOUT || got == VK_NOT_READY;
             if (got == VK_ERROR_SURFACE_LOST_KHR) surface_lost_ = true;
             if (got == VK_ERROR_OUT_OF_DATE_KHR || got == VK_ERROR_SURFACE_LOST_KHR) swap_stale_ = true;
+            swap_why_ = vk_result_text(got);
+            not_shown("asked for an image, the display answered " + swap_why_);
+#if defined(_WIN32)
+            // (Elsewhere a window on another workspace gets none for as long as it's there.)
+            if (acquire_starved_ && show_watch_.remake(std::chrono::steady_clock::now())) swap_stale_ = true;
+#endif
             return submit();
         }
         acquire_starved_ = false;
@@ -4569,7 +4695,11 @@ VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute, bool ahead
     // milliseconds, one plane after another on the way into a race. Read,
     // not written: vertices are going in meanwhile. (Those made ahead are
     // read by the thread that makes them.)
-    if (!ahead) p.toucher = std::thread(touch_pages, p.mapped, size_t(bytes));
+    if (!ahead) {
+        try {
+            p.toucher = std::thread(touch_pages, p.mapped, size_t(bytes));
+        } catch (const std::system_error&) {}  // no thread to be had: a fault for each page, then
+    }
     plane_made_[attribute].store(true, std::memory_order_release);
     hold.unlock();
     if (ahead) touch_pages(p.mapped, size_t(bytes));
@@ -4712,7 +4842,7 @@ void VulkanRenderer::release_texture_sets() {
 void VulkanRenderer::retire(uint32_t i) {
     Slot& sl = slots_[i];
     if (sl.pending) {
-        check(vkWaitForFences(device_, 1, &sl.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        wait_fence(device_, sl.fence);
         for (uint32_t first = 0; first < sl.visibility_segments.size(); first += kVisibilityBatch) {
             uint64_t samples[kVisibilityBatch];
             const uint32_t count = std::min(kVisibilityBatch, uint32_t(sl.visibility_segments.size()) - first);
@@ -5094,7 +5224,7 @@ void VulkanRenderer::ask_builder(const std::shared_ptr<Build>& wanted) {
     }
     builder_.wake.notify_one();
     if (enough || builder_.workers.size() >= builder_.most) return;
-    builder_.workers.emplace_back([this] {
+    const auto work = [this] {
         for (;;) {
             std::shared_ptr<Build> b;
             {
@@ -5113,7 +5243,19 @@ void VulkanRenderer::ask_builder(const std::shared_ptr<Build>& wanted) {
             }
             builder_.done.notify_all();
         }
-    });
+    };
+    try {
+        builder_.workers.emplace_back(work);
+    } catch (const std::system_error&) {
+        // No thread to be had just now: those there are take it, or it is made here.
+        if (!builder_.workers.empty()) return;
+        {
+            std::lock_guard<std::mutex> hold(builder_.lock);
+            std::erase(builder_.queue, wanted);
+        }
+        wanted->made = make_pipeline(wanted->key, wanted->vs, wanted->fs);
+        wanted->done = true;
+    }
 }
 
 void VulkanRenderer::stop_builder() {
@@ -5329,7 +5471,7 @@ void VulkanRenderer::start_library() {
     }
     library_.out.open(library_.path, std::ios::binary | std::ios::app);
     if (entries.empty()) return;
-    library_.worker = std::thread([this, entries = std::move(entries)] {
+    auto prepare = [this, entries = std::move(entries)] {
         const auto t0 = std::chrono::steady_clock::now();
         uint32_t count = 0, shader_count = 0;
         // Several blend, depth and primitive states share a shader. Key the
@@ -5382,7 +5524,12 @@ void VulkanRenderer::start_library() {
         if (std::getenv("QILIN_TRACE_PIPELINES"))
             qilin::log_error("qilin: %u of the library's %zu pipelines made ahead in %.2f s, using %u shader modules\n", count, entries.size(),
                          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), shader_count);
-    });
+    };
+    try {
+        library_.worker = std::thread(std::move(prepare));
+    } catch (const std::system_error&) {
+        // No thread to be had: each is made when a draw wants it.
+    }
 }
 
 void VulkanRenderer::record_in_library(const PipelineKey& k, const DrawCmd& c) {

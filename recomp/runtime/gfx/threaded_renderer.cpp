@@ -152,7 +152,7 @@ struct Batch {
 class ThreadedRenderer final : public Renderer {
 public:
     explicit ThreadedRenderer(std::unique_ptr<Renderer> inner) : r_(std::move(inner)) {
-        device_name_ = r_->device_name();
+        device_name_ = r_->device_name(), cards_ = r_->cards();
         takes_blocks_ = r_->takes_blocks(), wide_lines_ = r_->wide_lines(), packs_depth_ = r_->packs_depth();
         counts_visibility_ = r_->counts_visibility();
         max_anisotropy_ = r_->max_anisotropy();
@@ -175,6 +175,7 @@ public:
     }
 
     const std::string& device_name() const override { return device_name_; }
+    const std::vector<std::string>& cards() const override { return cards_; }
     // (This side's copy: the render thread lowers the resolution where a target the game makes has no room at it.)
     const Config& config() const override { return config_; }
 
@@ -759,6 +760,7 @@ private:
     std::unique_ptr<Renderer> r_;
     // The game's thread's: what it mirrors, and its batch.
     std::string device_name_;
+    std::vector<std::string> cards_;
     bool takes_blocks_ = false, wide_lines_ = false, packs_depth_ = false, counts_visibility_ = false, stats_ = false;
     bool visibility_open_ = false;
     // Indices tests have ended with (else the result is Missing), and the

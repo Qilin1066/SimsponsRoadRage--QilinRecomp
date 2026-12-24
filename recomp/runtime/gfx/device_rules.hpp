@@ -4,6 +4,7 @@
 // pass is within a device's limits.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -55,6 +56,40 @@ inline std::optional<uint32_t> best_device(std::span<const DeviceChoice> devices
         if (score > best_score) best = i, best_score = score;
     }
     return best;
+}
+
+// How long something has gone on failing, counting only while it is tried: a
+// break of two seconds or more (the window minimized, the PC asleep) starts
+// the time anew. One refused try, a minute away from the game and one more
+// refused ended the run as if it had been refused for a minute.
+class FailingFor {
+public:
+    std::chrono::steady_clock::duration failed(std::chrono::steady_clock::time_point now) {
+        if (!since_ || now - last_ > std::chrono::seconds(2)) since_ = now;
+        last_ = now;
+        return now - *since_;
+    }
+    void worked() { since_.reset(); }
+
+private:
+    std::optional<std::chrono::steady_clock::time_point> since_;
+    std::chrono::steady_clock::time_point last_{};
+};
+
+// The swapchain's images for a surface whose picture the system turns (Android
+// in landscape on a phone): it gives the surface's size the screen's own way
+// round, so with an identity pre-transform the images are the window's way
+// round, or a portrait picture is squeezed into the landscape window. A system
+// that gives the size turned already is left as it is.
+inline VkExtent2D unturned_extent(VkExtent2D extent, uint32_t window_width, uint32_t window_height, VkSurfaceTransformFlagBitsKHR pre,
+                                  VkSurfaceTransformFlagBitsKHR current, VkExtent2D most) {
+    constexpr VkSurfaceTransformFlagsKHR kTurned = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR |
+                                                   VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90_BIT_KHR |
+                                                   VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270_BIT_KHR;
+    if (pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR && (current & kTurned) && window_width && window_height &&
+        (window_width > window_height) != (extent.width > extent.height) && extent.height <= most.width && extent.width <= most.height)
+        return {extent.height, extent.width};
+    return extent;
 }
 
 // Whether a format's writes encode to sRGB.

@@ -11,6 +11,8 @@
 
 #include "frame_times.hpp"
 #include <array>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 
+#include "earlier_saves.hpp"
 #include "input.hpp"
 #include "settings.hpp"
 #include "touch_controls.hpp"
@@ -71,6 +74,9 @@ public:
     bool take_capture() { return std::exchange(capture_frames_, false); }
     // Reload (texture packs) was pressed since the last call: the load folder is read again.
     bool take_reload_textures() { return std::exchange(reload_textures_, false); }
+    // The computer slept in the middle of the game: this menu opens, if
+    // the player has asked for that.
+    void computer_slept();
     // A line shown bottom left for a few seconds (where the hint goes).
     void banner(std::string text);
     // For the preview's pictures of the pages: the page to open at, how far
@@ -83,9 +89,19 @@ public:
 private:
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
+    mutable std::mutex shortcut_mutex_;  // menu_shortcut_: the window's events, and the game's look at a controller
+    bool shortcut(uint32_t id, bool start, bool down, bool allowed);
+    unsigned game_buttons(uint32_t id, unsigned physical);  // platform::Input::ChordFilter
     void toggle();
     void close();
-    void save();  // the settings to the file, or why not in the log
+    void save();  // the settings to the file (on a thread of its own), or why not in the log
+    void saves_section();
+    std::vector<platform::EarlierSave> earlier_;  // as listed when the page was opened
+    std::optional<platform::EarlierSave> restore_;
+    bool earlier_listed_ = false;
+    void about_section();
+    std::string pause_why_;  // why the menu opened by itself, on its top line
+    std::string about_note_;
     bool told_unread_ = false;
     // A button that asks first, in a popup saying `what`: true when it's confirmed.
     bool confirmed_button(const char* label, const char* what, const char* yes);

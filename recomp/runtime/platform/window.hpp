@@ -110,7 +110,7 @@ private:
     WindowPlace place_, seen_;
     uint64_t seen_at_ = 0;
     uint32_t place_display_ = 0;  // (SDL_DisplayID) the screen a maximised or full-screen window's place was brought to
-    bool place_kept_ = false, place_failed_ = false;
+    bool place_kept_ = false;
     void note_place();
     std::atomic<bool> fullscreen_{false};
     std::atomic<FullscreenChange> fullscreen_requested_{FullscreenChange::None};

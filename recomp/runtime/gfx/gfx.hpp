@@ -31,6 +31,7 @@ struct Config {
     bool quincunx_resolve = false;
     bool depth_stencil = true;           // a 24-bit depth, 8-bit stencil buffer
     int gpu = -1;                        // index among the Vulkan devices; -1 picks the best one
+    std::string card;                    // with gpu -1: the one of this name (card_choice.hpp), where it can draw; empty: the best one
     bool validation = false;             // Vulkan validation layers, if installed (also QILIN_VK_VALIDATION=1)
     // Where compiled pipelines are kept between runs (Vulkan's pipeline
     // cache, saved as the driver gives it); empty for none.
@@ -211,6 +212,8 @@ public:
     virtual ~Renderer() = default;
 
     virtual const std::string& device_name() const = 0;  // "NVIDIA GeForce …", "llvmpipe (LLVM …)"
+    // The graphics cards that can draw the game, by the names Config::card takes (none for one that draws on the processor).
+    virtual const std::vector<std::string>& cards() const = 0;
     virtual const Config& config() const = 0;
 
     // Clears the back buffer and/or the depth and stencil buffers: all of

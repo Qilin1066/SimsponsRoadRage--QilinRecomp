@@ -8,19 +8,29 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bitset>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <span>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 #include "audio_out.hpp"
 #include "cursor_timer.hpp"
+#include "earlier_saves.hpp"
 #include "file_store.hpp"
+#include "file_worker.hpp"
 #include "input.hpp"
 #include "linux_pads.hpp"
+#include "quick_presses.hpp"
+#include "wheel.hpp"
 #include "window_place.hpp"
 #include "path.hpp"
 #include "settings.hpp"
@@ -88,6 +98,110 @@ int main() {
         cursor.moved(10000);
         CHECK(cursor.visible(10000 + CursorTimer::kShownMs - 1, false) && !cursor.visible(10000 + CursorTimer::kShownMs, false));
         CHECK(cursor.visible(60000, true) && cursor.visible(60001, false) && !cursor.visible(60000 + CursorTimer::kShownMs, false));
+    }
+    {
+        // A press between two looks is held at the next one; not a bounce,
+        // not at a full rate of looks, not after a long time without one.
+        QuickPresses<8> quick;
+        const std::bitset<8> none;
+        CHECK(quick.look(none, 1000).none());
+        quick.press(3);
+        CHECK(quick.look(none, 1030).test(3) && quick.look(none, 1060).none());
+        quick.press(3);
+        CHECK(quick.look(none, 1070).none() && quick.look(none, 1100).none());
+        std::bitset<8> held;
+        held.set(2);
+        CHECK(quick.look(held, 1130).none());
+        quick.press(2);
+        CHECK(quick.look(none, 1160).none());
+        quick.press(1);
+        CHECK(quick.look(none, 3000).none());
+        quick.press(1), quick.drop();
+        CHECK(quick.look(none, 3030).none());
+    }
+    {
+        // A steering wheel's layout, by where its pedals rest.
+        const auto has = [](const std::string& line, const char* part) { return line.contains(part); };
+        const std::vector<int16_t> up{0, 32767, 32767, 32767}, down{-3, -32768, -32768}, middle{0, 0}, mixed{-32768, 0, 32767, -32768};
+        std::string m = wheel_mapping("030000006d0400004fc2000000000000", "G29, wheel", 4, 25, 1, up);
+        CHECK(m.starts_with("030000006d0400004fc2000000000000,G29  wheel,leftx:a0,"));
+        CHECK(has(m, "righttrigger:~a1,") && has(m, "lefttrigger:~a2,") && !has(m, "a3") && has(m, "a:b0,") && has(m, "rightshoulder:b4,"));
+        CHECK(has(m, "back:b8,") && has(m, "start:b9,") && !has(m, ":b6,") && has(m, "dpup:h0.1,"));
+        m = wheel_mapping("0", "Wheel", 3, 8, 0, down);
+        CHECK(has(m, "righttrigger:a1,") && has(m, "lefttrigger:a2,") && !has(m, "dpup") && !has(m, "start:"));
+        m = wheel_mapping("0", "", 2, 6, 1, middle);
+        CHECK(has(m, ",Steering wheel,") && has(m, "righttrigger:-a1,") && has(m, "lefttrigger:+a1,"));
+        m = wheel_mapping("0", "Wheel", 4, 0, 0, mixed);
+        CHECK(has(m, "righttrigger:~a2,") && has(m, "lefttrigger:a3,"));
+    }
+    {
+        // The files written behind the game: in order, the newest of a slot
+        // alone, what a job says handed back, a job that throws said too.
+        FileWorker worker;
+        std::atomic<bool> go{false};
+        std::vector<int> ran;  // (the worker's alone until wait)
+        worker.post([&]() -> std::string {
+            while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return "first";
+        });
+        for (int n = 1; n <= 3; ++n) worker.post([&ran, n]() -> std::string { ran.push_back(n); return {}; }, kSettingsFileSlot);
+        worker.post([]() -> std::string { throw std::runtime_error("disk gone"); });
+        CHECK(!worker.wait(std::chrono::milliseconds(20)));
+        go = true;
+        CHECK(worker.wait(std::chrono::seconds(5)) && ran == std::vector<int>{3});
+        const auto notes = worker.take_notes();
+        CHECK(notes.size() == 2 && notes[0] == "first" && notes[1].contains("disk gone") && worker.take_notes().empty());
+    }
+    {
+        // An earlier state of a save out of the history: each file as it was
+        // until then, by its copies' dates; the request kept for the next start.
+        const fs::path data = root / "earlier", save = data / "partition1" / "UDATA" / "4541000d" / "00000001";
+        const fs::path history = data / "save-history" / "partition1" / "UDATA" / "4541000d" / "00000001";
+        const auto now = fs::file_time_type::clock::now();
+        const auto put = [&](const fs::path& file, std::string_view bytes, int hours_ago) {
+            fs::create_directories(file.parent_path());
+            std::ofstream(file, std::ios::binary) << bytes;
+            fs::last_write_time(file, now - std::chrono::hours(hours_ago));
+        };
+        put(save / "game.sav", "now", 1);
+        put(save / "SaveMeta.xbx", std::string_view("N\0a\0m\0e\0=\0B\0a\0r\0t\0\r\0\n\0", 22), 9);
+        put(history / "game.sav" / "1.bin", "older", 1);
+        put(history / "game.sav" / "2.bin", "oldest", 5);
+        put(history / "extra.sav" / "1.bin", "extra", 5);
+        const auto list = earlier_saves(data);
+        CHECK(list.size() == 2 && list[0].name == "Bart" && list[0].folder == "UDATA/4541000d/00000001" && list[0].before > list[1].before);
+        CHECK(!list.empty() && list[0].when.size() == 16);
+        std::string why;
+        if (list.size() == 2) {
+            const auto first = earlier_files(data, list[0], &why), second = earlier_files(data, list[1], &why);
+            CHECK(first && first->size() == 1 && first->front().second == "older");
+            CHECK(second && second->size() == 2 && std::ranges::any_of(*second, [](const auto& f) { return f.second == "oldest"; }));
+            CHECK(!restore_asked(data) && ask_restore(data, list[1]) && restore_asked(data) && *restore_asked(data) == list[1]);
+            cancel_restore(data);
+            CHECK(!restore_asked(data));
+        }
+        EarlierSave elsewhere;
+        elsewhere.folder = "UDATA/../..", elsewhere.before = 1;
+        CHECK(!earlier_files(data, elsewhere, &why) && ask_restore(data, elsewhere) && !restore_asked(data));
+    }
+    {
+        // The sound's cushion: it grows at the third gap within ten seconds,
+        // to 160 ms at most, and comes down after ten minutes without one.
+        GrownCushion g;
+        uint64_t at = 1000;
+        const auto bad = [&] { return g.dry(at += 100) || g.dry(at += 100) || g.dry(at += 100); };
+        const auto minutes = [&](uint32_t n) {
+            bool less = false;
+            for (uint32_t k = 0; k < n * 60; ++k) less |= g.played(48000, 48000), at += 1000;
+            return less;
+        };
+        CHECK(!minutes(30) && g.ms() == 0 && bad() && bad() && g.ms() == 40);
+        CHECK(!minutes(9) && !g.dry(at) && !minutes(9) && minutes(1) && g.ms() == 20);
+        CHECK(bad() && g.ms() == 40 && !minutes(19) && minutes(1) && minutes(20) && g.ms() == 0 && !minutes(60));
+        for (int k = 0; k < 12; ++k) bad();
+        CHECK(g.ms() == GrownCushion::kMostGrownMs);
+        CHECK(AudioOut::cushion_for(0, 0) == 60 && AudioOut::cushion_for(480, 48000) == 60 && AudioOut::cushion_for(1920, 48000) == 100 &&
+              AudioOut::cushion_for(48000, 48000) == 200);
     }
     // The settings: written, replaced (Windows too), read back; a BOM from an editor accepted.
     Settings s = default_settings();
@@ -200,6 +314,15 @@ int main() {
         raw.thumbs[0] = -32768;
         raw.thumbs[1] = 12000;
         CHECK(remap_pad(raw, default_pad_map()) == raw);
+        {   // A paddle in a control's place.
+            PadMap paddles = default_pad_map();
+            paddles[kCtlA] = kExtraPaddle2, paddles[kCtlStart] = kExtraMisc;
+            PadState back{};
+            back.connected = true;
+            back.extras = uint8_t(1u << (kExtraPaddle2 - kExtraPaddle1) | 1u << (kExtraMisc - kExtraPaddle1));
+            const PadState got = remap_pad(back, paddles);
+            CHECK(got.analog[kPadA] == 255 && (got.buttons & kPadStart) && got.analog[kPadB] == 0);
+        }
         PadMap map = default_pad_map();
         map[kCtlA] = kCtlB;                 // A on B (not pressed), B on A
         map[kCtlB] = kCtlA;

@@ -113,6 +113,19 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
     }
     return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
+
+// What Microsoft's C library does past the exception filter, and that ended
+// the game with no report: an invalid argument to it (a closed file, a null
+// format), and a call into an object being made or destroyed.
+void last_words(const char* cause = nullptr);
+void __cdecl invalid_parameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
+    last_words("an invalid argument to the C library (a closed or null file, a null format, a size past a buffer)");
+    std::_Exit(3);
+}
+void __cdecl pure_call() {
+    last_words("a pure virtual function called (an object used while it was being made or destroyed)");
+    std::_Exit(3);
+}
 #else
 // Only what a signal handler may call: the line is put together by hand and
 // written with write(). The handler is taken off as it's entered
@@ -136,9 +149,13 @@ void crashed(int sig, siginfo_t* info, void*) {
          : sig == SIGBUS ? " (hex, SIGBUS: a bad memory access)"
          : sig == SIGILL ? " (hex, SIGILL: an illegal instruction)"
          : sig == SIGFPE ? " (hex, SIGFPE: an arithmetic error)"
+         : sig == SIGTRAP ? " (hex, SIGTRAP: a check compiled into the program failed)"
+         : sig == SIGABRT ? " (hex, SIGABRT: the program ended itself)"
                          : " (hex)");
-    text(" at host address ");
-    hex(reinterpret_cast<unsigned long long>(info ? info->si_addr : nullptr), 16);
+    if (sig != SIGABRT) {
+        text(" at host address ");
+        hex(reinterpret_cast<unsigned long long>(info ? info->si_addr : nullptr), 16);
+    }
     text("\n");
     [[maybe_unused]] const ssize_t written = write(2, line, n);
     // guest_ram.cpp's handler calls this one for a fault outside guest
@@ -160,7 +177,11 @@ const char* advice(const std::exception& x) {
 // std::filesystem error, no memory), if there is one. No allocation here:
 // there may be no memory. The files the game wrote get two seconds to finish,
 // not more: the thread that finishes them may be the one that ends.
-void last_words() {
+#if defined(_WIN32)
+void last_words(const char* cause) {
+#else
+void last_words(const char* cause = nullptr) {
+#endif
     static std::atomic<std::thread::id> ending{};
     std::thread::id nobody{};
     if (!ending.compare_exchange_strong(nobody, std::this_thread::get_id())) {
@@ -168,7 +189,9 @@ void last_words() {
         for (;;) std::this_thread::sleep_for(std::chrono::hours(1));  // the first ends the process, perhaps after its box
     }
     static char why[512] = "an abort: the program ended itself";
-    if (const std::exception_ptr e = std::current_exception()) {
+    if (cause) {
+        std::snprintf(why, sizeof why, "%s", cause);
+    } else if (const std::exception_ptr e = std::current_exception()) {
         try {
             std::rethrow_exception(e);
         } catch (const std::exception& x) {
@@ -187,6 +210,9 @@ void last_words() {
 
 [[noreturn]] void terminated() {
     last_words();
+#if !defined(_WIN32)
+    std::signal(SIGABRT, SIG_DFL);  // said already
+#endif
     std::abort();
 }
 
@@ -228,6 +254,8 @@ void report_crashes() {
     std::set_terminate(terminated);
 #if defined(_WIN32)
     std::signal(SIGABRT, aborted);
+    (void)_set_invalid_parameter_handler(invalid_parameter);
+    (void)_set_purecall_handler(pure_call);
     const LPTOP_LEVEL_EXCEPTION_FILTER before = SetUnhandledExceptionFilter(crashed);
     if (before != crashed) g_runtime_filter = before;
 #else
@@ -237,7 +265,13 @@ void report_crashes() {
     // faults with no room left on the thread's own stack to run the handler.
     action.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
     sigemptyset(&action.sa_mask);
-    for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(sig, &action, nullptr);
+    // SIGTRAP too: on ARM64 a trap the compiler puts in (a failed check) is a
+    // brk instruction, which raises it. And SIGABRT, for a library's abort;
+    // terminated has said its own by then.
+    for (const int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT}) sigaction(sig, &action, nullptr);
+    // The launcher or terminal the log goes to may be closed: the next line
+    // written to it ended the game, perhaps in the middle of a save.
+    std::signal(SIGPIPE, SIG_IGN);
 #endif
     guard_thread_stack();
 }

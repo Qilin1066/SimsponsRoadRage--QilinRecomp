@@ -107,8 +107,32 @@ write_desktop_game_profiles() (
         mv "$profile.tmp" "$profile"
     done
 )
+# CMake's configure step, which fetches SDL: twice more where the download, not
+# the project, was at fault.
+#   configure <cmake's arguments>   ($stage: a folder of this run's own)
+configure() {
+    for try in 1 2 3; do
+        if cmake "$@" > "$stage/configure.log" 2>&1; then cat "$stage/configure.log"; return 0; fi
+        cat "$stage/configure.log" >&2
+        [ "$try" != 3 ] && grep -qiE 'download.*failed|status_code|timed? ?out|could not resolve' "$stage/configure.log" || return 1
+        sleep 30
+    done
+}
+
+# What the launcher and the player's compiler will look for: fail here, not on
+# a player's computer.
+#   check_kit <the download's folder> <.exe or nothing>
+check_kit() {
+    for f in "kit/qilin$2" kit/build-flags.txt kit/lib/libroadrage_kit.a kit/include/guest.hpp kit/include/x87_math.hpp \
+             $(for g in $extra_games; do echo "kit/lib/lib$(printf '%s' "$g" | tr - _)_runner.a"; done); do
+        [ -f "$1/$f" ] || { echo "$f is missing from the kit" >&2; exit 1; }
+    done
+    if [ "$2" = .exe ] && [ ! -f "$1/kit/lib/icon.o" ]; then echo "kit/lib/icon.o is missing from the kit" >&2; exit 1; fi
+    python3 "$here/check-kit-includes.py" "$1/kit/include"
+}
+
 # Copies the licences every download shares into <LICENSES folder>, by
-# component: this project's (GPL-3.0); SDL3 (fetched by CMake into <build>);
+# component: this project's own (LICENSE); SDL3 (fetched by CMake into <build>);
 # and the vendored third_party/ code the kit's library and the launcher are
 # built from (third_party/README.md): Dear ImGui, Vulkan-Headers, volk,
 # Zydis with Zycore (qilin), FidelityFX FSR 1, FidelityFX FSR 3 and SMAA

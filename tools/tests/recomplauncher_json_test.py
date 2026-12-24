@@ -20,7 +20,7 @@ def check(ok, what):
         failed.append(what)
 
 
-inputs = {i["id"]: i for i in manifest["inputs"]}
+inputs = {i["id"]: i for i in manifest["inputs"] if i["role"] == "disc"}  # not the folder for the big files
 keys = {m[1]: m[0] for m in re.findall(r'"([A-Z]{2}-\d{3})", 0x\w+, \d+u,\s*"([a-z-]+)"', builds)}
 check(len(keys) == 6 and set(inputs) == set(keys), f"the discs asked for {sorted(inputs)} aren't the builds' {sorted(keys)}")
 seen = set()

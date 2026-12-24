@@ -18,6 +18,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <cstdarg>
 #include <cstdio>
 #include <string>
@@ -34,9 +35,11 @@
 #include "car_steps.hpp"
 #include "clock.hpp"
 #include "crypto.hpp"
+#include "earlier_saves.hpp"
 #include "log.hpp"
 #include "path.hpp"
 #include "sched.hpp"
+#include "short_memory.hpp"
 #include "surface_memory.hpp"
 #include "texcoord_routes.hpp"
 #include "stop_notice.hpp"
@@ -222,6 +225,54 @@ int main(int argc, char** argv) {
         const size_t said = text.find("qilin: stopped by an exception nobody caught: ");
         CHECK(said != std::string::npos && text.find("no memory left", said) != std::string::npos);
         CHECK(text.find("qilin: stopped", said + 1) == std::string::npos);  // once
+    }
+    {   // An allocation refused: tried again with the reserve given back; what is only made ahead fails at once.
+        const std::new_handler before = std::get_new_handler();
+        host::watch_memory();
+        const std::new_handler refused = std::get_new_handler();
+        const auto throws = [&] {
+            try {
+                refused();
+                return false;
+            } catch (const std::bad_alloc&) {
+                return true;
+            }
+        };
+        CHECK(refused != nullptr);
+        if (refused) {
+            {
+                const host::MayFail ahead;
+                CHECK(throws());
+            }
+            CHECK(!throws());
+        }
+        std::set_new_handler(before);
+    }
+    // The earlier save picked in the menu, put back as the game starts; what was there goes into the history.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = scratch() / "qilin_host_tests_earlier";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        const fs::path name = fs::path("UDATA") / "4541000d" / "1" / "game.sav";
+        const fs::path save = root / "partition1" / name, history = root / "save-history" / "partition1" / name;
+        fs::create_directories(save.parent_path());
+        fs::create_directories(history);
+        std::ofstream(save, std::ios::binary) << "new";
+        std::ofstream(history / "1.bin", std::ios::binary) << "old";
+        fs::last_write_time(history / "1.bin", fs::file_time_type::clock::now() - std::chrono::hours(2));
+        const auto list = platform::earlier_saves(root);
+        CHECK(list.size() == 1 && platform::ask_restore(root, list.at(0)));
+        host::register_kernel_io({root, root});
+        const auto bytes_of = [](const fs::path& p) {
+            std::ifstream in(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        CHECK(bytes_of(save) == "old" && bytes_of(history / "1.bin") == "new" && bytes_of(history / "2.bin") == "old");
+        CHECK(!platform::restore_asked(root));
+        host::register_kernel_io({root, root});
+        CHECK(bytes_of(save) == "old");
+        fs::remove_all(root, ec);
     }
     // No lifted build here: the replacements find made-up addresses for what they look up.
     host::use_test_build_tables();
@@ -1387,6 +1438,22 @@ int main(int argc, char** argv) {
         std::ofstream(note, std::ios::binary) << "18 0 5\n";
         start();
         CHECK(bytes_of(save) == "short" && !fs::exists(note));
+        // Cut off, and its copy only in the staging folder of a run stopped
+        // while publishing: put back from there, and published after.
+        {
+            const std::string whole = "fifth save, whole";
+            CHECK(g.call("NtClose", {write(whole)}) == 0);
+            host::finish_file_work();
+            write("six");
+            const fs::path stage = history / ".history-1-0";
+            fs::create_directories(stage);
+            fs::rename(history / "1.bin", stage / "incoming.bin");
+            start();
+            CHECK(bytes_of(save) == whole && !fs::exists(note));
+            CHECK(g.call("NtClose", {write("seventh save, whole")}) == 0);
+            host::finish_file_work();
+            CHECK(!fs::exists(stage) && bytes_of(history / "1.bin") == whole);
+        }
         // Deleted meanwhile: it isn't brought back.
         std::ofstream(note, std::ios::binary) << "18 0\n";
         fs::remove(save, ec);

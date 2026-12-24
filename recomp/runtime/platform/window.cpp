@@ -1,6 +1,7 @@
 #include "window.hpp"
 
 #include "file_store.hpp"
+#include "file_worker.hpp"
 #include "input.hpp"
 #include "log.hpp"
 
@@ -517,11 +518,14 @@ void Window::note_place() {
     place_ = now;
     // The first look with nothing kept is where the window opened by itself.
     const bool opened = !std::exchange(place_kept_, true) && !(flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED));
-    if (!opened && !atomic_write(place_file_, place_text(now)) && !place_failed_) {
-        place_failed_ = true;
-        qilin::log_out("qilin_run: the window's place can't be kept in the data folder: the next start opens it as before\n");
-        std::fflush(stdout);
-    }
+    // (On a thread of its own: this one shows the picture. Said once if it fails.)
+    if (!opened)
+        file_writes().post([file = place_file_, text = place_text(now)]() -> std::string {
+            static bool failed = false;  // (the file thread's alone)
+            if (!atomic_write(file, text) && !std::exchange(failed, true))
+                qilin::log_out("qilin_run: the window's place can't be kept in the data folder: the next start opens it as before\n");
+            return {};
+        }, kWindowPlaceSlot);
 }
 #endif
 

@@ -16,6 +16,10 @@
 #include "process.hpp"
 #include "profile_redaction.hpp"
 
+#ifndef QILIN_LAUNCHER_VERSION
+#define QILIN_LAUNCHER_VERSION "unknown"
+#endif
+
 namespace qilin::launcher {
 namespace fs = std::filesystem;
 
@@ -37,7 +41,12 @@ std::expected<void, std::string> stage_log(const fs::path& source, const fs::pat
     std::string tail(static_cast<std::size_t>(count), '\0');
     if (!in.seekg(size - count) || !in.read(tail.data(), count)) return std::unexpected("Can't read " + show(source.filename()));
     privacy.redact(tail);
-    if (tail.size() > static_cast<std::size_t>(limit)) tail.erase(0, tail.size() - static_cast<std::size_t>(limit));
+    if (tail.size() > static_cast<std::size_t>(limit)) {
+        std::size_t start = tail.size() - static_cast<std::size_t>(limit);
+        // (Not from the middle of a character: some readers then take the whole file for another encoding.)
+        for (int more = 0; more < 3 && start < tail.size() && (static_cast<unsigned char>(tail[start]) & 0xC0) == 0x80; ++more) ++start;
+        tail.erase(0, start);
+    }
     return write_file(long_path(stage / source.filename()), tail);
 }
 
@@ -102,16 +111,24 @@ std::expected<void, std::string> stage_capture_archive(const fs::path& archive, 
     if (!ec) fs::create_directory(long_path(redacted), ec);
     if (ec) return std::unexpected(ec.message());
     if (const auto result = unpack(source, unpacked, scratch / "capture-unpack.log"); !result) return result;
-    const fs::directory_iterator end;
-    for (fs::directory_iterator it(long_path(unpacked), ec); !ec && it != end; it.increment(ec)) {
-        const fs::path name = it->path().filename();
+    const fs::path root = long_path(unpacked);
+    const fs::recursive_directory_iterator end;
+    for (fs::recursive_directory_iterator it(root, ec); !ec && it != end; it.increment(ec)) {
         const auto status = it->symlink_status(ec);
         if (ec) break;
         if (!fs::is_regular_file(status)) continue;
-        if (name == "trace.txt" || name == "run.log" || name == "run-errors.log") {
-            if (const auto result = stage_log(it->path(), redacted, privacy, 16 << 20); !result) return result;
-        } else if (capture_piece(name)) {
-            fs::copy_file(it->path(), long_path(redacted / name), ec);
+        const fs::path relative = it->path().lexically_relative(root);
+        const auto extension = relative.extension();
+        const bool text = extension == ".txt" || extension == ".log" || extension == ".ini";
+        if (!text && !capture_piece(relative.filename())) continue;
+        const fs::path destination = redacted / relative;
+        fs::create_directories(long_path(destination.parent_path()), ec);
+        if (ec) break;
+        if (text) {
+            if (const auto result = stage_log(it->path(), destination.parent_path(), privacy, 16 << 20); !result)
+                return std::unexpected(result.error());
+        } else {
+            fs::copy_file(it->path(), long_path(destination), ec);
         }
         if (ec) break;
     }
@@ -195,7 +212,7 @@ struct ReportStage {
     fs::path directory;
     ~ReportStage() {
         std::error_code ec;
-        fs::remove_all(long_path(directory), ec);
+        remove_tree(directory, ec);
     }
 };
 
@@ -247,7 +264,10 @@ std::expected<fs::path, std::string> save_crash_report(const Kit& kit, unsigned 
     const auto fingerprint = sha256_file(long_path(kit.game_exe()));
     const ProfileRedaction privacy;
     std::string metadata = "Game: " + kit.title + "\nBuild: " + kit.wanted() + "\nKit version: " + kit.version +
-                                 "\nHost: " + release_asset_suffix() + "\nArchitecture: " + host_architecture() +
+                                 "\nLauncher: " QILIN_LAUNCHER_VERSION "\nHost: " + release_asset_suffix() +
+                                 // The system's own version: a crash that only one Windows build or
+                                 // one distribution's drivers show is found by it.
+                                 "\nSystem: " + system_description() + "\nArchitecture: " + host_architecture() +
                                  "\nRunner SHA-256: " + (fingerprint ? *fingerprint : "unavailable") +
                                  "\nExit: " + describe_exit(exit_code) + "\n";
     for (const auto& log : {kit.run_log(), kit.run_errors(), kit.build_log()}) {

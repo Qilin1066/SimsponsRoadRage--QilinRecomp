@@ -44,6 +44,8 @@
 #include "sched.hpp"
 #include "settings.hpp"
 #include "sha256.hpp"
+#include "short_memory.hpp"
+#include "start_up.hpp"
 #include "window.hpp"
 #include "xbe.hpp"
 #include "log.hpp"
@@ -247,6 +249,7 @@ int main(int argc, char** argv) {
 #if !defined(QILIN_IOS)
     host::report_crashes();  // (the iPad has its own: platform/ios.cpp)
 #endif
+    host::watch_memory();
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
@@ -637,6 +640,10 @@ int main(int argc, char** argv) {
 
     host::register_kernel();
     if (!shader_disk && !claim_data_folder(player_data, headless)) return 5;
+    // A run the player looks at (not a test's or the shaders' preparation).
+    const bool played = !headless && !shader_disk && !d3d.max_frames;
+    if (played) host::begin_start(player_data);
+    host::log_computer();
     if (const auto* profile = runner_profile()) {
         constexpr bool hit_and_run_runner = is_hit_and_run(kRunnerBuild);
         static platform::Settings settings = hit_and_run_runner && !shader_disk ? platform::load_settings(player_data)
@@ -650,6 +657,7 @@ int main(int argc, char** argv) {
         if (hit_and_run_runner) {
             d3d.settings = &settings;
             d3d.settings_folder = utf8_path(player_data);
+            host::log_settings(settings);
             aspect = host::game_aspect_ratio(platform::aspect_ratio(settings, headless ? 0.0f : platform::Window::main_screen_aspect()));
             // Pure3D chooses and caches its native 4:3/16:9 mode at startup.
             // Keep presentation at that mode until restart, including after a
@@ -712,6 +720,7 @@ int main(int argc, char** argv) {
         host::set_game_aspect(m, aspect, false);
         d3d.settings = &settings;
         d3d.settings_folder = utf8_path(data);
+        host::log_settings(settings);
         // The window: where there's no display, the game still runs and draws.
         static std::unique_ptr<platform::Window> window;
         if (!headless) {
@@ -779,6 +788,7 @@ int main(int argc, char** argv) {
     // a headless run (a test, virtual time) reads only what the game does.
     host::register_kernel_io({disc, data, !headless});
     qilin::log_out("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
+    host::catch_quit_requests(!headless);
 
     // The first thread: its information block (fs:[0] = end of the exception
     // chain) and the x87 control word the kernel starts a thread with. The

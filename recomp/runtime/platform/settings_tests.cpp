@@ -150,7 +150,8 @@ int main() {
         for (const char* section : {"[display]", "[controls]", "[sound]", "[console]"}) CHECK(has(text, section));
         for (const char* key : {"fullscreen =", "scaling =", "smooth =", "fsr =", "sharpness =", "antialiasing =", "fsr3_mode =", "fsr3_frame_generation =", "performance_overlay =", "look =", "scanlines =", "mask =",
                                 "vsync =", "frame_rate =", "low_latency =", "anisotropy =", "texture_packs =", "dump_textures =", "aspect =", "resolution =", "hud =", "rumble =",
-                                "hud_placement =", "hud_inset_x =", "hud_inset_y =", "volume =", "channels =", "language =", "holiday_costume ="})
+                                "hud_placement =", "hud_inset_x =", "hud_inset_y =", "volume =", "channels =", "language =", "holiday_costume =",
+                                "graphics_card =", "pause_asleep ="})
             CHECK(has(text, key));
         // Every control of the Xbox controller has a line, and the defaults give the keyboard the face buttons.
         for (uint32_t c = 0; c < kControlCount; ++c) CHECK(has(text, control_name(Control(c))));
@@ -348,6 +349,20 @@ int main() {
         changed.rumble = false, changed.rumble_strength = 5, changed.stick_deadzone = 20, changed.stick_sensitivity = 70, changed.keyboard_player = 2;
         changed.touch = Settings::Touch::Always, changed.touch_size = 70, changed.touch_opacity = 20, changed.touch_left_handed = true;
         changed.auto_pause = true, changed.keys[kCtlA] = {"Z"}, changed.pad[kCtlA] = kCtlB;
+        changed.pause_asleep = true;
+        // The ones that aren't at their defaults, for a report: no device's name.
+        {
+            Settings few = default_settings();
+            CHECK(changed_settings(few).empty());
+            few.volume = 40, few.sound_device = "Somebody's headset", few.graphics_card = "GPU; the \"second\"", few.pad[kCtlA] = kExtraPaddle2;
+            const std::vector<std::string> lines = changed_settings(few);
+            CHECK(lines.size() == 3 && std::ranges::find(lines, "volume = 40") != lines.end());
+            CHECK(std::ranges::none_of(lines, [](const std::string& l) { return l.contains("headset"); }));
+            std::vector<std::string> none;
+            const Settings read = parse_settings(settings_text(few), none);
+            CHECK(none.empty() && read.graphics_card == few.graphics_card && read.pad[kCtlA] == kExtraPaddle2 && !read.pause_asleep);
+            CHECK(parse_settings("[controls]\npause_asleep = on\n", none).pause_asleep && none.empty());
+        }
         Settings s = changed;
         default_display(s);
         CHECK(s.fullscreen && s.volume == 1 && s.draw_distance == 4 && !s.rumble && s.keys[kCtlA] == changed.keys[kCtlA]);

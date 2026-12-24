@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "audio_out.hpp"
+#include "file_worker.hpp"
 #include "gfx.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -118,6 +119,12 @@ int pad_control(int button) {
         case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return kCtlRight;
         case SDL_GAMEPAD_BUTTON_LEFT_STICK: return kCtlLeftThumb;
         case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return kCtlRightThumb;
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return kExtraPaddle1;
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return kExtraPaddle2;
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return kExtraPaddle3;
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return kExtraPaddle4;
+        case SDL_GAMEPAD_BUTTON_TOUCHPAD: return kExtraTouchpad;
+        case SDL_GAMEPAD_BUTTON_MISC1: return kExtraMisc;
         default: return -1;
     }
 }
@@ -136,7 +143,28 @@ int pad_control(int axis, bool positive) {
     }
 }
 
-const char* pad_label(platform::Control c) { return c < platform::kControlCount ? platform::control_label(c) : "None"; }
+const char* pad_label(platform::Control c) { return platform::pad_input_label(c); }
+
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+// A folder as an address the system opens (in its file manager).
+std::string folder_url(const std::filesystem::path& folder) {
+    std::error_code ec;
+    const std::filesystem::path whole = std::filesystem::absolute(folder, ec);
+    const std::u8string path = (ec ? folder : whole).generic_u8string();
+    std::string url = path.starts_with(u8'/') ? "file://" : "file:///";
+    for (const char8_t ch : path) {
+        const uint8_t c = uint8_t(ch);
+        if (c < 128 && (std::isalnum(c) || std::string_view("/:._-~").contains(char(c)))) {
+            url += char(c);
+        } else {
+            char hex[4];
+            std::snprintf(hex, sizeof hex, "%%%02X", unsigned(c));
+            url += hex;
+        }
+    }
+    return url;
+}
+#endif
 
 // Any open controller's button held, or stick or trigger pushed (beyond where ImGui's own navigation starts).
 bool pad_held() {
@@ -226,10 +254,12 @@ Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings
     if (!ImGui_ImplVulkan_Init(&info)) return;
     vulkan_backend_ = true;
     ok_ = true;
+    if (input_) input_->set_chord_filter([this](uint32_t id, unsigned physical) { return game_buttons(id, physical); });
     if (std::exchange(s_.first_start, false)) hint_until_ = SDL_GetTicks() + 10000;
 }
 
 Menu::~Menu() {
+    if (input_) input_->set_chord_filter({});
     renderer_.set_overlay({});
     if (vulkan_backend_) {
         gfx::Overlay o;
@@ -242,6 +272,24 @@ Menu::~Menu() {
 
 void Menu::changed() {
     if (apply_) apply_(s_);
+}
+
+// Back and Start together open the menu; the game sees neither of them then
+// (MenuShortcut).
+bool Menu::shortcut(uint32_t id, bool start, bool down, bool allowed) {
+    const std::lock_guard lock(shortcut_mutex_);
+    return menu_shortcut_.button(id, start, down, open_, allowed, SDL_GetTicks());
+}
+
+unsigned Menu::game_buttons(uint32_t id, unsigned physical) {
+    // One read through Windows' XInput is looked at here once a frame
+    // (direct_pads): a press not seen there yet waits for that.
+    if (id >= platform::Input::kDirectId && id - platform::Input::kDirectId < direct_.size()) {
+        const uint16_t seen = direct_[id - platform::Input::kDirectId].buttons;
+        physical &= ((seen & platform::kPadBack) ? unsigned(MenuShortcut::kBack) : 0u) | ((seen & platform::kPadStart) ? unsigned(MenuShortcut::kStart) : 0u);
+    }
+    const std::lock_guard lock(shortcut_mutex_);
+    return menu_shortcut_.game_buttons(id, physical, SDL_GetTicks());
 }
 
 bool Menu::handle(const SDL_Event& e) {
@@ -268,7 +316,10 @@ bool Menu::handle(const SDL_Event& e) {
     if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) away_ = true;
     else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) away_ = false;
     if (lost_focus) {
-        menu_shortcut_.clear();
+        {
+            const std::lock_guard lock(shortcut_mutex_);
+            menu_shortcut_.clear();
+        }
         preview_input_.clear();
         touch_.release();
         menu_touch_.cancel();
@@ -280,15 +331,16 @@ bool Menu::handle(const SDL_Event& e) {
     if (sync_backend) ImGui_ImplSDL3_ProcessEvent(&e);
     if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND)
         ImGui::GetIO().AddFocusEvent(false);
-    if (e.type == SDL_EVENT_GAMEPAD_REMOVED || e.type == SDL_EVENT_GAMEPAD_REMAPPED)
+    if (e.type == SDL_EVENT_GAMEPAD_REMOVED || e.type == SDL_EVENT_GAMEPAD_REMAPPED) {
+        const std::lock_guard lock(shortcut_mutex_);
         menu_shortcut_.remove(e.gdevice.which);
+    }
 
     bool pad_shortcut = false;
     if ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
-        pad_shortcut = menu_shortcut_.button(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START,
-                                             e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, open_,
-                                             !peek_ && !preview_input_.waiting() && capture_ < 0);
+        pad_shortcut = shortcut(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN,
+                                !peek_ && !preview_input_.waiting() && capture_ < 0);
     }
     if (capture_ >= 0 && lost_focus) {
         capture_ = -1;
@@ -452,7 +504,6 @@ void Menu::toggle() {
 }
 
 void Menu::save() {
-    if (platform::save_settings(folder_, s_)) return;
     // A file that couldn't be read at the start is left as it is (the
     // defaults in its place would have replaced the player's settings): said
     // once, not as a failure each time.
@@ -463,9 +514,14 @@ void Menu::save() {
                 banner("The settings file couldn't be read at the start: changes last until the game is closed.");
         return;
     }
-    const std::string file = qilin::utf8_path(platform::settings_file(folder_));
-    qilin::log_out("qilin_run: the settings can't be saved to %s\n", file.c_str());
-    banner("The settings couldn't be saved to " + file + ": is the disk full, or the file read-only?");
+    // Written and synced on a thread of its own: the game stood still for it
+    // (F3 in play). What it says comes back in tick.
+    platform::file_writes().post([folder = folder_, s = s_]() -> std::string {
+        if (platform::save_settings(folder, s)) return {};
+        const std::string file = qilin::utf8_path(platform::settings_file(folder));
+        qilin::log_out("qilin_run: the settings can't be saved to %s\n", file.c_str());
+        return "The settings couldn't be saved to " + file + ": is the disk full, or the file read-only?";
+    }, platform::kSettingsFileSlot);
 }
 
 void Menu::close() {
@@ -476,11 +532,20 @@ void Menu::close() {
     save();
     if (open_) ImGui::SetWindowFocus(nullptr);
     open_ = peek_ = false;
+    pause_why_.clear();
+    about_note_.clear();
+    earlier_listed_ = false;
     preview_input_.clear();
     menu_touch_.cancel();
     touch_try_until_ = 0;
     capture_ = -1;
     note_.clear();
+}
+
+void Menu::computer_slept() {
+    if (!ok_ || open_ || touch_device_ || !s_.pause_asleep) return;  // (a phone's app in the background isn't asked about)
+    toggle();
+    pause_why_ = "Paused: the computer slept.";
 }
 
 float Menu::touch_unit() const { return shown_scale(window_.sdl(), screen_scale_); }
@@ -597,8 +662,9 @@ void Menu::direct_pads() {
         direct_there_[port] = input_->direct_pad(port, &now);
         if (!direct_there_[port] || !focused) now = PadState{};  // (without the focus, as let go)
         const PadState was = std::exchange(direct_[port], now);
-        const uint32_t id = 0xFFFFFFF0u + port;  // apart from SDL's joystick ids (counted up from 1)
+        const uint32_t id = Input::kDirectId + port;
         if (!direct_there_[port]) {
+            const std::lock_guard lock(shortcut_mutex_);
             menu_shortcut_.remove(id);
             continue;
         }
@@ -606,7 +672,7 @@ void Menu::direct_pads() {
         for (const bool start : {false, true}) {  // Back first: both in one look are the pair
             const uint16_t bit = start ? kPadStart : kPadBack;
             const bool down = (now.buttons & bit) != 0;
-            if (down != ((was.buttons & bit) != 0) && menu_shortcut_.button(id, start, down, open_, allowed)) toggle_wanted = true;
+            if (down != ((was.buttons & bit) != 0) && shortcut(id, start, down, allowed)) toggle_wanted = true;
         }
         const uint32_t pressed = platform::pressed_controls(now) & ~platform::pressed_controls(was);
         if (peek_ && pressed) {  // any button comes back from looking at the picture, and isn't also the menu's
@@ -682,6 +748,7 @@ void Menu::tick() {
         if (!open_) save();
     }
     if (!ok_) return;
+    for (std::string& said : platform::file_writes().take_notes()) banner(std::move(said));
     window_.want_cursor(open_ && !peek_);
     // The backend shows the cursor at each of its frames, the counter's and
     // the hint's too: only while the menu is up is that its to do.
@@ -1017,6 +1084,7 @@ void Menu::draw_menu() {
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) select_page_ = (page_ + 2) % 3;
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) select_page_ = (page_ + 1) % 3;
     }
+    if (!pause_why_.empty()) warn(pause_why_);
     ImGui::Separator();
     if (ImGui::BeginTabBar("pages")) {
         const std::pair<const char*, void (Menu::*)()> pages[] = {
@@ -1026,7 +1094,7 @@ void Menu::draw_menu() {
             if (ImGui::BeginTabItem(pages[k].first, nullptr, k == wanted ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None)) {
                 // (Turned with the mouse while a key was awaited, the next key
                 // pressed went to a control out of sight.)
-                if (std::exchange(page_, k) != k) capture_ = -1, note_.clear();
+                if (std::exchange(page_, k) != k) capture_ = -1, note_.clear(), earlier_listed_ = false;
                 // The page alone scrolls: Close, Quit and the tabs went off the top with it, and a finger or a mouse had to
                 // come all the way back for them. (In a very small window the whole menu scrolls: they'd leave the page no room.)
                 const ImVec2 room = ImGui::GetContentRegionAvail();
@@ -1233,6 +1301,17 @@ void Menu::display_page() {
     dim("(textures/load and textures/dump in the data folder: <width>x<height>_<hash>.png)");
     ImGui::SeparatorText("Graphics device");
     dim(("In use: " + renderer_.device_name() + ".").c_str());
+    if (const std::vector<std::string>& cards = renderer_.cards(); cards.size() > 1 || !s_.graphics_card.empty()) {
+        const bool there = s_.graphics_card.empty() || std::ranges::find(cards, s_.graphics_card) != cards.end();
+        const std::string chosen = s_.graphics_card.empty() ? std::string("The best one") : s_.graphics_card + (there ? "" : " (can't be used now)");
+        if (begin_list("Graphics card", chosen.c_str())) {
+            if (ImGui::Selectable("The best one", s_.graphics_card.empty())) s_.graphics_card.clear(), changed();
+            for (const std::string& name : cards)
+                if (ImGui::Selectable(name.c_str(), s_.graphics_card == name)) s_.graphics_card = name, changed();
+            end_list();
+        }
+        dim("The graphics card changes at the game's next start.");
+    }
     ImGui::Separator();
     if (confirmed_button("This page back to the defaults", "Every setting on this page but full screen goes back to its default.", "Reset")) {
         platform::default_display(s_);
@@ -1452,6 +1531,7 @@ void Menu::game_page() {
     ImGui::SeparatorText("Pause");
     if (ImGui::Checkbox("Pause when I leave the window", &s_.auto_pause)) changed();
     dim_beside("(or controller 1 is unplugged: this menu opens)");
+    if (!touch_device_ && ImGui::Checkbox("Pause when the computer sleeps", &s_.pause_asleep)) changed();
     ImGui::SeparatorText("Sound and language");
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = uint32_t(volume), changed();
@@ -1485,11 +1565,59 @@ void Menu::game_page() {
         changed();
     }
 
+    saves_section();
+    about_section();
+}
+
+// An earlier state of a save, put back at the next start (platform/earlier_saves.hpp).
+void Menu::saves_section() {
+    if (!earlier_listed_) earlier_ = platform::earlier_saves(folder_), restore_ = platform::restore_asked(folder_), earlier_listed_ = true;
+    if (earlier_.empty() && !restore_) return;
+    ImGui::SeparatorText("Saves");
+    const auto label = [&](const platform::EarlierSave& at) { return (at.name.empty() ? at.folder : at.name) + ", as it was until " + at.when; };
+    std::string shown = "The saves as they are";
+    if (restore_) {
+        const auto at = std::ranges::find(earlier_, *restore_);
+        shown = label(at != earlier_.end() ? *at : *restore_);
+    }
+    if (begin_list("At the next start", shown.c_str())) {
+        if (ImGui::Selectable("The saves as they are", !restore_)) platform::cancel_restore(folder_), restore_.reset(), about_note_.clear();
+        for (size_t k = 0; k < earlier_.size(); ++k) {
+            ImGui::PushID(int(k));
+            if (ImGui::Selectable(label(earlier_[k]).c_str(), restore_ && *restore_ == earlier_[k])) {
+                about_note_.clear();
+                if (platform::ask_restore(folder_, earlier_[k])) restore_ = earlier_[k];
+                else about_note_ = "This can't be kept for the next start: the data folder can't be written to.";
+            }
+            ImGui::PopID();
+        }
+        end_list();
+    }
+    if (restore_) ImGui::TextWrapped("Quit and start the game again. The save as it is now is kept too, and can be put back the same way.");
+}
+
+void Menu::about_section() {
     ImGui::SeparatorText("About");
     ImGui::TextWrapped("%s QilinRecomp %s: a static recompilation, the game's own code compiled for this computer.",
                        game_title_.c_str(), QILIN_VERSION);
     ImGui::TextWrapped("Graphics: Vulkan. Window, sound and input: SDL3 (zlib). Menu: Dear ImGui (MIT).");
     ImGui::TextWrapped("Settings file: %s", qilin::utf8_path(platform::settings_file(folder_)).c_str());
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+    if (ImGui::Button("Open the data folder") && !SDL_OpenURL(folder_url(folder_).c_str())) about_note_ = "The system couldn't open the folder.";
+    beside(button_width("Copy details for a report"));
+#endif
+    if (ImGui::Button("Copy details for a report")) {
+        // The program, the computer and the settings that aren't the
+        // defaults. No names of folders or of the player's own devices.
+        std::string text = game_title_ + " QilinRecomp " + QILIN_VERSION + "\nSystem: " + SDL_GetPlatform() + "\nGraphics: " + renderer_.device_name() + "\n";
+        uint32_t w = 0, h = 0;
+        window_.pixel_size(&w, &h);
+        text += "Window: " + std::to_string(w) + "x" + std::to_string(h) + (window_.fullscreen() ? ", full screen, " : ", ") +
+                std::to_string(int(window_.refresh_rate() + 0.5f)) + " Hz\nSettings not at their defaults:\n";
+        for (const std::string& line : platform::changed_settings(s_)) text += "  " + line + "\n";
+        about_note_ = SDL_SetClipboardText(text.c_str()) ? "Copied: paste it into your report." : "The system refused the copy.";
+    }
+    if (!about_note_.empty()) warn(about_note_);
 }
 
 }  // namespace qilin::ui

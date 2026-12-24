@@ -23,6 +23,7 @@ clock::Clock::time_point g_paused_since;  // the pause under way (under the lock
 // is first after it takes it off, so none sees the jump: a race's
 // countdown would otherwise have run out overnight.
 std::atomic<int64_t> g_seen{0};
+std::atomic<uint64_t> g_times_slept{0};
 
 int64_t ns_of(clock::Clock::time_point t) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
@@ -33,8 +34,10 @@ bool just_slept(clock::Clock::time_point now) {
 }
 void take_off_sleep(clock::Clock::time_point now) {  // the lock held
     if (!just_slept(now)) return;
-    if (!g_paused.load(std::memory_order_relaxed))  // (a pause's own time covers it)
+    if (!g_paused.load(std::memory_order_relaxed)) {  // (a pause's own time covers it)
         g_skipped.fetch_add(ns_of(now) - g_seen.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        g_times_slept.fetch_add(1, std::memory_order_relaxed);
+    }
     g_seen.store(ns_of(now), std::memory_order_release);
 }
 
@@ -57,6 +60,7 @@ clock::Clock::time_point game_time() {
 }  // namespace
 
 bool game_clock_paused() { return g_paused.load(std::memory_order_relaxed); }
+uint64_t times_slept() { return g_times_slept.load(std::memory_order_relaxed); }
 
 void game_clock_pause(bool on) {
     std::lock_guard lk(g_lock);

@@ -69,6 +69,24 @@ mesa-vulkan-drivers package) or NVIDIA's. Before building, Play
 @TITLE@ checks that there is one and says what to install if not.
 Updates use curl (or wget) and tar, which nearly every Linux has.
 
+A controller that isn't found at all: your distribution's steam-devices
+package (or steam itself) has the rules that let your account read it. Then
+connect it again. More than one graphics card, and the wrong one draws: the
+settings menu (F1), Display, "Graphics card"; it changes at the next start.
+
+
+Steam Deck
+----------
+Not yet tried on one. Set it up once in desktop mode (Steam button, Power,
+Switch to Desktop):
+1. Download the linux-x86_64 file and unpack it in your home folder, or on an
+   SD card the Deck itself has formatted.
+2. Copy the disc image to the Deck, open Play @TITLE@ and choose it.
+   The game is built there once; leave the Deck plugged in meanwhile.
+3. Press "Add to Steam".
+Then play from the game mode, under Non-Steam. If the buttons do nothing,
+choose the "Gamepad" layout in Steam's controller settings.
+
 
 Raspberry Pi
 ------------
@@ -118,6 +136,13 @@ other game has its own folder beside that one: crash-tag-team-racing,
 dark-summit, scarface, and hit-and-run for both releases of Hit & Run, which
 share their saves.
 
+The big files can go to another folder or drive: More, Room on the disk,
+"Keep them in another folder..." (another drive's, say).
+That moves the unpacked disc and build-cache, now and from then on, into a
+"QilinRecomp files" folder there, copied and checked before the old ones go.
+Your saves and settings stay where they are. The games themselves are built in
+this folder (work), so unpack the download on the drive you want them on.
+
 Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history/partition1/<relative file>/1.bin through
 5.bin (1 is the newest). If the save can't be read for its copy, the
@@ -126,6 +151,8 @@ if writing the copy fails afterwards, run-errors.log says so, and
 each later save makes its copy first or fails. To restore one: quit the
 game, keep a separate copy of the current partition1, and copy the chosen
 snapshot back to partition1/<relative file>.
+Or let the game do it: the settings menu's Game page, under Saves, lists
+the moments a save changed and puts it back as it was, at the next start.
 
 
 What's in here

@@ -30,6 +30,7 @@
 
 #include "host.hpp"
 #include "build_line.hpp"
+#include "short_memory.hpp"
 #include "strf.hpp"
 #include "stop_notice.hpp"
 
@@ -134,8 +135,9 @@ uint8_t* map(uint32_t ram, std::string* error) {
 }
 
 void host_commit(uint8_t* p, size_t n) {
-    if (!VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE)) {
-        commit_failed(n, "error " + std::to_string(GetLastError()));
+    while (!VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE)) {
+        const DWORD error = GetLastError();
+        if (!wait_for_memory()) commit_failed(n, "error " + std::to_string(error));
     }
 }
 void host_free(uint8_t* p, size_t n) { VirtualFree(p, n, MEM_DECOMMIT); }
@@ -197,8 +199,9 @@ size_t host_page() {
     return page;
 }
 void host_commit(uint8_t* p, size_t n) {
-    if (mprotect(p, n, PROT_READ | PROT_WRITE) != 0) {
-        commit_failed(n, std::strerror(errno));
+    while (mprotect(p, n, PROT_READ | PROT_WRITE) != 0) {
+        const int error = errno;
+        if (error != ENOMEM || !wait_for_memory()) commit_failed(n, std::strerror(error));
     }
 }
 void host_free(uint8_t* p, size_t n) {  // fresh inaccessible pages, the old ones returned to the host
@@ -252,8 +255,9 @@ size_t host_page() {
     return page;
 }
 void host_commit(uint8_t* p, size_t n) {
-    if (mprotect(p, n, PROT_READ | PROT_WRITE) != 0) {
-        commit_failed(n, std::strerror(errno));
+    while (mprotect(p, n, PROT_READ | PROT_WRITE) != 0) {
+        const int error = errno;
+        if (error != ENOMEM || !wait_for_memory()) commit_failed(n, std::strerror(error));
     }
 }
 void host_free(uint8_t* p, size_t n) {  // fresh inaccessible pages, the old ones returned to the host

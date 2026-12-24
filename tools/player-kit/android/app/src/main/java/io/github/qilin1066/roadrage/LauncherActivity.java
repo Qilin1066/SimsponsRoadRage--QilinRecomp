@@ -85,10 +85,12 @@ public final class LauncherActivity extends Activity {
     }
     private Game chosen() { return chosen(DeviceBuild.games(device)); }
 
-    private boolean hasVulkan13() {
+    // The Vulkan version the device declares, 0 for none.
+    private int vulkanVersion() {
+        int version = 0;
         for (FeatureInfo f : getPackageManager().getSystemAvailableFeatures())
-            if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name) && f.version >= 0x00403000) return true;
-        return false;
+            if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name)) version = Math.max(version, f.version);
+        return version;
     }
     private Button button(LinearLayout view, String text, View.OnClickListener pressed) {
         Button button = new Button(this);
@@ -422,9 +424,10 @@ public final class LauncherActivity extends Activity {
         if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (busy) { show(progress); play.setEnabled(false); return; }
-        boolean supported = hasVulkan13();
+        int vulkan = vulkanVersion();
+        boolean supported = VulkanSupport.enough(vulkan);
         boolean ready = game != null && DeviceBuild.ready(device, game);
-        String unsupported = "This device needs a Vulkan 1.3 driver to play.";
+        String unsupported = VulkanSupport.status(vulkan);
         if (!starting) show(outcome != null ? supported ? outcome : outcome + "\n" + unsupported : !supported ? unsupported
             : game == null ? "Add a game to get started" : ready ? "Ready to play" : "Ready to build on this device");
         play.setText(ready ? "Play" : "Build game");

@@ -59,6 +59,7 @@
 #include "hit_and_run_usa_build.hpp"
 #include "host.hpp"
 #include "scarface_audio.hpp"
+#include "short_memory.hpp"
 #include "strf.hpp"
 #include "time.hpp"
 #include "log.hpp"
@@ -411,8 +412,10 @@ void catch_up() {
 }
 
 // The mixer's own thread: it keeps the mix (and the device's queue) up to
-// the clock between the game's DirectSound calls.
+// the clock between the game's DirectSound calls, ahead of ordinary threads
+// (raise_mixer_priority says why).
 void mixer_thread() {
+    if (!platform::raise_mixer_priority()) qilin::log_out("qilin_run: sound: the mixer's thread stays at the usual priority\n");
     DirectSound& d = ds();
     Lock l(d.m);
     while (!d.quit) {
@@ -840,7 +843,7 @@ void direct_sound_create(rt::Context& c) {
         // game's own threads (pump_audio, the calls).
         if (!host::clock::is_virtual() && !d.mixer.joinable()) {
             d.quit = false;
-            d.mixer = std::thread(mixer_thread);
+            d.mixer = needed_thread(mixer_thread);
         }
         if (!d.dump_path.empty() && !d.capture_started) {
             d.capture_started = true;

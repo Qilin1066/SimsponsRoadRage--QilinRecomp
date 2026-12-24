@@ -165,6 +165,18 @@
           "crc32": "1e4c0208"
         }
       ]
+    },
+    {
+      "id": "files",
+      "label": "Folder for the big files (optional)",
+      "help": "Where the unpacked disc and the compiled files go (a few gigabytes), for example on another drive. Left empty, they stay where they are. What is there already is moved; saves and settings are not.",
+      "role": "other",
+      "optional": true,
+      "formats": [
+        {
+          "type": "folder"
+        }
+      ]
     }
   ],
   "start": {
@@ -190,7 +202,8 @@
       "--disc=dark-summit:{input:dark-summit}",
       "--disc=hit-and-run:{input:hit-and-run}",
       "--disc=hit-and-run-usa:{input:hit-and-run-usa}",
-      "--disc=scarface:{input:scarface}"
+      "--disc=scarface:{input:scarface}",
+      "--files-folder={input:files}"
     ],
     "label": "Build the recomp from your game files"
   },

@@ -58,10 +58,13 @@ bool read_file(const std::filesystem::path& path, std::string& bytes) {
     return true;
 }
 
-namespace {
-
 #if !defined(_WIN32)
 bool sync_descriptor(int fd) {
+#if defined(__APPLE__) && defined(F_FULLFSYNC)
+    // fsync there leaves the bytes in the drive's own cache, which a power
+    // cut empties. Drives and shares without it take the plain one below.
+    if (fcntl(fd, F_FULLFSYNC) == 0) return true;
+#endif
     int result;
     do {
         result = fsync(fd);
@@ -69,6 +72,8 @@ bool sync_descriptor(int fd) {
     return result == 0;
 }
 #endif
+
+namespace {
 
 void remove_staging_file(const std::filesystem::path& path) {
 #if defined(_WIN32)

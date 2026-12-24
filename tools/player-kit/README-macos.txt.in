@@ -104,6 +104,12 @@ Each other game has its own folder beside that one: crash-tag-team-racing,
 dark-summit, scarface, and hit-and-run for both releases of Hit & Run, which
 share their saves (the USA/Japan one is built in hit-and-run-usa).
 
+The big files can go to another folder or drive: More, Room on the disk,
+"Keep them in another folder..." (another drive's, say).
+That moves the unpacked disc and build-cache, now and from then on, into a
+"QilinRecomp files" folder there, copied and checked before the old ones go.
+Your saves and settings stay where they are. So does the built game (work).
+
 Before changing an existing save file, the runtime keeps five copies under
 the data folder: save-history/partition1/<relative file>/1.bin through
 5.bin (1 is the newest). If the save can't be read for its copy, the
@@ -112,6 +118,8 @@ if writing the copy fails afterwards, run-errors.log says so, and each
 later save makes its copy first or fails. To restore one: quit the game,
 keep a separate copy of the current partition1, and copy the chosen
 snapshot back to partition1/<relative file>.
+Or let the game do it: the settings menu's Game page, under Saves, lists
+the moments a save changed and puts it back as it was, at the next start.
 
 
 Install on iPhone or iPad

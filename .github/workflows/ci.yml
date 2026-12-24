@@ -25,12 +25,14 @@ jobs:
           # macOS: the runtime is built for 10.15 (CMakeLists.txt's default), the tools for 13.3, on Apple Silicon and Intel.
           - { name: macos-arm64,       os: avrea-macos-latest-8-vcpu }
           - { name: macos-x64,         os: macos-15-intel }
-          - { name: windows-x64,       os: windows-2022 }
+          - { name: windows-x64,       os: avrea-windows-2025-8-vcpu }
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90   # a hung download or test, not six hours of a runner
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ matrix.name == 'linux-x64-gcc14' && '0' || '1' }}   # (the whole history: its check for game data)
       # Compiler errors and warnings become annotations on the commit (file,
       # line and message), readable on GitHub without opening the log.
       - name: Annotate compiler messages
@@ -43,12 +45,18 @@ jobs:
         run: |
           tracked="$(git ls-files --cached --ignored --exclude-standard)"
           if [ -n "$tracked" ]; then echo "Ignored files are tracked:"; echo "$tracked"; exit 1; fi
+      # By content too, and in every commit: a file deleted later is still published.
+      - name: Check for game data
+        if: matrix.name == 'linux-x64-gcc14'
+        run: |
+          python3 .github/scripts/test_check_no_game_data.py
+          python3 .github/scripts/check_no_game_data.py
       # GCC 14's libstdc++ provides <print>; Clang on Linux uses it too.
       - name: Install compilers
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq g++-14 ${{ startsWith(matrix.cc, 'clang') && matrix.cc || '' }}
+          sudo apt-get install -y -qq ccache g++-14 ${{ startsWith(matrix.cc, 'clang') && matrix.cc || '' }}
           # Mesa's software Vulkan driver (llvmpipe) and the validation layer, so the renderer tests run;
           # a virtual display, so the menu's preview does.
           sudo apt-get install -y -qq mesa-vulkan-drivers vulkan-validationlayers xvfb
@@ -56,6 +64,19 @@ jobs:
           sudo apt-get install -y -qq libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev \
             libxtst-dev libwayland-dev libxkbcommon-dev wayland-protocols libdecor-0-dev libegl-dev libasound2-dev \
             libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
+      # Compiled files kept between runs: a push compiles only what it changed.
+      - name: Cache compiled files
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.name }}-
+      - name: Use the cache
+        if: runner.os == 'Linux'
+        run: |
+          { echo "CMAKE_C_COMPILER_LAUNCHER=ccache"; echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+            echo "CCACHE_DIR=$HOME/.cache/ccache"; echo "CCACHE_MAXSIZE=600M"; } >> "$GITHUB_ENV"
       - name: Configure
         shell: bash
         run: |
@@ -64,16 +85,35 @@ jobs:
             args+=(-DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }})
           fi
           if [ "${{ runner.os }}" = Windows ]; then args+=(-DQILIN_REQUIRE_LAUNCHER_TESTS=ON); fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON "${args[@]}"
+          # SDL is fetched here: twice more where the download, not the project, was at fault.
+          for try in 1 2 3; do
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON "${args[@]}" 2>&1 | tee configure.log && break
+            [ "$try" != 3 ] && grep -qiE 'download.*failed|status_code|timed? ?out|could not resolve' configure.log || exit 1
+            sleep 30
+          done
       - name: Build
-        run: cmake --build build --config Release --parallel
+        shell: bash
+        # (With a number: without one, make starts every file at once, on 2 processors' memory.)
+        run: cmake --build build --config Release --parallel "$(nproc 2> /dev/null || sysctl -n hw.ncpu)"
       - name: Test
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a env QILIN_REQUIRE_VULKAN=1 ctest --test-dir build -C Release --output-on-failure
+            xvfb-run -a env QILIN_REQUIRE_VULKAN=1 ctest --test-dir build -C Release --output-on-failure --timeout 900
           else
-            ctest --test-dir build -C Release --output-on-failure
+            ctest --test-dir build -C Release --output-on-failure --timeout 900
+          fi
+      # Which tests, and the checks that failed in them, on the run's own page.
+      - name: What failed
+        if: failure()
+        shell: bash
+        run: |
+          failed=build/Testing/Temporary/LastTestsFailed.log
+          if [ -s "$failed" ]; then
+            { echo "### Tests that failed: ${{ matrix.name }}"; echo '```'
+              cut -d: -f2- "$failed"
+              grep -hE 'CHECK failed|FAIL|^Error|Exception' build/Testing/Temporary/LastTest.log | head -n 40 || true
+              echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Check lifted guest memory accesses
         if: matrix.name == 'linux-x64-gcc14'
@@ -81,5 +121,5 @@ jobs:
         run: |
           cmake -S . -B build-checked -DCMAKE_BUILD_TYPE=Release -DQILIN_WERROR=ON \
             -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DQILIN_CHECKED_MEMORY=ON
-          cmake --build build-checked --target qilin_program_files --parallel
+          cmake --build build-checked --target qilin_program_files --parallel "$(nproc)"
           ctest --test-dir build-checked -R '^qilin_program_files$' --no-tests=error --output-on-failure

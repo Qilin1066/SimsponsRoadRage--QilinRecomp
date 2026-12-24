@@ -27,6 +27,14 @@ enum Control : uint32_t {
 };
 const char* control_name(Control c);   // as the file names it: "left_stick_up"
 const char* control_label(Control c);  // as the menu shows it: "Left stick up"
+// A controller's own buttons that the Xbox's hasn't (paddles, a touchpad's
+// click, the share or microphone button): no control has them by default, and
+// each can be given to one.
+inline constexpr Control kExtraPaddle1 = Control(kControlCount + 1), kExtraPaddle2 = Control(kControlCount + 2), kExtraPaddle3 = Control(kControlCount + 3),
+                         kExtraPaddle4 = Control(kControlCount + 4), kExtraTouchpad = Control(kControlCount + 5), kExtraMisc = Control(kControlCount + 6);
+inline constexpr uint32_t kPadInputCount = kControlCount + 7;
+const char* pad_input_name(Control input);   // as the file names it: "black", "paddle1", "none"
+const char* pad_input_label(Control input);  // as the menu does
 // Which of a controller's own controls (in the Xbox layout, so the same
 // names) presses each control: kControlCount for none. The default is each
 // control's own; the settings menu and the file's pad_ lines change it.
@@ -70,6 +78,9 @@ struct Settings {
     // The frame rate counter, top left (F3 switches it): frames a second, the
     // 1% and 0.1% lows, the worst frame and a graph of the last four seconds.
     bool performance_overlay = false;
+    // The graphics card that draws, by the name the settings menu lists it
+    // under (gfx::Renderer::cards); empty: the best one. From the next start.
+    std::string graphics_card;
     uint32_t anisotropy = 1;           // texture filtering: 1 (the console's), 2, 4, 8 or 16
     // Texture packs (host/texture_packs.hpp): PNG files in textures/load in the
     // data folder drawn in their textures' place; every texture drawn saved to
@@ -109,6 +120,8 @@ struct Settings {
     // The game pauses by itself, under the settings menu, when the window
     // loses the focus or controller 1 is unplugged.
     bool auto_pause = false;
+    // The same when the computer was asleep in the middle of a race.
+    bool pause_asleep = false;
     // The controller drawn on the screen for fingers (touch_controls.hpp):
     // Auto, on a phone or tablet as it is touched with no controller
     // connected, and never elsewhere; Always, on any computer. Its size
@@ -164,6 +177,9 @@ Settings load_settings(const std::filesystem::path& folder);
 // Write it back (through a temporary file, so a failure leaves the old one);
 // false if it can't be written.
 bool save_settings(const std::filesystem::path& folder, const Settings& s);
+// The settings that aren't at their defaults, "name = value" each, for a log
+// or a report: without the names of the player's own devices.
+std::vector<std::string> changed_settings(const Settings& s);
 std::filesystem::path settings_file(const std::filesystem::path& folder);
 // The game's data folder (the settings, saves, the pipeline cache): the
 // platform's per-user data directory, under qilin/roadrage.

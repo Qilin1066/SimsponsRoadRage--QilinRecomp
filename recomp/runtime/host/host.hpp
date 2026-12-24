@@ -285,6 +285,7 @@ uint64_t tsc_now(std::chrono::nanoseconds work = {});
 // neither the game's frame timer nor anything else reading them sees a jump.
 void game_clock_pause(bool on);
 bool game_clock_paused();  // between the two
+uint64_t times_slept();    // how often the computer has slept in the middle of the game
 // The scheduler's clock is running, at `now`: called every millisecond or
 // so. A gap of seconds is the PC's sleep, left out as a pause is.
 void game_clock_beat(std::chrono::steady_clock::time_point now);

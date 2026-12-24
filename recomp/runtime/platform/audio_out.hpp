@@ -20,6 +20,33 @@ struct SDL_AudioStream;
 
 namespace qilin::platform {
 
+// The calling thread ahead of ordinary ones: the mixer's, which misses its
+// turn when every processor is busy, and the sound breaks up. High, not
+// time-critical: after a stall the mixer catches up in one go, and that
+// mustn't take the processor from the game outright. False if refused.
+bool raise_mixer_priority();
+
+// How much longer than usual the cushion is kept, by how often the device
+// runs dry: kDryTimes within kDryWindowMs, and it grows by kGrowMs. After ten
+// minutes of sound without a gap a step is taken back, so a few bad moments
+// (a virus scan, an update) don't leave the sound late until the game is
+// closed; where it has to grow again after that, twice as long the next time.
+class GrownCushion {
+public:
+    static constexpr uint32_t kDryTimes = 3, kDryWindowMs = 10000, kGrowMs = 20, kMostGrownMs = 160;
+    static constexpr uint64_t kCalmMs = 600'000, kMostCalmMs = 16 * kCalmMs;
+    uint32_t ms() const { return steps_ * kGrowMs; }
+    // The device ran dry at `now` (ms): whether the cushion grows.
+    bool dry(uint64_t now);
+    // So much was played since without a gap: whether it gets shorter.
+    bool played(uint32_t frames, uint32_t rate);
+
+private:
+    uint32_t steps_ = 0, lately_ = 0;
+    uint64_t since_ = 0, frames_ = 0, calm_ms_ = kCalmMs;
+    bool taken_back_ = false;
+};
+
 class AudioOut {
 public:
     AudioOut() = default;
@@ -46,6 +73,10 @@ public:
     // of the same headset) are "Name", "Name (2)", ... in the system's order,
     // so each can be chosen (the second was left out, and couldn't be).
     static std::vector<std::string> numbered_names(const std::vector<std::string>& system_names);
+    // The cushion (ms) for a device that takes `frames` at a time at `rate`:
+    // two of its turns and some room, where that is more than the usual one
+    // (a Bluetooth headset's can be 40 ms and longer). 0: not known.
+    static uint32_t cushion_for(uint32_t frames, uint32_t rate);
     ~AudioOut();
 
     // Interleaved float frames, in the channel order given to start().
@@ -75,6 +106,8 @@ public:
     // output was unavailable, its queue was full, or a catch-up was stale.
     uint64_t pushed() const { return pushed_; }
     uint64_t dropped() const { return dropped_; }
+    // How often the device ran out of sound while it played.
+    uint64_t ran_dry() const { return dry_; }
 
 private:
     bool open(bool auto_layout);
@@ -98,15 +131,21 @@ private:
     uint32_t fade_in_ = 0;           // frames still to fade in, after a device opened
     std::vector<float> faded_;
     bool flowing_ = false;           // frames have gone to this stream: an empty queue now is a dry device
-    uint64_t dry_since_ = 0;
-    uint32_t dries_ = 0, grown_ms_ = 0;
+    GrownCushion grown_;
+    uint32_t base_ms_ = 60;          // the cushion before what it has grown by (cushion_for)
+    uint64_t dry_ = 0;
+    uint64_t coming_ = 0;            // frames the catch-up under way has still to push
+    bool note_dry(uint64_t now, uint32_t count);
+    void follow_device();
+    void set_target();
     void close_device();
     void failed();
     uint64_t retry_at_ = 0, full_since_ = 0;
-    uint64_t next_device_check_ = 0;
+    uint64_t next_device_check_ = 0, next_format_check_ = 0;
     uint32_t selected_device_id_ = 0;
     uint32_t rejected_device_id_ = 0;
     bool leftover_ = false;  // stream_ is the device from before a change that opened nothing: still to be left
+    uint32_t leftover_tries_ = 0;  // how often that was tried again: ever more rarely
     bool audio_initialized_ = false;
     bool fallback_on_retry_ = false;
     bool retrying_quietly_ = false;  // a retry has failed: the next ones aren't logged until one succeeds

@@ -17,6 +17,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - **Controls**: the keyboard can be player 2, 3 or 4 while controller 1 is connected, the sticks have a sensitivity, and **Try it** lets the rumble's strength be felt.
 - **Game → Pause when I leave the window**, off by default, pauses the game when another window takes the focus or controller 1 is unplugged.
 - **Touch controls** on Android, iPad and iPhone: with no controller connected, touch the screen for one drawn on it. Its size, how solid it is and a left-handed layout are on the settings menu's **Controls** page, and the menu works by touch. Not yet tried on a real device: reports are welcome.
+- **Game → Saves** puts a save back as it was before one of its last changes, at the game's next start. The save as it is now is kept too. Not yet tried in a game.
+- Steering wheels are controllers: the wheel steers, the first two pedals are the triggers, and the buttons can be changed on the **Controls** page. Not yet tried with a real wheel.
+- A controller's paddles, touchpad button and Share or Capture button can be given to any control.
+- **Display → Graphics card** picks the card that draws where a computer has several.
+- **Game → Pause when the computer sleeps**, off by default, opens the menu when the computer has slept in the middle of the game.
+- The launcher is new (40): the big files can go to another folder or drive, split disc images are joined, the window speaks German, French, Spanish and Italian, and a stopped download goes on where it was. The first start after this update compiles the game once in full.
+- **Game → Open the data folder** and **Copy details for a report**, for sending a report.
 
 ### Changed
 
@@ -28,6 +35,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The first build on your computer takes less work: about half as much on a Raspberry Pi, a quarter to two fifths less on other Linux computers, a fifth less on Android and a tenth less on Windows. Linux computers short of memory compile more files at once.
 - Mixing the games' sound takes about half the time it did.
 - Road Rage's and Hit & Run's main threads take about 5% less processor time, and the built games are smaller.
+- Back and Start together open the menu without the game seeing either press. Back or Start alone reaches the game up to 0.15 s later than before.
+- The settings and the window's place are written without holding the game up.
+- After a start that never showed a picture, the next one leaves other programs' Vulkan overlays (Steam's, OBS's, RivaTuner's and others) out of the game. `QILIN_VULKAN_LAYERS=on` keeps them, `off` always leaves them out.
+- The log names the computer, the graphics driver, the overlays loaded and the settings that aren't at their defaults, and says what the game was waiting for when no frame has come for 15 seconds.
 
 ### Fixed
 
@@ -80,6 +91,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage: drivers bob in their seats as much at high frame rates as at 60.
 - Road Rage: with custom HUD placement, the money in a head-to-head no longer jumps when the flag appears.
 - FSR 1 sharpens the picture right to its edges.
+- Windows: the game opens its files in very deep folders where Windows allows long paths.
+- Android: a device that can't play says which Vulkan version it has and which is needed.
 - Hit & Run at very high frame rates: a sliding car's engine and tyre sounds no longer stutter.
 - Hit & Run in ultra-wide pictures: the arms that bring and take a mission's card come from the sides of the picture instead of appearing part of the way in.
 - In The Simpsons: Road Rage, waiting passengers no longer vanish near the sides of a 21:9 or wider picture, and smoke and dust are as thick at high frame rates as on the console.
@@ -111,6 +124,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: the game fills the screen; a TV remote works the menus without taking controller 1; disc folders with DEFAULT.XBE in capitals import; a cut-short cloud copy is refused, and a folder copy checks for room first.
 - Lifted code: float compares, 32-bit divides, square roots and float-to-integer truncation run as the host's own instructions, packed SSE uses NEON on ARM64, and lifted files compile faster.
 - Building from a clone: a failed step shows its first errors and a likely cause and keeps everything in build-game\build.log; a pull that fails says why, including a folder another Windows account owns; the PC stays awake during the build.
+- Crackling sound on a busy computer: the longer queue meant for it never came, as the check for a dry sound device never saw one. It now grows when needed and shrinks again after ten minutes without a gap.
+- The sound mixer runs ahead of the game's own threads, so other programs disturb it less, and a new default sound device that takes its sound in larger pieces (a Bluetooth headset) gets a longer queue.
+- A chosen sound device that keeps refusing is asked again ever more rarely instead of every second.
+- Saves: a copy left unfinished by a power cut or a crash is published at the next chance instead of thrown away, and a save cut off at that moment is put back from it. On macOS and iPadOS saves are written through to the drive itself.
+- A short tap of a key or button while the picture is slow isn't lost.
+- When the computer is short of memory for a moment the game waits up to two seconds instead of ending.
+- Closing the console window, logging off, Ctrl+C or a closed terminal ends the game in order, with its files written.
+- A graphics card that stops answering ends the game with a message after 30 seconds instead of leaving it frozen for good.
+- A damaged pipeline cache is noticed before the driver reads it, and each graphics card keeps its own.
+- A window whose picture stops coming is set up again after two seconds. Android: the picture is no longer squeezed on devices that turn it themselves.
+- Linux and macOS: the game no longer ends when the program reading its log goes away. A crash of any kind says what and where it was.
+- One refused window image, a minute away and another refused one no longer end the game.
 
 ## [0.7.5] - 2026-12-21
 

@@ -433,7 +433,7 @@ if(NOT TARGET SDL3::SDL3)
 endif()
 find_package(Threads REQUIRED)
 add_library(qilin_platform STATIC recomp/runtime/platform/window.cpp recomp/runtime/platform/input.cpp recomp/runtime/platform/settings.cpp
-    recomp/runtime/platform/audio_out.cpp)
+    recomp/runtime/platform/audio_out.cpp recomp/runtime/platform/earlier_saves.cpp)
 target_include_directories(qilin_platform PUBLIC recomp/runtime/platform PRIVATE recomp/runtime)
 target_link_libraries(qilin_platform PUBLIC SDL3::SDL3 qilin_file_store PRIVATE qilin_warnings)
 if(QILIN_IOS)
@@ -541,7 +541,8 @@ add_library(qilin_host STATIC recomp/runtime/host/host.cpp recomp/runtime/host/k
                               recomp/runtime/host/guest_ram.cpp recomp/runtime/host/crash.cpp recomp/runtime/host/tsc.cpp recomp/runtime/host/clock.cpp recomp/runtime/host/game_native.cpp recomp/runtime/host/xinput.cpp recomp/runtime/host/input_script.cpp recomp/runtime/host/dsound.cpp
                               recomp/runtime/host/d3d.cpp recomp/runtime/host/aspect.cpp recomp/runtime/host/texture_packs.cpp
                               recomp/runtime/host/game_hooks.cpp recomp/runtime/host/crash_fibers.cpp
-                              recomp/runtime/host/profiler.cpp recomp/runtime/host/precise_wait.cpp)
+                              recomp/runtime/host/profiler.cpp recomp/runtime/host/precise_wait.cpp
+                              recomp/runtime/host/short_memory.cpp recomp/runtime/host/start_up.cpp)
 target_include_directories(qilin_host PUBLIC recomp/runtime/host PRIVATE recomp/src)
 target_compile_definitions(qilin_host PRIVATE QILIN_VERSION="${PROJECT_VERSION}")  # the build's line (host/crash.cpp)
 target_link_libraries(qilin_host PUBLIC qilin_runtime qilin_gfx qilin_audio qilin_platform qilin_ui PRIVATE qilin_warnings)

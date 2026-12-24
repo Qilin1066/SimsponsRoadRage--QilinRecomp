@@ -65,6 +65,38 @@ void refused_options() {
     CHECK(qilin::refused_resolution(5, 4, 4, 4, false).starts_with("In use: 2560x1920. The graphics card's largest picture"));
 }
 
+// What the game sees of Back and Start meanwhile: neither on the way to the
+// menu, a lone press a little late, a short tap not lost.
+void menu_shortcut_in_the_game() {
+    using qilin::MenuShortcut;
+    constexpr unsigned back = MenuShortcut::kBack, start = MenuShortcut::kStart;
+    {
+        MenuShortcut m;
+        CHECK(!m.button(1, true, true, false, true, 1000) && m.game_buttons(1, start, 1100) == 0);
+        CHECK(m.button(1, false, true, false, true, 1120));
+        CHECK(m.game_buttons(1, start | back, 1130) == 0 && m.game_buttons(1, start | back, 5000) == 0);
+        m.button(1, true, false, true, true, 5100);
+        CHECK(m.game_buttons(1, back, 5110) == 0);
+        m.button(1, false, false, true, true, 5200);
+        CHECK(m.game_buttons(1, 0, 5210) == 0 && m.game_buttons(1, start, 6000) == start);
+    }
+    {
+        MenuShortcut m;
+        m.button(2, true, true, false, true, 0);
+        CHECK(m.game_buttons(2, start, 10) == 0 && m.game_buttons(2, start, MenuShortcut::kChordMs) == start);
+        m.button(3, true, true, false, true, 2000);
+        CHECK(m.game_buttons(3, start, 2010) == 0);
+        m.button(3, true, false, false, true, 2040);
+        CHECK(m.game_buttons(3, 0, 2050) == start && m.game_buttons(3, 0, 2040 + MenuShortcut::kTapMs) == 0);
+    }
+    {
+        MenuShortcut m;
+        CHECK(m.button(5, true, true, true, true, 0) && m.game_buttons(5, start, 1000) == 0);  // Start closed the menu: not the game's too
+        m.button(6, true, true, false, false, 0);
+        CHECK(m.game_buttons(6, start, 10) == start);  // the shortcut can't fire: nothing held back
+    }
+}
+
 void menu_shortcut() {
     using qilin::MenuShortcut;
     // Back then Start on one controller: once, however long they're held
@@ -491,6 +523,7 @@ int main() {
     menu_touch();
     menu_size();
     menu_shortcut();
+    menu_shortcut_in_the_game();
     refused_options();
     screenshot_names();
     frame_times();

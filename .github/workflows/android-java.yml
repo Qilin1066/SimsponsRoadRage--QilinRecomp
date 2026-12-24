@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   java:
-    runs-on: ubuntu-24.04
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -72,7 +72,7 @@ jobs:
   # APK is built with and linked with a stand-in for the game's code into the
   # library the app loads (CMakeLists.txt's roadrage_kit_link_check).
   native:
-    runs-on: ubuntu-24.04
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5

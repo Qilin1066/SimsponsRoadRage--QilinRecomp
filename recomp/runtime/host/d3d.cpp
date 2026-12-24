@@ -70,6 +70,7 @@
 #include "hit_and_run_usa_build.hpp"
 #include "scarface_build.hpp"
 #include "sched.hpp"
+#include "start_up.hpp"
 #include "surface_memory.hpp"
 #include "texcoord_routes.hpp"
 #include "window.hpp"
@@ -454,6 +455,7 @@ struct Device {
         uint32_t submitted = 0, displayed = 0, last_flip = 0;
     } dark_display;
     uint64_t frames_shown = 0;  // presented by Swap (--dump-frames, --frames)
+    uint64_t slept_seen = 0;    // host::times_slept at the last Swap
     // Bumped whenever the CPU may have changed a resource's memory: a lock
     // or a destroy (both reach D3D_BlockOnResource), or a CopyRects. A
     // render target's memory is compared again only after one of these,
@@ -1081,6 +1083,11 @@ void stop_run(const Device& d) {
 void deliver_frame(Device& d) {
     const uint64_t n = ++d.frames_shown;
     frame_shown();
+    start_done();
+    if (!d.config.window && quit_asked()) {  // (with one, pump_window looks)
+        qilin::log_out("qilin_run: the system asked the game to end, after %llu frames\n", (unsigned long long)n);
+        stop_run(d);
+    }
     static const std::string trace_dump = qilin::environment_utf8("QILIN_TRACE_DUMP");  // a folder, in UTF-8
     static const char* trace_dir = trace_dump.empty() ? nullptr : trace_dump.c_str();
     const bool dump = (!d.config.dump_dir.empty() && n % d.config.dump_every == 0) ||
@@ -1336,6 +1343,7 @@ void create_device(rt::Context& c) {
     gc.quincunx_resolve = gc.packed_2x_back_buffer && multisample == 0x1121;
     gc.gpu = d->config.gpu;
     gc.pipeline_cache = d->config.pipeline_cache;
+    if (d->config.settings) gc.card = d->config.settings->graphics_card;
     // Hit & Run draws with these from its first 3D scene on. Three of them
     // were made in that scene's first frame, which took 78 to 142 ms.
     if (is_hit_and_run_d3d()) gc.vertex_planes = 0x839F;  // 0 to 4, 7 to 9 and 15
@@ -2415,12 +2423,13 @@ void pump_window(const Device& d) {
     if (!w || !host::sched::on_main_thread()) return;  // SDL's events belong to the first thread (macOS)
     if (ui::Menu* m = d.menu.get()) w->pump(d.config.input, [m](const SDL_Event& e) { return m->handle(e); });
     else w->pump(d.config.input);
-    if (g_stop_asked || w->quit_requested() || (d.menu && d.menu->quit_requested())) {
+    const bool asked = quit_asked();
+    if (g_stop_asked || asked || w->quit_requested() || (d.menu && d.menu->quit_requested())) {
         // The window closed with the menu open: its changes are saved as
         // its own close saves them (they were lost).
         if (d.menu && d.menu->open()) d.menu->close_and_save();
         std::fflush(stderr);
-        if (!g_stop_asked) qilin::log_out("qilin_run: the window was closed after %u frames\n", d.swaps);
+        if (!g_stop_asked) qilin::log_out(asked ? "qilin_run: the system asked the game to end, after %u frames\n" : "qilin_run: the window was closed after %u frames\n", d.swaps);
         std::fflush(stdout);
         host::shutdown_player();
         std::exit(0);
@@ -2431,9 +2440,9 @@ void pump_window(const Device& d) {
 void pump_player_window() {
     if (g_device) return pump_window(*g_device);
     const auto& cfg = d3d_config();
-    if (!cfg.window || !sched::on_main_thread()) return;
-    cfg.window->pump(cfg.input);
-    if (cfg.window->quit_requested()) {
+    if (!sched::on_main_thread()) return;
+    if (cfg.window) cfg.window->pump(cfg.input);
+    if (quit_asked() || (cfg.window && cfg.window->quit_requested())) {
         shutdown_player();
         std::exit(0);
     }
@@ -2703,6 +2712,7 @@ void swap(rt::Context& c) {
                                             is_hit_and_run_d3d() || g_d3d_addresses == &kRoadRageD3d, d.config.input);
         if (m->ok()) d.menu = std::move(m);
     }
+    if (const uint64_t slept = host::times_slept(); std::exchange(d.slept_seen, slept) != slept && d.menu) d.menu->computer_slept();
     // The menu open: the game stands still under it. Its frame is shown again
     // with the menu over it until it closes; the time it was open is taken off
     // the game's clock (its vblanks) and the sound's, so nothing jumps.
@@ -7476,6 +7486,7 @@ void shutdown_d3d() {
 }
 
 void shutdown_player() {
+    start_done();
     finish_file_work();  // files the game wrote still being closed, and the save history's copies
     if (platform::Input* input = config_storage().input) input->stop_rumble();
     shutdown_dsound();  // the mixer joined and a --dump-audio file finished, before the sound device goes
