@@ -47,6 +47,15 @@ inline float slowed_too_much(float before, float after, uint32_t step) {
     return left > 0.0f && left < 1.0f ? std::pow(left, float(step) / 16.0f) / left : 1.0f;
 }
 
+// The ground under a knocked object is a plane, and the box that decides
+// whether the two are tested against each other has no height: once all of the
+// object is below the plane it is never tested again, and falls out of the
+// world (0xA4580). Half the height the box is given here, in the game's metres:
+// more than an object sinks between two tests, which have no limit of depth
+// themselves, and less than a storey.
+inline constexpr float kGroundDepth = 3.0f;
+inline float ground_depth(float half_height) { return half_height < kGroundDepth ? kGroundDepth : half_height; }
+
 // The physics turns a body by its spin times the update, and leaves out a turn
 // whose squared length is 1e-7 or less (0x1A7F0, 0xA61E0). In the console's
 // 8 ms that is a spin of 0.04 rad/s; in 4 ms it was one of 0.08, and what

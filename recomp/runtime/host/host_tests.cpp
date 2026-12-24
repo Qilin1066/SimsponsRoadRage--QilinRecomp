@@ -335,6 +335,9 @@ int main(int argc, char** argv) {
             for (const float update : {0.008f, 0.007f, 0.005f, 0.004f, 0.002f}) CHECK(std::fabs(turned(spin, update) / spin - 1.0f) < 0.01f);
         for (const float update : {0.008f, 0.005f, 0.004f, 0.002f}) CHECK(turned(0.035f, update) == 0.0f);
         CHECK(!steps::small_turn({1.0f, 0.0f, 0.0f}, 0.0085f) && !steps::small_turn({1.0f, 0.0f, 0.0f}, 0.0f) && !steps::small_turn({0.0f, 0.0f, 0.0f}, 0.004f));
+        // The ground's box reaches deeper than anything falls between two tests
+        // (at the game's top speed, 139 m/s); a box that has a height keeps it.
+        CHECK(steps::ground_depth(0.0f) == steps::kGroundDepth && steps::kGroundDepth > 139.0f * 0.0085f && steps::ground_depth(5e8f) == 5e8f);
         // Ten speeds noted go back 80 ms, on the console's updates and on shorter ones.
         for (const float update : {0.0085f, 0.008f, 0.0075f, 0.007f, 0.006f, 0.005f, 0.004f, 0.002f}) {
             float since = 0.0f;

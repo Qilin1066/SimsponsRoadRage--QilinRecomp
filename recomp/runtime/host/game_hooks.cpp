@@ -192,6 +192,22 @@ void rest_speed(rt::Context& c) {
     rt::st32(m, c.ecx + kSpeedIndex, index == 0 ? kSpeedsKept - 1 : index - 1, 0);
 }
 
+// Before a knocked object's ground, a plane of its own (+4), is put under it
+// (0x2B4E0, thiscall, the object, ret 4), once a frame: the plane's box, worked
+// out when the plane was made and not again, gets a height (its half is at
+// +0x14), so that an object that has sunk below the ground is still pushed out
+// of it. This is so at every frame rate, and not what the console does: there
+// the object falls some 250 m and is gone.
+constexpr uint32_t kGroundPlane = 4, kShapeHalfHeight = 0x14;
+
+void object_ground(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t plane = rt::ld32(m, c.ecx + kGroundPlane, 0);
+    if (!plane) return;
+    const float half = f32(m, plane + kShapeHalfHeight), deep = car_steps::ground_depth(half);
+    if (deep != half) set_f32(m, plane + kShapeHalfHeight, deep);
+}
+
 // After the physics made a body's turn in one update (cars' and knocked
 // objects' alike) into a quaternion (0xA61E0, cdecl: the turn, where to put
 // it; al says whether there is one): the slow turns that only a short update
@@ -927,6 +943,8 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == knocked_objects) return host::knocked_slowing(c);
     static const uint32_t rest_speed = host::find_build_address("knocked object speed");
     if (fn == rest_speed) return host::rest_speed(c);
+    static const uint32_t object_ground = host::find_build_address("object ground");
+    if (fn == object_ground) return host::object_ground(c);
     static const uint32_t arrow_aim = host::find_build_address("arrow aim");
     if (fn == arrow_aim) return host::arrow_aim(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
