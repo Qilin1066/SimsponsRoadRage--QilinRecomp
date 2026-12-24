@@ -990,26 +990,61 @@ inline uint32_t cvt_f32_i32(float f) {
 // compiler's operand order: a NaN operand propagates, quietened (the first
 // operand's if both are NaN); an invalid operation on non-NaN operands
 // (inf - inf, 0 * inf, 0 / 0, sqrt of a negative) gives the default NaN
-// 0xFFC00000. ARM hosts would otherwise give 0x7FC00000 and pick NaNs by
-// their own rules. One compare on the result: NaN results are rare.
+// 0xFFC00000.
 inline bool is_nan32(uint32_t a) { return (a & 0x7FFFFFFFu) > 0x7F800000u; }
 inline uint32_t sse_nan(uint32_t a, uint32_t b) {
     return is_nan32(a) ? (a | 0x00400000u) : is_nan32(b) ? (b | 0x00400000u) : 0xFFC00000u;
 }
-inline uint32_t addss(uint32_t a, uint32_t b) { const float r = f32(a) + f32(b); return r == r ? u32(r) : sse_nan(a, b); }
-inline uint32_t subss(uint32_t a, uint32_t b) { const float r = f32(a) - f32(b); return r == r ? u32(r) : sse_nan(a, b); }
-inline uint32_t mulss(uint32_t a, uint32_t b) { const float r = f32(a) * f32(b); return r == r ? u32(r) : sse_nan(a, b); }
+#if defined(QILIN_MMX_SSE2) && defined(__GNUC__)
+// On x86-64 that is what the instruction itself does, given its operands in
+// the guest's order. Written as assembly, because compilers take a + b for
+// b + a: with that open, each result needs a test for a NaN.
+#if defined(__AVX__)
+#define QILIN_SCALAR_SSE(name, op)                                   \
+    QILIN_HOT uint32_t name(uint32_t a, uint32_t b) {                \
+        float r;                                                     \
+        __asm__("v" #name " %2, %1, %0" : "=x"(r) : "x"(f32(a)), "x"(f32(b))); \
+        return u32(r);                                               \
+    }
+#else
+#define QILIN_SCALAR_SSE(name, op)                                   \
+    QILIN_HOT uint32_t name(uint32_t a, uint32_t b) {                \
+        float r = f32(a);                                            \
+        __asm__(#name " %1, %0" : "+x"(r) : "x"(f32(b)));            \
+        return u32(r);                                               \
+    }
+#endif
+#else
+// Elsewhere (ARM hosts give 0x7FC00000 and pick NaNs by their own rules; MSVC
+// has no such assembly): one compare on the result, NaN results being rare.
+// The rare case takes and gives floats, as the common one does: a value kept
+// as an integer on either path would be moved out of the floating-point
+// registers and back at every operation.
+QILIN_COLD inline float sse_nan(float a, float b) { return f32(sse_nan(u32(a), u32(b))); }
+#define QILIN_SCALAR_SSE(name, op)                                   \
+    QILIN_HOT uint32_t name(uint32_t a, uint32_t b) {                \
+        const float x = f32(a), y = f32(b), r = x op y;              \
+        return u32(r == r ? r : sse_nan(x, y));                      \
+    }
+#endif
 // IEEE division: x / 0 is an infinity or a NaN by design (MSVC's C4723 would
 // flag it wherever a constant zero divisor gets inlined).
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4723)
 #endif
-inline uint32_t divss(uint32_t a, uint32_t b) { const float r = f32(a) / f32(b); return r == r ? u32(r) : sse_nan(a, b); }
+QILIN_SCALAR_SSE(addss, +)
+QILIN_SCALAR_SSE(subss, -)
+QILIN_SCALAR_SSE(mulss, *)
+QILIN_SCALAR_SSE(divss, /)
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
-inline uint32_t sqrtss(uint32_t a) { const float r = host_sqrt(f32(a)); return r == r ? u32(r) : sse_nan(a, a); }
+#undef QILIN_SCALAR_SSE
+QILIN_HOT uint32_t sqrtss(uint32_t a) {
+    const float x = f32(a), r = host_sqrt(x);
+    return u32(r == r ? r : f32(sse_nan(a, a)));
+}
 
 // ---------------------------------------------------------------- x87
 // Registers hold doubles. That is exact for what the game does:

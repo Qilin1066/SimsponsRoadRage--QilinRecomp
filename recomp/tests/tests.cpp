@@ -1364,6 +1364,29 @@ int main(int argc, char** argv) {
         CHECK(sqrtss(0xBF800000u) == 0xFFC00000u);             // sqrt(-1)
         CHECK(sqrtss(sa) == 0x7FC00003u);
         CHECK(addss(0x3F800000u, 0x40000000u) == 0x40400000u);  // 1 + 2 = 3
+        // Operands of every class, with the NaN result chosen by hand.
+        {
+            uint64_t seed = 0x2545F4914F6CDD1Dull;
+            int wrong = 0;
+            for (int t = 0; t < 200000; ++t) {
+                uint32_t v[2];
+                for (uint32_t& u : v) {
+                    seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17;
+                    u = uint32_t(seed >> 16);
+                    if ((seed & 3u) == 0) u |= 0x7F800000u;                                        // infinity or NaN
+                    if ((seed & 15u) == 1) u &= 0x807FFFFFu;                                       // subnormal
+                    if ((seed & 15u) == 2) u &= 0x80000000u;                                       // zero
+                    if ((seed & 15u) == 3) u = (u & 0x80000000u) | 0x7F800000u;                    // infinity
+                }
+                const float fa = std::bit_cast<float>(v[0]), fb = std::bit_cast<float>(v[1]);
+                auto want = [&](float r) { return r == r ? std::bit_cast<uint32_t>(r) : sse_nan(v[0], v[1]); };
+                if (addss(v[0], v[1]) != want(fa + fb) || subss(v[0], v[1]) != want(fa - fb)) ++wrong;
+                if (mulss(v[0], v[1]) != want(fa * fb) || divss(v[0], v[1]) != want(fa / fb)) ++wrong;
+                const float root = std::sqrt(fa);
+                if (sqrtss(v[0]) != (root == root ? std::bit_cast<uint32_t>(root) : sse_nan(v[0], v[0]))) ++wrong;
+            }
+            CHECK(wrong == 0);
+        }
     }
 
     // ---------------------------------------------------------------- x87 transcendentals: the same bits on every host
