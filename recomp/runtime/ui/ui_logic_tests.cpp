@@ -13,6 +13,7 @@
 #include "menu_layout.hpp"
 #include "menu_shortcut.hpp"
 #include "menu_touch.hpp"
+#include "refused_text.hpp"
 #include "screenshot_name.hpp"
 #include "touch_controls.hpp"
 
@@ -53,6 +54,15 @@ void screenshot_names() {
     CHECK(take() == "2026-03-09 07-05-01.png");
     CHECK(take() == "2026-03-09 07-05-01 (2).png" && take() == "2026-03-09 07-05-01 (3).png");
     CHECK(qilin::screenshot_name(2026, 3, 9, 7, 5, 1, [](const std::string&) { return true; }).empty());
+}
+
+// What the menu says of an option that isn't running.
+void refused_options() {
+    CHECK(qilin::refused_option("SMAA", true).starts_with("SMAA is off: the graphics card has too little free memory"));
+    CHECK(qilin::refused_option("FSR 3", false) == "FSR 3 is off: this graphics card can't run it.");
+    CHECK(qilin::refused_resolution(4, 4, 4, 4, true).empty());
+    CHECK(qilin::refused_resolution(5, 4, 2, 2, true) == "In use: 1280x960. The graphics card has too little free memory for 3200x1920.");
+    CHECK(qilin::refused_resolution(5, 4, 4, 4, false).starts_with("In use: 2560x1920. The graphics card's largest picture"));
 }
 
 void menu_shortcut() {
@@ -481,6 +491,7 @@ int main() {
     menu_touch();
     menu_size();
     menu_shortcut();
+    refused_options();
     screenshot_names();
     frame_times();
     if (failures) {

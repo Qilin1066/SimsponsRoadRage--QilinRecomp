@@ -22,6 +22,7 @@
 #include "input.hpp"
 #include "menu_layout.hpp"
 #include "path.hpp"
+#include "refused_text.hpp"
 #include "screenshot_name.hpp"
 #include "window.hpp"
 #include "log.hpp"
@@ -1091,6 +1092,16 @@ void Menu::aspect_combo() {
             if (ImGui::Selectable(names[k].c_str(), s_.resolution == k)) s_.resolution = k, changed();
         end_list();
     }
+    // (Auto names the size in use itself.)
+    if (const gfx::Renderer::Refusals refused = renderer_.refusals(); s_.resolution && refused.scale_x) {
+        uint32_t sx = 1, sy = 1;
+        platform::resolution_scale(s_, aspect, 480 * s_.resolution, &sx, &sy);
+        if (sx == refused.scale_x && sy == refused.scale_y)
+            if (const std::string note = refused_resolution(sx, sy, renderer_.resolution_scale_x(), renderer_.resolution_scale_y(),
+                                                            refused.scale == gfx::Renderer::Refusals::Why::Memory);
+                !note.empty())
+                warn(note);
+    }
     // (Looked at from the menu, the paused picture stayed the same.)
     if (!fixed_game_aspect_) dim("The shape, the HUD and the resolution change when the game goes on.");
 }
@@ -1122,6 +1133,10 @@ void Menu::display_page() {
     if (any) s_.scaling = platform::Settings::Scaling(scaling), changed();
     if (ImGui::Checkbox("Smooth (bilinear; off: sharp pixels)", &s_.smooth)) changed();
     bool fsr3 = false;
+    const gfx::Renderer::Refusals refused = renderer_.refusals();
+    const auto say_refused = [](const char* name, gfx::Renderer::Refusals::Why why) {
+        if (why != gfx::Renderer::Refusals::Why::No) warn(refused_option(name, why == gfx::Renderer::Refusals::Why::Memory));
+    };
     {
         // Anti-aliasing: one of SMAA and FSR 3 (in its mode), or neither.
         using Fsr3 = platform::Settings::Fsr3;
@@ -1135,14 +1150,18 @@ void Menu::display_page() {
                    : aa == 2 ? "(the 3D scene smoothed over frames)"
                              : "(smooths jagged edges; with a higher render resolution, smoother still)");
         fsr3 = aa >= 2;
+        if (aa == 1) say_refused("SMAA", refused.smaa);
+        if (fsr3) say_refused("FSR 3", refused.fsr3);
         if (fsr3) {
             if (ImGui::Checkbox("FSR 3 frame generation", &s_.fsr3_fg)) changed();
             dim_beside("(a frame made between each two; best with vsync)");
+            if (s_.fsr3_fg && refused.fsr3 == gfx::Renderer::Refusals::Why::No) say_refused("FSR 3 frame generation", refused.fsr3_fg);
         }
     }
     if (ImGui::Checkbox("AMD FSR 1 upscaling", &s_.fsr)) changed();
     dim_beside(s_.scaling == platform::Settings::Scaling::Integer ? "(not at whole multiples)"
                                                                   : "(where the picture is shown larger than it's drawn)");
+    if (s_.fsr) say_refused("FSR 1", refused.fsr);
     if (s_.fsr || fsr3) {  // FSR 1's and FSR 3's
         int sharp = int(s_.sharpness);
         if (ImGui::SliderInt("FSR sharpness", &sharp, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.sharpness = uint32_t(sharp), changed();
