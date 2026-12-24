@@ -473,6 +473,37 @@ int main() {
         CHECK(input.state(0).analog[kPadA] == 255 && !input.state(1).connected);
         CHECK(hold_key("Space", false));
     }
+    // The controller on the screen: player 1's, beside a real one and
+    // whatever that one's buttons are set to; let go after the menu as the
+    // others are, and idle without the focus.
+    {
+        const SDL_JoystickID pad = SDL_AttachVirtualJoystick(&desc);
+        Input input;
+        CHECK(input.start());
+        PadMap map = default_pad_map();
+        std::swap(map[kCtlA], map[kCtlB]);
+        input.set_pad(map);
+        input.set_keyboard_port(1);
+        PadState touch;
+        touch.analog[kPadA] = 255, touch.buttons = kPadStart, touch.thumbs[0] = -16384;
+        input.set_touch(touch);
+        PadState read = input.state(0);
+        CHECK(read.connected && read.analog[kPadA] == 255 && !read.analog[kPadB] && read.buttons == kPadStart && read.thumbs[0] == -16384);
+        CHECK(!input.state(1).analog[kPadA]);
+        input.set_stick_sensitivity(50);
+        CHECK(input.state(0).thumbs[0] > -8300 && input.state(0).thumbs[0] < -8100);
+        input.hold_until_released();
+        CHECK(!input.state(0).analog[kPadA] && !input.state(0).buttons);
+        input.set_touch({});
+        CHECK(input.state(0).thumbs[0] == 0);
+        input.set_touch(touch);
+        CHECK(input.state(0).analog[kPadA] == 255);
+        SDL_Event focus{};
+        focus.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+        input.on_event(focus);
+        CHECK(!input.state(0).analog[kPadA] && input.state(0).connected);
+        CHECK(SDL_DetachVirtualJoystick(pad));
+    }
     // The sticks' sensitivity: the centre, a full push and the direction kept.
     {
         const auto answered = [](int x, int y, uint32_t percent) {

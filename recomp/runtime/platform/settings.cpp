@@ -209,6 +209,8 @@ bool read_uint(std::string_view v, uint32_t lo, uint32_t hi, uint32_t* out) {
 const char* on(bool b) { return b ? "on" : "off"; }
 // holiday_costume's values, in Settings::HolidayCostume's order.
 constexpr std::string_view kHolidayCostumes[] = {"calendar", "halloween", "thanksgiving", "christmas", "new_year"};
+// touch_controls' values, in Settings::Touch's order.
+constexpr std::string_view kTouch[] = {"auto", "always", "off"};
 
 bool known_section(std::string_view section) {
     return section == "display" || section == "controls" || section == "sound" || section == "console";
@@ -251,6 +253,10 @@ void default_controls(Settings& s) {
     s.stick_deadzone = d.stick_deadzone;
     s.stick_sensitivity = d.stick_sensitivity;
     s.keyboard_player = d.keyboard_player;
+    s.touch = d.touch;
+    s.touch_size = d.touch_size;
+    s.touch_opacity = d.touch_opacity;
+    s.touch_left_handed = d.touch_left_handed;
 }
 
 void default_display(Settings& s) {
@@ -469,6 +475,13 @@ std::string settings_text(const Settings& s) {
          "# on: the game pauses, with the settings menu up, when another window takes\n"
          "# the focus or controller 1 is unplugged.\n"
          "auto_pause = " << on(s.auto_pause) << "\n"
+         "# The controller drawn on the screen, for fingers: auto (on a phone or tablet,\n"
+         "# once it is touched with no controller connected), always, or off. Its size,\n"
+         "# 50-150 percent, how solid it is, 10-100, and on: its sides swapped.\n"
+         "touch_controls = " << kTouch[size_t(s.touch)] << "\n"
+         "touch_size = " << s.touch_size << "\n"
+         "touch_opacity = " << s.touch_opacity << "\n"
+         "touch_left_handed = " << on(s.touch_left_handed) << "\n"
          "# The keyboard's keys for each of the Xbox controller's controls (SDL's\n"
          "# names, several separated by commas; empty for none). A key on two\n"
          "# controls presses both.\n";
@@ -668,6 +681,17 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = number(1, 4, &s.keyboard_player);
             } else if (key == "auto_pause") {
                 ok = flag(&s.auto_pause);
+            } else if (key == "touch_controls") {
+                const auto at = std::ranges::find(kTouch, std::string_view(lv));
+                ok = at != std::end(kTouch);
+                if (ok) s.touch = Settings::Touch(at - std::begin(kTouch));
+                expect = "auto, always or off";
+            } else if (key == "touch_size") {
+                ok = number(50, 150, &s.touch_size);
+            } else if (key == "touch_opacity") {
+                ok = number(10, 100, &s.touch_opacity);
+            } else if (key == "touch_left_handed") {
+                ok = flag(&s.touch_left_handed);
             } else if (key.starts_with("pad_")) {
                 const auto control_named = [](std::string_view name) {
                     uint32_t c = 0;

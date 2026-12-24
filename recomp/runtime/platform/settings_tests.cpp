@@ -346,6 +346,7 @@ int main() {
         changed.draw_distance = 4, changed.holiday_costume = Settings::HolidayCostume::Christmas, changed.volume = 1;
         changed.mute_unfocused = true, changed.channels = 2, changed.sound_device = "Desk", changed.language = 3;
         changed.rumble = false, changed.rumble_strength = 5, changed.stick_deadzone = 20, changed.stick_sensitivity = 70, changed.keyboard_player = 2;
+        changed.touch = Settings::Touch::Always, changed.touch_size = 70, changed.touch_opacity = 20, changed.touch_left_handed = true;
         changed.auto_pause = true, changed.keys[kCtlA] = {"Z"}, changed.pad[kCtlA] = kCtlB;
         Settings s = changed;
         default_display(s);
@@ -591,6 +592,16 @@ int main() {
         CHECK(notes.empty() && kept.stick_sensitivity == 150 && kept.keyboard_player == 3 && kept.auto_pause);
         const Settings out = parse_settings("[controls]\nstick_sensitivity = 49\nkeyboard_player = 5\n", notes);
         CHECK(notes.size() == 2 && out.stick_sensitivity == 100 && out.keyboard_player == 1);
+        // The controls on the screen: by themselves on phones alone unless asked for.
+        CHECK(t.touch == Settings::Touch::Auto && t.touch_size == 100 && t.touch_opacity == 60 && !t.touch_left_handed);
+        for (const Settings::Touch touch : {Settings::Touch::Always, Settings::Touch::Off, Settings::Touch::Auto}) {
+            t.touch = touch, t.touch_size = 135, t.touch_opacity = 25, t.touch_left_handed = true;
+            notes.clear();
+            const Settings read = parse_settings(settings_text(t), notes);
+            CHECK(notes.empty() && read.touch == touch && read.touch_size == 135 && read.touch_opacity == 25 && read.touch_left_handed);
+        }
+        const Settings odd = parse_settings("[controls]\ntouch_controls = Always\ntouch_size = 40\ntouch_opacity = 0\n", notes);
+        CHECK(notes.size() == 2 && odd.touch == Settings::Touch::Always && odd.touch_size == 100 && odd.touch_opacity == 60);
         // A key the program keeps, given to a control by hand: said, not
         // left out in silence, and the file kept as it was (dropped_lines).
         notes.clear();

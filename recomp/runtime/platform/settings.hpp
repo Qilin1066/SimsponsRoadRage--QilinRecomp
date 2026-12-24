@@ -109,6 +109,13 @@ struct Settings {
     // The game pauses by itself, under the settings menu, when the window
     // loses the focus or controller 1 is unplugged.
     bool auto_pause = false;
+    // The controller drawn on the screen for fingers (touch_controls.hpp):
+    // Auto, on a phone or tablet as it is touched with no controller
+    // connected, and never elsewhere; Always, on any computer. Its size
+    // (50-150 percent) and how solid it is (10-100), and its sides swapped.
+    enum class Touch : uint8_t { Auto, Always, Off } touch = Touch::Auto;
+    uint32_t touch_size = 100, touch_opacity = 60;
+    bool touch_left_handed = false;
     // [sound]
     uint32_t volume = 100;             // 0-100
     bool mute_unfocused = false;       // silent while another window has the focus
