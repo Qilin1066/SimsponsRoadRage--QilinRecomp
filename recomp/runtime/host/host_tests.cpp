@@ -1220,6 +1220,72 @@ int main(int argc, char** argv) {
 
     }
 
+    // A run that ended partway through a save (its handles dropped here, as a
+    // crash or a power cut drops them): the next start puts the save back if
+    // it is cut off, and only then. In a data folder so long that the save
+    // history's files pass Windows' 260 characters.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = scratch() / "qilin_host_tests_cut";
+        std::error_code ec;
+        fs::remove_all(qilin::long_folder(root / std::string(90, 'a')).parent_path(), ec);
+        const fs::path hdd = qilin::long_folder(root / std::string(90, 'a') / std::string(90, 'b'));
+        fs::create_directories(hdd, ec);
+        CHECK(!ec);
+        const auto start = [&] { host::register_kernel_io({root, hdd}); };
+        start();
+        Guest g;
+        const uint32_t handle = g.alloc(4), iosb = g.alloc(8);
+        const uint32_t name = g.attributes("\\Device\\Harddisk0\\Partition1\\cut.dat");
+        const fs::path save = hdd / "partition1" / "cut.dat", history = hdd / "save-history" / "partition1" / "cut.dat";
+        const fs::path note = history / ".changing";
+        const auto bytes_of = [](const fs::path& p) {
+            std::ifstream in(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const auto write = [&](std::string_view bytes) {  // opened over the old save, and not closed
+            CHECK(g.call("NtCreateFile", {handle, 0xC0100000, name, iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+            const uint32_t out = g.u32(handle);
+            CHECK(g.call("NtWriteFile", {out, 0, 0, 0, iosb, g.bytes(bytes.data(), uint32_t(bytes.size())), uint32_t(bytes.size()), 0}) == 0);
+            host::finish_file_work();
+            return out;
+        };
+        CHECK(g.call("NtClose", {write("first save")}) == 0);
+        host::finish_file_work();
+        CHECK(!fs::exists(note));  // nothing there before it: nothing to put back
+        const uint32_t second = write("second save");
+        CHECK(fs::exists(note) && bytes_of(history / "1.bin") == "first save");
+        CHECK(g.call("NtClose", {second}) == 0);
+        host::finish_file_work();
+        CHECK(!fs::exists(note) && bytes_of(save) == "second save");
+        write("thi");
+        start();
+        CHECK(bytes_of(save) == "second save" && bytes_of(history / "cut-off.bin") == "thi" && !fs::exists(note));
+        // As long as before, but never written: zeros.
+        write("third save.");
+        host::register_kernel_io({root, root / "elsewhere"});  // (the handle dropped; this folder not looked at)
+        std::ofstream(save, std::ios::binary) << std::string(11, '\0');
+        start();
+        CHECK(bytes_of(save) == "second save" && !fs::exists(note));
+        // All of it written, the file still open as the run ended; and a
+        // shorter save the game had closed: both stay as they are.
+        write("fourth save, whole");
+        start();
+        CHECK(bytes_of(save) == "fourth save, whole" && !fs::exists(note));
+        std::ofstream(save, std::ios::binary) << "short";
+        std::ofstream(note, std::ios::binary) << "18 0 5\n";
+        start();
+        CHECK(bytes_of(save) == "short" && !fs::exists(note));
+        // Deleted meanwhile: it isn't brought back.
+        std::ofstream(note, std::ios::binary) << "18 0\n";
+        fs::remove(save, ec);
+        start();
+        CHECK(!fs::exists(save) && !fs::exists(note));
+        host::register_kernel_io({root, root / "elsewhere"});
+        fs::remove_all(hdd.parent_path(), ec);
+        fs::remove_all(root, ec);
+    }
+
     // Sections loaded on demand (XeLoadSection, XeUnloadSection): the first
     // load copies the section's file data in and zeroes the rest, the last
     // unload zeroes it again, each counting the section and its shared pages.

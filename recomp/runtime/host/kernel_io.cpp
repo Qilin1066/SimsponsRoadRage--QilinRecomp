@@ -429,6 +429,7 @@ struct Handle {
     uint32_t write_error = kSuccess;
     bool changed = false, history_saved = false;
     bool had_content = false;  // a save that was there, not empty, before this handle changed it
+    fs::path change_note;      // the note that a change to it is under way (note_change), gone after the close
     bool formatting = false;  // a raw partition handle that has written a FATX volume header
     std::vector<fs::directory_entry> entries;  // directory enumeration, filled on first query
     size_t cursor = 0;
@@ -612,7 +613,7 @@ void recover_history_stages(const fs::path& folder) {
     std::error_code ec;
     std::vector<fs::path> stages;
     for (auto it = fs::directory_iterator(folder, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
-        if (it->path().filename().string().starts_with(".history-") && it->is_directory(ec)) stages.push_back(it->path());
+        if (qilin::utf8_path(it->path().filename()).starts_with(".history-") && it->is_directory(ec)) stages.push_back(it->path());
     std::ranges::sort(stages);  // oldest first: the names hold the clock's ticks
     for (const fs::path& stage : stages) {
         std::error_code step;
@@ -693,6 +694,74 @@ bool publish_history(const fs::path& folder, const std::string& bytes) {
     return false;
 }
 
+fs::path history_folder(const Device& device, const fs::path& path) {
+    return device.root.parent_path() / "save-history" / "partition1" / path.lexically_relative(device.root);
+}
+
+// A save cut off partway. The game empties a save as it opens it and then
+// writes the new one, so a power cut, a crash or a task ended in between left
+// a piece of a save, or nothing, where a good one had been. While a change is
+// under way its history folder therefore holds a note: the size and the hash
+// of the save before it and, once the game has closed the new one, that one's
+// size. The note goes when the new save is on the disk itself. A note still
+// there at the next start is a run that ended in between: the save goes back
+// to its newest copy if it is plainly cut off, and is left alone if it isn't
+// (a game that ended with the file open had often written all of it).
+constexpr const char* kChangeNote = ".changing";
+
+uint64_t save_hash(std::string_view bytes) {
+    uint64_t h = 14695981039346656037ull;
+    for (const char b : bytes) h = (h ^ uint8_t(b)) * 1099511628211ull;
+    return h;
+}
+
+void note_change(const fs::path& folder, const std::string& before) {
+    if (before.empty()) return;
+    platform::atomic_write(folder / kChangeNote, strf("%llu %016llx\n", (unsigned long long)before.size(), (unsigned long long)save_hash(before)));
+}
+
+void recover_cut_save(const fs::path& root, const fs::path& history, const fs::path& folder) {
+    std::error_code ec;
+    const fs::path note = folder / kChangeNote;
+    const fs::path save = root / folder.lexically_relative(history);
+    std::string text, now, before;
+    unsigned long long size = 0, hash = 0, written = 0;
+    const int fields = platform::read_file(note, text) ? std::sscanf(text.c_str(), "%llu %llx %llu", &size, &hash, &written) : 0;
+    // (A save that isn't there was deleted or renamed: nothing to put back.)
+    if (fields >= 2 && platform::read_file(save, now)) {
+        const uint64_t whole = fields == 3 ? written : size;
+        const bool blank = !now.empty() && std::ranges::all_of(now, [](char b) { return b == 0; });  // its size kept, its bytes never written
+        if (now.size() < whole || (blank && save_hash(now) != hash)) {
+            recover_history_stages(folder);  // the copy may be there, not yet in its place
+            const std::string name = qilin::utf8_path(save);
+            if (!platform::read_file(folder / "1.bin", before) || before.size() != size || save_hash(before) != hash) {
+                std::fprintf(stderr, "qilin: %s was cut off when the last run ended, before its copy was kept; the save history may have an older one\n",
+                             name.c_str());
+            } else {
+                platform::atomic_write(folder / "cut-off.bin", now);  // what there was of the new one
+                if (!platform::atomic_write(save, before)) {
+                    std::fprintf(stderr, "qilin: %s was cut off when the last run ended and can't be put back; the save history has it\n", name.c_str());
+                    return;  // the note stays: tried again next time
+                }
+                std::fprintf(stderr, "qilin: %s was cut off when the last run ended; it is back as it was before that save\n", name.c_str());
+            }
+        }
+    }
+    fs::remove(note, ec);
+}
+
+void recover_cut_saves(const fs::path& data) {
+    std::error_code ec;
+    const fs::path history = data / "save-history" / "partition1";
+    std::vector<fs::path> folders;
+    for (auto it = fs::recursive_directory_iterator(history, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code entry;
+        if (it->path().filename() == kChangeNote && it->is_regular_file(entry)) folders.push_back(it->path().parent_path());
+    }
+    for (const fs::path& folder : folders) recover_cut_save(data / "partition1", history, folder);
+}
+
 // kSuccess, or the status the change is refused with.
 uint32_t preserve_save(const Device& device, const fs::path& path, bool deleting = false) {
     if (device.partition != 1) return kSuccess;
@@ -718,7 +787,7 @@ uint32_t preserve_save(const Device& device, const fs::path& path, bool deleting
             return kDiskFull;
         }
     }
-    const fs::path folder = device.root.parent_path() / "save-history" / "partition1" / path.lexically_relative(device.root);
+    const fs::path folder = history_folder(device, path);
     fs::create_directories(folder, ec);
     if (ec) return ec == std::errc::no_space_on_device ? kDiskFull : kAccessDenied;
     std::string bytes;
@@ -738,13 +807,14 @@ uint32_t preserve_save(const Device& device, const fs::path& path, bool deleting
             return kAccessDenied;
         }
         g_history_failed.store(false);
+        if (!deleting) note_change(folder, bytes);
         return kSuccess;
     }
-    closer().later(folder, [folder, path, bytes = std::move(bytes)] {
+    closer().later(folder, [folder, path, deleting, bytes = std::move(bytes)] {
+        if (!deleting) note_change(folder, bytes);
         if (publish_history(folder, bytes)) return;
         g_history_failed.store(true);
-        std::fprintf(stderr,
-                     "qilin: the save history's copy of %s couldn't be written; the save changed without it "
+        std::fprintf(stderr, "qilin: the save history's copy of %s couldn't be written; the save changed without it "
                      "(later saves keep their copy first, or aren't changed)\n",
                      qilin::utf8_path(path).c_str());
     });
@@ -756,6 +826,7 @@ uint32_t preserve_save(Handle& h, bool deleting = false) {
     h.history_saved = status == kSuccess;
     std::error_code ec;
     if (h.history_saved && h.device->partition == 1) h.had_content = fs::file_size(h.host, ec) > 0 && !ec;
+    if (h.had_content && !deleting) h.change_note = history_folder(*h.device, h.host) / kChangeNote;
     return status;
 }
 
@@ -766,7 +837,7 @@ uint32_t preserve_save(Handle& h, bool deleting = false) {
 // next start found a damaged save where a good one had been.
 void put_back_save(const Handle& h) {
     if (!h.had_content || h.delete_on_close || h.device->partition != 1) return;
-    const fs::path folder = h.device->root.parent_path() / "save-history" / "partition1" / h.host.lexically_relative(h.device->root);
+    const fs::path folder = history_folder(*h.device, h.host);
     closer().wait_closed(folder);  // the copy's publication, queued before the change
     std::string bytes;
     if (g_history_failed.load() || !platform::read_file(folder / "1.bin", bytes) || bytes.empty()) return;
@@ -1014,6 +1085,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
     if (!r->device->writable && lower(utf8_path(h.host.extension())) == ".rcf") h.archive_read_ahead.emplace();
     h.history_saved = truncate;  // kept just now, or nothing to keep
     h.had_content = had_content;
+    if (had_content) h.change_note = history_folder(*h.device, h.host) / kChangeNote;
     h.changed = truncate;
     h.writable = writable;
     h.write_attributes = write_attributes;
@@ -1065,6 +1137,16 @@ void nt_close(rt::Context& c) {
                 put_back_save(h);
             } else {
                 closer().close_later(h.host, std::move(h.file));
+                if (!h.change_note.empty()) {  // whole now, but not yet on the disk itself
+                    fs::path name = h.change_note;
+                    closer().later(std::move(name), [note = h.change_note, size = host_size(h.host)] {
+                        std::string text;
+                        if (platform::read_file(note, text) && text.ends_with('\n')) {
+                            text.back() = ' ';
+                            platform::atomic_write(note, text + std::to_string(size) + '\n');
+                        }
+                    });
+                }
                 if (h.changed && h.device->partition == 1) closer().sync_later(h.host);
             }
         } else {
@@ -1091,6 +1173,13 @@ void nt_close(rt::Context& c) {
             if (!remove_file(h.host, ec)) deleted = filesystem_status(ec, kNameNotFound);
         }
         if (status == kSuccess) status = deleted;
+    }
+    if (!h.change_note.empty()) {  // after the close and the sync queued above
+        fs::path name = h.change_note;
+        closer().later(std::move(name), [note = h.change_note] {
+            std::error_code ec;
+            fs::remove(note, ec);
+        });
     }
     handles().erase(it);
     ret(c, status, 4);
@@ -2133,6 +2222,7 @@ void register_kernel_io(const IoConfig& cfg) {
     made_roots().clear();
     links().clear();
     handles().clear();
+    recover_cut_saves(cfg.data);
     devices().push_back({"\\device\\cdrom0", cfg.disc, false, -1, {}});
     devices().push_back({"\\device\\harddisk0\\partition0", cfg.data / "partition0.bin", true, 0, {}});
     for (int p = 1; p <= 6; ++p)

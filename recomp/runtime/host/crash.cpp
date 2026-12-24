@@ -107,6 +107,7 @@ LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
                       at, name, offset, static_cast<unsigned long>(GetCurrentThreadId()));
         std::fprintf(stderr, "qilin: %s\n", why);
         std::fflush(stderr);
+        finish_file_work_within(std::chrono::seconds(2));  // a save just written, and the history's copy of it
         show_stop_reason(why);
     }
     return g_runtime_filter ? g_runtime_filter(e) : EXCEPTION_CONTINUE_SEARCH;
