@@ -672,8 +672,11 @@ set_property(SOURCE recomp/runtime/host/run.cpp APPEND PROPERTY COMPILE_DEFINITI
 option(QILIN_PLAYER_KIT "Build the player kit (tools/player-kit)" OFF)
 # What the lifted code is compiled with, here and on the player's computer:
 # the same floating-point rules as qilin_runtime (bit-exact SSE), and guest
-# memory accessed as qilin_run accesses it (QILIN_CHECKED_MEMORY).
-set(QILIN_KIT_CXXFLAGS "-O2 -DNDEBUG -std=c++23 -ffp-contract=off -fno-fast-math -w")
+# memory accessed as qilin_run accesses it (QILIN_CHECKED_MEMORY). -g0: zig
+# writes debug information unless told not to, which nothing reads and which
+# took a fifth to a third of the compile time; the other kits' compilers write
+# none anyway.
+set(QILIN_KIT_CXXFLAGS "-O2 -g0 -DNDEBUG -std=c++23 -ffp-contract=off -fno-fast-math -w")
 if(QILIN_CHECKED_MEMORY)
     string(APPEND QILIN_KIT_CXXFLAGS " -DQILIN_CHECKED_MEMORY")
 endif()
