@@ -2389,8 +2389,11 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     uint32_t sx = 1, sy = 1;
     platform::resolution_scale(*s, aspect, shown, &sx, &sy);
     const auto& current = d.renderer->config();
-    if (sx == current.scale_x && sy == current.scale_y) return;
+    const uint32_t was_x = current.scale_x, was_y = current.scale_y;
+    if (sx == was_x && sy == was_y) return;
     d.renderer->set_resolution_scale(sx, sy);
+    // Kept as it was, asked for again each time: more than the graphics card's images or memory can hold.
+    if (current.scale_x == was_x && current.scale_y == was_y) return;
     d.back_buffer_snapshot_valid = false;
     for (auto& [data, target] : d.targets) target.guest_current = false;
     // Depth attachments are recreated at the new scale. Their packed

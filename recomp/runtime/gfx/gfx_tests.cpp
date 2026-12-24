@@ -1749,6 +1749,34 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         r->destroy_texture(tex);
     }
 
+    // No memory for a new render resolution, at its first image or a later
+    // one: the picture and the resolution stay, asked for again or not, and
+    // it's taken once there is memory after another was.
+    {
+        static PFN_vkAllocateMemory allocate = nullptr;
+        static int left = 0;
+        const uint32_t target = r->create_render_target(4, 2);
+        r->clear(nullptr, 0, gfx::kClearColor, red, 1.0f, 0);
+        const auto before = r->read_back_buffer().rgba;
+        for (const int given : {0, 2}) {
+            allocate = vkAllocateMemory, left = given;
+            vkAllocateMemory = [](VkDevice device, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks* with, VkDeviceMemory* memory) {
+                return left-- > 0 ? allocate(device, info, with, memory) : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            };
+            r->set_resolution_scale(3, 3);
+            r->set_resolution_scale(3, 3);
+            vkAllocateMemory = allocate;
+            CHECK(r->resolution_scale_x() == 1 && r->resolution_scale_y() == 1 && r->config().scale_x == 1);
+            CHECK(r->read_back_buffer().rgba == before && r->read_render_target(target).rgba.size() == 4 * 2 * 4);
+            r->set_resolution_scale(2, 2);
+            CHECK(r->resolution_scale_x() == 2 && r->read_back_buffer().rgba == before);
+            r->set_resolution_scale(3, 3);
+            CHECK(r->resolution_scale_x() == 3 && r->read_back_buffer().rgba == before);
+            r->set_resolution_scale(1, 1);
+        }
+        r->destroy_texture(target);
+    }
+
     graphics_regressions(*r, cfg);
 
     // The present pass without a window (read_presented): the frame

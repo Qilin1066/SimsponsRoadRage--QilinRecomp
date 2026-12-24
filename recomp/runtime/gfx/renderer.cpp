@@ -396,8 +396,7 @@ private:
     bool pick_device(std::span<const VkPhysicalDevice> refused, std::string* error);
     VkResult create_device();
     // An image of the game's width × height (0: the frame buffers'), made at the render resolution.
-    Target create_target(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width = 0, uint32_t height = 0,
-                         uint32_t samples_x = 1);
+    Target create_target(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width = 0, uint32_t height = 0);
     Target create_image(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width, uint32_t height,
                         bool allow_allocation_failure = false);
     uint32_t present_size_[3] = {0, 0, 0};  // the frame image's size and the frame's lines the present pass's shaders were made for
@@ -617,6 +616,7 @@ private:
     std::vector<Target> color_;  // the flip chain: front_ was presented last
     Target packed_back_;        // separate raster attachment when the flip chain stores resolved pixels
     uint32_t max_scale_x_ = 8, max_scale_y_ = 8;
+    uint32_t refused_scale_x_ = 0, refused_scale_y_ = 0;  // what there wasn't the memory for (set_resolution_scale)
     uint32_t frame_width_limit_ = 0, frame_height_limit_ = 0;
     uint32_t back_ = 0, front_ = 0;
     Target depth_;
@@ -1507,13 +1507,11 @@ VkResult VulkanRenderer::allocate(const VkMemoryRequirements& req, VkMemoryPrope
 }
 
 Target VulkanRenderer::create_target(VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, uint32_t width,
-                                     uint32_t height, uint32_t samples_x) {
-    const uint32_t sx = config_.scale_x * samples_x;
-    Target t = create_image(format, usage, aspect, (width ? width : config_.width) * sx,
+                                     uint32_t height) {
+    Target t = create_image(format, usage, aspect, (width ? width : config_.width) * config_.scale_x,
                             (height ? height : config_.height) * config_.scale_y);
-    t.sx = sx;
+    t.sx = config_.scale_x;
     t.sy = config_.scale_y;
-    t.samples_x = samples_x;
     return t;
 }
 
@@ -1521,9 +1519,9 @@ Target VulkanRenderer::create_image(VkFormat format, VkImageUsageFlags usage, Vk
                                     uint32_t height, bool allow_allocation_failure) {
     // A target of the same shape given back earlier, the GPU done with it:
     // its contents are undefined, as a new image's (the callers clear it or
-    std::unique_lock<std::mutex> hold(spare_lock_);
     // write it whole). Its depth and stencil views (pack_depth's) are of the
     // same image, so they stay with it.
+    std::unique_lock<std::mutex> hold(spare_lock_);
     for (size_t i = spare_targets_.size(); i-- > 0;) {
         Target& o = spare_targets_[i];
         if (o.format != format || o.usage != usage || o.aspect != aspect || o.width != width || o.height != height) continue;
@@ -1531,9 +1529,9 @@ Target VulkanRenderer::create_image(VkFormat format, VkImageUsageFlags usage, Vk
         spare_targets_.erase(spare_targets_.begin() + ptrdiff_t(i));
         t.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         t.sx = t.sy = t.samples_x = 1;
-    hold.unlock();
         return t;
     }
+    hold.unlock();
     Target t;
     t.aspect = aspect;
     t.format = format;
@@ -1744,9 +1742,9 @@ void VulkanRenderer::destroy_target(const Target& t) {
 bool VulkanRenderer::drop_spare_targets() {
     std::lock_guard<std::mutex> hold(spare_lock_);
     const bool any = !spare_targets_.empty();
-    return any;
     for (const Target& t : spare_targets_) destroy_target(t);
     spare_targets_.clear();
+    return any;
 }
 
 void VulkanRenderer::destroy() {
@@ -5722,15 +5720,40 @@ void VulkanRenderer::copy_frame_to_target(uint32_t frame_index, uint32_t target_
 void VulkanRenderer::set_resolution_scale(uint32_t x, uint32_t y) {
     x = std::clamp<uint32_t>(x, 1, max_scale_x_), y = std::clamp<uint32_t>(y, 1, max_scale_y_);
     if (x == config_.scale_x && y == config_.scale_y) return;
+    if (x == refused_scale_x_ && y == refused_scale_y_) return;  // asked again every few frames
     end_pass(EndWhy::Scale);
     wait_idle();
+    // Every new image before anything changes: a graphics card without the
+    // memory for them keeps the resolution it has. (It ended the game, and
+    // again at each start, the setting being saved.)
+    std::vector<Target*> targets;
+    for (Target& t : color_) targets.push_back(&t);
+    if (packed_back_.image) targets.push_back(&packed_back_);
+    if (depth_.image) targets.push_back(&depth_);
+    for (auto& [id, t] : render_targets_) targets.push_back(&t);
+    for (auto& [id, t] : depth_targets_) targets.push_back(&t);
+    std::vector<Target> made;
+    for (const Target* t : targets) {
+        const uint32_t sx = x * t->samples_x;
+        Target n = create_image(t->format, t->usage, t->aspect, t->width / t->sx * sx, t->height / t->sy * y, true);
+        if (!n.image) {
+            for (const Target& m : made) destroy_target(m);
+            refused_scale_x_ = x, refused_scale_y_ = y;
+            qilin::log_error("qilin: not enough video memory for %ux%u times the game's resolution: it stays at %ux%u\n", x, y,
+                             config_.scale_x, config_.scale_y);
+            return;
+        }
+        n.sx = sx, n.sy = y, n.samples_x = t->samples_x;
+        made.push_back(n);
+    }
+    refused_scale_x_ = refused_scale_y_ = 0;
     config_.scale_x = x, config_.scale_y = y;
     // Each image made again at the new size: colour scaled across (linear),
     // depth and stencil cleared (the game clears them each frame).
     std::vector<Target> old;
     record();
-    auto remake = [&](Target& t) {
-        Target n = create_target(t.format, t.usage, t.aspect, t.width / t.sx, t.height / t.sy, t.samples_x);
+    for (size_t i = 0; i < targets.size(); ++i) {
+        Target &t = *targets[i], &n = made[i];
         const VkImageLayout was = t.layout;
         transition(n, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (t.aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
@@ -5748,12 +5771,7 @@ void VulkanRenderer::set_resolution_scale(uint32_t x, uint32_t y) {
         }
         old.push_back(t);
         t = n;
-    };
-    for (Target& t : color_) remake(t);
-    if (packed_back_.image) remake(packed_back_);
-    if (depth_.image) remake(depth_);
-    for (auto& [id, t] : render_targets_) remake(t);
-    for (auto& [id, t] : depth_targets_) remake(t);
+    }
     submit();
     wait_idle();
     drop_spare_targets();  // at the old render resolution's sizes
@@ -6291,6 +6309,9 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     if (all) {  // nothing bound in this command buffer yet (its first draw needn't be indexed)
         std::fill(std::begin(was.buffers), std::end(was.buffers), VkBuffer(VK_NULL_HANDLE));
         was.index_buffer = VK_NULL_HANDLE;
+        // No bias either: a command buffer begins with none of the last one's
+        // state, and its first draw may have no bias to set (NaN equals none).
+        was.bias = was.slope = std::numeric_limits<float>::quiet_NaN();
     }
     ++counts_.draws;
     if (all || was.pipeline != r.pipeline)
@@ -6317,9 +6338,6 @@ void VulkanRenderer::record_draw(const DrawRecord& r) {
     }
     if (bind) ++counts_.vertex_bind_draws;
     while (bind) {
-        // No bias either: a command buffer begins with none of the last one's
-        // state, and its first draw may have no bias to set (NaN equals none).
-        was.bias = was.slope = std::numeric_limits<float>::quiet_NaN();
         const uint32_t lo = uint32_t(std::countr_zero(bind)), n = uint32_t(std::countr_one(bind >> lo));
         vkCmdBindVertexBuffers(cmd_, lo, n, r.buffers + lo, r.offsets + lo);
         std::copy(r.buffers + lo, r.buffers + lo + n, was.buffers + lo);
