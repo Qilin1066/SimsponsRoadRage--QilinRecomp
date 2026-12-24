@@ -374,6 +374,68 @@ void hit_and_run_flare_drawn(rt::Context& c) {
     if (eased_object) set_f32(m, eased_object, faded(eased_from, f32(m, eased_object), kFlareStep, hit_and_run_frame_part()));
 }
 
+// A playing sound (its state at +0x44 is 4, or 5 as it stops) has its volume
+// (+0x34) and pitch (+0x40) follow what the game asks by a tenth at most each
+// time it is serviced, once a frame, and its fade (+0x2C) goes up or down by
+// a tenth: at 300 frames a second a sound was cut off in a fifth of the time.
+constexpr uint32_t kSoundFade = 0x2C, kSoundVolumeNow = 0x34, kSoundPitchNow = 0x40, kSoundState = 0x44, kSoundPlaying = 4, kSoundStopping = 5;
+constexpr float kSoundStep = 0.1f;
+struct Sound {
+    uint32_t at = 0, state = 0;
+    float volume = 0.0f, pitch = 0.0f, fade = 0.0f;
+};
+Sound sound;
+// PAL's kSoundVolume is where the USA/Japan release has its kStreamServiced:
+// which of the two was called, by where it returns to.
+bool sound_volume_asked = false;
+static_assert(hit_and_run::kSoundVolume == hit_and_run_usa::kStreamServiced);
+void hit_and_run_sound_volume(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t state = rt::ld32(m, c.ecx + kSoundState, 0);
+    sound = {};
+    if (hit_and_run_frame_part() == 1.0f || (state != kSoundPlaying && state != kSoundStopping)) return;
+    sound = {c.ecx, state, f32(m, c.ecx + kSoundVolumeNow), f32(m, c.ecx + kSoundPitchNow), 0.0f};
+}
+void hit_and_run_sound_volume_set(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    if (sound.at) set_f32(m, sound.at + kSoundVolumeNow, stepped(sound.volume, f32(m, sound.at + kSoundVolumeNow), kSoundStep, hit_and_run_frame_part()));
+}
+void hit_and_run_sound_serviced(rt::Context& c) {  // its pitch has been set since, and goes to the mixer now
+    const rt::Mem m{c.mem, c.mem_size};
+    if (sound.at != c.ecx) sound = {};
+    if (!sound.at) return;
+    set_f32(m, sound.at + kSoundPitchNow, stepped(sound.pitch, f32(m, sound.at + kSoundPitchNow), kSoundStep, hit_and_run_frame_part()));
+    sound.fade = f32(m, sound.at + kSoundFade);
+}
+void hit_and_run_sound_faded(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    // One that has ended is ready for the next, its fade whole again.
+    if (sound.at && rt::ld32(m, sound.at + kSoundState, 0) == sound.state)
+        set_f32(m, sound.at + kSoundFade, faded(sound.fade, f32(m, sound.at + kSoundFade), kSoundStep, hit_and_run_frame_part()));
+    sound = {};
+}
+
+// The camera's move to a rail's or a fixed place's camera is timed by the
+// frame's milliseconds times 30, the camera's own share and its pace (this
+// function's result), truncated each frame: 0.6 of a frame's length as a rule,
+// so 1 ms of 1.8 at 333 frames a second and nothing at all at 1,000. The pace
+// goes back as the one whose product truncates to the time with its remainder.
+uint32_t blended_camera = 0, blend_of = 0;
+float blend_rest = 0.0f;
+void hit_and_run_camera_blend(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t from = rt::ld32(m, c.esp, 0);
+    blended_camera = from == hit_and_run::kFixedCameraPaceReturn || from == hit_and_run_usa::kFixedCameraPaceReturn ? c.ecx : 0;
+}
+void hit_and_run_camera_blended(rt::Context& c) {
+    if (!blended_camera || hit_and_run_frame_part() == 1.0f) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    if (blend_of != blended_camera) blend_of = blended_camera, blend_rest = 0.0f;
+    const float share = f32(m, c.esp + 0x0C) * float(int32_t(rt::ld32(m, c.esp + 0x38, 0)));
+    double& pace = c.st[c.ftop & 7];
+    if (share > 0.0f && pace > 0.0) pace = (whole_ms(share * float(pace), blend_rest) + 0.5f) / share;
+}
+
 void yield_for_dark_summit_opening(rt::Context& c) {
     if (!clock::is_virtual()) return;
     const rt::Mem m{c.mem, c.mem_size};
@@ -437,6 +499,13 @@ void after_return(Context& c, uint32_t fn) {
         case hit_and_run_usa::kLensFlareDrawn: return host::hit_and_run_flare_drawn(c);
         case hit_and_run::kJumpMove:
         case hit_and_run_usa::kJumpMove: return host::hit_and_run_jumped(c);
+        case hit_and_run::kFixedCameraPace:
+        case hit_and_run_usa::kFixedCameraPace: return host::hit_and_run_camera_blended(c);
+        case hit_and_run_usa::kSoundVolume: return host::hit_and_run_sound_volume_set(c);
+        case hit_and_run::kClipServiced:
+        case hit_and_run_usa::kClipServiced:
+        case hit_and_run::kStreamServiced: return host::hit_and_run_sound_faded(c);
+        case hit_and_run::kSoundVolume: return host::sound_volume_asked ? host::hit_and_run_sound_volume_set(c) : host::hit_and_run_sound_faded(c);
         case hit_and_run::kPropRest:
         case hit_and_run_usa::kPropRest:
         case hit_and_run::kCarRest:
@@ -506,6 +575,15 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kLensFlareDrawn: return host::hit_and_run_keep(c, host::kFlareShown);
         case hit_and_run::kJumpMove:
         case hit_and_run_usa::kJumpMove: return host::hit_and_run_jump(c);
+        case hit_and_run::kFixedCameraPace:
+        case hit_and_run_usa::kFixedCameraPace: return host::hit_and_run_camera_blend(c);
+        case hit_and_run_usa::kSoundVolume: return host::hit_and_run_sound_volume(c);
+        case hit_and_run::kClipServiced:
+        case hit_and_run_usa::kClipServiced:
+        case hit_and_run::kStreamServiced: return host::hit_and_run_sound_serviced(c);
+        case hit_and_run::kSoundVolume:
+            host::sound_volume_asked = rt::ld32(rt::Mem{c.mem, c.mem_size}, c.esp, 0) == hit_and_run::kSoundVolumeReturn;
+            return host::sound_volume_asked ? host::hit_and_run_sound_volume(c) : host::hit_and_run_sound_serviced(c);
         case hit_and_run::kPropRest:
         case hit_and_run_usa::kPropRest:
         case hit_and_run::kCarRest:

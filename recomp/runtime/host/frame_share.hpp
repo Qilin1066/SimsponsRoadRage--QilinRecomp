@@ -47,6 +47,23 @@ inline float faded(float before, float after, float step, float part) {
     return std::clamp(after > before ? before + step * part : before - step * part, 0.0f, 1.0f);
 }
 
+// `exact` milliseconds as the whole number a game truncates them to, with
+// what it lost on the frames before (`rest`, kept from call to call): 0.6 of
+// one a frame adds up to 60 in a hundred frames, not to nothing.
+inline float whole_ms(float exact, float& rest) {
+    const float sum = exact + rest, whole = std::floor(sum);
+    rest = sum - whole;
+    return whole;
+}
+
+// What the game moves at most a step towards its end each frame, just moved
+// from `before` to `after`: where `part` of a frame leaves it. What is nearer
+// than that is there, as in the game.
+inline float stepped(float before, float after, float step, float part) {
+    if (part >= 1.0f) return after;
+    return std::clamp(after, before - step * part, before + step * part);
+}
+
 // A jump is taken in steps of a frame: the pull of `gravity` is added to the
 // rise first, then the step gone at it, so each loses half a step's pull that
 // a smooth arc wouldn't. What a step of `seconds` needs besides to lose what
