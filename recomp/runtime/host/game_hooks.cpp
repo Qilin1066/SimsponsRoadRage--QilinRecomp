@@ -14,8 +14,11 @@
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
 
+#include <array>
 #include <bit>
 #include <cmath>
+#include <unordered_map>
+#include <vector>
 
 namespace qilin::host::guest_fibers {
 void before_switch(rt::Context& c, uint32_t fn);
@@ -133,6 +136,225 @@ void hit_and_run_smoke(rt::Context& c, uint32_t amount) {
         rt::st32(rt::Mem{c.mem, c.mem_size}, c.esp + amount, 0, 0);
 }
 
+// What else Hit & Run does once a frame however short it is, made to go by
+// the frame's length. All of it is left alone at the console's own rate, and
+// on a frame as long as the console's.
+uint32_t hit_and_run_frame_ms = 16;
+float hit_and_run_frame_part() {
+    const auto* settings = d3d_config().settings;
+    if (!settings || clock::is_virtual() || settings->frame_rate == platform::Settings::FrameRate::Original) return 1.0f;
+    return frame_part(hit_and_run_frame_ms);
+}
+double hit_and_run_seconds() { return std::chrono::duration<double>(clock::now().time_since_epoch()).count(); }
+
+void hit_and_run_frame(rt::Context& c) { hit_and_run_frame_ms = rt::ld32(rt::Mem{c.mem, c.mem_size}, c.esp + 4, 0); }
+
+// The particles of coins, knocks, dust and smoke (0x116400; 0x2C bytes each,
+// their count at +8) move by their whole speed once a frame, and one kind
+// (bits 15 and 16 of +0x28) keeps 0.99 of its sideways speed: at 300 frames a
+// second sparks flew five times as far. Their lives go by the time.
+constexpr uint32_t kParticleBytes = 0x2C, kParticleSpeed = 0x0C, kParticleLife = 0x20, kParticleFlags = 0x28;
+constexpr float kParticleSlowing = 0.99f;
+struct Particle {
+    uint32_t at;
+    std::array<float, 3> place, speed;
+    float life;
+};
+std::vector<Particle> particles;
+
+void hit_and_run_particles(rt::Context& c) {
+    particles.clear();
+    if (hit_and_run_frame_part() == 1.0f) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t first = rt::ld32(m, c.ecx, 0), count = rt::ld16(m, c.ecx + 8, 0);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t p = first + i * kParticleBytes;
+        if (!(rt::ld32(m, p + kParticleFlags, 0) & 1)) continue;
+        const uint32_t v = p + kParticleSpeed;
+        particles.push_back({p, {f32(m, p), f32(m, p + 4), f32(m, p + 8)}, {f32(m, v), f32(m, v + 4), f32(m, v + 8)}, f32(m, p + kParticleLife)});
+    }
+}
+
+void hit_and_run_particles_moved(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const float part = hit_and_run_frame_part();
+    for (const Particle& p : particles) {
+        const uint32_t kind = rt::ld32(m, p.at + kParticleFlags, 0) >> 15 & 3;
+        const float share = kind == 1 ? (2.0f - p.life) * part : part;
+        for (uint32_t i = 0; i < 3; ++i) {
+            const uint32_t place = p.at + 4 * i, speed = place + kParticleSpeed;
+            if (f32(m, place) != p.place[i]) set_f32(m, place, p.place[i] + p.speed[i] * share);  // else held, as in the pause menu
+            if (kind == 3 && i != 1 && f32(m, speed) != p.speed[i]) set_f32(m, speed, p.speed[i] * std::pow(kParticleSlowing, part));
+        }
+    }
+    particles.clear();
+}
+
+// A coin drawn to the player goes its age's share (+0x20, to 0.4) of the way
+// once a frame, and counts frames to its next glint, as one thrown (its
+// state at +0x28 is 1) does; all the coins drawn count them to the glint on
+// one of them.
+constexpr uint32_t kCoinPlace = 0x0C, kCoinAge = 0x20, kCoinState = 0x28;
+FrameShare flying_glints;
+uint32_t pulled_coin = 0;
+float pulled_share = 0.0f;
+std::array<float, 3> pulled_from;
+
+void hit_and_run_glint(rt::Context& c, uint32_t counter, FrameShare& share) {
+    const rt::Mem m{c.mem, c.mem_size};
+    // The game takes 1 from it whatever happens.
+    if (hit_and_run_frame_part() != 1.0f && !share.due(frames_shown(), hit_and_run_seconds())) rt::st32(m, counter, rt::ld32(m, counter, 0) + 1, 0);
+}
+
+void hit_and_run_coins_drawn(rt::Context& c, uint32_t counter) {
+    static FrameShare share;
+    hit_and_run_glint(c, counter, share);
+}
+
+void hit_and_run_coin_thrown(rt::Context& c, uint32_t counter) {
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, rt::ld32(m, c.esp + 4, 0) + kCoinState, 0) == 1) hit_and_run_glint(c, counter, flying_glints);
+}
+
+void hit_and_run_coin_pull(rt::Context& c, uint32_t counter) {
+    const rt::Mem m{c.mem, c.mem_size};
+    pulled_coin = 0;
+    if (hit_and_run_frame_part() == 1.0f) return;
+    const uint32_t coin = rt::ld32(m, c.esp + 4, 0);
+    pulled_share = f32(m, coin + kCoinAge);
+    if (pulled_share > 0.4f) return;  // it has arrived
+    hit_and_run_glint(c, counter, flying_glints);
+    pulled_coin = coin;
+    for (uint32_t i = 0; i < 3; ++i) pulled_from[i] = f32(m, coin + kCoinPlace + 4 * i);
+}
+
+void hit_and_run_coin_pulled(rt::Context& c) {
+    if (!pulled_coin) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    const float part = hit_and_run_frame_part(), share = pulled_share > 0.0f ? eased(pulled_share, part) / pulled_share : part;
+    for (uint32_t i = 0; i < 3; ++i) {
+        const uint32_t place = pulled_coin + kCoinPlace + 4 * i;
+        set_f32(m, place, pulled_from[i] + (f32(m, place) - pulled_from[i]) * share);
+    }
+    pulled_coin = 0;
+}
+
+// The sparks a car throws as it scrapes along, a throw a frame, and those of
+// the rocket car's wheels. A knock out of nowhere has its own at once.
+void hit_and_run_car_knock(rt::Context& c) {
+    if (hit_and_run_frame_part() == 1.0f) return;
+    static std::unordered_map<uint32_t, FrameShare> cars;
+    if (cars.size() > 256) cars.clear();
+    if (!cars[c.ecx].due(frames_shown(), hit_and_run_seconds())) rt::st32(rt::Mem{c.mem, c.mem_size}, c.esp + 4, 0, 0);
+}
+
+void hit_and_run_sparks(rt::Context& c, uint32_t wheels) {
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.esp, 0) != wheels || hit_and_run_frame_part() == 1.0f) return;
+    static FrameShare share;
+    // It throws 10 to 20 times the amount, and one more: none for -1.
+    if (!share.due(frames_shown(), hit_and_run_seconds())) set_f32(m, c.esp + 0x0C, -1.0f);
+}
+
+// What a function reads from its object, changed for the length of the call.
+struct Lent {
+    std::array<uint32_t, 2> at{};
+    std::array<uint32_t, 2> was{}, now{};
+    void lend(const rt::Mem& m, uint32_t i, uint32_t address, float value) {
+        if (at[i]) rt::st32(m, at[i], was[i], 0);  // a call within the call: the first loan ends early
+        at[i] = address, was[i] = rt::ld32(m, address, 0), now[i] = std::bit_cast<uint32_t>(value);
+        rt::st32(m, address, now[i], 0);
+    }
+    void take_back(const rt::Mem& m) {
+        for (uint32_t i = 0; i < 2; ++i)
+            if (at[i] && rt::ld32(m, at[i], 0) == now[i]) rt::st32(m, at[i], was[i], 0);
+        at = {};
+    }
+};
+Lent engine, rest;
+
+// The engine's revs, which its sound follows, rise by +0x26C and fall by
+// +0x270 once an update of the car.
+void hit_and_run_engine_revs(rt::Context& c) {
+    const float part = hit_and_run_frame_part();
+    if (part == 1.0f) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    for (uint32_t i = 0; i < 2; ++i) engine.lend(m, i, c.ecx + 0x26C + 4 * i, f32(m, c.ecx + 0x26C + 4 * i) * part);
+}
+
+// Whether a car or a thing knocked over has come to rest goes by its speed
+// and spin, each eased once an update by the shares at +0x84 and +0x8C: the
+// shorter the frames, the sooner it stopped dead.
+void hit_and_run_rest(rt::Context& c) {
+    const float part = hit_and_run_frame_part();
+    if (part == 1.0f) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    for (uint32_t i = 0; i < 2; ++i) rest.lend(m, i, c.ecx + 0x84 + 8 * i, eased(f32(m, c.ecx + 0x84 + 8 * i), part));
+}
+
+// A car's windows (its shader at +0x1D0) fade as the player gets in and
+// out, between 255 and 100, by one as the car is drawn: +0x1D4, to +0x1D8.
+constexpr uint32_t kGlass = 0x1D0, kGlassNow = 0x1D4, kGlassWanted = 0x1D8;
+uint32_t glass_car = 0, glass_wanted = 0;
+void hit_and_run_car_drawn(rt::Context& c) {
+    static FrameShare share;
+    const rt::Mem m{c.mem, c.mem_size};
+    glass_car = 0;
+    if (hit_and_run_frame_part() == 1.0f || !rt::ld32(m, c.ecx + kGlass, 0)) return;
+    const uint32_t now = rt::ld32(m, c.ecx + kGlassNow, 0), wanted = rt::ld32(m, c.ecx + kGlassWanted, 0);
+    if (now == wanted || share.due(frames_shown(), hit_and_run_seconds())) return;
+    glass_car = c.ecx, glass_wanted = wanted;
+    rt::st32(m, c.ecx + kGlassWanted, now, 0);
+}
+void hit_and_run_car_drawn_end(rt::Context& c) {
+    if (glass_car) rt::st32(rt::Mem{c.mem, c.mem_size}, glass_car + kGlassWanted, glass_wanted, 0);
+    glass_car = 0;
+}
+
+// The driver looks back once a car has been in reverse for 22 frames: +0x24
+// keeps 0.9 of itself and takes 0.1 in reverse, and the answer is whether it is past 0.9.
+constexpr uint32_t kReversed = 0x24, kFlareShown = 0x68;
+constexpr float kReverseKept = 0.9f, kFlareStep = 0.1f;
+uint32_t eased_object = 0;
+float eased_from = 0.0f;
+void hit_and_run_keep(rt::Context& c, uint32_t field) {
+    eased_object = hit_and_run_frame_part() == 1.0f ? 0 : c.ecx + field;
+    if (eased_object) eased_from = f32(rt::Mem{c.mem, c.mem_size}, eased_object);
+}
+void hit_and_run_reversing(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    if (!eased_object || f32(m, eased_object) == eased_from) return;  // no car, or there already
+    const float end = f32(m, eased_object) > eased_from ? 1.0f : 0.0f;
+    const float now = end + (eased_from - end) * std::pow(kReverseKept, hit_and_run_frame_part());
+    set_f32(m, eased_object, now);
+    c.eax = now > kReverseKept;
+}
+// A jump (its action's rise at +0x18, gravity at +0x2C, state 0x20002 while
+// in the air) was 3% higher at 300 frames a second than at 60.
+constexpr uint32_t kJumpState = 0x10, kJumpRise = 0x18, kJumpGravity = 0x2C, kJumpFlags = 0x48;
+uint32_t jumping = 0;
+float jump_added = 0.0f;
+void hit_and_run_jump(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    jumping = 0;
+    if (hit_and_run_frame_part() == 1.0f || rt::ld32(m, c.ecx + kJumpState, 0) != 0x20002 || rt::ld8(m, c.ecx + kJumpFlags, 0) & 0xC0) return;
+    jump_added = jump_step(f32(m, c.ecx + kJumpGravity), f32(m, c.esp + 4));
+    if (jump_added == 0.0f) return;
+    jumping = c.ecx;
+    set_f32(m, c.ecx + kJumpRise, f32(m, c.ecx + kJumpRise) + jump_added);
+}
+void hit_and_run_jumped(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    if (jumping) set_f32(m, jumping + kJumpRise, f32(m, jumping + kJumpRise) - jump_added);
+    jumping = 0;
+}
+
+// The sun's flare comes and goes by a tenth as it is drawn.
+void hit_and_run_flare_drawn(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    if (eased_object) set_f32(m, eased_object, faded(eased_from, f32(m, eased_object), kFlareStep, hit_and_run_frame_part()));
+}
+
 void yield_for_dark_summit_opening(rt::Context& c) {
     if (!clock::is_virtual()) return;
     const rt::Mem m{c.mem, c.mem_size};
@@ -182,6 +404,28 @@ void after_return(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCameraApply: return host::hit_and_run_camera_applied(c);
         case hit_and_run::kWorldSceneVisibility:
         case hit_and_run_usa::kWorldSceneVisibility: return host::hit_and_run_visibility_end(c);
+        case hit_and_run::kParticlesMove:
+        case hit_and_run_usa::kParticlesMove: return host::hit_and_run_particles_moved(c);
+        case hit_and_run::kCoinPull:
+        case hit_and_run_usa::kCoinPull: return host::hit_and_run_coin_pulled(c);
+        case hit_and_run::kEngineRevs:
+        case hit_and_run_usa::kEngineRevs: return host::engine.take_back({c.mem, c.mem_size});
+        case hit_and_run::kCarDrawn:
+        case hit_and_run_usa::kCarDrawn: return host::hit_and_run_car_drawn_end(c);
+        case hit_and_run::kReversing:
+        case hit_and_run_usa::kReversing: return host::hit_and_run_reversing(c);
+        case hit_and_run::kLensFlareDrawn:
+        case hit_and_run_usa::kLensFlareDrawn: return host::hit_and_run_flare_drawn(c);
+        case hit_and_run::kJumpMove:
+        case hit_and_run_usa::kJumpMove: return host::hit_and_run_jumped(c);
+        case hit_and_run::kPropRest:
+        case hit_and_run_usa::kPropRest:
+        case hit_and_run::kCarRest:
+        case hit_and_run_usa::kCarRest:
+        case hit_and_run::kCarParked:
+        case hit_and_run_usa::kCarParked:
+        case hit_and_run::kCarFrame:
+        case hit_and_run_usa::kCarFrame: return host::rest.take_back({c.mem, c.mem_size});
         case crash_tag_team_racing::kSwitchToFiber:
         case scarface::kSwitchToFiber: return host::guest_fibers::after_switch(c, fn);
         default: break;
@@ -219,6 +463,38 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCarSmoke: return host::hit_and_run_smoke(c, 0x10);
         case hit_and_run::kGagSmoke:
         case hit_and_run_usa::kGagSmoke: return host::hit_and_run_smoke(c, 8);
+        case hit_and_run::kFrameUpdate:
+        case hit_and_run_usa::kFrameUpdate: return host::hit_and_run_frame(c);
+        case hit_and_run::kParticlesMove:
+        case hit_and_run_usa::kParticlesMove: return host::hit_and_run_particles(c);
+        case hit_and_run::kSparks: return host::hit_and_run_sparks(c, hit_and_run::kWheelSparksReturn);
+        case hit_and_run_usa::kSparks: return host::hit_and_run_sparks(c, hit_and_run_usa::kWheelSparksReturn);
+        case hit_and_run::kCoinPull: return host::hit_and_run_coin_pull(c, hit_and_run::kCoinPullGlint);
+        case hit_and_run_usa::kCoinPull: return host::hit_and_run_coin_pull(c, hit_and_run_usa::kCoinPullGlint);
+        case hit_and_run::kCoinThrown: return host::hit_and_run_coin_thrown(c, hit_and_run::kCoinPullGlint);
+        case hit_and_run_usa::kCoinThrown: return host::hit_and_run_coin_thrown(c, hit_and_run_usa::kCoinPullGlint);
+        case hit_and_run::kCoinsDrawn: return host::hit_and_run_coins_drawn(c, hit_and_run::kCoinDrawnGlint);
+        case hit_and_run_usa::kCoinsDrawn: return host::hit_and_run_coins_drawn(c, hit_and_run_usa::kCoinDrawnGlint);
+        case hit_and_run::kCarKnock:
+        case hit_and_run_usa::kCarKnock: return host::hit_and_run_car_knock(c);
+        case hit_and_run::kEngineRevs:
+        case hit_and_run_usa::kEngineRevs: return host::hit_and_run_engine_revs(c);
+        case hit_and_run::kCarDrawn:
+        case hit_and_run_usa::kCarDrawn: return host::hit_and_run_car_drawn(c);
+        case hit_and_run::kReversing:
+        case hit_and_run_usa::kReversing: return host::hit_and_run_keep(c, host::kReversed);
+        case hit_and_run::kLensFlareDrawn:
+        case hit_and_run_usa::kLensFlareDrawn: return host::hit_and_run_keep(c, host::kFlareShown);
+        case hit_and_run::kJumpMove:
+        case hit_and_run_usa::kJumpMove: return host::hit_and_run_jump(c);
+        case hit_and_run::kPropRest:
+        case hit_and_run_usa::kPropRest:
+        case hit_and_run::kCarRest:
+        case hit_and_run_usa::kCarRest:
+        case hit_and_run::kCarParked:
+        case hit_and_run_usa::kCarParked:
+        case hit_and_run::kCarFrame:
+        case hit_and_run_usa::kCarFrame: return host::hit_and_run_rest(c);
         case dark_summit::kOpeningScreenUpdate: return host::yield_for_dark_summit_opening(c);
         default: break;
     }

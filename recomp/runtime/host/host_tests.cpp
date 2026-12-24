@@ -2596,6 +2596,24 @@ int main(int argc, char** argv) {
         CHECK(!share.due(2, 0.018));
         CHECK(share.due(3, 0.018));
         CHECK(!share.due(4, 0.022));
+        // And what it adds or eases once a frame goes as far in the same time at any rate, the console's frames untouched.
+        CHECK(host::frame_part(16) == 1.0f && host::frame_part(33) == 1.0f && host::frame_part(15) == 1.0f);
+        CHECK(host::eased(0.4f, 1.0f) == 0.4f && host::faded(0.5f, 0.6f, 0.1f, 1.0f) == 0.6f);
+        for (const uint32_t ms : {2u, 4u, 8u}) {
+            const float part = host::frame_part(ms);
+            float left = 1.0f, fade = 0.0f;
+            for (uint32_t at = 0; at < 80; at += ms) left *= 1.0f - host::eased(0.3f, part), fade = host::faded(fade, fade + 0.1f, 0.1f, part);
+            CHECK(std::abs(left - std::pow(0.7f, 4.8f)) < 1e-3f);
+            CHECK(std::abs(fade - 0.48f) < 1e-3f);
+        }
+        const auto jump = [](float step) {  // Homer's: 9.747 m/s up, 25 m/s2 down
+            float rise = 9.747f, height = 0.0f, top = 0.0f;
+            while (rise > -9.0f) rise -= 25.0f * step, height += (rise + host::jump_step(-25.0f, step)) * step, top = std::max(top, height);
+            return top;
+        };
+        for (const float rate : {120.0f, 300.0f, 720.0f}) CHECK(std::abs(jump(1.0f / rate) - jump(1.0f / 60.0f)) < 0.01f);
+        CHECK(host::jump_step(-25.0f, 0.016f) == 0.0f);
+        CHECK(host::faded(0.98f, 1.0f, 0.1f, 0.5f) == 1.0f && host::faded(0.02f, 0.0f, 0.1f, 0.5f) == 0.0f);
     }
 
     // A portrait's icon and text move as one group; centred messages and

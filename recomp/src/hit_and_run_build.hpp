@@ -20,6 +20,19 @@ inline constexpr uint32_t kViewEnd = 0x131000;
 inline constexpr uint32_t kWorldSceneVisibility = 0x0AC130;
 // The smoke added as a damaged car, and a gag that smokes, is drawn.
 inline constexpr uint32_t kCarSmoke = 0x1169A0, kGagSmoke = 0x1167B0;
+// What the game does once a frame however short the frame is (host/game_hooks.cpp).
+// The game flow's update, told the frame's milliseconds; the particles' move
+// and the two calls that throw sparks; a coin drawn to the player, all coins
+// drawn, and their counters to the next glint; a car's knock, its engine's
+// revs, its drawing; the driver's "is it reversing" and a lens flare's fade;
+// a character's move through a jump; and the four that ask whether a thing
+// has come to rest.
+inline constexpr uint32_t kFrameUpdate = 0x045020, kParticlesMove = 0x116400, kSparks = 0x115B60, kWheelSparksReturn = 0x0FD3C7;
+inline constexpr uint32_t kCoinPull = 0x114B00, kCoinThrown = 0x114C20, kCoinsDrawn = 0x114D80, kCoinPullGlint = 0x2EC0D4, kCoinDrawnGlint = 0x2EC0DC;
+inline constexpr uint32_t kCarKnock = 0x0F9C50, kEngineRevs = 0x0F8FB0, kCarDrawn = 0x0EF280;
+inline constexpr uint32_t kReversing = 0x01C390, kLensFlareDrawn = 0x0AF630;
+inline constexpr uint32_t kJumpMove = 0x01E460;
+inline constexpr uint32_t kPropRest = 0x0AC3A0, kCarRest = 0x0F8C10, kCarParked = 0x0FBDD0, kCarFrame = 0x0FD2A0;
 // Where the world layer's calls of the three functions above return to.
 inline constexpr uint32_t kWorldViewBeginReturn = 0x0B7917;
 inline constexpr uint32_t kWorldViewEndReturn = 0x0B79F9;

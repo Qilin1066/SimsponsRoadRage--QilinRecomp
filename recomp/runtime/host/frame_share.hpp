@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace qilin::host {
@@ -27,5 +28,29 @@ private:
     double last_ = 0, owed_ = 0;
     bool started_ = false, due_ = true;
 };
+
+// How much of one of the console's frames one of `ms` milliseconds is, for
+// what the game adds or takes once a frame. A frame of 15 ms and up is the
+// console's own (its clock counts whole milliseconds), and nothing changes.
+inline float frame_part(uint32_t ms) { return ms >= 15 ? 1.0f : float(ms) * 60.0f / 1000.0f; }
+
+// What goes `share` of the way to its end once a frame: the share for `part` of a frame.
+inline float eased(float share, float part) {
+    if (part >= 1.0f || !(share > 0.0f)) return share;
+    return share >= 1.0f ? 1.0f : 1.0f - std::pow(1.0f - share, part);
+}
+
+// A fade the game has just moved from `before` to `after`, by `step` and
+// between 0 and 1: where `part` of a frame leaves it.
+inline float faded(float before, float after, float step, float part) {
+    if (part >= 1.0f || after == before) return after;
+    return std::clamp(after > before ? before + step * part : before - step * part, 0.0f, 1.0f);
+}
+
+// A jump is taken in steps of a frame: the pull of `gravity` is added to the
+// rise first, then the step gone at it, so each loses half a step's pull that
+// a smooth arc wouldn't. What a step of `seconds` needs besides to lose what
+// one of the console's does.
+inline float jump_step(float gravity, float seconds) { return seconds > 0.0f && seconds < 0.015f ? gravity * (1.0f / 60.0f - seconds) / 2.0f : 0.0f; }
 
 }  // namespace qilin::host
