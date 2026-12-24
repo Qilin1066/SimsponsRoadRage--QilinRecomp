@@ -86,6 +86,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Touch controls: a short tap on the camera's side clicks the right stick, for Hit & Run's camera.
 - In The Simpsons: Hit & Run, a fade to black no longer flashes bright when a coin glints, and the radar's roads and houses no longer stay behind on their own as a film begins.
 - A render resolution too large for the graphics card's memory is refused. It ended the game, and again at every start.
+- The game goes on when the graphics card runs short of memory: SMAA, FSR 1, FSR 3 or frame generation turns itself off, large textures (a texture pack's, for one) are shown smaller, and a screenshot there is no room for is left out. Each of these ended the game.
+- The settings menu says when the graphics card can't run the chosen render resolution, anti-aliasing or upscaling, and what is used instead.
 - Shadows and decals laid on a surface can no longer drop behind it for a frame.
 - FSR 3 and frame generation turn themselves off, and the log says why, on graphics hardware that can't run all of their passes.
 - Road Rage: signs, bins, lamp posts and cars you knock away slide and tumble as far at high frame rates as on the console. At 240 they stopped about four times as soon.
