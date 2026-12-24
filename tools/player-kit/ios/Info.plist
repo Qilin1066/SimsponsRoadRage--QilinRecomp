@@ -64,7 +64,7 @@
 	<true/>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
-	<!-- Controllers: played with one (the Mac app's README says which). -->
+	<!-- Controllers: played with one, or by touch (the Mac app's README says which). -->
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
 	<key>GCSupportedGameControllers</key>

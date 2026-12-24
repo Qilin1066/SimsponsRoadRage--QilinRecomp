@@ -1,5 +1,7 @@
 package io.github.qilin1066.roadrage;
 
+import android.graphics.Rect;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -11,6 +13,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.List;
 import org.libsdl.app.SDLActivity;
 
 public final class GameActivity extends SDLActivity {
@@ -30,6 +33,14 @@ public final class GameActivity extends SDLActivity {
         keepLog();
         System.load(getMainSharedObject());
         nativeSetenv("XDG_DATA_HOME", getFilesDir().getAbsolutePath());
+    }
+
+    // A thumb steering from the screen's edge isn't Android's Back. The whole height may be asked for while the
+    // navigation bar is hidden, as SDL has it in a game; Back is then a swipe that brings the bars up, and another.
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().getDecorView().addOnLayoutChangeListener((view, left, top, right, bottom, l, t, r, b) ->
+            view.setSystemGestureExclusionRects(List.of(new Rect(0, 0, right - left, bottom - top))));
     }
 
     // The game's messages to a file, the last run's kept beside it: an app's own output goes nowhere on Android, so

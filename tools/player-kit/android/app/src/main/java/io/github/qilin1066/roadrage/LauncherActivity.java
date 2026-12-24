@@ -177,7 +177,9 @@ public final class LauncherActivity extends Activity {
             + "can't be built yet.\n\nEach game keeps its own disc files here, so it needs that much free space. You can go to another app "
             + "while one is copied or built, but it is quickest with this one open. A build that was stopped goes on where it was. After an update of the app, each game is built again, quickly where its "
             + "code hasn't changed.\n\n"
-            + "Connect a game controller to play.\n\nYour saves stay in this app: use Back up saves before you uninstall it or change phones. "
+            + "To play, touch the screen for the controls drawn on it, or connect a game controller: they go while one is connected. "
+            + "The cog at the top (or Back and Start together on a controller) opens the settings: the controls' size, how solid they are, "
+            + "and a left-handed layout are on its Controls page.\n\nYour saves stay in this app: use Back up saves before you uninstall it or change phones. "
             + "It takes every game's.").toString();
     }
 
