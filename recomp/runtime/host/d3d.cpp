@@ -6435,6 +6435,8 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
                              flat_layer(c, d, fn, passthrough, fixed_function, display_target, vs_key, vsu.data());
     const bool flat = native_flat || (!g_d3d_addresses->newer_device &&
                          flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vs_key, vsu.data()));
+    if (hud::Rect map; !flat && display_target && hit_and_run_hud_viewport(c, d, target_w, target_h, &map) && !hud::dial_shown(d.flat_before, map))
+        return;
     // Preserve H&R's native HUD/menu/movie proportions in the middle of the
     // wider view. The 3D cameras and culling use the enlarged aspect above.
     if (native_flat && display_target && hit_and_run_wide) {

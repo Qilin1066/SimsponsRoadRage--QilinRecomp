@@ -67,6 +67,17 @@ inline std::array<uint32_t, 4> filled_view(const std::array<uint32_t, 4>& v, uin
     return v;
 }
 
+// Whether Hit & Run's radar has its dial, by the pieces drawn a frame earlier
+// (the radar's own viewport, `map`, is one of them). The game hides the HUD
+// before a film's fade but goes on drawing the map: its roads and houses
+// stayed, bare, over the scene and over the black.
+inline bool dial_shown(std::span<const Rect> drawn, const Rect& map) {
+    return std::ranges::any_of(drawn, [&](const Rect& r) {
+        const float w = std::min(r[1], map[1]) - std::max(r[0], map[0]), h = std::min(r[3], map[3]) - std::max(r[2], map[2]);
+        return r != map && w > 0 && h > 0 && 2 * w * h > (map[1] - map[0]) * (map[3] - map[2]);
+    });
+}
+
 // Whether a draw is Hit & Run's fade to or from black: a plain colour blended
 // over whatever the depth. It doesn't set the alpha test, and drew with the
 // test at one half a coin's glint had left on: for the fifth of a second a
