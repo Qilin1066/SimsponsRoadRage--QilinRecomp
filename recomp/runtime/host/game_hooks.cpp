@@ -314,7 +314,16 @@ float hit_and_run_frame_part() {
 }
 double hit_and_run_seconds() { return std::chrono::duration<double>(clock::now().time_since_epoch()).count(); }
 
-void hit_and_run_frame(rt::Context& c) { hit_and_run_frame_ms = rt::ld32(rt::Mem{c.mem, c.mem_size}, c.esp + 4, 0); }
+// A joint of a loose body turned past its limit comes back by a hundredth of
+// the excess each step of the physics, one a frame: the constant at
+// `joint_loss`, which nothing but the joints reads, is made the frame's share.
+void hit_and_run_frame(rt::Context& c, uint32_t joint_loss) {
+    const rt::Mem m{c.mem, c.mem_size};
+    hit_and_run_frame_ms = rt::ld32(m, c.esp + 4, 0);
+    static const float console = f32(m, joint_loss);
+    const float loss = eased(console, hit_and_run_frame_part());
+    if (f32(m, joint_loss) != loss) set_f32(m, joint_loss, loss);
+}
 
 // The particles of coins, knocks, dust and smoke (0x116400; 0x2C bytes each,
 // their count at +8) move by their whole speed once a frame, and one kind
@@ -463,7 +472,38 @@ void hit_and_run_rest(rt::Context& c) {
 // out, between 255 and 100, by one as the car is drawn: +0x1D4, to +0x1D8.
 constexpr uint32_t kGlass = 0x1D0, kGlassNow = 0x1D4, kGlassWanted = 0x1D8;
 uint32_t glass_car = 0, glass_wanted = 0;
+
+// Something in a car's look turns with the way the car goes, from where it
+// was drawn last (+0xF4) along its nose (+0x118), but not for a hundredth of a
+// metre or less in a frame: at 240 frames a second it stood still below
+// 2.4 m/s, not 0.6. The game doesn't turn it on cars whose +0xA4 isn't 0.
+constexpr uint32_t kCarShownAt = 0xF4, kCarAt = 0xE8, kCarAhead = 0x118, kCarUnturned = 0xA4;
+constexpr float kTurnLeast = 0.01f;
+struct Turned {
+    uint32_t visuals = 0;
+    std::array<float, 3> at{};
+} turned;
+
+void hit_and_run_car_turned(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t car = rt::ld32(m, c.ecx, 0);
+    turned.visuals = 0;
+    if (hit_and_run_frame_part() == 1.0f || rt::ld32(m, car + kCarUnturned, 0)) return;
+    float way = 0.0f;
+    for (uint32_t i = 0; i < 3; ++i) {
+        turned.at[i] = f32(m, c.ecx + kCarShownAt + 4 * i);
+        way += (f32(m, car + kCarAt + 4 * i) - turned.at[i]) * f32(m, car + kCarAhead + 4 * i);
+    }
+    if (way_kept(way, kTurnLeast, hit_and_run_frame_part())) turned.visuals = c.ecx;
+}
+void hit_and_run_car_turned_end(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    for (uint32_t i = 0; turned.visuals && i < 3; ++i) set_f32(m, turned.visuals + kCarShownAt + 4 * i, turned.at[i]);
+    turned.visuals = 0;
+}
+
 void hit_and_run_car_drawn(rt::Context& c) {
+    hit_and_run_car_turned(c);
     static FrameShare share;
     const rt::Mem m{c.mem, c.mem_size};
     glass_car = 0;
@@ -474,6 +514,7 @@ void hit_and_run_car_drawn(rt::Context& c) {
     rt::st32(m, c.ecx + kGlassWanted, now, 0);
 }
 void hit_and_run_car_drawn_end(rt::Context& c) {
+    hit_and_run_car_turned_end(c);
     if (glass_car) rt::st32(rt::Mem{c.mem, c.mem_size}, glass_car + kGlassWanted, glass_wanted, 0);
     glass_car = 0;
 }
@@ -631,6 +672,33 @@ void hit_and_run_traffic_event(rt::Context& c) {
     if (!rolls.due(hit_and_run_seconds())) rt::st32(m, c.esp + 4, 0, 0);
 }
 
+// The street's people: one is tried for on one frame and one too far away
+// taken off on the next, so a street filled, and changed, four times as fast
+// at 240 frames a second. The frames between the console's have the turn of
+// adding one (`turn` is not 0 before it) with none left to add (+0xF4), and
+// the turn stays where it was. Their fading in goes on.
+constexpr uint32_t kPeopleToAdd = 0xF4;
+struct Street {
+    uint32_t people = 0, to_add = 0, turn = 0;
+    uint8_t was = 0;
+} street;
+void hit_and_run_pedestrians(rt::Context& c, uint32_t turn) {
+    static FrameShare share;
+    street.people = 0;
+    if (hit_and_run_frame_part() == 1.0f || share.due(frames_shown(), hit_and_run_seconds())) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    street = {c.ecx, rt::ld32(m, c.ecx + kPeopleToAdd, 0), turn, uint8_t(rt::ld8(m, turn, 0))};
+    rt::st32(m, c.ecx + kPeopleToAdd, 0, 0);
+    rt::st8(m, turn, 1, 0);
+}
+void hit_and_run_pedestrians_end(rt::Context& c) {
+    if (!street.people) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    rt::st32(m, street.people + kPeopleToAdd, street.to_add, 0);
+    rt::st8(m, street.turn, street.was, 0);
+    street.people = 0;
+}
+
 void yield_for_dark_summit_opening(rt::Context& c) {
     if (!clock::is_virtual()) return;
     const rt::Mem m{c.mem, c.mem_size};
@@ -705,6 +773,8 @@ void after_return(Context& c, uint32_t fn) {
         case hit_and_run::kSoundVolume: return host::sound_volume_asked ? host::hit_and_run_sound_volume_set(c) : host::hit_and_run_sound_faded(c);
         case hit_and_run::kRailStep:
         case hit_and_run_usa::kRailStep: return host::rail.take_back({c.mem, c.mem_size});
+        case hit_and_run::kPedestrians:
+        case hit_and_run_usa::kPedestrians: return host::hit_and_run_pedestrians_end(c);
         case hit_and_run::kPropRest:
         case hit_and_run_usa::kPropRest:
         case hit_and_run::kCarRest:
@@ -754,8 +824,8 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCarSmoke: return host::hit_and_run_smoke(c, 0x10);
         case hit_and_run::kGagSmoke:
         case hit_and_run_usa::kGagSmoke: return host::hit_and_run_smoke(c, 8);
-        case hit_and_run::kFrameUpdate:
-        case hit_and_run_usa::kFrameUpdate: return host::hit_and_run_frame(c);
+        case hit_and_run::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run::kJointLoss);
+        case hit_and_run_usa::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run_usa::kJointLoss);
         case hit_and_run::kParticlesMove:
         case hit_and_run_usa::kParticlesMove: return host::hit_and_run_particles(c);
         case hit_and_run::kSparks: return host::hit_and_run_sparks(c, hit_and_run::kWheelSparksReturn);
@@ -795,6 +865,8 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCheatJump: return host::hit_and_run_cheat_jump(c);
         case hit_and_run::kTrafficEvent:
         case hit_and_run_usa::kTrafficEvent: return host::hit_and_run_traffic_event(c);
+        case hit_and_run::kPedestrians: return host::hit_and_run_pedestrians(c, hit_and_run::kPedestriansTurn);
+        case hit_and_run_usa::kPedestrians: return host::hit_and_run_pedestrians(c, hit_and_run_usa::kPedestriansTurn);
         case hit_and_run::kPropRest:
         case hit_and_run_usa::kPropRest:
         case hit_and_run::kCarRest:

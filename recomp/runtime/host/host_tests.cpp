@@ -2851,6 +2851,28 @@ int main(int argc, char** argv) {
             for (int i = 0; i < int(rate); ++i) due += held.due(9.0 + i / rate);
             CHECK(std::abs(due - 60) <= 1);
         }
+        // What a car's way turns: it stands still under 0.6 m/s and turns all of the way above it, at any rate.
+        const auto turned = [](float speed, float part) {
+            float at = 0.0f, shown = 0.0f, turn = 0.0f;
+            for (float frames = 0.0f; frames < 60.0f; frames += part) {
+                at += speed * part / 60.0f;
+                const float way = at - shown;
+                if (way > 0.01f) turn += way;
+                if (!host::way_kept(way, 0.01f, part)) shown = at;
+            }
+            return turn;
+        };
+        for (const float part : {1.0f, 0.48f, 0.24f, 0.06f}) {
+            CHECK(turned(0.5f, part) == 0.0f);
+            for (const float speed : {0.7f, 2.0f, 30.0f}) CHECK(std::abs(turned(speed, part) - speed) < 0.05f + speed * part / 60.0f);
+        }
+        CHECK(!host::way_kept(0.008f, 0.01f, 1.0f) && host::way_kept(-0.008f, 0.01f, 0.24f));
+        // A joint past its limit is let back as far in the same time.
+        for (const uint32_t ms : {1u, 4u, 8u}) {
+            float excess = 1.0f;
+            for (uint32_t at = 0; at < 480; at += ms) excess *= 1.0f - host::eased(0.01f, host::frame_part(ms));
+            CHECK(std::abs(excess - std::pow(0.99f, 28.8f)) < 1e-3f);
+        }
         host::HeldAnswer skids;
         CHECK(skids.told(0.5f, false, 5.0) == 0.5f);  // the first is told at once
         CHECK(skids.told(0.0f, false, 5.002) == 0.5f && skids.told(0.0f, true, 5.016) == 0.0f);

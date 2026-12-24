@@ -80,6 +80,11 @@ inline float faded(float before, float after, float step, float part) {
     return std::clamp(after > before ? before + step * part : before - step * part, 0.0f, 1.0f);
 }
 
+// Whether the way gone since it was last counted, at most `least` and so for
+// the game a standstill, is left to count with the next frame's: it is more
+// than a thing the console took for still goes in `part` of a frame.
+inline bool way_kept(float way, float least, float part) { return part < 1.0f && std::abs(way) <= least && std::abs(way) > least * part; }
+
 // `exact` milliseconds as the whole number a game truncates them to, with
 // what it lost on the frames before (`rest`, kept from call to call): 0.6 of
 // one a frame adds up to 60 in a hundred frames, not to nothing.
