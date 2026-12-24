@@ -271,12 +271,12 @@ int main(int argc, char** argv) {
         // hump it is stretched as far at 240 frames a second as at the console's rate.
         const auto bob = [](int hz) {
             const auto ground = [](double t) { return t < 0.5 ? 0.0 : 0.3 * (1.0 - std::cos(8.0 * (t - 0.5))); };
-            double at = 0.0, speed = 0.0, most = 0.0;
+            double at = 0.0, pace = 0.0, most = 0.0;
             for (int i = 1; i <= hz; ++i) {
                 const double step = 1.0 / hz, way = ground(i * step) - ground((i - 1) * step);
                 const double missing = hz > 60 ? 1.0 / 60.0 / step - 1.0 : 0.0;
-                speed += (150.0 * (way * (1.0 + missing) - at) - 8.0 * speed) * step;
-                at += speed * step;
+                pace += (150.0 * (way * (1.0 + missing) - at) - 8.0 * pace) * step;
+                at += pace * step;
                 most = std::max(most, std::fabs(at));
             }
             return most;
@@ -2848,8 +2848,8 @@ int main(int argc, char** argv) {
                   !host::hud::mission_card({0, 720, 0, 480}, 720, 480) && !host::hud::mission_card({180, 540, 56, 300}, 720, 480));
             const float k = 0.761905f;
             const auto at = [](const Rect& r, float x) { return Rect{r[0] + x, r[1] + x, r[2], r[3]}; };
-            const auto shown = [&](const Rect& r, const Rect& c, std::span<const Rect> before) {
-                const float x = host::hud::mission_card_offset(r, c, c, before, 720, 480, k);
+            const auto shown = [&](const Rect& r, const Rect& on, std::span<const Rect> before) {
+                const float x = host::hud::mission_card_offset(r, on, on, before, 720, 480, k);
                 return std::array{360 + (r[0] - 360) * k + x, 360 + (r[1] - 360) * k + x};
             };
             CHECK(host::hud::mission_card_offset(title, card, card, {}, 720, 480, k) == 0.0f);

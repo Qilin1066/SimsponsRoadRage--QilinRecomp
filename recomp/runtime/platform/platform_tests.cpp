@@ -507,9 +507,9 @@ int main() {
     // The sticks' sensitivity: the centre, a full push and the direction kept.
     {
         const auto answered = [](int x, int y, uint32_t percent) {
-            std::array<int16_t, 2> s{int16_t(x), int16_t(y)};
-            stick_response(&s[0], &s[1], percent);
-            return s;
+            std::array<int16_t, 2> stick{int16_t(x), int16_t(y)};
+            stick_response(&stick[0], &stick[1], percent);
+            return stick;
         };
         CHECK((answered(1234, -4321, 100) == std::array<int16_t, 2>{1234, -4321}));
         for (const uint32_t percent : {50u, 80u, 150u, 200u}) {
