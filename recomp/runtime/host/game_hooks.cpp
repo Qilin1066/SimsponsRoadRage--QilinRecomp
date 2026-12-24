@@ -317,18 +317,12 @@ double hit_and_run_seconds() { return std::chrono::duration<double>(clock::now()
 // A joint of a loose body turned past its limit comes back by a hundredth of
 // the excess each step of the physics, one a frame: the constant at
 // `joint_loss`, which nothing but the joints reads, is made the frame's share.
-// So is `spin_rest`, the square of the spin (0.01 radians a second) a body at
-// rest gets in one step or loses: at 240 frames a second that took four times
-// the push.
-void hit_and_run_frame(rt::Context& c, uint32_t joint_loss, uint32_t spin_rest) {
+void hit_and_run_frame(rt::Context& c, uint32_t joint_loss) {
     const rt::Mem m{c.mem, c.mem_size};
     hit_and_run_frame_ms = rt::ld32(m, c.esp + 4, 0);
     static const float console = f32(m, joint_loss);
     const float loss = eased(console, hit_and_run_frame_part());
     if (f32(m, joint_loss) != loss) set_f32(m, joint_loss, loss);
-    static const float still = f32(m, spin_rest);
-    const float part = hit_and_run_frame_part(), least = still * part * part;
-    if (f32(m, spin_rest) != least) set_f32(m, spin_rest, least);
 }
 
 // A body's turn in a step (0x1C4450: the turn at the first argument, the
@@ -854,8 +848,8 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCarSmoke: return host::hit_and_run_smoke(c, 0x10);
         case hit_and_run::kGagSmoke:
         case hit_and_run_usa::kGagSmoke: return host::hit_and_run_smoke(c, 8);
-        case hit_and_run::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run::kJointLoss, hit_and_run::kSpinRest);
-        case hit_and_run_usa::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run_usa::kJointLoss, hit_and_run_usa::kSpinRest);
+        case hit_and_run::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run::kJointLoss);
+        case hit_and_run_usa::kFrameUpdate: return host::hit_and_run_frame(c, hit_and_run_usa::kJointLoss);
         case hit_and_run::kParticlesMove:
         case hit_and_run_usa::kParticlesMove: return host::hit_and_run_particles(c);
         case hit_and_run::kSparks: return host::hit_and_run_sparks(c, hit_and_run::kWheelSparksReturn);
