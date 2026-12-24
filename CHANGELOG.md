@@ -78,7 +78,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage: drivers bob in their seats as much at high frame rates as at 60.
 - Road Rage: with custom HUD placement, the money in a head-to-head no longer jumps when the flag appears.
 - FSR 1 sharpens the picture right to its edges.
-- Hit & Run no longer stops with an error in the bonus game at very high frame rates, and a sliding car's engine and tyre sounds no longer stutter there.
+- Hit & Run at very high frame rates: a sliding car's engine and tyre sounds no longer stutter.
 - Hit & Run in ultra-wide pictures: the arms that bring and take a mission's card come from the sides of the picture instead of appearing part of the way in.
 
 - Graphics: the game no longer quits when the screen is switched off, the driver restarts or a remote session takes over (it waits up to 30 seconds for the window to come back). The picture fills 16:9 and other screens to the exact pixel, and thin lines no longer flicker when the render resolution is above the window's. Textures stay sharp under FSR 3 and use the game's own anisotropic filtering. Decals and shadows no longer fight with the surfaces under them on high-precision depth buffers. A minimised game drops to 30 fps instead of running flat out. Video memory is freed when SMAA, FSR or frame generation is turned off and after a screenshot, and running low on it no longer ends the run in several more places. On NVIDIA, quitting right after starting no longer crashes, and the pipeline cache is written only when it has changed.
