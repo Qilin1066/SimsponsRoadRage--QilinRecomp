@@ -302,6 +302,24 @@ int main(int argc, char** argv) {
             CHECK(std::fabs(emitted(375.0f, hz) - 360.0f) < 6.0f);
             CHECK(std::fabs(emitted(20.0f, hz) - 15.0f) < 6.0f);
         }
+        // A knocked object slowed to 0.8 a frame, or that several times over,
+        // glides as far whatever the frame rate; one stopped stays stopped.
+        const auto glide = [](int hz, float factor) {
+            float going = 10.0f, way = 0.0f;
+            for (int i = 1, before = 0; i <= 2 * hz; ++i) {
+                const int now = int(int64_t(i) * 1000 / hz), step = now - before;
+                before = now;
+                way += going * float(step) / 1000.0f;
+                const float after = going * factor;
+                going = after * steps::slowed_too_much(going, after, uint32_t(step));
+            }
+            return way;
+        };
+        for (const float factor : {0.8f, 0.8f * 0.8f, 0.9f})
+            for (const int hz : {72, 120, 144, 240, 480}) CHECK(std::fabs(glide(hz, factor) / glide(60, factor) - 1.0f) < 0.25f);
+        CHECK(steps::slowed_too_much(5.0f, 4.0f, 16) == 1.0f && steps::slowed_too_much(5.0f, 4.0f, 15) == 1.0f && steps::slowed_too_much(5.0f, 4.0f, 0) == 1.0f);
+        CHECK(steps::slowed_too_much(0.0f, 0.0f, 4) == 1.0f && steps::slowed_too_much(5.0f, 0.0f, 4) == 1.0f && steps::slowed_too_much(5.0f, 5.0f, 4) == 1.0f);
+        CHECK(std::fabs(-4.0f * steps::slowed_too_much(-5.0f, -4.0f, 8) + 5.0f * std::sqrt(0.8f)) < 1e-5f);
         CHECK(steps::particles_due(1.75f, 1000, 16) == 1.75f && steps::particles_due(1.75f, 1000, 15) == 1.75f && steps::particles_due(0.0f, 1000, 0) == 0.0f);
     }
     // Destination texture stages select source UV sets independently of TEXn.

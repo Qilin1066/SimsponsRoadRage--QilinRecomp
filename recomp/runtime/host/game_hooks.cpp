@@ -125,6 +125,55 @@ void traffic_followed(rt::Context& c) {
     if (kept != after) set_f32(m, traffic_car + kTrafficSpeed, kept);
 }
 
+// What a car knocks over it keeps in a list of 25 (its object manager, +0x30)
+// while they move. Once a frame they are looked through (0x2BAD0), then
+// (0x2B020) each that has left the car's reach loses a fifth of its speed
+// along the ground and a tenth of its spin; one near something fixed does so
+// in the first too, once for each such thing. At 240 frames a second that was
+// four times as often, and a bin or a sign sent flying stopped four times as
+// soon. Both are thiscall; between them nothing else changes the speeds. The
+// first may also take up objects from those near the car (+0x1D0, 8 bytes each).
+constexpr uint32_t kKnocked = 0x30, kKnockedCount = 25, kNearCount = 0x38, kNear = 0x1D0, kNearMost = 100;
+constexpr uint32_t kObjectBody = 0x18, kBodySpeed = 0xB0, kBodyMomentum = 0xF4, kBodySpin = 0x100;
+struct Knocked {
+    uint32_t body;
+    std::array<float, 3> speed, spin;
+};
+std::vector<Knocked> knocked;
+
+std::array<float, 3> vector_at(const rt::Mem& m, uint32_t a) { return {f32(m, a), f32(m, a + 4), f32(m, a + 8)}; }
+
+void knocked_slowing(rt::Context& c) {
+    knocked.clear();
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, kGameStep, 0) >= car_steps::kShortestConsoleStep) return;
+    const auto add = [&](uint32_t object) {
+        const uint32_t body = object ? rt::ld32(m, object + kObjectBody, 0) : 0;
+        if (!body || std::ranges::contains(knocked, body, &Knocked::body)) return;
+        knocked.push_back({body, vector_at(m, body + kBodySpeed), vector_at(m, body + kBodySpin)});
+    };
+    const uint32_t list = rt::ld32(m, c.ecx + kKnocked, 0), near = std::min(rt::ld32(m, c.ecx + kNearCount, 0), kNearMost);
+    for (uint32_t i = 0; i < kKnockedCount; ++i) add(rt::ld32(m, list + 4 * i, 0));
+    for (uint32_t i = 0; i < near; ++i) add(rt::ld32(m, c.ecx + kNear + 8 * i, 0));
+}
+
+void knocked_slowed(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    const uint32_t step = rt::ld32(m, kGameStep, 0);
+    const auto scale = [&](uint32_t at, float by) { set_f32(m, at, f32(m, at) * by); };
+    for (const Knocked& k : knocked) {
+        const uint32_t along = std::abs(k.speed[0]) >= std::abs(k.speed[2]) ? 0 : 2;
+        const float speed = car_steps::slowed_too_much(k.speed[along], f32(m, k.body + kBodySpeed + 4 * along), step);
+        if (speed != 1.0f)
+            for (const uint32_t i : {0u, 2u}) scale(k.body + kBodySpeed + 4 * i, speed);
+        const uint32_t about = uint32_t(std::ranges::max_element(k.spin, {}, [](float v) { return std::abs(v); }) - k.spin.begin());
+        const float spin = car_steps::slowed_too_much(k.spin[about], f32(m, k.body + kBodySpin + 4 * about), step);
+        if (spin != 1.0f)
+            for (uint32_t i = 0; i < 3; ++i) scale(k.body + kBodySpin + 4 * i, spin), scale(k.body + kBodyMomentum + 4 * i, spin);  // which goes by the spin
+    }
+    knocked.clear();
+}
+
 // A skidding wheel's mark on the road (0x6BFD0, thiscall: the place, half its
 // width, how strong, which wheel's, the ground; once a frame a wheel) is a
 // ring of some 25 pieces, a new one for each frame the wheel moved 0.35: at
@@ -596,6 +645,8 @@ void after_return(Context& c, uint32_t fn) {
     static const uint32_t traffic_follow = host::find_build_address("traffic follow");
     if (fn == holiday_costume) return host::holiday_costume_found(c);
     if (fn == traffic_follow) return host::traffic_followed(c);
+    static const uint32_t knocked_slowed = host::find_build_address("knocked objects slowed");
+    if (fn == knocked_slowed) return host::knocked_slowed(c);
     if (fn == settings_reset || fn == settings_loaded) return host::language_set(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_end(c);
     trap(fn, "a function marked after_return that has no hook (host/game_hooks.cpp)");
@@ -686,6 +737,8 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == traffic_follow) return host::traffic_follow(c);
     static const uint32_t particle_emission = host::find_build_address("particle emission");
     if (fn == particle_emission) return host::particle_emission(c);
+    static const uint32_t knocked_objects = host::find_build_address("knocked objects");
+    if (fn == knocked_objects) return host::knocked_slowing(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
     if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
     if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock

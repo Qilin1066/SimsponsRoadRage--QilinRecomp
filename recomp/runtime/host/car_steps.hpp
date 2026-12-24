@@ -1,5 +1,5 @@
-// Road Rage's cars, traffic and particles: what their update applies once an update,
-// however short the update is, made to go by its length (game_hooks.cpp).
+// Road Rage's cars, knocked objects, traffic and particles: what their update
+// applies once an update, however short, made to go by its length (game_hooks.cpp).
 //
 // The game's loop steps up to 16 ms and a millisecond more (18 at the
 // console's rate), and the cars' physics divides that into updates of its own
@@ -33,6 +33,16 @@ inline float decay(float factor, float update) {
 inline float following(float before, float after, uint32_t step) {
     if (step >= kShortestConsoleStep || !(before > 0.0f) || !(after > 0.0f) || after >= before) return after;
     return before * std::pow(after / before, float(step) / 16.0f);
+}
+
+// Something the game slows once a frame, whatever the frame's length: `before`
+// and `after` are its value around that (a vector's largest part). What to
+// multiply it by, so that a frame of `step` ms slowed it by its share of a console frame's;
+// 1 on the console's frames, and for what wasn't slowed, or was stopped.
+inline float slowed_too_much(float before, float after, uint32_t step) {
+    if (step == 0 || step >= kShortestConsoleStep || before == 0.0f) return 1.0f;
+    const float left = after / before;
+    return left > 0.0f && left < 1.0f ? std::pow(left, float(step) / 16.0f) / left : 1.0f;
 }
 
 // Whether a skidding wheel's mark may get its next piece in this frame of
