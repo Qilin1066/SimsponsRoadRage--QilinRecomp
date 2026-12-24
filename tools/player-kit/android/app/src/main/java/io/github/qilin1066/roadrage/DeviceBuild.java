@@ -3,6 +3,7 @@ package io.github.qilin1066.roadrage;
 import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.RandomAccessFile;
 import java.math.BigInteger;
 import java.nio.channels.FileChannel;
@@ -127,6 +128,7 @@ final class DeviceBuild {
         clearTree(kit);
         try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(device.openKit()))) {
             for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Stopped.");
                 Path output = kit.resolve(entry.getName()).normalize();
                 if (!output.startsWith(kit) || output.equals(marker) || output.equals(kit))
                     throw new IOException("Invalid path in the compiler kit");
@@ -247,6 +249,11 @@ final class DeviceBuild {
         if (free > 0 && bytes > free)
             throw new IOException(what + " " + megabytes(bytes) + " of free space on this device, and " + megabytes(free) + " are free. "
                 + "Free some, then try again. Removing a game you added here (its saves stay) frees its space.");
+        try {
+            device.makeRoom(folder, bytes);
+        } catch (IOException | RuntimeException e) {
+            device.warn("Android didn't make room", e);  // the copy itself says if the device fills
+        }
     }
 
     private static String megabytes(long bytes) { return ((bytes + (1 << 20) - 1) >> 20) + " MB"; }
