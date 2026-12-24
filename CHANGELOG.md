@@ -91,6 +91,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Shadows and decals laid on a surface can no longer drop behind it for a frame.
 - FSR 3 and frame generation turn themselves off, and the log says why, on graphics hardware that can't run all of their passes.
 - Hit & Run at high frame rates: the jumping cars cheat no longer throws cars far higher than on the console, cameras on a rail catch up at the right speed, and traffic no longer answers your horn too eagerly.
+- Road Rage at high frame rates: posts and signs that lean over slowly no longer almost stop on their way down, knocked objects come to rest when the console's do, and the arrow turns to its aim at the console's pace.
 - Road Rage: signs, bins, lamp posts and cars you knock away slide and tumble as far at high frame rates as on the console. At 240 they stopped about four times as soon.
 - **RecompLauncher** shows a whole disc image that matches Redump's record as verified, for every game, and knows all the games' saves for its backups and cloud saves.
 - **Android app**: it says when a game stops by itself and what to do, and when a copy or build is done, also by a notification. It counts the space Android can free, reads folders and files kept online more reliably, keeps clear of the clock and buttons on Android 15, has an icon, works better with TalkBack and builds Crash Tag Team Racing and Scarface faster. A backup of a game you never saved in can't replace your saves. Not yet tried on a real device.
