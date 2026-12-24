@@ -10,7 +10,9 @@
 // on B or the left, the handbrake on X, Y to get in and out, and the camera on the
 // right stick. So: the left stick, the four face buttons and the triggers
 // large under the thumbs; White, Black and the D-pad smaller beside them;
-// Start, Back and the settings small at the top, away from the thumbs.
+// Start, Back and the settings small at the top, away from the thumbs. The
+// right stick's click (one of Hit & Run's camera controls) is a tap on the
+// camera's side; the left's isn't there: it does what White does.
 #pragma once
 
 #include <algorithm>
@@ -102,6 +104,8 @@ public:
         bool operator==(const Stick&) const = default;
     };
     static constexpr uint64_t kSettingsShownMs = 4000;
+    static constexpr uint64_t kTapMs = 250;     // a finger down no longer than this, and still, is a tap
+    static constexpr uint64_t kClickMs = 100;   // how long a tap holds the stick's click: several of a game's reads
 
     void place(const TouchLayout& layout) { layout_ = layout; }
     const TouchLayout& layout() const { return layout_; }
@@ -111,6 +115,7 @@ public:
     void update(Mode mode, bool touch_device, bool controller, uint64_t now) {
         mode_ = mode, touch_device_ = touch_device, controller_ = controller;
         if (mode != Mode::Auto || controller || !touch_device) touched_ = false;
+        if (now >= click_until_) click_until_ = 0;
         const Show was = show_;
         if (mode == Mode::Always || touched_) show_ = Show::All;
         else show_ = touch_device && now < settings_until_ ? Show::SettingsOnly : Show::None;
@@ -124,7 +129,7 @@ public:
     // settings button alone for a moment, so the menu is never out of reach
     // (some phones list a controller that isn't one).
     void down(uint64_t id, float x, float y, uint64_t now) {
-        up(id, false);
+        up(id, false, now);
         if (show_ != Show::All) {
             const bool on_settings = show_ == Show::SettingsOnly && within(TouchKey::Settings, x, y, 14);
             if (!touch_device_) return;
@@ -132,7 +137,7 @@ public:
             else settings_until_ = now + kSettingsShownMs, show_ = Show::SettingsOnly;
             if (!on_settings) return;
         }
-        Finger f{id, Use::None, TouchKey::Count, x, y, x, y};
+        Finger f{id, Use::None, TouchKey::Count, x, y, x, y, now, true};
         for (const TouchKey k : {TouchKey::Settings, TouchKey::Back, TouchKey::Start})
             if (within(k, x, y, 8)) f.use = Use::Alone, f.key = k;
         if (f.use == Use::None && show_ == Show::All) {
@@ -155,19 +160,23 @@ public:
             // Past the stick's edge its middle comes along, so turning back
             // answers at once however far the thumb has wandered.
             const float dx = x - f.from_x, dy = y - f.from_y, length = std::hypot(dx, dy), reach = travel(f.use);
+            if (length > 8 * layout_.unit) f.still = false;
             if (length > reach) f.from_x = x - dx / length * reach, f.from_y = y - dy / length * reach;
         }
     }
     // `lifted`: by the player. Not lifted, it was cancelled (the system took
     // it for a gesture of its own): the settings button isn't pressed.
-    void up(uint64_t id, bool lifted) {
-        for (const Finger& f : fingers_)
-            if (f.id == id && lifted && f.key == TouchKey::Settings && within(f.key, f.x, f.y, 14)) settings_ = true;
+    void up(uint64_t id, bool lifted, uint64_t now) {
+        for (const Finger& f : fingers_) {
+            if (f.id != id || !lifted) continue;
+            if (f.key == TouchKey::Settings && within(f.key, f.x, f.y, 14)) settings_ = true;
+            if (f.use == Use::Look && f.still && now - f.since <= kTapMs && !beside_button(f.x, f.y)) click_until_ = now + kClickMs;
+        }
         std::erase_if(fingers_, [&](const Finger& f) { return f.id == id; });
     }
     // Everything let go: the app left, the menu open. A finger still down is
     // nobody's until it comes down again.
-    void release() { fingers_.clear(); }
+    void release() { fingers_.clear(), click_until_ = 0; }
     // The settings button was pressed since the last call.
     bool take_settings() {
         const bool was = settings_;
@@ -208,6 +217,7 @@ public:
         s.buttons = pad();
         if (held(TouchKey::Start)) s.buttons |= kPadStart;
         if (held(TouchKey::Back)) s.buttons |= kPadBack;
+        if (click_until_) s.buttons |= kPadRightThumb;
         constexpr std::array<std::pair<TouchKey, PadAnalog>, 8> analog = {{{TouchKey::A, kPadA}, {TouchKey::B, kPadB},
             {TouchKey::X, kPadX}, {TouchKey::Y, kPadY}, {TouchKey::Black, kPadBlack}, {TouchKey::White, kPadWhite},
             {TouchKey::LeftTrigger, kPadLeftTrigger}, {TouchKey::RightTrigger, kPadRightTrigger}}};
@@ -224,12 +234,22 @@ private:
         Use use;
         TouchKey key;
         float x, y, from_x, from_y;
+        uint64_t since;  // when it landed
+        bool still;      // it hasn't moved since, but for a thumb's own trembling
     };
 
     float travel(Use use) const { return use == Use::Stick ? layout_.stick.w : layout_.look.w; }
     bool within(TouchKey k, float x, float y, float slack) const {
         const TouchSpot& s = layout_.at(k);
         return std::fabs(x - s.x) <= s.w + slack * layout_.unit && std::fabs(y - s.y) <= s.h + slack * layout_.unit;
+    }
+    // A tap here was more likely meant for a button it just missed.
+    bool beside_button(float x, float y) const {
+        constexpr float kMiss = 24;
+        if (std::hypot(x - layout_.face.x, y - layout_.face.y) <= layout_.face.w + kMiss * layout_.unit) return true;
+        for (size_t k = 0; k < kTouchKeys; ++k)
+            if (within(TouchKey(k), x, y, kMiss)) return true;
+        return false;
     }
     // The buttons a finger that slides over them presses there. Each reaches
     // a little past its edge, so a thumb between two presses both (the gas
@@ -271,7 +291,7 @@ private:
     Mode mode_ = Mode::Auto;
     Show show_ = Show::None;
     bool touch_device_ = false, controller_ = false, touched_ = false, settings_ = false;
-    uint64_t settings_until_ = 0;
+    uint64_t settings_until_ = 0, click_until_ = 0;
 };
 
 }  // namespace qilin::platform

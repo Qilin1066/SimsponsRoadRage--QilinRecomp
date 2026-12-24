@@ -236,7 +236,7 @@ void touch_fingers() {
             PadState want;
             want.analog[a] = 255;
             CHECK(t.state() == want);
-            t.up(1, true);
+            t.up(1, true, 0);
             CHECK(t.state() == PadState{});
         }
         TouchControls t;
@@ -245,7 +245,7 @@ void touch_fingers() {
         CHECK(t.state().buttons == kPadStart);
         t.move(1, l.at(TouchKey::Back).x, l.at(TouchKey::Back).y);  // Start doesn't slide onto Back
         CHECK(t.state() == PadState{});
-        t.up(1, true);
+        t.up(1, true, 0);
         on(t, 1, TouchKey::Back);
         CHECK(t.state().buttons == kPadBack);
     }
@@ -269,7 +269,7 @@ void touch_fingers() {
         CHECK(std::ranges::count(t.state().analog, 255) == 1);
         t.move(2, b.x, b.y);  // and back on
         CHECK(t.state().analog[kPadB] == 255 && t.state().thumbs[0] == 32767);
-        t.up(2, false);  // cancelled
+        t.up(2, false, 0);  // cancelled
         CHECK(t.state().analog[kPadB] == 0 && t.state().analog[kPadLeftTrigger] == 255);
         t.release();
         CHECK(t.state() == PadState{});
@@ -295,6 +295,37 @@ void touch_fingers() {
         t.down(3, 500, 150, 0);
         t.move(3, 500 - 2 * l.look.w, 150);
         CHECK(t.state().thumbs[2] == -32767 && t.state().thumbs[3] == 0);
+    }
+    {  // The camera stick's click: a short tap on its side, held long enough for a game to read.
+        const float x = l.look.x, y = l.look.y;
+        const auto tap = [&](float at_x, float at_y, float moved, uint64_t ms, bool lifted) {
+            TouchControls t;
+            ready(t);
+            t.down(1, at_x, at_y, 1000);
+            CHECK(t.state().buttons == 0);
+            t.move(1, at_x + moved, at_y);
+            t.move(1, at_x, at_y);
+            t.up(1, lifted, 1000 + ms);
+            const bool clicked = t.state() == [] { PadState s; s.buttons = kPadRightThumb; return s; }();
+            t.update(Mode::Always, true, false, 1000 + ms + TouchControls::kClickMs - 1);
+            CHECK((t.state().buttons == kPadRightThumb) == clicked);
+            t.update(Mode::Always, true, false, 1000 + ms + TouchControls::kClickMs);
+            CHECK(t.state() == PadState{});
+            return clicked;
+        };
+        CHECK(tap(x, y, 0, 80, true) && tap(x, y, 4, TouchControls::kTapMs, true));
+        CHECK(!tap(x, y, 0, TouchControls::kTapMs + 1, true));  // held: the camera's rest
+        CHECK(!tap(x, y, 20, 80, true));                        // a flick of the camera
+        CHECK(!tap(x, y, 0, 80, false));                        // cancelled
+        CHECK(!tap(120, 300, 0, 80, true));                     // the steering's side
+        const auto& white = l.at(TouchKey::White);
+        CHECK(!tap(white.x - white.w - 15, white.y, 0, 80, true));  // White, just missed
+        TouchControls t;
+        ready(t);
+        t.down(1, x, y, 0);
+        t.up(1, true, 50);
+        t.release();  // the menu opened
+        CHECK(t.state() == PadState{});
     }
     {  // The D-pad: eight ways, and none in the middle.
         TouchControls t;
@@ -324,7 +355,7 @@ void touch_fingers() {
         CHECK(t.show() == Show::None);
         on(t, 1, TouchKey::A);
         CHECK(t.show() == Show::All && t.state() == PadState{});
-        t.up(1, true);
+        t.up(1, true, 0);
         t.update(Mode::Auto, true, false, 60000);
         CHECK(t.show() == Show::All);
         on(t, 1, TouchKey::A);
@@ -339,7 +370,7 @@ void touch_fingers() {
         CHECK(t.state() == PadState{} && !t.take_settings());
         t.down(4, l.at(TouchKey::Settings).x, l.at(TouchKey::Settings).y, 62000);
         CHECK(!t.take_settings());
-        t.up(4, true);
+        t.up(4, true, 0);
         CHECK(t.take_settings() && !t.take_settings());
         t.update(Mode::Auto, true, true, 70000);
         CHECK(t.show() == Show::None);
@@ -357,17 +388,17 @@ void touch_fingers() {
         for (const Mode mode : {Mode::Auto, Mode::Off}) {
             t.update(mode, false, false, 1000);
             on(t, 1, TouchKey::Settings);
-            t.up(1, true);
+            t.up(1, true, 0);
             CHECK(t.show() == Show::None && !t.take_settings());
         }
         t.update(Mode::Always, false, true, 2000);
         CHECK(t.show() == Show::All);
         on(t, 1, TouchKey::Settings);
         t.move(1, 300, 300);  // off it before it is let go
-        t.up(1, true);
+        t.up(1, true, 0);
         CHECK(!t.take_settings());
         on(t, 1, TouchKey::Settings);
-        t.up(1, false);  // cancelled
+        t.up(1, false, 0);  // cancelled
         CHECK(!t.take_settings());
     }
 }

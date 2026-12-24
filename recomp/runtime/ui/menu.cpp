@@ -529,7 +529,7 @@ bool Menu::finger(const SDL_Event& e) {
     } else if (e.type == SDL_EVENT_FINGER_MOTION) {
         touch_.move(id, x, y);
     } else {
-        touch_.up(id, e.type == SDL_EVENT_FINGER_UP);
+        touch_.up(id, e.type == SDL_EVENT_FINGER_UP, now);
     }
     if (touch_.take_settings()) toggle();
     else input_->set_touch(touch_.state());

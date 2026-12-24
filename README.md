@@ -79,7 +79,7 @@ In F1, tick **Original** to compare the original picture with your current displ
 ### Play
 
 - **Controllers** — any controller SDL3 knows (Xbox, PlayStation, Switch and others), up to four, with rumble (its strength set, and tried, in the menu) and a stick dead zone and sensitivity of your choice; Windows' XInput is read directly when SDL sees none, for the game and the settings menu alike.
-- **Touch** — on a phone or tablet with no controller connected, touch the screen for a controller drawn on it: steer wherever your left thumb lands, look round with the right, and slide between buttons. Size, strength, a left-handed layout and turning them off are in the menu, which works by touch too. On a computer with a touch screen, set them to **Always**.
+- **Touch** — on a phone or tablet with no controller connected, touch the screen for a controller drawn on it: steer wherever your left thumb lands, look round with the right (a tap there clicks that stick), and slide between buttons. Size, strength, a left-handed layout and turning them off are in the menu, which works by touch too. On a computer with a touch screen, set them to **Always**.
 - **Keyboard** — plays controller 1, with keys rebound in the menu; or player 2, 3 or 4, so two people can play with one controller and the keyboard.
 - **Pause by itself** — if you turn it on in the menu, the game pauses when you leave its window or controller 1 is unplugged.
 - **Screenshots** — F12 saves the picture as a PNG in `screenshots/` in the data folder, as the window shows it.
