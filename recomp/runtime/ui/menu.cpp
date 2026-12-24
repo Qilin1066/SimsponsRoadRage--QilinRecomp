@@ -711,6 +711,7 @@ void Menu::tick() {
         if (input_) input_->set_touch({});
     }
     const bool touch = (!open_ || peek_) && touch_.show() != platform::TouchControls::Show::None;
+    if (touch && touch_.show() == platform::TouchControls::Show::All) hint_until_ = 0;  // (it has done its work, and lay over the buttons)
     const bool hint = !open_ && (now < hint_until_ || now < banner_until_);
     const bool counter = !open_ && s_.performance_overlay;
     if (!open_ && !hint && !counter && !touch) {
