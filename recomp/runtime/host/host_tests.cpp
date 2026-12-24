@@ -284,6 +284,25 @@ int main(int argc, char** argv) {
         CHECK(std::fabs(bob(240) / bob(60) - 1.0) < 0.1);
         CHECK(steps::way_missing(15) == 0.0f && steps::way_missing(17) == 0.0f && steps::way_missing(0) == 0.0f && std::fabs(steps::way_missing(4) - 3.1708f) < 1e-3f);
         CHECK(steps::mark_due(100, 85, 15) && steps::mark_due(100, 100, 16) && steps::mark_due(4, 90000, 4) && !steps::mark_due(100, 92, 8));
+        // An emitter by the game's own rule (past 1 the sum is emitted, rounded,
+        // and the rest dropped) gives as many particles whatever the frame rate.
+        const auto emitted = [](float rate, int hz) {
+            float sum = 0.0f;
+            int particles = 0;
+            for (int i = 1, before = 0; i <= 10 * hz; ++i) {
+                const int now = int(int64_t(i) * 1000 / hz), step = now - before;
+                before = now;
+                sum += steps::particles_due(rate * float(step) / 1000.0f, uint32_t(now), uint32_t(step));
+                if (sum > 1.0f) particles += int(std::lround(sum)), sum = 0.0f;
+            }
+            return float(particles) / 10.0f;
+        };
+        for (const int hz : {72, 90, 120, 144, 240, 480}) {
+            CHECK(std::fabs(emitted(105.0f, hz) - 120.0f) < 2.0f);
+            CHECK(std::fabs(emitted(375.0f, hz) - 360.0f) < 6.0f);
+            CHECK(std::fabs(emitted(20.0f, hz) - 15.0f) < 6.0f);
+        }
+        CHECK(steps::particles_due(1.75f, 1000, 16) == 1.75f && steps::particles_due(1.75f, 1000, 15) == 1.75f && steps::particles_due(0.0f, 1000, 0) == 0.0f);
     }
     // Destination texture stages select source UV sets independently of TEXn.
     {
