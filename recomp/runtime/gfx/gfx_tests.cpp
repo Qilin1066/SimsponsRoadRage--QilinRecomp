@@ -1777,6 +1777,21 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         CHECK(r->counts().picture_images == 0 && r->read_shown(cfg.width * 2, cfg.height * 2).rgba == plain.rgba);
         r->set_picture(smoothed);
         CHECK(r->read_shown(cfg.width * 2, cfg.height * 2).rgba == with.rgba);
+        // Stripes down the whole picture are sharpened as much in its top and
+        // bottom rows as in the middle: nothing is read from beyond its edge.
+        r->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, grey, 1.0f, 0);
+        const float dark[4] = {0.3f, 0.3f, 0.3f, 1};
+        std::vector<gfx::Rect> stripes;
+        for (uint32_t x = 0; x + 4 <= cfg.width; x += 8) stripes.push_back({int32_t(x), 0, 4, cfg.height});
+        r->clear(stripes.data(), uint32_t(stripes.size()), gfx::kClearColor, dark, 1.0f, 0);
+        r->end_scene({});
+        r->present(true);
+        gfx::Picture sharpened;
+        sharpened.fsr = true, sharpened.sharpness = 1.0f;
+        r->set_picture(sharpened);
+        const gfx::Image striped = r->read_shown(cfg.width * 2, cfg.height * 2);
+        const auto row = [&](uint32_t y) { return std::vector<uint8_t>(striped.rgba.begin() + y * striped.width * 4, striped.rgba.begin() + (y + 1) * striped.width * 4); };
+        CHECK(row(0) == row(striped.height / 2) && row(striped.height - 1) == row(striped.height / 2));
         gfx::Picture upscaled;
         upscaled.fsr3 = true, upscaled.fsr3_ratio = 2.0f;
         for (const bool on : {true, false, true, false}) {
