@@ -506,6 +506,7 @@ endif()
 if(Python3_Interpreter_FOUND)
     add_test(NAME qilin_shell_syntax_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/shell_syntax_test.py)
     set_tests_properties(qilin_shell_syntax_test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME qilin_shader_build_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/shader_build_test.py)
     # What RecompLauncher reads: every game with its disc, its known dump and its saves.
     add_test(NAME qilin_recomplauncher_json_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/recomplauncher_json_test.py)
 endif()
