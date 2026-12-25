@@ -11,6 +11,15 @@ namespace qilin {
 inline std::filesystem::path native_path(std::string_view text) {
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
 }
+// The path without "." and "..", except one in Windows' form without the length limit (\\?\C:\...), as the launcher
+// names a folder very deep in others: that stays as it is. libc++, which the downloads are built with, takes its
+// beginning for another drive's name and drops it, and "C:folder" is not the same place.
+inline std::filesystem::path normal_path(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    if (path.native().starts_with(L"\\\\?\\")) return path;
+#endif
+    return path.lexically_normal();
+}
 inline std::string utf8_path(const std::filesystem::path& path) {
     const auto text = path.u8string();
     return {text.begin(), text.end()};
@@ -33,7 +42,7 @@ inline std::FILE* open_file(const std::filesystem::path& path, const char* mode)
 // for want of one. Shorter paths, and other systems', stay as they are.
 inline std::filesystem::path long_folder(const std::filesystem::path& folder) {
 #if defined(_WIN32)
-    const std::wstring text = folder.lexically_normal().make_preferred().native();
+    const std::wstring text = normal_path(folder).make_preferred().native();
     if (text.size() < 100 || !folder.is_absolute() || text.starts_with(L"\\\\?\\") || text.starts_with(L"\\\\.\\")) return folder;
     if (text.starts_with(L"\\\\")) return std::filesystem::path(L"\\\\?\\UNC" + text.substr(1));
     return std::filesystem::path(L"\\\\?\\" + text);

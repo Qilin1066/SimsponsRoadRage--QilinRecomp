@@ -541,8 +541,16 @@ std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const 
     fs::create_directories(root, ec);
     if (ec) return std::unexpected(path_error("cannot create", root, ec));
     if (const auto status = extraction_status(root); !status) return std::unexpected(status.error());
-    const fs::path output_root = fs::canonical(root, ec);
+    fs::path output_root = fs::canonical(root, ec);
     if (ec) return std::unexpected(path_error("cannot open", root, ec));
+#if defined(_WIN32)
+    // Given as \\?\C:\... (the launcher does so for a folder deep inside others), whose files may
+    // lie past Windows' 260 characters: canonical can take that off, and it is put back.
+    const bool any_length = root.native().starts_with(L"\\\\?\\");
+    if (any_length && !output_root.native().starts_with(L"\\\\?\\"))
+        output_root = output_root.native().starts_with(L"\\\\") ? fs::path(L"\\\\?\\UNC\\" + output_root.native().substr(2))
+                                                              : fs::path(L"\\\\?\\" + output_root.native());
+#endif
     // The root's default.xbe last (xiso.hpp).
     std::ranges::stable_partition(entries, [](const Entry& e) { return !same_name(e.file->path, "default.xbe"); });
     // Before anything is written: names Windows can't make in that folder,
@@ -551,7 +559,7 @@ std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const 
     for (const auto& [file, relative] : entries) {
         const fs::path dest = output_root / relative;
 #if defined(_WIN32)
-        if (dest.native().size() >= (file->directory ? MAX_PATH - 12 : MAX_PATH))
+        if (!any_length && dest.native().size() >= (file->directory ? MAX_PATH - 12 : MAX_PATH))
             return std::unexpected("the path would be too long for Windows (" + utf8_path(dest) + "): choose a folder with a shorter path");
 #endif
         if (file->directory) continue;

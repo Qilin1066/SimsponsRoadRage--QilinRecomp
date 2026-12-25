@@ -33,6 +33,7 @@
 #include "json.hpp"
 #include "game.hpp"
 #include "game_file.hpp"
+#include "held_save.hpp"
 #include "path.hpp"
 #include "lifter.hpp"
 #include "sha256.hpp"
@@ -1000,6 +1001,62 @@ void test_xiso() {
         std::memcpy(&img[33 * 2048 + 64 + 14], "../a.dat ", 9);
         CHECK(!Xiso::open(reader(img), img.size()));
     }
+}
+
+// A disc image taken apart into a folder so deep that its files lie past Windows' 260
+// characters, and read back from there. The launcher gives such a folder as \\?\C:\...
+void test_deep_folder() {
+    namespace fs = std::filesystem;
+    fs::path top = fs::absolute(fs::temp_directory_path() / "roadrage-deep");
+#if defined(_WIN32)
+    top = fs::path(L"\\\\?\\" + top.make_preferred().native());
+#endif
+    std::error_code ec;
+    fs::remove_all(top, ec);
+    fs::create_directories(top, ec);
+    const auto image = make_disc_with(make_xbe(), {"audio"});
+    std::ofstream(top / "disc.iso", std::ios::binary).write(reinterpret_cast<const char*>(image.data()), std::streamsize(image.size()));
+    auto iso = Xiso::open(utf8_path(top / "disc.iso"));
+    CHECK(iso.has_value());
+    if (!iso) return;
+    const fs::path folder = top / std::string(100, 'a') / std::string(100, 'b') / std::string(60, 'c');
+    // Twice: the second time over the files of the first.
+    for (int run = 0; run < 2; ++run) {
+        const auto done = extract_xiso(*iso, top / "disc.iso", folder, "");
+        if (!done) std::println(stderr, "deep folder: {}", done.error());
+        CHECK(done && done->files == 2 && done->bytes == make_xbe().size() + 3);
+    }
+    std::ifstream track(folder / "audio" / "Track01.wma", std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(track), {}) == "wma");
+    track.close();
+    const auto xbe = load_game_executable(utf8_path(folder));
+    CHECK(xbe && *xbe == make_xbe());
+    CHECK(identify(folder, "").id == identify_xbe(make_xbe(), "").id);  // (which game the test's file is)
+    CHECK(normal_path(folder) == folder);
+    CHECK(long_folder(folder) == folder && long_folder(folder / "audio") == folder / "audio");
+    // A folder inside it chosen by mistake: the one to choose is named, in the same form.
+    CHECK(identify(folder / "audio", "").message.contains("choose that folder, " + utf8_path(folder)));
+#if defined(_WIN32)
+    // A save there that another program holds is seen to be held.
+    {
+        const fs::path save = folder / "save.dat";
+        std::ofstream(save, std::ios::binary) << "save";
+        std::FILE* held = _wfsopen(save.c_str(), L"rb", _SH_DENYRW);
+        CHECK(held && qilin::saves::held_by_another(save));
+        if (held) std::fclose(held);
+        CHECK(!qilin::saves::held_by_another(save));
+    }
+    // A folder given without the \\?\ whose files would lie past the limit: still refused before
+    // anything is written, with what to do.
+    const std::wstring usual = top.native().substr(4);
+    if (usual.size() < 240) {
+        const auto plain = extract_xiso(*iso, top / "disc.iso", fs::path(usual) / std::string(245 - usual.size() - 1, 'p'), "");
+        CHECK(!plain && plain.error().contains("choose a folder with a shorter path"));
+    }
+#endif
+    iso = std::unexpected(std::string());  // (it holds the image open)
+    fs::remove_all(top, ec);
+    CHECK(!fs::exists(top, ec));
 }
 
 }  // namespace
@@ -2433,6 +2490,7 @@ int main(int argc, char** argv) {
 
     // ---------------------------------------------------------------- disc image
     test_xiso();
+    test_deep_folder();
     test_input_hardening();
     test_mmx();
     test_identify();

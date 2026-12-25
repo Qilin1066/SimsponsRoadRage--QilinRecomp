@@ -192,7 +192,7 @@ Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<c
         return answer(2, std::format("{} {}", holds, kExtract));
     }
     // A folder of the extracted disc (its art, say): the one above is the disc's.
-    if (const fs::path whole = fs::absolute(folder, ec).lexically_normal(); !ec) {
+    if (const fs::path whole = normal_path(fs::absolute(folder, ec)); !ec) {
         const fs::path above = (whole.has_filename() ? whole : whole.parent_path()).parent_path();
         const auto xbe = above.empty() || above == whole ? std::expected<fs::path, std::string>{} : find_extracted_xbe(above);
         if (xbe && !xbe->empty())
