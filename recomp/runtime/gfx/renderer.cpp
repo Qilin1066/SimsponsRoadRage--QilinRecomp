@@ -2474,6 +2474,7 @@ void VulkanRenderer::start_saver() {
     saver_.stop = false;
     try {
         saver_.worker = std::thread([this] {
+            if (config_.background_thread) config_.background_thread();
             std::unique_lock<std::mutex> hold(saver_.lock);
             for (;;) {
                 saver_.wake.wait(hold, [&] { return saver_.stop || saver_.wanted; });
@@ -4223,7 +4224,7 @@ void VulkanRenderer::draw_object_motion(Target& depth) {
     color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     ds.imageView = depth.view;
     ds.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    ds.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ds.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ds.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ds.storeOp = VK_ATTACHMENT_STORE_OP_NONE;  // only tested against (object_motion_pipeline)
     VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
     info.renderArea = {{0, 0}, {scene_.width, scene_.height}};
     info.layerCount = 1;

@@ -60,6 +60,10 @@ void precise_wait_until(Clock::time_point t);
 // with a build beside it, its game thread waited in the window's message
 // pump for up to 1.6 s). Nothing elsewhere. In precise_wait.cpp.
 void run_above_background();
+// The calling thread's work can wait, but holds what others may want
+// meanwhile (a graphics driver's locks): a little behind the game's threads,
+// never so far that it stands still with one. In precise_wait.cpp.
+void run_behind();
 
 // Runs `work` (a file's read on the host) with the calling guest thread off
 // the processor, as a thread waiting for the console's disc is: the others run

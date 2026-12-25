@@ -189,6 +189,22 @@ int real_time_tests() {
     CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 0, 0, 0x12340000, 0, 0, 0, 0}) == 0);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     CHECK(ran == 0);  // one processor, and this thread has it
+#if defined(_WIN32)
+    // The clock's thread sleeps between its looks, a millisecond apart: with
+    // the C++ library's own timed wait it kept a core of the computer busy
+    // (fine_condition.hpp).
+    const auto worked = [] {
+        FILETIME made, gone, kernel, user;
+        GetProcessTimes(GetCurrentProcess(), &made, &gone, &kernel, &user);
+        const auto ms = [](FILETIME t) { return ((int64_t(t.dwHighDateTime) << 32) | int64_t(t.dwLowDateTime)) / 10000; };
+        return ms(kernel) + ms(user);
+    };
+    const int64_t before = worked();
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    const int64_t busy = worked() - before;
+    if (busy > 300) std::printf("the clock's thread worked %lld ms in a second\n", static_cast<long long>(busy));
+    CHECK(busy <= 300);
+#endif
     int seen = -1;
     host::sched::off_processor([&] {
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);

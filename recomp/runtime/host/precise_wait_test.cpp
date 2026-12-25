@@ -27,6 +27,14 @@ int main() {
         return 1;
     }
 #endif
+#ifdef _WIN32
+    int behind = 0;
+    std::thread([&] {
+        qilin::host::sched::run_behind();
+        behind = GetThreadPriority(GetCurrentThread());
+    }).join();
+    if (behind != THREAD_PRIORITY_BELOW_NORMAL || GetThreadPriority(GetCurrentThread()) != THREAD_PRIORITY_NORMAL) return 1;
+#endif
     const auto deadline = Clock::now() + 5ms;
     precise_wait_until(deadline);
     if (Clock::now() < deadline) return 1;

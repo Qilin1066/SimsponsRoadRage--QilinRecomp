@@ -36,6 +36,9 @@ struct Config {
     // Where compiled pipelines are kept between runs (Vulkan's pipeline
     // cache, saved as the driver gives it); empty for none.
     std::string pipeline_cache;
+    // Called on the thread that writes it (megabytes, hashed first), to have
+    // it run behind the others; null: as any other.
+    void (*background_thread)() = nullptr;
     // The texture descriptor sets: kept for up to half this many combinations
     // of textures and samplers, made in pools of an eighth of it (16 to
     // 1024); small for the tests, so the map is emptied and its sets reused.

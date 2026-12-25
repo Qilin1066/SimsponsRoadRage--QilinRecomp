@@ -1354,6 +1354,7 @@ void create_device(rt::Context& c) {
     gc.quincunx_resolve = gc.packed_2x_back_buffer && multisample == 0x1121;
     gc.gpu = d->config.gpu;
     gc.pipeline_cache = d->config.pipeline_cache;
+    gc.background_thread = host::sched::run_behind;
     if (d->config.settings) gc.card = d->config.settings->graphics_card;
     // Hit & Run draws with these from its first 3D scene on. Three of them
     // were made in that scene's first frame, which took 78 to 142 ms.

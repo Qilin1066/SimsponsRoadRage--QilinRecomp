@@ -15,7 +15,15 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread/qos.h>
+#else
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
+#if defined(_WIN32)
 namespace {
 struct WaitTimer {
     HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
@@ -80,6 +88,16 @@ void run_above_background() {
     if (e && std::strcmp(e, "normal") == 0) return;
     if (!SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
         qilin::log_error("qilin: the process's priority stays normal (error %lu)\n", (unsigned long)GetLastError());
+#endif
+}
+
+void run_behind() {
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
+#else
+    setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), 4);  // (Linux: this thread's alone)
 #endif
 }
 
