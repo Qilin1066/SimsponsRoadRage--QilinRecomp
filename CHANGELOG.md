@@ -5,6 +5,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 - Sound on a headset whose microphone is in use (Bluetooth "hands-free", as during a call) and on other devices with a low sample rate no longer has a harsh hiss and whistling in the treble. Every other device plays exactly what it did.
+- Android: a phone whose battery ends, or that restarts, just after the game was built or copied no longer leaves half a game that counts as ready and ends as it starts. The app sees that it isn't whole and offers to build it.
+- Android: a build goes on by itself when Android ends one of its programs because memory is short: the program is started again up to two more times. After that the app says that memory ran out.
+- Android: a build that was cut off while the compiler's files were still being unpacked is told of too when you next open the app.
+- Windows: a message about saves another program has in use names every one of them, and a save deep inside folders is waited for too.
 
 ## [0.8.1] - 2026-12-25
 

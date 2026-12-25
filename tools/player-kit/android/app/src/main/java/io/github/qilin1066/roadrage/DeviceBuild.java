@@ -87,12 +87,32 @@ final class DeviceBuild {
         Files.write(file, contents.getBytes(StandardCharsets.UTF_8));
     }
 
+    // On the storage itself, not only in memory: a phone whose battery ends then still has it.
+    private static void toStorage(Path file) throws IOException {
+        try (FileChannel written = FileChannel.open(file, StandardOpenOption.WRITE)) {
+            written.force(true);
+        }
+    }
+
+    // Everything in a copy of the game.
+    private static void allToStorage(Path root) throws IOException {
+        List<Path> files;
+        try (Stream<Path> all = Files.walk(root)) {
+            files = all.filter(Files::isRegularFile).collect(Collectors.toList());
+        }
+        for (Path file : files) toStorage(file);
+    }
+
+    // What `complete` says: what the library was made from, and its size. One cut short (the battery ended just after
+    // the build) counted as built, and the game ended as it started.
+    private static String receipt(String input, File library) { return input + ":" + library.length(); }
+
     // The game's disc is here, and it was built from that disc by this version of the app.
     static boolean ready(Device device, Game game) {
         try {
             File built = library(device, game);
             return imported(device, game) && built.isFile() && built.length() > 0 &&
-                   readText(game.work(device.recompile).resolve("complete")).equals(inputId(device, game));
+                   readText(game.work(device.recompile).resolve("complete")).equals(receipt(inputId(device, game), built));
         } catch (IOException e) {
             return false;
         }
@@ -190,6 +210,33 @@ final class DeviceBuild {
         }
     }
 
+    private interface Before { void run() throws IOException; }
+
+    private static final int PAUSE = Integer.getInteger("qilin.pause", 5000);  // (shorter in tools/tests/android)
+
+    // `run` for a step a build can't do without: one Android ended is started again a little later, twice at most.
+    // `before` clears what the one before had begun to write.
+    private static void runAgain(Device device, Path directory, String stage, List<String> args, Before before)
+            throws IOException, InterruptedException {
+        for (int left = 2;; --left) {
+            before.run();
+            try {
+                run(device, directory, stage, args);
+                return;
+            } catch (KilledException e) {
+                if (left == 0) throw e;
+                Files.write(device.log().toPath(), (stage + ": ended by Android; again\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.APPEND);
+                Thread.sleep(PAUSE);
+            }
+        }
+    }
+
+    // An empty folder for a program to write to.
+    private static void emptyFolder(Path folder) throws IOException {
+        clearTree(folder);
+        Files.createDirectories(folder);
+    }
+
     private static String logTail(Device device) {
         try (RandomAccessFile file = new RandomAccessFile(device.log(), "r")) {
             byte[] end = new byte[(int) Math.min(file.length(), 16384)];
@@ -202,9 +249,10 @@ final class DeviceBuild {
     }
 
     // The recompiler, with what it said as the error, not only "failed (1). See the build log."
-    private static void runQilin(Device device, Path directory, String stage, String... args) throws IOException, InterruptedException {
+    private static void runQilin(Device device, Path directory, String stage, Before before, String... args)
+            throws IOException, InterruptedException {
         try {
-            run(device, directory, stage, qilin(device, args));
+            runAgain(device, directory, stage, qilin(device, args), before);
         } catch (IOException e) {
             String said = lastLine(device, stage, "qilin: error: ");
             throw said.isEmpty() ? e : new IOException(said, e);
@@ -240,7 +288,7 @@ final class DeviceBuild {
     static Game checkGame(Device device, File input) throws IOException, InterruptedException { return identify(device, input, false); }
 
     static void extract(Device device, File image, File folder) throws IOException, InterruptedException {
-        runQilin(device, device.recompile, "Disc extraction", "extract", image.getPath(), "--out", folder.getPath());
+        runQilin(device, device.recompile, "Disc extraction", () -> clearTree(folder.toPath()), "extract", image.getPath(), "--out", folder.getPath());
     }
 
     // Said before gigabytes are copied or an hour's work is begun, not when the device is full.
@@ -366,6 +414,7 @@ final class DeviceBuild {
                 clearTree(probe);
                 progress.accept("Checking the disc…");
                 game = identify(device, staged.toFile(), true);
+                allToStorage(staged);  // before the copy in use now is removed
                 String selection = selection(device, game);
                 active = discPath(device, game, selection);
                 String nextSelection = other(selection) + UUID.randomUUID();
@@ -376,6 +425,7 @@ final class DeviceBuild {
                 Files.move(staged, place, StandardCopyOption.ATOMIC_MOVE);
                 receipt = work.resolve("image-selection.pending");
                 writeText(receipt, nextSelection);
+                toStorage(receipt);
                 Files.move(receipt, work.resolve("image-selection"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException | InterruptedException | RuntimeException error) {
                 for (Path left : Arrays.asList(staged, probe, receipt, next))
@@ -630,19 +680,20 @@ final class DeviceBuild {
         String input = inputId(device, game);
         writeText(device.log().toPath(), "Building " + game + " on this device\n");
         File disc = disc(device, game);
-        progress.accept("Checking the disc of " + game + "…");
-        Game found = identify(device, disc, true);
-        if (found != game) throw new IOException("The disc added as " + game + " is now " + found + ". Add it again.");
-        progress.accept("Preparing compiler files…");
-        unpack(device, kit);
-        needSpace(device, device.recompile, (long) game.buildSpaceMb << 20, "Building " + game + " needs");
+        // (Its folder first: found at the app's next start, it says that the build was cut off.)
         try (BuildJob job = new BuildJob(device.recompile.resolve("job"))) {
+            progress.accept("Checking the disc of " + game + "…");
+            Game found = identify(device, disc, true);
+            if (found != game) throw new IOException("The disc added as " + game + " is now " + found + ". Add it again.");
+            progress.accept("Preparing compiler files…");
+            unpack(device, kit);
+            needSpace(device, device.recompile, (long) game.buildSpaceMb << 20, "Building " + game + " needs");
             Path stage = job.stage;
             Path generated = Files.createDirectory(stage.resolve("generated"));
             progress.accept("Recompiling " + game + "…");
             List<String> lift = new ArrayList<>(List.of("lift", disc.getPath(), "--out", generated.toString()));
             lift.addAll(game.liftOptions());
-            runQilin(device, stage, "Game recompiler", lift.toArray(new String[0]));
+            runQilin(device, stage, "Game recompiler", () -> emptyFolder(generated), lift.toArray(new String[0]));
             List<Path> sources;
             try (Stream<Path> entries = Files.walk(generated)) {
                 sources = entries.filter(file -> file.toString().endsWith(".cpp")).sorted()
@@ -654,17 +705,19 @@ final class DeviceBuild {
             progress.accept("Linking the game runtime…");
             Path output = stage.resolve("libmain.so");
             try {
-                run(device, stage, "Native linker", linkCommand(device, game, kit, objects, output));
+                runAgain(device, stage, "Native linker", linkCommand(device, game, kit, objects, output), () -> Files.deleteIfExists(output));
             } catch (IOException e) {
                 // One of them may be damaged: the next build makes them all again. (Not for want of memory or room.)
                 if (!(e instanceof KilledException) && !FULL.equals(e.getMessage())) clearTree(kept);
                 throw e;
             }
             if (!input.equals(inputId(device, game))) throw new IOException("The game image changed during compilation.");
+            toStorage(output);  // (before it is read-only)
             if (Files.size(output) == 0 || !output.toFile().setReadOnly())
                 throw new IOException("Could not make the game runtime read-only.");
             Path receipt = stage.resolve("complete");
-            writeText(receipt, input);
+            writeText(receipt, receipt(input, output.toFile()));
+            toStorage(receipt);
             Files.deleteIfExists(done);
             Files.move(output, library(work).toPath(), StandardCopyOption.REPLACE_EXISTING,
                 StandardCopyOption.ATOMIC_MOVE);

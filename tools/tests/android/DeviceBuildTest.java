@@ -38,7 +38,7 @@ final class DeviceBuildTest {
         }
 
         private List<String> tool() {
-            return List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:auto", "-XX:TieredStopAtLevel=1",
+            return List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xshare:auto", "-XX:TieredStopAtLevel=1", "-Dqilin.ends=" + files,
                 "-cp", System.getProperty("java.class.path"), "io.github.qilin1066.roadrage.FakeTools");
         }
         @Override String appId() { return version; }
@@ -93,7 +93,12 @@ final class DeviceBuildTest {
 
     private static void same(String what, Object got, Object want) { SaveBackupTest.same(what, got, want); }
 
+    private static void ends(Device device, String step, int times) throws IOException {
+        Files.writeString(device.files.toPath().resolve(step + ".ends"), String.valueOf(times));
+    }
+
     public static void main(String[] arguments) throws Exception {
+        System.setProperty("qilin.pause", "1");  // (before DeviceBuild is first used)
         Path root = Files.createDirectories(Path.of(arguments[0]));
         Game rage = Game.ROAD_RAGE, pal = Game.find("hit-and-run"), usa = Game.find("hit-and-run-usa"), summit = Game.find("dark-summit");
 
@@ -105,10 +110,14 @@ final class DeviceBuildTest {
         Files.writeString(device.recompile.resolve("image-selection"), selection);
         Files.writeString(device.recompile.resolve("libmain.so"), "built before");
         File xbe = old.resolve("default.xbe").toFile();
-        Files.writeString(device.recompile.resolve("complete"), "1:" + selection + ":" + xbe.length() + ":" + xbe.lastModified());
+        Files.writeString(device.recompile.resolve("complete"), "1:" + selection + ":" + xbe.length() + ":" + xbe.lastModified()
+            + ":" + "built before".length());
         same("Road Rage found after the update", DeviceBuild.games(device), List.of(rage));
         same("its disc", DeviceBuild.disc(device, rage), old.toFile());
         same("the same version's build", DeviceBuild.ready(device, rage), true);
+        Files.writeString(device.recompile.resolve("libmain.so"), "built");
+        same("one cut short as the battery ended", DeviceBuild.ready(device, rage), false);
+        Files.writeString(device.recompile.resolve("libmain.so"), "built before");
         same("its saves", rage.data(device.files), new File(device.files, "qilin/roadrage"));
         device.version = "2";
         same("the new version builds it again", DeviceBuild.ready(device, rage), false);
@@ -192,6 +201,25 @@ final class DeviceBuildTest {
 
         Files.writeString(DeviceBuild.disc(device, usa).toPath().resolve("bad"), "");
         same("why a build failed", refused(() -> DeviceBuild.build(device, usa, text -> {})), "it can't be lifted");
+
+        // A program Android ended for memory is started again, twice at most, with nothing left of what it had begun.
+        for (String step : List.of("lift", "ld.lld")) {
+            device.version += "+";
+            DeviceBuild.library(device, summit).setWritable(true);
+            ends(device, step, 2);
+            DeviceBuild.build(device, summit, text -> {});
+            same(step + " ended twice", DeviceBuild.ready(device, summit), true);
+            same("nothing of the half", Files.readString(DeviceBuild.library(device, summit).toPath()).equals("half"), false);
+            device.version += "+";
+            DeviceBuild.library(device, summit).setWritable(true);
+            ends(device, step, 3);
+            same(step + " ended each time", refused(() -> DeviceBuild.build(device, summit, text -> {})).contains("memory runs short"), true);
+            same("three starts", Files.readString(device.files.toPath().resolve(step + ".ends")), "0");
+            DeviceBuild.build(device, summit, text -> {});
+            same("then built", DeviceBuild.ready(device, summit), true);
+            same("with what was compiled", compiled(device), 0);
+        }
+        same("no part of a half", summit.work(device.recompile).resolve("objects").toFile().list().length, 2);
 
         // Removing one: its files go, its saves and the other games stay.
         Path save = rage.data(device.files).toPath().resolve("partition1/x");

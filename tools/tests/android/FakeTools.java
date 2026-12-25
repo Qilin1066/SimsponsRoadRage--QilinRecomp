@@ -15,6 +15,14 @@ final class FakeTools {
 
     public static void main(String[] all) throws IOException {
         List<String> arguments = Arrays.asList(all);
+        // Ended as Android ends a program for memory, half its work written: as often as the file of that step says.
+        Path left = Path.of(System.getProperty("qilin.ends", ""), all[0] + ".ends");
+        int ends = Files.exists(left) ? Integer.parseInt(Files.readString(left)) : 0;
+        if (ends > 0) {
+            Files.writeString(left, String.valueOf(ends - 1));
+            Files.writeString(all[0].equals("lift") ? Path.of(after(arguments, "--out"), "half.cpp") : Path.of(after(arguments, "-o")), "half");
+            Runtime.getRuntime().halt(137);
+        }
         switch (all[0]) {
         case "identify":
             Path folder = Path.of(all[1]);
