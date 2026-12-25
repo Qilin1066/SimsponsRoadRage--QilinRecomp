@@ -121,7 +121,7 @@ struct Settings {
     // loses the focus or controller 1 is unplugged.
     bool auto_pause = false;
     // The same when the computer was asleep in the middle of a race.
-    bool pause_asleep = false;
+    bool pause_asleep = true;
     // The controller drawn on the screen for fingers (touch_controls.hpp):
     // Auto, on a phone or tablet as it is touched with no controller
     // connected, and never elsewhere; Always, on any computer. Its size

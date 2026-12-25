@@ -21,7 +21,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Steering wheels are controllers: the wheel steers, the first two pedals are the triggers, and the buttons can be changed on the **Controls** page. Not yet tried with a real wheel.
 - A controller's paddles, touchpad button and Share or Capture button can be given to any control.
 - **Display → Graphics card** picks the card that draws where a computer has several.
-- **Game → Pause when the computer sleeps**, off by default, opens the menu when the computer has slept in the middle of the game.
+- **Game → Pause when the computer sleeps**, on by default, opens the menu when the computer has slept in the middle of the game.
 - The launcher is new (40): the big files can go to another folder or drive, split disc images are joined, the window speaks German, French, Spanish and Italian, and a stopped download goes on where it was. The first start after this update compiles the game once in full.
 - **Game → Open the data folder** and **Copy details for a report**, for sending a report.
 
