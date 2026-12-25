@@ -900,7 +900,7 @@ void OutputGain::process(float* io, uint32_t frames, uint32_t channels, float ta
     last_.assign(io + size_t(frames - 1) * channels, io + size_t(frames) * channels);
 }
 
-void OutputGain::sides(float* io, uint32_t frames, uint32_t channels, bool mono, float balance) {
+void OutputGain::sides(float* io, const float* fold, uint32_t frames, uint32_t channels, bool mono, float balance) {
     if (channels != 2 && channels != 6) return;
     const float to = mono ? 1.0f : 0.0f;
     balance = std::clamp(balance, -1.0f, 1.0f);
@@ -913,13 +913,10 @@ void OutputGain::sides(float* io, uint32_t frames, uint32_t channels, bool mono,
         mono_ = towards(mono_, to), balance_ = towards(balance_, balance);
         float* f = io + size_t(i) * channels;
         if (mono_ > 0) {
-            // With six speakers the front pair plays what a stereo fold has in its middle, the others nothing.
-            float x = 0.5f * (f[0] + f[1]);
+            // With six speakers the front pair plays what the stereo fold has in its middle, the others nothing.
+            const float x = 0.5f * (fold[size_t(i) * 2] + fold[size_t(i) * 2 + 1]);
             const float rest = 1.0f - mono_;
-            if (channels == 6) {
-                x = std::clamp(x + 0.70710678f * f[2] + 0.5f * (f[4] + f[5]), -1.0f, 1.0f);
-                for (int k = 2; k < 6; ++k) f[k] *= rest;
-            }
+            for (uint32_t k = 2; k < channels; ++k) f[k] *= rest;
             for (int k = 0; k < 2; ++k) f[k] = f[k] * rest + x * mono_;
         }
         const float left = 1.0f - std::max(balance_, 0.0f), right = 1.0f + std::min(balance_, 0.0f);

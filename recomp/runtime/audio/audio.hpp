@@ -406,8 +406,10 @@ public:
     void process(float* io, uint32_t frames, uint32_t channels, float target);
     // The player's own: both sides the same (`mono`), and how loud each side
     // is (`balance`, -1 the left alone to 1 the right alone). Eased over like
-    // the gain; at false and 0 the samples pass as they are.
-    void sides(float* io, uint32_t frames, uint32_t channels, bool mono, float balance);
+    // the gain; at false and 0 the samples pass as they are. `fold`: the same
+    // frames as stereo, after the limiter (`io` itself for two speakers): mono
+    // is made of it, so that six speakers' sum can't pass full scale and clip.
+    void sides(float* io, const float* fold, uint32_t frames, uint32_t channels, bool mono, float balance);
     // The sound stops here: kRamp frames that take the last one played down
     // to silence. The next process() comes up from silence.
     const std::vector<float>& stop();

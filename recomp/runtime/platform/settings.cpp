@@ -969,11 +969,10 @@ Settings load_settings(const std::filesystem::path& folder) {
     good += ".last";
     const bool damaged = damaged_text(text);
     if (std::string last; damaged && read_file(good, last) && !damaged_text(last)) {
-        std::filesystem::path aside = path;
-        aside += ".damaged";
-        const bool kept = atomic_write(aside, text);
+        // (A second damaged file took the first one's place, with what could still be read in it.)
+        const std::filesystem::path aside = keep_aside(path, ".damaged", text);
         qilin::log_out("qilin_run: %s was damaged%s; the settings of the last start are used\n", named(path).c_str(),
-                    kept ? (" (kept as " + named(aside) + ")").c_str() : "");
+                    aside.empty() ? "" : (" (kept as " + named(aside) + ")").c_str());
         text = std::move(last);
         if (atomic_write(path, text)) seen(path, text);
     }
@@ -984,9 +983,7 @@ Settings load_settings(const std::filesystem::path& folder) {
     // The lines that couldn't be read go when the menu next writes the file:
     // the file as it was is kept beside it, so a hand edit isn't lost.
     if (s.dropped_lines) {
-        std::filesystem::path backup = path;
-        backup += ".bak";
-        if (atomic_write(backup, text))
+        if (const std::filesystem::path backup = keep_aside(path, ".bak", text); !backup.empty())
             qilin::log_out("qilin_run: the settings file as it was is kept in %s\n", named(backup).c_str());
     } else if (std::string last; !damaged && (!read_file(good, last) || last != text)) {
         atomic_write(good, text);  // (a good start's, for the next damaged one)

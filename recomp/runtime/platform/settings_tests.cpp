@@ -591,6 +591,14 @@ int main() {
         fs::path damaged = settings_file(base);
         damaged += ".damaged";
         CHECK(fs::is_regular_file(damaged, ec));
+        // A second one is kept beside the first, the same one once more not again.
+        for (int twice = 0; twice < 2; ++twice) {
+            CHECK(atomic_write(settings_file(base), std::string("[sound]\n\0", 9)) && load_settings(base).volume == 33);
+            std::string first_kept, second_kept;
+            CHECK(read_file(damaged, first_kept) && first_kept == std::string(4096, '\0'));
+            CHECK(read_file(fs::path(damaged) += ".1", second_kept) && second_kept.size() == 9);
+            CHECK(!fs::exists(fs::path(damaged) += ".2"));
+        }
         // Unchanged: the file isn't written again (its time stays).
         const auto before = fs::last_write_time(settings_file(base), ec);
         std::this_thread::sleep_for(std::chrono::milliseconds(20));

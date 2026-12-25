@@ -146,9 +146,9 @@ int main() {
         });
         for (int n = 1; n <= 3; ++n) worker.post([&ran, n]() -> std::string { ran.push_back(n); return {}; }, kSettingsFileSlot);
         worker.post([]() -> std::string { throw std::runtime_error("disk gone"); });
-        CHECK(!worker.wait(std::chrono::milliseconds(20)));
+        CHECK(!worker.wait(std::chrono::milliseconds(20)) && !worker.looks_idle());
         go = true;
-        CHECK(worker.wait(std::chrono::seconds(5)) && ran == std::vector<int>{3});
+        CHECK(worker.wait(std::chrono::seconds(5)) && ran == std::vector<int>{3} && worker.looks_idle());
         const auto notes = worker.take_notes();
         CHECK(notes.size() == 2 && notes[0] == "first" && notes[1].contains("disk gone") && worker.take_notes().empty());
     }

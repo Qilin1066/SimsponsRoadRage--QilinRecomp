@@ -381,11 +381,11 @@ void mix_block(DirectSound& d, uint32_t n) {
             float* o = &d.speakers[size_t(i) * 6];
             o[0] = fl[i], o[1] = fr[i], o[2] = fc[i], o[3] = lfe[i], o[4] = bl[i], o[5] = br[i];
         }
-        d.gain.sides(d.speakers.data(), n, 6, d.mono, d.balance);
+        d.gain.sides(d.speakers.data(), d.stereo.data(), n, 6, d.mono, d.balance);
         d.gain.process(d.speakers.data(), n, 6, d.volume);
         d.out->push(d.speakers.data(), n);
     } else if (d.out) {
-        d.gain.sides(d.stereo.data(), n, 2, d.mono, d.balance);
+        d.gain.sides(d.stereo.data(), d.stereo.data(), n, 2, d.mono, d.balance);
         d.gain.process(d.stereo.data(), n, 2, d.volume);
         d.out->push(d.stereo.data(), n);
     }

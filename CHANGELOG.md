@@ -53,6 +53,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - A save or settings file marked read-only (copied from a disc, or by a backup) can be saved again.
+- A second damaged settings file is kept beside the first one's copy (`roadrage.ini.damaged.1` and on), and so is the copy of a file with lines that couldn't be read (`.bak`, `.bak.1`): the newer one replaced the older.
 - Signing out of Windows or shutting it down with the game open finishes the save being written, and the game ends in order.
 - A short lack of graphics memory while a frame is handed over no longer ends the game: it is tried again for up to three seconds.
 - When the game stops with an error, it first finishes a save being written (two seconds at most), and the report names the place in the program and in the game. A second part of the game failing meanwhile no longer cuts the report off.
