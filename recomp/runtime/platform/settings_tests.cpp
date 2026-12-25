@@ -14,6 +14,15 @@
 #include <vector>
 
 #include <thread>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "file_store.hpp"
 #include "path.hpp"
@@ -498,6 +507,24 @@ int main() {
         kept.unread = true;  // (as if this one, readable now, hadn't been at the start)
         kept.volume = 9;
         CHECK(!save_settings(fresh, kept) && load_settings(fresh).volume == default_settings().volume);
+#if defined(_WIN32)
+        // Held by another program as the game starts (a sync client, a backup) and let go a moment later: waited for,
+        // or the player's settings were left out, and no change saved, for the whole run.
+        Settings mine = load_settings(fresh);
+        mine.volume = 31;
+        CHECK(save_settings(fresh, mine));
+        const HANDLE held = CreateFileW(settings_file(fresh).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(held != INVALID_HANDLE_VALUE);
+        std::string now;
+        CHECK(!read_file(settings_file(fresh), now));
+        std::thread other([held] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(120));
+            CloseHandle(held);
+        });
+        const Settings waited = load_settings(fresh);
+        other.join();
+        CHECK(!waited.unread && waited.volume == 31);
+#endif
         fs::remove_all(base, ec);
     }
 

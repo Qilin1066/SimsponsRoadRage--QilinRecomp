@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "command_line.hpp"
+#include "file_worker.hpp"
 #include "gfx.hpp"
 #include "input.hpp"
 #include "menu.hpp"
@@ -322,6 +323,7 @@ int main(int argc, char** argv) {
     }
     renderer->flush();
     if (menu && !touches.empty()) {
+        platform::file_writes().wait();  // (the menu saves on a thread of its own: read before it had, this failed now and then)
         static const char* const kShown[] = {"auto", "always", "off"};
         qilin::log_out("qilin_menu_preview: controls on the screen: %s; the menu is %s\n", kShown[size_t(platform::load_settings(folder).touch)],
                     menu->open() ? "open" : "shut");

@@ -22,6 +22,7 @@
 #include <windows.h>
 #include <io.h>
 #include <process.h>
+#include <stdlib.h>
 #else
 #include <fcntl.h>
 #if defined(__linux__)
@@ -56,6 +57,19 @@ bool read_file(const std::filesystem::path& path, std::string& bytes) {
     }
     bytes = std::move(candidate);
     return true;
+}
+
+bool read_file_waiting(const std::filesystem::path& path, std::string& bytes) {
+#ifdef _WIN32
+    for (int tries = 0;; ++tries) {
+        _doserrno = 0;
+        if (read_file(path, bytes)) return true;
+        if (tries == 50 || (_doserrno != ERROR_SHARING_VIOLATION && _doserrno != ERROR_LOCK_VIOLATION)) return false;
+        Sleep(10);
+    }
+#else
+    return read_file(path, bytes);  // (an open file is no obstacle there)
+#endif
 }
 
 #if !defined(_WIN32)

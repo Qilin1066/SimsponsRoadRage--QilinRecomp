@@ -939,7 +939,9 @@ std::string named(const std::filesystem::path& path) { return qilin::utf8_path(p
 Settings load_settings(const std::filesystem::path& folder) {
     const std::filesystem::path path = settings_file(folder);
     std::string text;
-    if (!read_file(path, text)) {
+    // (Waiting for a program that holds the file: one look, and a sync client busy with it at the start cost the
+    // player every setting for the whole run, and the saving of any change.)
+    if (!read_file_waiting(path, text)) {
         Settings defaults = default_settings();
         std::error_code ec;
         // Check the entry itself, including dangling links.
@@ -953,7 +955,7 @@ Settings load_settings(const std::filesystem::path& folder) {
             }
         }
         // Another process may have published its settings while this one started.
-        if (!read_file(path, text)) {
+        if (!read_file_waiting(path, text)) {
             Settings unread = defaults;
             unread.unread = std::filesystem::symlink_status(path, ec).type() != std::filesystem::file_type::not_found;
             qilin::log_out("qilin_run: can't read or initialize the settings in %s; using defaults%s\n", named(path).c_str(),
@@ -1019,7 +1021,7 @@ bool save_settings(const std::filesystem::path& folder, const Settings& s) {
     if (s.unread) return false;
     const std::filesystem::path file = settings_file(folder);
     const std::string text = settings_text(s);
-    if (std::string there; read_file(file, there)) {
+    if (std::string there; read_file_waiting(file, there)) {
         // Nothing changed: not written again each time the menu closes (a
         // synced folder sent it anew, and a read-only file was reported as
         // unsaved with nothing to save).

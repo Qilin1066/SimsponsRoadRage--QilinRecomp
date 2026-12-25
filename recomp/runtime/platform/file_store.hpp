@@ -16,6 +16,9 @@
 namespace qilin::platform {
 // All of a regular file; false (and `bytes` untouched) if it can't be read.
 bool read_file(const std::filesystem::path& path, std::string& bytes);
+// The same, waiting up to half a second while another program (a sync client, a backup, a virus scanner) holds the
+// file without sharing it, as the writes here do: for a file read once, where a failure lasts the whole run.
+bool read_file_waiting(const std::filesystem::path& path, std::string& bytes);
 #if !defined(_WIN32)
 // An open file's bytes on the drive itself; false if the system refused.
 bool sync_descriptor(int fd);
