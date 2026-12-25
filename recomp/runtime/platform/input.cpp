@@ -265,7 +265,7 @@ bool Input::start() {
             for (size_t got; (got = std::fread(part, 1, sizeof part, f)) > 0;) list.append(part, got);
             std::fclose(f);
         }
-        std::vector<std::string> refused;
+        std::vector<std::string>& refused = refused_pads_;
         for (const ListedPad& pad : listed_pads(list))
             if (access(("/dev/input/" + pad.event).c_str(), R_OK) != 0 && errno == EACCES && std::ranges::find(refused, pad.name) == refused.end())
                 refused.push_back(pad.name);

@@ -61,6 +61,13 @@ public:
     void pump(Input* input = nullptr, const std::function<bool(const SDL_Event&)>& hook = {});
     bool fullscreen() const;
     void request_fullscreen(bool on);  // applied by pump() on the window's thread
+    // The screens by name, the one the window is on in *current (-1: not
+    // known); none where the window can't be moved (iPadOS, Android).
+    std::vector<std::string> screens(int* current) const;
+    void request_screen(int index);  // by screens' order, applied by pump(); full screen stays full screen there
+    // Full screen at a refresh that is a whole multiple of 60 Hz, where the
+    // desktop's isn't and the screen has one at its size. Applied by pump().
+    void request_even_refresh(bool on) { even_requested_ = on; }
     // A menu or shortcut switch was accepted since the last call. The
     // window may still be animating toward *on.
     bool take_fullscreen_switch(bool* on);
@@ -98,6 +105,10 @@ private:
     enum class FullscreenChange { None, Windowed, Fullscreen };
     Window() = default;
     void apply_fullscreen(bool on);  // window thread only
+    bool move_to_screen(int index);  // the same
+    std::atomic<int> screen_requested_{-1};
+    std::atomic<bool> even_requested_{false};
+    bool even_refresh_ = false;      // as pump() last applied it
     ::SDL_Window* window_ = nullptr;
     bool quit_ = false;
     std::atomic<bool> cursor_wanted_{false};

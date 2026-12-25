@@ -282,6 +282,10 @@ int main() {
     CHECK(read_file(destination, copied) && copied == "new version");
     CHECK(atomic_copy(destination, destination));  // onto itself: nothing changes
     CHECK(read_file(destination, copied) && copied == "new version");
+    // One marked read-only (copied from a disc or an archive) is replaced all the same.
+    fs::permissions(destination, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove, ec);
+    CHECK(atomic_write(destination, "over it"));
+    CHECK(read_file(destination, copied) && copied == "over it");
     CHECK(atomic_write(source, "") && atomic_copy(source, destination));
     CHECK(fs::file_size(destination) == 0);
     CHECK(no_temporaries(root));

@@ -20,6 +20,12 @@ int main() {
         game_clock_beat(t + 5s + 8h);
         game_clock_beat(t + 4s);  // an older reading takes nothing back
         if (game_clock_stopped(t + 5s + 8h) != 8h) return 8;
+        // Linux: the steady clock stood still, the one since the boot didn't.
+        const uint64_t slept = times_slept();
+        game_clock_beat(t + 6s + 8h, 5ms);
+        game_clock_beat(t + 6s + 8h + 1ms, 2h);
+        game_clock_beat(t + 6s + 8h + 2ms, 2h);
+        if (times_slept() != slept + 1 || game_clock_stopped(t + 6s + 8h + 2ms) != 8h) return 9;
     }
     clock::use_virtual();
     clock::spend(1ms);

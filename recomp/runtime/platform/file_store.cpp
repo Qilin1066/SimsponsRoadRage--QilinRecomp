@@ -100,17 +100,34 @@ bool publish_windows(const std::filesystem::path& source, const std::filesystem:
                      bool replace) {
     const DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
     // Indexers and sync clients can briefly hold either file without delete sharing.
+    // A read-only file in the way (settings copied from a disc, an archive or
+    // another PC keep the mark) is replaced, as everywhere else, where a rename
+    // doesn't ask the file it replaces: here every later write of it failed.
+    // Its mark is put back if the replacement still fails.
+    DWORD cleared = 0;
     for (int tries = 0;; ++tries) {
         if (MoveFileExW(source.c_str(), destination.c_str(), flags)) return true;
         const DWORD error = GetLastError();
+        if (replace && !cleared && error == ERROR_ACCESS_DENIED) {
+            const DWORD marked = GetFileAttributesW(destination.c_str());
+            if (marked != INVALID_FILE_ATTRIBUTES && (marked & FILE_ATTRIBUTE_READONLY) && !(marked & FILE_ATTRIBUTE_DIRECTORY) &&
+                SetFileAttributesW(destination.c_str(), marked & ~DWORD{FILE_ATTRIBUTE_READONLY})) {
+                cleared = marked;
+                continue;
+            }
+        }
         if (tries == 50 ||
-            (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION))
+            (error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION)) {
+            if (cleared) SetFileAttributesW(destination.c_str(), cleared);
+            SetLastError(error);
             return false;
+        }
         const DWORD attributes = GetFileAttributesW(destination.c_str());
         const bool can_retry = attributes == INVALID_FILE_ATTRIBUTES
             ? GetLastError() == ERROR_FILE_NOT_FOUND
             : replace && !(attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY));
         if (!can_retry) {
+            if (cleared) SetFileAttributesW(destination.c_str(), cleared);
             SetLastError(error);
             return false;
         }

@@ -35,4 +35,19 @@ void log_settings(const platform::Settings& s);
 void catch_quit_requests(bool window);
 bool quit_asked();
 
+// Windows: signing out, restarting and shutting down, which the system tells a
+// program that has windows by a message to them and not through its console,
+// and SDL doesn't take that message. A window that is never shown takes it, on
+// a thread of its own: quit_asked() is then true, and the system is held until
+// quit_done(), at most `limit` (it ends a program that hasn't answered after
+// five seconds). A sign-out that is cancelled changes nothing. Once, after the
+// game's own window is made: SDL sets the program's DPI awareness as its video
+// starts, and Windows doesn't take that once the program has a window.
+void watch_session_end(std::chrono::milliseconds limit = std::chrono::milliseconds(4800));
+// The game's saves and settings are on the disk and it is about to end: the
+// system is let go. A game that ends without it (a crash) is fine too.
+void quit_done();
+// That window (an HWND), or null (tests).
+void* session_window();
+
 }  // namespace qilin::host

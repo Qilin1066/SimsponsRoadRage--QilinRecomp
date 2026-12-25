@@ -190,6 +190,7 @@ private:
     uint32_t axes_pushed_ = 0;    // bit 2a: axis a pushed past half way positive, 2a+1 negative
     uint64_t capture_until_ = 0;  // when waiting gives up
     std::string note_;
+    uint32_t menu_size_ = 100;  // the size the menu is drawn at (Settings::menu_size)
     // What the last frame's menu was doing with the controller: a value being
     // changed or a list or popup up, so B and the shoulder buttons are its.
     bool nav_busy_ = false;

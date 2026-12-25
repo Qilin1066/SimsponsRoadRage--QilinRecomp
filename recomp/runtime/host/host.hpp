@@ -253,6 +253,8 @@ bool camera_aspect(float aspect);
 // The volume of what's played (0 to 1), and pausing the sound with the game
 // (the settings menu): nothing is mixed and the audio clock stands still.
 void set_output_volume(float volume);
+// Both sides the same, and the left (-1) or the right (1) louder than the other.
+void set_output_sides(bool mono, float balance);
 void pause_audio(bool paused);
 // The sound settings changed while the game runs: the output opened again on
 // the device named (empty: the system's default), or with 2 or 6 channels
@@ -288,7 +290,11 @@ bool game_clock_paused();  // between the two
 uint64_t times_slept();    // how often the computer has slept in the middle of the game
 // The scheduler's clock is running, at `now`: called every millisecond or
 // so. A gap of seconds is the PC's sleep, left out as a pause is.
-void game_clock_beat(std::chrono::steady_clock::time_point now);
+// `boot_ahead` (boot_clock_ahead) tells a sleep the steady clock doesn't show.
+void game_clock_beat(std::chrono::steady_clock::time_point now, std::chrono::nanoseconds boot_ahead = {});
+// How far the clock that goes on while the computer sleeps is ahead of the
+// steady one, on Linux and Android, whose steady clock stands still; elsewhere 0.
+std::chrono::nanoseconds boot_clock_ahead();
 // The time the game's clock has stood still up to `now` (a pause under way included).
 std::chrono::nanoseconds game_clock_stopped(std::chrono::steady_clock::time_point now);
 void add_idle_hook(void (*hook)(rt::Context&));
@@ -363,6 +369,19 @@ uint64_t take_file_read_ns();
 // history's copies written (both on a thread of their own: kernel_io.cpp).
 void finish_file_work();
 void finish_file_work_within(std::chrono::milliseconds limit);  // or give up on it: for a program ending badly
+// The lifted function a host code address is in (its guest address, 0: none)
+// and how far into it: run.cpp's, which has the generated table.
+inline uint32_t (*g_lifted_function_at)(uintptr_t pc, uintptr_t* offset) = nullptr;
+// Where a fault at `pc` was: the program's own offset, the game's function and
+// the guest's registers. No allocation, no formatting: a signal handler's.
+size_t describe_fault(char* out, size_t size, uintptr_t pc);
+#if !defined(_WIN32)
+uintptr_t fault_pc(const void* ucontext);  // the instruction a signal's third argument names, 0 if unknown
+#endif
+// The right to write the process's last report (crash.cpp): true for the first
+// thread that asks. Another one waits here for the first to end the process;
+// false for a failure inside the report itself.
+bool claim_report();
 // Fills in the object behind a kernel data export (XeImageFileName,
 // HalDiskCachePartitionCount …) at `addr`, which its thunk slot points to.
 void init_kernel_data(rt::Context& c, uint32_t ordinal, uint32_t addr);

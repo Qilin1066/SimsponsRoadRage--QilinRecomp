@@ -2173,6 +2173,36 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
             CHECK(im.rgba.size() == r->read_presented(cfg.width * 2 + 7, cfg.height * 2).rgba.size() &&
                   im.rgba != r->read_presented(cfg.width * 2 + 7, cfg.height * 2).rgba);
         }
+        // The colour settings, on a frame of one colour: brightness halves
+        // it, gamma lightens the middle, no saturation leaves its lightness,
+        // a colour aid changes red but no grey; and all of them back at 1
+        // give the frame's own bytes.
+        auto shown = [&](const gfx::Picture& p, uint8_t cr, uint8_t cg, uint8_t cb) {
+            for (size_t i = 0; i < frame.rgba.size(); i += 4) frame.rgba[i] = cr, frame.rgba[i + 1] = cg, frame.rgba[i + 2] = cb;
+            r->write_frame_buffer(r->front_index(), frame);
+            r->set_picture(p);
+            const gfx::Image im = r->read_presented(cfg.width, cfg.height);
+            return std::array<int, 3>{im.rgba.at(400), im.rgba.at(401), im.rgba.at(402)};
+        };
+        auto near = [](const std::array<int, 3>& a, int x, int y, int z) { return std::abs(a[0] - x) <= 2 && std::abs(a[1] - y) <= 2 && std::abs(a[2] - z) <= 2; };
+        pic.smooth = false;
+        gfx::Picture p = pic;
+        p.brightness = 0.5f;
+        CHECK(near(shown(p, 200, 100, 0), 100, 50, 0));
+        p = pic, p.contrast = 0.5f;
+        CHECK(near(shown(p, 255, 0, 128), 191, 64, 128));
+        p = pic, p.gamma = 2.0f;
+        CHECK(near(shown(p, 64, 255, 0), 128, 255, 0));
+        p = pic, p.saturation = 0;
+        CHECK(near(shown(p, 255, 0, 0), 76, 76, 76));
+        for (const auto aid : {gfx::Picture::ColourAid::Protanopia, gfx::Picture::ColourAid::Deuteranopia, gfx::Picture::ColourAid::Tritanopia}) {
+            p = pic, p.colour_aid = aid;
+            CHECK(near(shown(p, 90, 90, 90), 90, 90, 90));
+            const auto rose = shown(p, 180, 60, 60);
+            CHECK(aid == gfx::Picture::ColourAid::Tritanopia || rose[1] > 70 || rose[2] > 70);
+        }
+        CHECK((shown(pic, 200, 100, 3) == std::array<int, 3>{200, 100, 3}));
+        r->write_frame_buffer(r->front_index(), shown_frame);
         r->set_picture({});
         // SMAA's and FSR 1's images, made when they are on, go once they are
         // off, and turning them on again gives the same picture. FSR 3's too,

@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "audio_out.hpp"
 #include "capture.hpp"
 #include "hud_placement.hpp"
 #include "scene_motion.hpp"
@@ -367,6 +368,7 @@ struct Device {
     // keep the console's vblank clock; display and unlimited pace frames by
     // the display (frame_pacing).
     platform::Settings::FrameRate frame_rate = platform::Settings::FrameRate::Original;
+    uint32_t frame_rate_limit = 0;  // with FrameRate::Limit
     std::chrono::steady_clock::time_point next_frame{};    // the next frame's time, pacing without vsync
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
@@ -1025,6 +1027,14 @@ void frame_pacing(rt::Context& c, Device& d) {
     float hz = d.config.window ? d.config.window->refresh_rate() : 0.0f;
     if (hz < 24.0f || hz > 1000.0f) hz = float(kVblankHz);
     if (d.frame_rate == Rate::Sixty) hz = std::min(hz, float(kVblankHz));
+    // The player's own number: with vsync no more than the display's rate,
+    // which paces the frames itself where the number is as high.
+    Rate paced = d.frame_rate;
+    if (paced == Rate::Limit) {
+        const float limit = float(std::max(d.frame_rate_limit, platform::Settings::kLeastFrameRate));
+        if (d.picture.vsync && d.config.window && limit >= hz * 0.99f) paced = Rate::Display;
+        else hz = limit;
+    }
     // Minimized, nothing is shown, so no display holds the frames back: with
     // vsync's pacing or Unlimited they came as fast as the processor could
     // make them, a core or more spent on a picture nobody sees. 30 a second.
@@ -1042,14 +1052,14 @@ void frame_pacing(rt::Context& c, Device& d) {
         if (wake > now) pace_to(wake);
         host::sched::yield_until(now + kYield);
     };
-    if (d.picture.vsync && d.config.window && d.frame_rate != Rate::Sixty && !minimized) {
+    if (d.picture.vsync && d.config.window && paced != Rate::Sixty && paced != Rate::Limit && !minimized) {
         const auto before_refresh = d.last_refresh + period - std::chrono::microseconds(1500);
         give_way(before_refresh);
         by_display = d.renderer->acquire_early();
         if (by_display) d.last_refresh = Clock::now();
     }
     if (!by_display) {
-        if (d.frame_rate == Rate::Display || d.frame_rate == Rate::Sixty || minimized) {
+        if (paced != Rate::Unlimited || minimized) {
             d.next_frame += period;
             if (d.next_frame < now - period || d.next_frame > now + 2 * period) d.next_frame = now;  // fell behind, or a new start
             give_way(d.next_frame);
@@ -2335,10 +2345,15 @@ void apply_settings(Device& d, const platform::Settings& s) {
     p.look = gfx::Picture::Look(uint8_t(s.look));
     p.scanlines = float(s.scanlines) / 100.0f;
     p.mask = float(s.mask) / 100.0f;
+    p.brightness = float(s.brightness) / 100.0f, p.contrast = float(s.contrast) / 100.0f, p.gamma = float(s.gamma) / 100.0f;
+    p.saturation = float(s.saturation) / 100.0f;
+    p.colour_aid = gfx::Picture::ColourAid(uint8_t(s.colour_aid));
     p.vsync = s.vsync;
     p.low_latency = s.low_latency;
     // Virtual time paces frames by the console's vblanks only.
     d.frame_rate = host::clock::is_virtual() ? platform::Settings::FrameRate::Original : s.frame_rate;
+    d.frame_rate_limit = s.frame_rate_limit;
+    if (d.config.window) d.config.window->request_even_refresh(s.match_refresh && s.vsync && s.frame_rate <= platform::Settings::FrameRate::Sixty);
     p.aspect = d.aspect ? d.aspect : 16.0f / 9.0f;  // a new shape comes with the game's next frame (update_aspect)
     show_picture(d);
     d.renderer->set_anisotropy(s.anisotropy);
@@ -2349,6 +2364,8 @@ void apply_settings(Device& d, const platform::Settings& s) {
         d.packs.configure(s.texture_packs ? textures / "load" : std::filesystem::path{}, s.dump_textures ? textures / "dump" : std::filesystem::path{});
     }
     apply_volume(d, s);
+    set_output_sides(s.mono, float(s.balance) / 100.0f);
+    platform::AudioOut::set_cushion(s.sound_latency);
     // The sound's device and layout as the menu changes them: they took
     // effect only at the next start. The first call only notes them: the
     // runtime has opened the sound by then, with --audio-channels where it
@@ -2679,6 +2696,7 @@ void swap(rt::Context& c) {
             const char* rate = d.frame_rate == Rate::Original ? "the game's own (vsync, 60 at most)"
                                : d.frame_rate == Rate::Sixty  ? "60"
                                : d.frame_rate == Rate::Display ? "the display's"
+                               : d.frame_rate == Rate::Limit   ? "your own"
                                                                : "unlimited";
             const float hz = d.config.window ? d.config.window->refresh_rate() : 0.0f;
             std::vector<std::string> details;
@@ -7491,6 +7509,7 @@ void shutdown_player() {
     if (platform::Input* input = config_storage().input) input->stop_rumble();
     shutdown_dsound();  // the mixer joined and a --dump-audio file finished, before the sound device goes
     shutdown_d3d();     // before the window and the controllers
+    quit_done();        // a Windows sign-out waits no longer for the game
 }
 
 void register_dark_summit_d3d(const D3dConfig& config) {

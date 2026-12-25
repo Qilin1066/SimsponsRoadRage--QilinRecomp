@@ -27,6 +27,16 @@
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#undef near  // (names used below)
+#undef far
 #endif
 
 #include <SDL3/SDL.h>
@@ -39,6 +49,7 @@
 #include "log.hpp"
 #include "path.hpp"
 #include "sched.hpp"
+#include "start_up.hpp"
 #include "short_memory.hpp"
 #include "surface_memory.hpp"
 #include "texcoord_routes.hpp"
@@ -1174,6 +1185,10 @@ int main(int argc, char** argv) {
             rewrite("77");
             CHECK(slot(1) == "77" && slot(2) == "66" && slot(5) == "44");
         }
+        // A save marked read-only (copied from a disc) can still be saved.
+        fs::permissions(root / "hdd" / "partition1" / "save.dat", fs::perms::owner_write, fs::perm_options::remove);
+        CHECK(g.call("NtOpenFile", {handle, 0xC0100000, save_name, iosb, 0, 0x60}) == 0);  // written in place
+        CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
         // A cache partition keeps no history.
         CHECK(g.call("NtCreateFile", {handle, 0xC0100000, g.attributes("\\Device\\Harddisk0\\Partition3\\c.bin"), iosb, 0, 0x80, 0, 5, 0x60}) == 0);
         CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
@@ -3400,6 +3415,40 @@ int main(int argc, char** argv) {
         CHECK(!host::hud::cinematic_bar_extent({0, 720, 0, 480}, 720, 480));
         CHECK(!host::hud::cinematic_bar_extent({95, 625, 0, 75}, 720, 480));
     }
+
+    // Signing out of Windows: a hidden window hears of it, asks for the
+    // game's own quit and holds the system until the saves are written.
+#if defined(_WIN32)
+    {
+        using namespace std::chrono;
+        host::watch_session_end(milliseconds(20000));
+        for (int k = 0; k < 500 && !host::session_window(); ++k) std::this_thread::sleep_for(milliseconds(10));
+        const HWND window = static_cast<HWND>(host::session_window());
+        CHECK(window && !IsWindowVisible(window));
+        if (window) {
+            CHECK(SendMessageW(window, WM_QUERYENDSESSION, 0, 0) == TRUE);
+            SendMessageW(window, WM_ENDSESSION, FALSE, 0);  // cancelled
+            SendMessageW(window, WM_CLOSE, 0, 0);
+            CHECK(!host::quit_asked() && IsWindow(window));
+            const auto start = steady_clock::now();
+            std::atomic<long long> let_go{-1};
+            std::thread system([&] {
+                SendMessageW(window, WM_ENDSESSION, TRUE, 0);
+                let_go = duration_cast<milliseconds>(steady_clock::now() - start).count();
+            });
+            std::this_thread::sleep_for(milliseconds(300));
+            CHECK(let_go < 0 && host::quit_asked());
+            host::quit_done();
+            system.join();
+            CHECK(let_go >= 290 && let_go < 10000);
+            host::quit_done();  // (twice: nothing)
+        }
+    }
+#else
+    host::watch_session_end(std::chrono::milliseconds(1));
+    host::quit_done();
+    CHECK(!host::session_window() && !host::quit_asked());
+#endif
 
     // Real-time input routes must not depend on the number of frames.
     {

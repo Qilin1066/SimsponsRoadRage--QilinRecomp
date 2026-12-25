@@ -116,6 +116,8 @@ bool start_video(std::string* error) {
     // (Enter) work the menus. As a controller, SDL's default, it took port 1,
     // and the player's own controller played as the second.
     SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0");
+    // The system's Back opens the settings menu (menu.cpp): it ended the game's activity, the whole game.
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         if (error) *error = std::string("can't start SDL's video: ") + SDL_GetError();
@@ -356,10 +358,33 @@ void Window::pixel_size(uint32_t* width, uint32_t* height) const {
 bool Window::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
 bool Window::fullscreen() const { return fullscreen_; }
+// The mode full screen has: null, the desktop's own (borderless), but where
+// that was asked for and the desktop's refresh isn't even for 60 frames a
+// second, the fastest at the same size that is. (144 Hz shows them for two
+// and three refreshes by turns, 120 Hz each for two.)
+static const SDL_DisplayMode* full_mode(SDL_Window* window, bool even) {
+    const SDL_DisplayID on = SDL_GetDisplayForWindow(window);
+    const SDL_DisplayMode* const desktop = even ? SDL_GetDesktopDisplayMode(on) : nullptr;
+    // (A refresh the system doesn't say isn't known to be uneven.)
+    if (!desktop || !(desktop->refresh_rate > 0) || even_refresh(double(desktop->refresh_rate))) return nullptr;
+    int n = 0;
+    SDL_DisplayMode** const modes = SDL_GetFullscreenDisplayModes(on, &n);
+    static SDL_DisplayMode chosen;
+    bool found = false;
+    for (int i = 0; modes && i < n; ++i)
+        if (const SDL_DisplayMode& m = *modes[i]; m.w == desktop->w && m.h == desktop->h && m.pixel_density == desktop->pixel_density &&
+                                                  even_refresh(double(m.refresh_rate)) && (!found || m.refresh_rate > chosen.refresh_rate))
+            chosen = m, found = true;
+    SDL_free(modes);
+    if (found) qilin::log_out("qilin_run: full screen at %.2f Hz: the desktop's %.2f Hz isn't a multiple of 60\n", double(chosen.refresh_rate), double(desktop->refresh_rate));
+    else qilin::log_out("qilin_run: the screen has no refresh rate at its size that is a multiple of 60 Hz: full screen stays at %.2f Hz\n", double(desktop->refresh_rate));
+    return found ? &chosen : nullptr;
+}
 void Window::apply_fullscreen(bool on) {
 #if defined(__ANDROID__)
     if (!on) return;  // (the whole screen, always: the navigation bar laid over the game windowed)
 #endif
+    if (on && !fullscreen()) SDL_SetWindowFullscreenMode(window_, full_mode(window_, even_refresh_));  // (refused: borderless, as without)
     if (on != fullscreen() && !SDL_SetWindowFullscreen(window_, on)) {
         qilin::log_out("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());
         std::fflush(stdout);
@@ -373,6 +398,57 @@ void Window::apply_fullscreen(bool on) {
 bool Window::minimized() const { return g_background.load(); }
 bool Window::fullscreen() const { return true; }  // the whole screen, always
 #endif
+
+#if defined(QILIN_IOS) || defined(__ANDROID__)
+std::vector<std::string> Window::screens(int* current) const { return *current = -1, std::vector<std::string>{}; }
+bool Window::move_to_screen(int) { return false; }
+#else
+std::vector<std::string> Window::screens(int* current) const {
+    std::vector<std::string> names;
+    std::vector<SDL_DisplayID> ids;
+    (void)usable_areas(&ids);
+    *current = -1;
+    const SDL_DisplayID on = SDL_GetDisplayForWindow(window_);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] == on) *current = int(i);
+        const char* name = SDL_GetDisplayName(ids[i]);
+        // (Numbered: two of the same model have the same name.)
+        names.push_back(std::to_string(i + 1) + ": " + (name && *name ? name : "?"));
+    }
+    return names;
+}
+bool Window::move_to_screen(int index) {
+    std::vector<SDL_DisplayID> ids;
+    const auto areas = usable_areas(&ids);
+    if (index < 0 || size_t(index) >= areas.size()) return false;
+    if (ids[size_t(index)] == SDL_GetDisplayForWindow(window_)) return true;
+    // Out of full screen (or maximised), over to the other screen, and back
+    // into it there: each step is asked of the system, so waited for.
+    const bool full = fullscreen();
+    if (full) {
+        if (!SDL_SetWindowFullscreen(window_, false)) return false;
+        SDL_SyncWindow(window_);
+    }
+    // (Asked only now: on Windows SDL says nothing of it in full screen, maximises
+    // the window again as that ends, and then doesn't move it: full screen went
+    // to the other screen, but the window back to the first as that ended.)
+    const bool maximized = (SDL_GetWindowFlags(window_) & SDL_WINDOW_MAXIMIZED) != 0;
+    if (maximized) SDL_RestoreWindow(window_), SDL_SyncWindow(window_);
+    PlaceRect r;
+    SDL_GetWindowSize(window_, &r.w, &r.h);
+    // (Its title bar on the screen: one as high as the screen had it above, out of reach.)
+    int title = 0;
+    if (!SDL_GetWindowBordersSize(window_, &title, nullptr, nullptr, nullptr)) title = 0;
+    r = centred_below({0, 0, std::max(r.w, 1), std::max(r.h, 1)}, areas[size_t(index)], title);
+    bool ok = SDL_SetWindowSize(window_, r.w, r.h);
+    ok = SDL_SetWindowPosition(window_, r.x, r.y) && ok;
+    SDL_SyncWindow(window_);
+    if (maximized) SDL_MaximizeWindow(window_);
+    if (full) SDL_SetWindowFullscreenMode(window_, full_mode(window_, even_refresh_)), ok = SDL_SetWindowFullscreen(window_, true) && ok;
+    return ok;  // (Wayland places windows itself: refused there)
+}
+#endif
+void Window::request_screen(int index) { screen_requested_ = index; }
 
 void Window::request_fullscreen(bool on) {
     fullscreen_requested_ = on ? FullscreenChange::Fullscreen : FullscreenChange::Windowed;
@@ -395,6 +471,13 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
     fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
     if (const auto request = fullscreen_requested_.exchange(FullscreenChange::None); request != FullscreenChange::None)
         apply_fullscreen(request == FullscreenChange::Fullscreen);
+#if !defined(__ANDROID__)
+    if (const bool even = even_requested_; std::exchange(even_refresh_, even) != even && fullscreen() && !hidden_ &&
+                                           !SDL_SetWindowFullscreenMode(window_, full_mode(window_, even)))
+        qilin::log_out("qilin_run: can't change the screen's refresh rate (SDL: %s)\n", SDL_GetError());
+    if (const int to = screen_requested_.exchange(-1); to >= 0 && !move_to_screen(to))
+        qilin::log_out("qilin_run: the system didn't move the window to the other screen (SDL: %s)\n", SDL_GetError());
+#endif
 #endif
     const SDL_WindowID window_id = SDL_GetWindowID(window_);
     // (The app left: said before any event of its coming back.)

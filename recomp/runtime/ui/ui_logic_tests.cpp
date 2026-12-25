@@ -42,6 +42,8 @@ void menu_size() {
     CHECK(menu_scale(1280, 720, 2) > 1.9 && menu_scale(1280, 720, 2) <= 2.0001);  // 200%: larger text in the same window
     CHECK(menu_scale(640, 480, 3) <= 1.0001);                    // too small for it: its lines first
     CHECK(close_to(menu_scale(0, 0, 0), 1.0));
+    CHECK(close_to(menu_scale(1280, 720, 1, 140), 1.75) && close_to(menu_scale(1280, 720, 1, 80), 1.0));  // the player's own size
+    CHECK(close_to(menu_scale(1280, 720, 1, 200), 2.0) && close_to(menu_scale(640, 480, 1, 200), 1.0));   // no more than there is room for
 }
 
 // Two screenshots in a second don't take each other's place.

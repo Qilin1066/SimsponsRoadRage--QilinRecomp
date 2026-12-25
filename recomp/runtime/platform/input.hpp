@@ -109,6 +109,9 @@ public:
     // paused or not: how strong that is, felt from the settings menu.
     // keep_rumbling ends it.
     void try_rumble();
+    // Linux: controllers connected as it started that this account may not
+    // read, by name (SDL lists none of them): for the menu, too.
+    const std::vector<std::string>& refused_pads() const { return refused_pads_; }
     bool focused() const { return focused_; }  // the window has the keyboard focus (always, with no window)
     // The motors stopped and what the game asked for forgotten (the end):
     // they start again when the game sets them.
@@ -181,6 +184,7 @@ private:
     mutable std::array<std::atomic<uint16_t>, kPorts> pad_held_{};  // each port's remapped buttons last read (remap_pad's held)
     mutable std::atomic<bool> alt_enter_{false};  // Enter went down with Alt (the full screen's) and isn't let go yet
     void say_unknown(uint32_t id);
+    std::vector<std::string> refused_pads_;
     void attach(uint32_t id);
     void detach(uint32_t id);
     bool any_sdl_pad() const;  // a gamepad is open through SDL (Windows' XInput is read directly only when none is)

@@ -207,7 +207,17 @@ bool read_uint(std::string_view v, uint32_t lo, uint32_t hi, uint32_t* out) {
     *out = n;
     return true;
 }
+bool read_int(std::string_view v, int32_t lo, int32_t hi, int32_t* out) {
+    if (v.starts_with('+')) v.remove_prefix(1);
+    int32_t n = 0;
+    const auto result = std::from_chars(v.data(), v.data() + v.size(), n);
+    if (v.empty() || result.ec != std::errc{} || result.ptr != v.data() + v.size() || n < lo || n > hi) return false;
+    *out = n;
+    return true;
+}
 const char* on(bool b) { return b ? "on" : "off"; }
+// colour_aid's values, in Settings::ColourAid's order.
+constexpr std::string_view kColourAids[] = {"off", "protanopia", "deuteranopia", "tritanopia"};
 // holiday_costume's values, in Settings::HolidayCostume's order.
 constexpr std::string_view kHolidayCostumes[] = {"calendar", "halloween", "thanksgiving", "christmas", "new_year"};
 // touch_controls' values, in Settings::Touch's order.
@@ -288,8 +298,16 @@ void default_display(Settings& s) {
     s.look = d.look;
     s.scanlines = d.scanlines;
     s.mask = d.mask;
+    s.brightness = d.brightness;
+    s.contrast = d.contrast;
+    s.gamma = d.gamma;
+    s.saturation = d.saturation;
+    s.colour_aid = d.colour_aid;
     s.vsync = d.vsync;
     s.frame_rate = d.frame_rate;
+    s.frame_rate_limit = d.frame_rate_limit;
+    s.match_refresh = d.match_refresh;
+    s.menu_size = d.menu_size;
     s.low_latency = d.low_latency;
     s.performance_overlay = d.performance_overlay;
     s.anisotropy = d.anisotropy;
@@ -312,6 +330,9 @@ void default_game(Settings& s) {
     s.pause_asleep = d.pause_asleep;
     s.volume = d.volume;
     s.mute_unfocused = d.mute_unfocused;
+    s.mono = d.mono;
+    s.balance = d.balance;
+    s.sound_latency = d.sound_latency;
     s.channels = d.channels;
     s.sound_device = d.sound_device;
     s.language = d.language;
@@ -358,6 +379,7 @@ void set_original_display(Settings& s, bool original) {
         s.fsr3 = Settings::Fsr3::Off;
         s.fsr3_fg = false;
         s.look = Settings::Look::Plain;
+        s.brightness = s.contrast = s.gamma = s.saturation = 100;  // (not colour_aid: a player who needs it needs it here too)
         s.frame_rate = Settings::FrameRate::Original;
         s.anisotropy = 1;
         s.texture_packs = false;
@@ -375,6 +397,10 @@ void set_original_display(Settings& s, bool original) {
     s.fsr3 = enhanced->fsr3;
     s.fsr3_fg = enhanced->fsr3_fg;
     s.look = enhanced->look;
+    s.brightness = enhanced->brightness;
+    s.contrast = enhanced->contrast;
+    s.gamma = enhanced->gamma;
+    s.saturation = enhanced->saturation;
     s.frame_rate = enhanced->frame_rate;
     s.anisotropy = enhanced->anisotropy;
     s.texture_packs = enhanced->texture_packs;
@@ -428,18 +454,36 @@ std::string settings_text(const Settings& s) {
          "# CRT: how dark the gaps between lines are, and the stripes' strength, 0-100.\n"
          "scanlines = " << s.scanlines << "\n"
          "mask = " << s.mask << "\n"
+         "# The picture's colours, in percent of the game's own: brightness and\n"
+         "# contrast 50-150, gamma 50-200 (above 100 the dark parts are lighter),\n"
+         "# saturation 0 (black and white) to 200.\n"
+         "brightness = " << s.brightness << "\n"
+         "contrast = " << s.contrast << "\n"
+         "gamma = " << s.gamma << "\n"
+         "saturation = " << s.saturation << "\n"
+         "# Colours that a kind of colour blindness confuses, moved apart: off,\n"
+         "# protanopia, deuteranopia or tritanopia.\n"
+         "colour_aid = " << kColourAids[size_t(s.colour_aid)] << "\n"
          "# on: at the display's refresh, no tearing; off: the lowest latency.\n"
          "vsync = " << on(s.vsync) << "\n"
          "# Frames per second: original (the console's own), 60, display (the\n"
-         "# screen's refresh rate), or unlimited (capped at the refresh rate with vsync).\n"
+         "# screen's refresh rate), unlimited (capped at the refresh rate with vsync),\n"
+         "# or limit: frame_rate_limit's number, 30-500.\n"
          "frame_rate = " << (s.frame_rate == Settings::FrameRate::Original ? "original"
                              : s.frame_rate == Settings::FrameRate::Sixty  ? "60"
                              : s.frame_rate == Settings::FrameRate::Display ? "display"
+                             : s.frame_rate == Settings::FrameRate::Limit   ? "limit"
                                                                             : "unlimited") << "\n"
+         "frame_rate_limit = " << s.frame_rate_limit << "\n"
+         "# on: full screen at a multiple of 60 Hz where the desktop's rate isn't one\n"
+         "# (a 144 Hz screen at 120), for the frame rates original and 60 with vsync.\n"
+         "match_refresh = " << on(s.match_refresh) << "\n"
          "# on: with vsync, at most one frame waiting for the screen (the least lag).\n"
          "low_latency = " << on(s.low_latency) << "\n"
          "# on: the frame rate counter, top left (F3 switches it).\n"
          "performance_overlay = " << on(s.performance_overlay) << "\n"
+         "# The settings menu's size, 75-200 percent (as far as the window has room).\n"
+         "menu_size = " << s.menu_size << "\n"
          "# Texture filtering: 1 (the console's), 2, 4, 8 or 16.\n"
          "anisotropy = " << s.anisotropy << "\n"
          "# texture_packs: PNG files named <width>x<height>_<hash>.png in\n"
@@ -522,6 +566,13 @@ std::string settings_text(const Settings& s) {
          "volume = " << s.volume << "\n"
          "# Silent while another window has the focus: on or off.\n"
          "mute_unfocused = " << on(s.mute_unfocused) << "\n"
+         "# on: both sides play the same (for one ear, or a single speaker).\n"
+         "mono = " << on(s.mono) << "\n"
+         "# -100 (the left side alone) to 100 (the right side alone).\n"
+         "balance = " << s.balance << "\n"
+         "# How much sound is kept queued ahead of the device, 20-200 milliseconds:\n"
+         "# less is closer to the picture, too little for the computer makes gaps.\n"
+         "latency = " << s.sound_latency << "\n"
          "# 0: the device's own (5.1 where it has six speakers), 2: stereo, 6: 5.1.\n"
          "channels = " << s.channels << "\n"
          "# The playback device, by its name as the settings menu lists it; empty: the\n"
@@ -650,15 +701,29 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             } else if (key == "scanlines") ok = number(0, 100, &s.scanlines);
             else if (key == "mask") ok = number(0, 100, &s.mask);
+            else if (key == "brightness") ok = number(50, 150, &s.brightness);
+            else if (key == "contrast") ok = number(50, 150, &s.contrast);
+            else if (key == "gamma") ok = number(50, 200, &s.gamma);
+            else if (key == "saturation") ok = number(0, 200, &s.saturation);
+            else if (key == "colour_aid") {
+                const auto at = std::ranges::find(kColourAids, std::string_view(lv));
+                ok = at != std::end(kColourAids);
+                if (ok) s.colour_aid = Settings::ColourAid(at - std::begin(kColourAids));
+                expect = "off, protanopia, deuteranopia or tritanopia";
+            }
             else if (key == "vsync") ok = flag(&s.vsync);
             else if (key == "frame_rate") {
-                expect = "original, 60, display or unlimited";
+                expect = "original, 60, display, unlimited or limit";
                 if (lv == "original") s.frame_rate = Settings::FrameRate::Original;
                 else if (lv == "60") s.frame_rate = Settings::FrameRate::Sixty;
                 else if (lv == "display") s.frame_rate = Settings::FrameRate::Display;
                 else if (lv == "unlimited") s.frame_rate = Settings::FrameRate::Unlimited;
+                else if (lv == "limit") s.frame_rate = Settings::FrameRate::Limit;
                 else ok = false;
-            } else if (key == "low_latency") ok = flag(&s.low_latency);
+            } else if (key == "frame_rate_limit") ok = number(Settings::kLeastFrameRate, Settings::kMostFrameRate, &s.frame_rate_limit);
+            else if (key == "match_refresh") ok = flag(&s.match_refresh);
+            else if (key == "menu_size") ok = number(75, 200, &s.menu_size);
+            else if (key == "low_latency") ok = flag(&s.low_latency);
             else if (key == "performance_overlay") ok = flag(&s.performance_overlay);
             else if (key == "graphics_card") {
                 ok = read_string(v, s.graphics_card);
@@ -765,6 +830,9 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         } else if (section == "sound") {
             if (key == "volume") ok = number(0, 100, &s.volume);
             else if (key == "mute_unfocused") ok = flag(&s.mute_unfocused);
+            else if (key == "mono") ok = flag(&s.mono);
+            else if (key == "balance") ok = read_int(v, -100, 100, &s.balance), expect = "-100 to 100";
+            else if (key == "latency") ok = number(20, 200, &s.sound_latency);
             else if (key == "channels") {
                 uint32_t asked = 0;
                 ok = read_uint(v, 0, 6, &asked) && (asked == 0 || asked == 2 || asked == 6);

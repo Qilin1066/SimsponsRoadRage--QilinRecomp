@@ -1167,6 +1167,24 @@ int main() {
         CHECK(largest_step(io, 0.0f) <= kStep && io[598] == 1.0f);
         audio::OutputGain silent;
         CHECK(silent.stop().empty());  // nothing played: nothing to end
+        // Mono and the balance: from the first block on where they are set,
+        // without a step where they change, and off the samples as they were.
+        audio::OutputGain own;
+        io.assign(600, 0.5f);
+        for (size_t k = 1; k < io.size(); k += 2) io[k] = -0.25f;
+        const std::vector<float> was = io;
+        own.sides(io.data(), 300, 2, false, 0.0f);
+        CHECK(io == was);
+        own.sides(io.data(), 300, 2, true, 0.0f);
+        CHECK(largest_step(io, 0.5f) <= kStep && io[598] == 0.125f && io[599] == 0.125f);
+        audio::OutputGain left;
+        io = was;
+        left.sides(io.data(), 300, 2, false, -1.0f);
+        CHECK(io[0] == 0.5f && io[1] == 0.0f && io[598] == 0.5f && io[599] == 0.0f);
+        audio::OutputGain six;
+        io.assign(600, 0.1f);
+        six.sides(io.data(), 100, 6, true, 0.0f);
+        CHECK(std::fabs(io[0] - 0.27071068f) < 1e-5f && io[1] == io[0] && io[2] == 0 && io[3] == 0 && io[4] == 0 && io[5] == 0);
     }
 
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);

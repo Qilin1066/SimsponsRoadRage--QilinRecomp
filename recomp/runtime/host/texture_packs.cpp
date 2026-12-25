@@ -233,7 +233,11 @@ bool mip_chain(std::vector<uint32_t>& px, uint32_t width, uint32_t height, uint3
     return true;
 }
 
-TexturePacks::TexturePacks() : thread_([this] { run(); }) {}
+TexturePacks::TexturePacks() {
+    try {
+        thread_ = std::thread([this] { run(); });
+    } catch (const std::system_error&) {}  // no thread to be had: no packs (configure)
+}
 
 TexturePacks::~TexturePacks() {
     {
@@ -243,12 +247,17 @@ TexturePacks::~TexturePacks() {
         stop_ = true;
     }
     work_.notify_all();
-    thread_.join();
+    if (thread_.joinable()) thread_.join();
 }
 
 void TexturePacks::configure(const std::filesystem::path& load, const std::filesystem::path& dump) {
     const std::lock_guard lock(asked_m_);
     if (load == asked_load_ && dump == asked_dump_) return;  // (the same as asked before: nothing to do)
+    if (!thread_.joinable()) {
+        qilin::log_error("qilin: texture packs: the system can't start their thread: the game's own textures are drawn\n");
+        asked_load_ = load, asked_dump_ = dump;  // (said once a change)
+        return;
+    }
     if (dump != asked_dump_) {
         const std::lock_guard jobs(m_);
         ++dump_generation_;
@@ -266,6 +275,7 @@ void TexturePacks::configure(const std::filesystem::path& load, const std::files
 }
 
 void TexturePacks::reload() {
+    if (!thread_.joinable()) return;
     const std::lock_guard lock(asked_m_);
     asked_ = true;
     reread_ = true;

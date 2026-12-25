@@ -1179,6 +1179,14 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         // limited to its requested access even when the host creates the file.
         mode |= std::ios::out | std::ios::trunc;
     }
+    // A save marked read-only (copied from a disc, or by some backups) could
+    // never be saved again: neither made anew nor written in place. The
+    // game's own files are never so, it has no way to mark them.
+    if (std::error_code marked; (truncate || writable) && exists && r->device->partition == 1 &&
+                                (fs::status(r->host, marked).permissions() & fs::perms::owner_write) == fs::perms::none && !marked) {
+        fs::permissions(r->host, fs::perms::owner_write, fs::perm_options::add, marked);
+        if (!marked) qilin::log_error("qilin: %s was marked read-only: it no longer is, so the game can save\n", r->object.c_str());
+    }
     std::unique_ptr<std::fstream> f;
     errno = 0;
     if (!retry_while_held([&] { return bool(*(f = std::make_unique<std::fstream>(r->host, mode))); }, open_was_held)) {
@@ -2335,8 +2343,10 @@ void finish_file_work() {
     platform::file_writes().wait();
 }
 void finish_file_work_within(std::chrono::milliseconds limit) {
+    const auto until = std::chrono::steady_clock::now() + limit;
     closer().wait_closed_within(limit);
-    platform::file_writes().wait(limit);
+    // (Without its lock, which the thread that failed may hold.)
+    while (!platform::file_writes().looks_idle() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
 
 void register_kernel_io(const IoConfig& cfg) {

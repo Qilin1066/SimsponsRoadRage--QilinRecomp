@@ -77,6 +77,9 @@ public:
     // two of its turns and some room, where that is more than the usual one
     // (a Bluetooth headset's can be 40 ms and longer). 0: not known.
     static uint32_t cushion_for(uint32_t frames, uint32_t rate);
+    // The usual one, 60 ms, by the player's choice (20-200), for every output
+    // from its next look at the device on (a second).
+    static void set_cushion(uint32_t ms);
     ~AudioOut();
 
     // Interleaved float frames, in the channel order given to start().

@@ -63,6 +63,12 @@ inline PlaceRect centred(PlaceRect r, const PlaceRect& area) {
     return r;
 }
 
+// ... with its title bar, `title` high, on it too.
+inline PlaceRect centred_below(PlaceRect r, const PlaceRect& area, int title) {
+    title = std::clamp(title, 0, area.h / 2);
+    return centred(r, {area.x, area.y + title, area.w, area.h - title});
+}
+
 // The area (of the screens' usable ones) a window is most on, or -1: none.
 inline int screen_of(const PlaceRect& r, std::span<const PlaceRect> areas) {
     int best = -1;
@@ -99,6 +105,13 @@ inline PlaceRect fit_place(const PlaceRect& saved, std::span<const PlaceRect> ar
     r.x = std::clamp(saved.x, below.x + grip - r.w, below.x + below.w - grip);
     r.y = std::clamp(saved.y, below.y, below.y + below.h - 1);
     return r;
+}
+
+// Whether a refresh rate shows 60 frames a second evenly: a whole multiple of 60 Hz, or of 59.94.
+inline bool even_refresh(double hz) {
+    for (int k = 1; k <= 8; ++k)
+        if (const double each = hz / k; (each >= 59.7 && each <= 60.3) || (each >= 59.64 && each <= 60.24)) return true;
+    return false;
 }
 
 }  // namespace qilin::platform

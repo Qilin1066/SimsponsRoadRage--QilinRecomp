@@ -538,7 +538,7 @@ void fire_timer(uint32_t t, State::Timer tm) {
 // before the other's mustn't take it back (the game's frame loop compares
 // it unsigned).
 void write_tick_count(Clock::time_point now) {
-    game_clock_beat(now);
+    game_clock_beat(now, boot_clock_ahead());
     if (!s().tick_count) return;
     const uint32_t ms = uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(now - s().start - game_clock_stopped(now)).count());
     if (int32_t(ms - ld(mc(), s().tick_count)) > 0) st(mc(), s().tick_count, ms);

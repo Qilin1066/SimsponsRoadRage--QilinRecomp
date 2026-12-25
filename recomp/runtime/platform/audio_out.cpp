@@ -17,7 +17,7 @@
 namespace qilin::platform {
 
 namespace {
-constexpr uint32_t kCushionMs = 60;     // queued ahead of the device: two of the game's 30 Hz frames, with room
+std::atomic<uint32_t> usual_cushion_ms{60};     // queued ahead of the device: two of the game's 30 Hz frames, with room
 constexpr float kMaxTrim = 0.005f;      // the most the playback rate is trimmed by, either way
 constexpr uint64_t kDeviceCheckMs = 1000;
 constexpr uint32_t kFade = 240;         // frames the sound comes in over from silence after a device opens: 5 ms
@@ -71,10 +71,12 @@ bool GrownCushion::played(uint32_t frames, uint32_t rate) {
 }
 
 uint32_t AudioOut::cushion_for(uint32_t frames, uint32_t rate) {
-    if (!frames || !rate) return kCushionMs;
+    const uint32_t least = usual_cushion_ms.load();
+    if (!frames || !rate) return least;
     const uint64_t turns_ms = uint64_t(frames) * 2000 / rate + 20;
-    return uint32_t(std::clamp<uint64_t>(turns_ms, kCushionMs, kMostCushionMs));
+    return uint32_t(std::clamp<uint64_t>(turns_ms, least, kMostCushionMs));
 }
+void AudioOut::set_cushion(uint32_t ms) { usual_cushion_ms = std::clamp(ms, 20u, kMostCushionMs); }
 
 void AudioOut::set_target() { target_frames_ = std::max(uint32_t(uint64_t(rate_) * (base_ms_ + grown_.ms()) / 1000), 1u); }
 
@@ -141,7 +143,7 @@ bool AudioOut::start(uint32_t rate, uint32_t channels, const std::string& device
     asked_channels_ = channels;
     channels_ = channels ? channels : 2;
     device_ = device;
-    base_ms_ = kCushionMs;
+    base_ms_ = usual_cushion_ms.load();
     set_target();
     fallback_on_retry_ = false;
     rejected_device_id_ = 0;

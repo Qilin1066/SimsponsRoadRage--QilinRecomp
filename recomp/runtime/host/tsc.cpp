@@ -1,7 +1,9 @@
 // The Xbox's time-stamp counter, from the host's clock: what lifted `rdtsc`
 // reads (XAPI's QueryPerformanceCounter, the engine's timers).
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <mutex>
 
 #include "clock.hpp"
@@ -24,6 +26,7 @@ clock::Clock::time_point g_paused_since;  // the pause under way (under the lock
 // countdown would otherwise have run out overnight.
 std::atomic<int64_t> g_seen{0};
 std::atomic<uint64_t> g_times_slept{0};
+std::atomic<int64_t> g_ahead{-1};  // boot_clock_ahead at the last beat, -1 before the first
 
 int64_t ns_of(clock::Clock::time_point t) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
@@ -72,7 +75,21 @@ void game_clock_pause(bool on) {
     g_paused.store(on, std::memory_order_release);
 }
 
-void game_clock_beat(clock::Clock::time_point now) {
+std::chrono::nanoseconds boot_clock_ahead() {
+#if defined(__linux__)
+    const auto read = [](clockid_t id) {
+        timespec t{};
+        clock_gettime(id, &t);
+        return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+    };
+    const int64_t steady = read(CLOCK_MONOTONIC);
+    return std::chrono::nanoseconds(std::max<int64_t>(read(CLOCK_BOOTTIME) - steady, 0));
+#else
+    return std::chrono::nanoseconds(0);
+#endif
+}
+
+void game_clock_beat(clock::Clock::time_point now, std::chrono::nanoseconds boot_ahead) {
     if (just_slept(now)) {
         const std::lock_guard lk(g_lock);
         take_off_sleep(now);
@@ -81,6 +98,12 @@ void game_clock_beat(clock::Clock::time_point now) {
     int64_t seen = g_seen.load(std::memory_order_relaxed);
     while (ns_of(now) > seen && !g_seen.compare_exchange_weak(seen, ns_of(now), std::memory_order_release, std::memory_order_relaxed)) {
     }
+    // Linux's steady clock stands still while the computer sleeps, so the game's
+    // has nothing to leave out, but it did sleep. (A second: more than lies
+    // between the readings of the two clocks. A pause isn't counted, as above.)
+    if (const int64_t before = g_ahead.exchange(boot_ahead.count(), std::memory_order_relaxed);
+        before >= 0 && boot_ahead.count() - before > 1'000'000'000 && !clock::is_virtual() && !g_paused.load(std::memory_order_relaxed))
+        g_times_slept.fetch_add(1, std::memory_order_relaxed);
 }
 
 std::chrono::nanoseconds game_clock_stopped(clock::Clock::time_point now) {

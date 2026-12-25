@@ -192,10 +192,10 @@ float shown_scale(SDL_Window* window, float screen_scale) {
 }
 
 // `fingers`: rows a finger can hit.
-void apply_menu_size(SDL_Window* window, float screen_scale = 0, bool fingers = false) {
+void apply_menu_size(SDL_Window* window, uint32_t percent, float screen_scale = 0, bool fingers = false) {
     int width = 0, height = 0;
     if (!SDL_GetWindowSize(window, &width, &height) || width <= 0 || height <= 0) return;
-    const float scale = menu_scale(width, height, shown_scale(window, screen_scale));
+    const float scale = menu_scale(width, height, shown_scale(window, screen_scale), percent);
     auto& current = ImGui::GetStyle();
     if (current.FontScaleMain == scale && (current.TouchExtraPadding.y > 0) == fingers) return;
     ImGuiStyle style;
@@ -220,6 +220,7 @@ Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings
     : input_(input), window_(window), renderer_(renderer), s_(settings), folder_(std::move(folder)), apply_(std::move(apply)),
       game_title_(std::move(game_title)), fixed_game_aspect_(fixed_game_aspect), custom_hud_(custom_hud) {
     window_full_ = window_.fullscreen();
+    menu_size_ = s_.menu_size;
     gfx::Overlay o;
     if (!renderer_.overlay(o)) return;
     IMGUI_CHECKVERSION();
@@ -227,7 +228,7 @@ Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // no layout file: the settings are roadrage.ini
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    apply_menu_size(window_.sdl());
+    apply_menu_size(window_.sdl(), s_.menu_size);
     if (touch_device_) phone();
     if (!ImGui_ImplSDL3_InitForVulkan(window_.sdl())) return;
     // Every controller works the menu, not only the first one SDL lists
@@ -294,6 +295,16 @@ unsigned Menu::game_buttons(uint32_t id, unsigned physical) {
 
 bool Menu::handle(const SDL_Event& e) {
     if (!ok_) return false;
+#if defined(__ANDROID__)
+    // The system's Back, which the window keeps from ending the game
+    // (window.cpp), is Esc here: it opens and closes the menu, leaves a list
+    // or a question, and gives up a binding.
+    if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.key == SDLK_AC_BACK) {
+        SDL_Event esc = e;
+        esc.key.key = SDLK_ESCAPE, esc.key.scancode = SDL_SCANCODE_ESCAPE;
+        return handle(esc);
+    }
+#endif
     switch (e.type) {
         case SDL_EVENT_FINGER_DOWN:
         case SDL_EVENT_FINGER_MOTION:
@@ -804,7 +815,7 @@ void Menu::tick() {
         touch_font_ = fonts->AddFontDefaultVector();
     }
     ImGui_ImplVulkan_NewFrame();
-    apply_menu_size(window_.sdl(), screen_scale_, open_ && finger_menu_);
+    apply_menu_size(window_.sdl(), menu_size_, screen_scale_, open_ && finger_menu_);
     ImGui_ImplSDL3_NewFrame();
     direct_nav();
     menu_finger_input();
@@ -1188,6 +1199,14 @@ void Menu::display_page() {
     ImGui::SeparatorText("Window");
     bool full = window_.fullscreen();
     if (ImGui::Checkbox("Full screen (F11 or Alt+Enter)", &full)) window_.request_fullscreen(full);
+    int on = -1;
+    if (const std::vector<std::string> screens = window_.screens(&on); screens.size() > 1) {
+        if (begin_list("Screen", on >= 0 ? screens[size_t(on)].c_str() : "?")) {
+            for (int k = 0; k < int(screens.size()); ++k)
+                if (ImGui::Selectable(screens[size_t(k)].c_str(), k == on)) window_.request_screen(k);
+            end_list();
+        }
+    }
 #endif
     ImGui::SeparatorText("Picture");
     aspect_combo();
@@ -1244,14 +1263,46 @@ void Menu::display_page() {
         if (ImGui::SliderInt("Scanlines", &scan, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.scanlines = uint32_t(scan), changed();
         if (ImGui::SliderInt("Phosphor stripes", &mask, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.mask = uint32_t(mask), changed();
     }
+    const auto percent = [&](const char* label, uint32_t& value, int least, int most) {
+        int v = int(value);
+        if (ImGui::SliderInt(label, &v, least, most, "%d%%", ImGuiSliderFlags_AlwaysClamp)) value = uint32_t(v), changed();
+    };
+    if (ImGui::TreeNode("Colours")) {
+        percent("Brightness", s_.brightness, 50, 150);
+        percent("Contrast", s_.contrast, 50, 150);
+        percent("Gamma (higher: the dark parts lighter)", s_.gamma, 50, 200);
+        percent("Saturation", s_.saturation, 0, 200);
+        static const char* const kAids[] = {"Off", "Red-green (protanopia)", "Red-green (deuteranopia)", "Blue-yellow (tritanopia)"};
+        int aid = int(s_.colour_aid);
+        if (list("Colour blindness aid", &aid, kAids, 4)) s_.colour_aid = platform::Settings::ColourAid(uint8_t(aid)), changed();
+        if (ImGui::Button("Colours as the game's")) s_.brightness = s_.contrast = s_.gamma = s_.saturation = 100, changed();
+        ImGui::TreePop();
+    }
     if (ImGui::Checkbox("Vsync (off: the lowest latency, may tear)", &s_.vsync)) changed();
     {
-        static const char* const kRates[] = {"Original (the console's)", "60", "The display's refresh rate", "Unlimited"};
+        static const char* const kRates[] = {"Original (the console's)", "60", "The display's refresh rate", "Unlimited", "A number of my own"};
         int rate = int(s_.frame_rate);
-        if (list("Frame rate", &rate, kRates, 4)) s_.frame_rate = platform::Settings::FrameRate(rate), changed();
+        if (list("Frame rate", &rate, kRates, 5)) s_.frame_rate = platform::Settings::FrameRate(rate), changed();
+        if (s_.frame_rate == platform::Settings::FrameRate::Limit) {
+            int limit = int(s_.frame_rate_limit);
+            if (ImGui::SliderInt("Frames a second", &limit, int(platform::Settings::kLeastFrameRate), int(platform::Settings::kMostFrameRate), "%d",
+                                 ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic))
+                s_.frame_rate_limit = uint32_t(limit), changed();
+            if (s_.vsync) dim("(with vsync, no more than the display's refresh rate)");
+        }
+#if !defined(QILIN_IOS) && !defined(__ANDROID__)
+        if (s_.vsync && s_.frame_rate <= platform::Settings::FrameRate::Sixty &&
+            ImGui::Checkbox("Full screen at a multiple of 60 Hz", &s_.match_refresh)) changed();
+#endif
     }
     if (ImGui::Checkbox("Low latency (with vsync: at most one frame waiting)", &s_.low_latency)) changed();
     if (ImGui::Checkbox("Frame times (F3)", &s_.performance_overlay)) changed();
+    {
+        // (Taken when the slider is let go: the menu would move under the mouse.)
+        int size = int(s_.menu_size);
+        if (ImGui::SliderInt("Size of this menu", &size, 75, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.menu_size = uint32_t(size), changed();
+        if (!ImGui::IsItemActive()) menu_size_ = s_.menu_size;
+    }
     if (ImGui::Button("Look at the picture")) peek_ = true;
     dim_beside(finger_menu_ ? "(touch the screen to come back)" : "(any key or button comes back)");
     if (ImGui::Button("Save a screenshot (F12)")) screenshot_wanted_ = true;
@@ -1310,6 +1361,7 @@ void Menu::display_page() {
                 if (ImGui::Selectable(name.c_str(), s_.graphics_card == name)) s_.graphics_card = name, changed();
             end_list();
         }
+        if (const std::string& why = renderer_.card_refused(); !why.empty()) warn("The one chosen when the game started isn't in use: " + why + ".");
         dim("The graphics card changes at the game's next start.");
     }
     ImGui::Separator();
@@ -1335,6 +1387,9 @@ void Menu::controls_page() {
     // "None connected" with a controller in the hand.)
     for (uint32_t port = 0; port < direct_there_.size(); ++port)
         if (direct_there_[port]) ImGui::BulletText("Controller %u (read through Windows' XInput)", port + 1), ++n;
+    if (n == 0 && input_)
+        for (const std::string& name : input_->refused_pads())
+            warn(name + ": connected, but this account may not read it. Install the steam-devices package (or its udev rules), connect it again and start the game anew.");
     if (n == 0) dim(touch_device_ ? "None connected: touch the screen in the game to play with the controls drawn on it."
                                   : "None connected: the keyboard plays controller 1.");
     if (input_) touch_settings();
@@ -1536,6 +1591,13 @@ void Menu::game_page() {
     int volume = int(s_.volume);
     if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.volume = uint32_t(volume), changed();
     if (ImGui::Checkbox("Mute when another window has the focus", &s_.mute_unfocused)) changed();
+    if (ImGui::Checkbox("Mono (both sides the same)", &s_.mono)) changed();
+    int balance = s_.balance;
+    if (ImGui::SliderInt("Balance", &balance, -100, 100, balance < 0 ? "%d (left)" : balance > 0 ? "%d (right)" : "%d", ImGuiSliderFlags_AlwaysClamp))
+        s_.balance = balance, changed();
+    int latency = int(s_.sound_latency);
+    if (ImGui::SliderInt("Sound latency", &latency, 20, 200, "%d ms", ImGuiSliderFlags_AlwaysClamp)) s_.sound_latency = uint32_t(latency), changed();
+    dim("(less is closer to the picture; too little for the computer makes gaps)");
     static const char* kChannels[] = {"The device's own (up to 5.1)", "Stereo", "5.1"};
     int channels = s_.channels == 2 ? 1 : s_.channels == 6 ? 2 : 0;
     if (list("Sound output", &channels, kChannels, 3)) s_.channels = channels == 1 ? 2 : channels == 2 ? 6 : 0, changed();

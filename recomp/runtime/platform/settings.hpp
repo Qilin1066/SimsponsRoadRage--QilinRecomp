@@ -67,17 +67,28 @@ struct Settings {
     enum class Look : uint8_t { Plain, Crt } look = Look::Plain;
     uint32_t scanlines = 60;           // CRT: the gaps between raster lines, 0-100 (percent dark)
     uint32_t mask = 30;                // CRT: the phosphor stripes, 0-100
+    // The picture's colours, in percent of the game's own (100: as they are).
+    uint32_t brightness = 100, contrast = 100, gamma = 100;  // 50-150, 50-150, 50-200
+    uint32_t saturation = 100;                               // 0 (black and white) to 200
+    // Colours that a kind of colour blindness confuses, moved apart.
+    enum class ColourAid : uint8_t { Off, Protanopia, Deuteranopia, Tritanopia } colour_aid = ColourAid::Off;
     bool vsync = true;                 // at the display's refresh, no tearing; off: the lowest latency
     // Frames per second: the console's own, 60, the display's refresh rate
     // (the game's time step from the clock, not the console's vblanks), or
-    // as many as the computer draws (capped at the refresh rate with vsync).
-    enum class FrameRate : uint8_t { Original, Sixty, Display, Unlimited } frame_rate = FrameRate::Display;
+    // as many as the computer draws (capped at the refresh rate with vsync),
+    // or a number of the player's own (frame_rate_limit; with vsync, no more
+    // than the display's).
+    enum class FrameRate : uint8_t { Original, Sixty, Display, Unlimited, Limit } frame_rate = FrameRate::Display;
+    static constexpr uint32_t kLeastFrameRate = 30, kMostFrameRate = 500;
+    uint32_t frame_rate_limit = 120;
+    bool match_refresh = false;        // full screen at a multiple of 60 Hz where the desktop's isn't, for the frame rates 60 and original
     // With vsync, one frame at most waiting for the display (fewer swapchain
     // images): the least lag, a little less slack for a GPU near its limit.
     bool low_latency = true;
     // The frame rate counter, top left (F3 switches it): frames a second, the
     // 1% and 0.1% lows, the worst frame and a graph of the last four seconds.
     bool performance_overlay = false;
+    uint32_t menu_size = 100;          // the settings menu's text and all, 75-200 percent (as far as the window has room)
     // The graphics card that draws, by the name the settings menu lists it
     // under (gfx::Renderer::cards); empty: the best one. From the next start.
     std::string graphics_card;
@@ -132,6 +143,9 @@ struct Settings {
     // [sound]
     uint32_t volume = 100;             // 0-100
     bool mute_unfocused = false;       // silent while another window has the focus
+    bool mono = false;                 // both sides play the same: for one ear, or one speaker
+    int32_t balance = 0;               // -100 (the left alone) to 100 (the right alone)
+    uint32_t sound_latency = 60;       // the sound kept queued ahead of the device, 20-200 ms (more where the device needs it)
     uint32_t channels = 0;             // 0 the device's own (5.1 where it has six speakers), 2 stereo, 6 5.1
     std::string sound_device;          // the playback device by its name; empty: the system's default, followed when it changes
     // [console]: what the game reads as the Xbox's own settings

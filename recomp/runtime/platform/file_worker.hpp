@@ -15,6 +15,7 @@
 // Header only.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -69,6 +70,7 @@ public:
             }
             if (thread_.joinable()) {
                 jobs_.push_back(Entry{std::move(job), slot});
+                waiting_.fetch_add(1);
                 job = nullptr;
             }
         }
@@ -97,6 +99,9 @@ public:
         const std::lock_guard hold(mutex_);
         return jobs_.empty() && !busy_;
     }
+
+    // As idle, without the lock: a crash's report may come from a thread that holds it.
+    bool looks_idle() const { return waiting_.load() == 0; }
 
 private:
     struct Entry {
@@ -138,12 +143,14 @@ private:
                 notes_.push_back(std::move(said));
             }
             busy_ = false;
+            waiting_.fetch_sub(1);
             if (jobs_.empty()) idle_.notify_all();
         }
     }
 
     mutable std::mutex mutex_;
     std::condition_variable wake_, idle_;
+    std::atomic<int> waiting_{0};
     std::deque<Entry> jobs_;
     std::vector<std::string> notes_;
     bool busy_ = false, stop_ = false;

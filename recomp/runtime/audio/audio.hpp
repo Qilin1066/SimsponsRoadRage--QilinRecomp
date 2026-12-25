@@ -404,12 +404,18 @@ public:
     static constexpr uint32_t kRamp = kOutputRate / 200;  // frames
     // Interleaved frames, in place. The first call starts at `target`.
     void process(float* io, uint32_t frames, uint32_t channels, float target);
+    // The player's own: both sides the same (`mono`), and how loud each side
+    // is (`balance`, -1 the left alone to 1 the right alone). Eased over like
+    // the gain; at false and 0 the samples pass as they are.
+    void sides(float* io, uint32_t frames, uint32_t channels, bool mono, float balance);
     // The sound stops here: kRamp frames that take the last one played down
     // to silence. The next process() comes up from silence.
     const std::vector<float>& stop();
 
 private:
     float gain_ = -1.0f;  // under 0: nothing played yet
+    float mono_ = 0, balance_ = 0;
+    bool sides_first_ = true;
     std::vector<float> last_, tail_;
 };
 

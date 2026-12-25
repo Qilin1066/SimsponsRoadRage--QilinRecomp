@@ -175,6 +175,18 @@ std::filesystem::path runner_data_folder() {
     return platform::default_data_folder().parent_path() / native_path(folder);
 }
 
+// For a crash's report (host::g_lifted_function_at): the lifted function
+// starting nearest at or before a host code address. Past 256 KB it's some
+// other code, linked after the game's.
+uint32_t lifted_function_at(uintptr_t pc, uintptr_t* offset) {
+    uintptr_t best = 0;
+    uint32_t function = 0;
+    for (size_t k = 0; k < gen::kFunctionCount; ++k)
+        if (const auto at = reinterpret_cast<uintptr_t>(gen::kFunctions[k].fn); at <= pc && at > best) best = at, function = gen::kFunctions[k].addr;
+    *offset = pc - best;
+    return best && pc - best < 0x40000 ? function : 0;
+}
+
 void push(rt::Context& c, uint32_t v) {
     c.esp -= 4;
     rt::st32(rt::Mem{c.mem, c.mem_size}, c.esp, v, 0);
@@ -249,6 +261,7 @@ int main(int argc, char** argv) {
 #if !defined(QILIN_IOS)
     host::report_crashes();  // (the iPad has its own: platform/ios.cpp)
 #endif
+    host::g_lifted_function_at = lifted_function_at;
     host::watch_memory();
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
@@ -652,6 +665,8 @@ int main(int argc, char** argv) {
         if (!audio_channels) audio_channels = hit_and_run_runner ? settings.channels : 2;
         host::set_console_language(settings.language);
         host::set_output_volume(float(settings.volume) / 100.0f);
+        host::set_output_sides(settings.mono, float(settings.balance) / 100.0f);
+        platform::AudioOut::set_cushion(settings.sound_latency);
         d3d.game_title = kRunnerBuild.game;
         float aspect = 4.0f / 3.0f;
         if (hit_and_run_runner) {
@@ -789,6 +804,7 @@ int main(int argc, char** argv) {
     host::register_kernel_io({disc, data, !headless});
     qilin::log_out("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
     host::catch_quit_requests(!headless);
+    if (!headless) host::watch_session_end();
 
     // The first thread: its information block (fs:[0] = end of the exception
     // chain) and the x87 control word the kernel starts a thread with. The

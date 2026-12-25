@@ -2,12 +2,10 @@ package io.github.qilin1066.roadrage;
 
 import android.graphics.Rect;
 import android.os.Bundle;
-import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
-import android.widget.Toast;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
@@ -22,7 +20,6 @@ public final class GameActivity extends SDLActivity {
 
     private Device device;
     private Game game;
-    private long backPressed;
 
     // (SDL calls this first, in onCreate.)
     @Override public void loadLibraries() {
@@ -68,16 +65,7 @@ public final class GameActivity extends SDLActivity {
         return new String[] { DeviceBuild.disc(device, game).getAbsolutePath() };
     }
 
-    // Android's Back (a swipe from the screen's edge, easily made holding a handheld) ended the game at once.
-    @Override public void onBackPressed() {
-        long now = SystemClock.elapsedRealtime();
-        if (mBrokenLibraries || (backPressed != 0 && now - backPressed < 3000)) {
-            super.onBackPressed();
-            return;
-        }
-        backPressed = now;
-        Toast.makeText(this, "Go back again to leave the game. What you haven't saved is lost.", Toast.LENGTH_SHORT).show();
-    }
+    // (Android's Back opens and closes the settings menu: the game asks SDL to keep it, window.cpp.)
 
     @Override protected void onDestroy() {
         super.onDestroy();

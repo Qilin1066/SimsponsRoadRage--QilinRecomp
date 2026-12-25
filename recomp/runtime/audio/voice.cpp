@@ -900,6 +900,34 @@ void OutputGain::process(float* io, uint32_t frames, uint32_t channels, float ta
     last_.assign(io + size_t(frames - 1) * channels, io + size_t(frames) * channels);
 }
 
+void OutputGain::sides(float* io, uint32_t frames, uint32_t channels, bool mono, float balance) {
+    if (channels != 2 && channels != 6) return;
+    const float to = mono ? 1.0f : 0.0f;
+    balance = std::clamp(balance, -1.0f, 1.0f);
+    if (sides_first_) mono_ = to, balance_ = balance;
+    sides_first_ = false;
+    constexpr float step = 1.0f / float(kRamp);
+    const auto towards = [](float now, float then) { return now < then ? std::min(now + step, then) : std::max(now - step, then); };
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (mono_ == to && balance_ == balance && to == 0 && balance == 0) return;
+        mono_ = towards(mono_, to), balance_ = towards(balance_, balance);
+        float* f = io + size_t(i) * channels;
+        if (mono_ > 0) {
+            // With six speakers the front pair plays what a stereo fold has in its middle, the others nothing.
+            float x = 0.5f * (f[0] + f[1]);
+            const float rest = 1.0f - mono_;
+            if (channels == 6) {
+                x = std::clamp(x + 0.70710678f * f[2] + 0.5f * (f[4] + f[5]), -1.0f, 1.0f);
+                for (int k = 2; k < 6; ++k) f[k] *= rest;
+            }
+            for (int k = 0; k < 2; ++k) f[k] = f[k] * rest + x * mono_;
+        }
+        const float left = 1.0f - std::max(balance_, 0.0f), right = 1.0f + std::min(balance_, 0.0f);
+        f[0] *= left, f[1] *= right;
+        if (channels == 6) f[4] *= left, f[5] *= right;
+    }
+}
+
 const std::vector<float>& OutputGain::stop() {
     const size_t channels = last_.size();
     tail_.resize(channels * kRamp);

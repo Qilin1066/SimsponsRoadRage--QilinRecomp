@@ -88,6 +88,14 @@ struct Picture {
     // two of the game's and shown between them (twice the frames shown; with
     // vsync, each one refresh).
     bool fsr3_fg = false;
+    // The picture's colours on their way to the window, after the game's
+    // gamma ramp; 1 leaves each as the game has it. Contrast is about the
+    // middle grey; gamma above 1 lightens the dark parts; saturation 0 is
+    // black and white.
+    float brightness = 1.0f, contrast = 1.0f, gamma = 1.0f, saturation = 1.0f;
+    // Colours that a kind of colour blindness confuses, moved apart: what of
+    // the picture that eye can't see goes into the colours it can.
+    enum class ColourAid : uint8_t { Off, Protanopia, Deuteranopia, Tritanopia } colour_aid = ColourAid::Off;
     bool operator==(const Picture&) const = default;
 };
 
@@ -214,6 +222,8 @@ public:
     virtual const std::string& device_name() const = 0;  // "NVIDIA GeForce …", "llvmpipe (LLVM …)"
     // The graphics cards that can draw the game, by the names Config::card takes (none for one that draws on the processor).
     virtual const std::vector<std::string>& cards() const = 0;
+    // Why the card asked for (Config::card) isn't the one that draws; empty where it is, or none was.
+    virtual const std::string& card_refused() const = 0;
     virtual const Config& config() const = 0;
 
     // Clears the back buffer and/or the depth and stencil buffers: all of

@@ -214,6 +214,26 @@ int main() {
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
         CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);
         CHECK(b.holiday_costume == Settings::HolidayCostume::NewYear);
+        {
+            Settings own = default_settings();
+            own.brightness = 60, own.contrast = 70, own.gamma = 180, own.saturation = 0, own.colour_aid = Settings::ColourAid::Tritanopia;
+            own.frame_rate = Settings::FrameRate::Limit, own.frame_rate_limit = 90, own.match_refresh = true, own.menu_size = 150;
+            own.mono = true, own.balance = -40, own.sound_latency = 35;
+            std::vector<std::string> notes;
+            const Settings read = parse_settings(settings_text(own), notes);
+            CHECK(notes.empty() && read.brightness == 60 && read.contrast == 70 && read.gamma == 180 && read.saturation == 0);
+            CHECK(read.colour_aid == Settings::ColourAid::Tritanopia && read.frame_rate == Settings::FrameRate::Limit && read.frame_rate_limit == 90);
+            CHECK(read.match_refresh && read.menu_size == 150 && read.mono && read.balance == -40 && read.sound_latency == 35);
+            // Compared with the console's picture: its colours, but the aid a player needs stays.
+            set_original_display(own, true);
+            CHECK(own.brightness == 100 && own.saturation == 100 && own.colour_aid == Settings::ColourAid::Tritanopia);
+            set_original_display(own, false);
+            CHECK(own.brightness == 60 && own.saturation == 0);
+            default_display(own), default_game(own);
+            CHECK(settings_text(own) == settings_text(default_settings()));
+            parse_settings("[sound]\nbalance = 101\nlatency = 5\n[display]\nframe_rate_limit = 9\n", notes);
+            CHECK(notes.size() == 3);
+        }
         CHECK(parse_settings("[console]\nholiday_costume = Halloween\n", warnings).holiday_costume == Settings::HolidayCostume::Halloween);
         CHECK(warnings.empty());
         CHECK(parse_settings("[console]\nholiday_costume = easter\n", warnings).holiday_costume == Settings::HolidayCostume::Calendar);
