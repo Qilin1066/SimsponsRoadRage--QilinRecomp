@@ -24,6 +24,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - **Game → Pause when the computer sleeps**, on by default, opens the menu when the computer has slept in the middle of the game.
 - The launcher is new (40): the big files can go to another folder or drive, split disc images are joined, the window speaks German, French, Spanish and Italian, and a stopped download goes on where it was. The first start after this update compiles the game once in full.
 - **Game → Open the data folder** and **Copy details for a report**, for sending a report.
+- **Display → Colours**: brightness, contrast, gamma and saturation, and an aid for three kinds of colour blindness. At their defaults the picture is exactly as before.
+- **Display → Size of this menu**: 75% to 200%, as far as the window has room.
+- **Display → Screen** moves the game to another monitor, in full screen too. Not yet tried with two monitors.
+- **Display → Frame rate → A number of my own**: 30 to 500 frames a second, for variable refresh screens and to save power.
+- **Display → Full screen at a multiple of 60 Hz**, off by default, for the frame rates **Original** and **60** on a screen whose rate isn't one (144 Hz). Not yet tried on such a screen.
+- **Game → Mono**, **Balance** and **Sound latency** (20 to 200 ms; 60 as before).
+- **Display → Graphics device** says why the chosen graphics card isn't in use, and the log says so when the computer has no graphics driver and draws in software, which is slow.
+- Linux: a controller your account may not read is named in the menu too, with what to install.
 
 ### Changed
 
@@ -39,9 +47,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The settings and the window's place are written without holding the game up.
 - After a start that never showed a picture, the next one leaves other programs' Vulkan overlays (Steam's, OBS's, RivaTuner's and others) out of the game. `QILIN_VULKAN_LAYERS=on` keeps them, `off` always leaves them out.
 - The log names the computer, the graphics driver, the overlays loaded and the settings that aren't at their defaults, and says what the game was waiting for when no frame has come for 15 seconds.
+- Android: Back opens and closes the settings menu. **Quit the game** is in it. Not yet tried on a phone.
+- With vsync and **Low latency**, frames wait for the one before to be on the screen, where the graphics driver can say so: less delay between a button and the picture.
 
 ### Fixed
 
+- A save or settings file marked read-only (copied from a disc, or by a backup) can be saved again.
+- Signing out of Windows or shutting it down with the game open finishes the save being written, and the game ends in order.
+- A short lack of graphics memory while a frame is handed over no longer ends the game: it is tried again for up to three seconds.
+- When the game stops with an error, it first finishes a save being written (two seconds at most), and the report names the place in the program and in the game. A second part of the game failing meanwhile no longer cuts the report off.
+- A computer that can't start another thread draws on the game's own, and does without texture packs, instead of ending the game.
+- Linux: the game notices that the computer slept, as it does on Windows.
 - The mouse cursor, hidden over the game after two seconds, stays while a mouse button is held and shows while another window has the focus.
 - Road Rage: on wide screens, the timer no longer flickers between two places behind the **Mission Over** board, and the mission's count and the money behind the pause menu no longer move next to the board (#11). With the custom HUD placement, the timer no longer sways as the clock beside it pulses.
 - Saves: a full disk no longer costs the save being written over, a save is written through to the disk as soon as the game closes it, a file held for a moment by a virus scanner or a cloud folder is tried again, and saving the same thing again no longer pushes older versions out of the save history.
@@ -69,7 +85,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Hit & Run: the game no longer stops when Professor Frink's car comes into view, which kept level 7 from being finished. On ultra-wide screens the mission's clock, count and icon stay together.
 - Hit & Run: the game no longer stands still while it reads music and sounds from a slow or busy disk, and its scenes start with a shorter pause. On ultra-wide screens, mission cards are on black, and nothing flickers beside the films.
 - Hit & Run: smoke from damaged cars is no longer thicker at high frame rates, and no stray line shows along the bottom of the menus and credits or under the circle that closes as a mission restarts. On ultra-wide screens, the phone booth's and the bonus game's pages fill the picture, the films are no longer stretched and cut off at the top and bottom, and the coin sits beside the coin count.
-- Android: an interrupted import no longer leaves gigabytes behind, connecting a controller during a build no longer loses its progress, and a build short of memory carries on with one file at a time. Going back asks for a second press before the game ends, and uninstalling offers to keep the saves.
+- Android: an interrupted import no longer leaves gigabytes behind, connecting a controller during a build no longer loses its progress, and a build short of memory carries on with one file at a time. Uninstalling offers to keep the saves.
 - iPad: the log of a run that stopped is kept for the next start, and the disc folder is left out of the device's backup.
 - Building from a clone: a wrong disc is asked for again, a moved project folder or a removed Visual Studio no longer blocks the build, and on Linux and macOS it no longer uses up the memory.
 - Windows: a game started without the launcher that stops with an error says why in a box, instead of disappearing. A failed graphics driver no longer leaves a controller rumbling or a save's older copy unwritten.

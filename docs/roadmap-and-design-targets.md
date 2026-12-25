@@ -58,13 +58,13 @@ The same menu as the other recomps, and on this console the same as GBTGhoulies-
 - **Opening:** F1 or Esc; on a controller, Back + Start. It pauses the game and saves the settings on close. **Close** and **Quit the game** (asked first) sit top right. A controller alone works all of it: B closes, L1 and R1 turn the pages, Y takes a key or button away. Each page has its own way back to the defaults, asked first (Display's leaves full screen as it is). Opened by a finger, its rows are larger, and a drag scrolls it. The text grows with the window, by its tighter side, and with the screen's scale.
 - **Controls:** the controllers found and which of the game's four each is, the player the keyboard is (1, with controller 1; or 2 to 4 for as long as controller 1 is connected, for two sharing one controller and the keyboard), rumble and its strength (0-100%, with a button to try it), the sticks' dead zone (0-50%, 0: the game's own only) and sensitivity (50-200%, 100: as they are; a full push stays full), every control of the Xbox controller set by pressing a key (A, B, X, Y, Black, White, both triggers, Start, Back, the D-pad, both sticks' four directions and their clicks; kept in `[controls]`), the controls on the screen for phones and tablets (when touched, always or off; their size, how solid they are, left-handed), back to the defaults. A key is removed by choosing it (or with Delete, Y or a right-click).
 - **Display:**
-  - *Window:* full screen (F11 or Alt+Enter).
-  - *Picture:* whole multiples, fit, or fill the window; smooth (bilinear) or sharp pixels; SMAA anti-aliasing; AMD FSR 1 upscaling with its sharpness; plain or CRT television with scanlines and phosphor stripes.
-  - Vsync; the frame rate (the console's own, 60, the display's refresh rate, or unlimited); low latency (with vsync, at most one frame waiting); frame times (F3: frames a second, the 1% and 0.1% lows, the worst frame, a graph); "look at the picture" (the menu hidden while held); a pause of its own (off by default), with this menu up, when another window takes the focus or controller 1 is unplugged; a screenshot (F12, unless a control has that key: a PNG of the last frame as the window shows it, without the menu, in `screenshots/` in the data folder).
+  - *Window:* full screen (F11 or Alt+Enter), and the screen it is on.
+  - *Picture:* whole multiples, fit, or fill the window; smooth (bilinear) or sharp pixels; SMAA anti-aliasing; AMD FSR 1 upscaling with its sharpness; plain or CRT television with scanlines and phosphor stripes; colours (brightness, contrast, gamma, saturation, a colour blindness aid).
+  - Vsync; the frame rate (the console's own, 60, the display's refresh rate, unlimited, or a number of the player's own); full screen at a multiple of 60 Hz; the menu's size; low latency (with vsync, at most one frame waiting); frame times (F3: frames a second, the 1% and 0.1% lows, the worst frame, a graph); "look at the picture" (the menu hidden while held); a pause of its own (off by default), with this menu up, when another window takes the focus or controller 1 is unplugged; a screenshot (F12, unless a control has that key: a PNG of the last frame as the window shows it, without the menu, in `screenshots/` in the data folder).
 - **Game:**
   - *Enhancements:* aspect ratio (auto, 4:3 the original, and wider up to 4:1, Hor+); the HUD on wide pictures (at the screen's edges, in the middle 4:3, or stretched); the HUD's placement (original, or custom: its corners moved to insets of 0–25% from the screen's edges); render resolution (auto, or 1× to 4× the game's 480 lines); anisotropic filtering (1, 2, 4, 8, 16).
   - *Graphics device.*
-  - *Sound and language:* volume; mute while another window has the focus; sound output (the device's own, stereo, 5.1) and the device it goes to; the console's language (from the next start).
+  - *Sound and language:* volume; mute while another window has the focus; mono, balance, latency; sound output (the device's own, stereo, 5.1) and the device it goes to; the console's language (from the next start).
   - *About.*
 - **Conventions around it:** the window is named after the game and opens at three quarters of the screen's usable area, in the game's shape; the mouse's cursor hides over it after two seconds without a move; every gamepad is opened and their buttons added up; the data folder is `<per-user data>/qilin/roadrage`.
 
@@ -82,3 +82,17 @@ The menu came with the seed (`recomp/runtime/ui/menu.cpp`), with every entry abo
 7. **Widescreen 16:9 → 21:9 and beyond:** done (v0.2.0). Hor+ from the game's own projection, the HUD placed by the HUD setting; per-scene caps where needed.
 8. **High refresh rate:** done (v0.2.0): the game steps by the time that passed, so the settings' frame rate is only the pacing (`graphics.md`, The frame clock).
 9. **Extras:** texture replacement packs (hash on upload), etc.
+
+## Open work
+
+Looked at in December 2026 when the sister repositories' fixes were shared, and put off; each with what it takes.
+
+- **A lost graphics card** (driver restarted, card taken away): the game ends with a message. GBTGhoulies makes its renderer anew (`gfx/threaded_renderer.cpp`): every texture and buffer has to be uploadable again, and the render thread's calls answered while it is gone. Large.
+- **The menu in the player's language:** GBTGhoulies' `ui/menu_text.hpp` with the phrases this menu uses, in German, French, Spanish and Italian. The Android app's own screens too: its words into `strings.xml`, with AV-Flipper's translations.
+- **Vsync switched without a new swapchain, and present fences in place of waiting for the card** when a swapchain goes (WiiSports-WiiPlay `host/src/display.cpp`, BillyHatcher the same file): touches every present, so it wants several real drivers to try on.
+- **The log written on a thread of its own** (GBTGhoulies `host/log_thread.cpp`; start the thread before the pipes are made), and **a crash's report kept for the next start** where no box is shown, on Linux and macOS (`host/kept_report.cpp`).
+- **Night mode for the sound** (GBTGhoulies `audio/output.cpp`): a delay of 1.3 ms and fades as it goes on and off. Mono and the balance are in.
+- **30 frames a second while a phone is hot** (GBTGhoulies `platform/ios.cpp`): the phone's own thermal state, and a hot phone to try it on.
+- **A mods folder** (GBTGhoulies `host/mods.cpp`) and **DDS texture packs** (its `host/texture_packs.cpp`, `load_dds`): both read files by name as here, but its loader has grown apart from this one.
+- **CI with ThreadSanitizer and AddressSanitizer** (18Wheeler's and RhythmHeavenFever's `ci.yml`; `QILIN_SANITIZE` is in `CMakeLists.txt`): nothing for players, and the first runs will find things to settle.
+- **More memory on an iPad** (TokyoBusGuide's `QilinGame.entitlements`): only if a game is short of it, as a free Apple account may not be able to sign it.
