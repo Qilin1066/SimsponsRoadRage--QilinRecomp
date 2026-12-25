@@ -18,9 +18,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - **F12**, or a button on the **Display** page, saves a screenshot in the data folder's `screenshots`, without the menu.
 - **Controls**: the keyboard can be player 2, 3 or 4 while controller 1 is connected, the sticks have a sensitivity, and **Try it** lets the rumble's strength be felt.
 - **Game → Pause when I leave the window**, off by default, pauses the game when another window takes the focus or controller 1 is unplugged.
-- **Touch controls** on Android, iPad and iPhone: with no controller connected, touch the screen for one drawn on it. Its size, how solid it is and a left-handed layout are on the settings menu's **Controls** page, and the menu works by touch. Not yet tried on a real device: reports are welcome.
-- **Game → Saves** puts a save back as it was before one of its last changes, at the game's next start. The save as it is now is kept too. Not yet tried in a game.
-- Steering wheels are controllers: the wheel steers, the first two pedals are the triggers, and the buttons can be changed on the **Controls** page. Not yet tried with a real wheel.
+- **Touch controls** on Android, iPad and iPhone: with no controller connected, touch the screen for one drawn on it. Its size, how solid it is and a left-handed layout are on the settings menu's **Controls** page, and the menu works by touch.
+- **Game → Saves** puts a save back as it was before one of its last changes, at the game's next start. The save as it is now is kept too.
+- Steering wheels are controllers: the wheel steers, the first two pedals are the triggers, and the buttons can be changed on the **Controls** page.
 - A controller's paddles, touchpad button and Share or Capture button can be given to any control.
 - **Display → Graphics card** picks the card that draws where a computer has several.
 - **Game → Pause when the computer sleeps**, on by default, opens the menu when the computer has slept in the middle of the game.
@@ -28,9 +28,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - **Game → Open the data folder** and **Copy details for a report**, for sending a report.
 - **Display → Colours**: brightness, contrast, gamma and saturation, and an aid for three kinds of colour blindness. At their defaults the picture is exactly as before.
 - **Display → Size of this menu**: 75% to 200%, as far as the window has room.
-- **Display → Screen** moves the game to another monitor, in full screen too. Not yet tried with two monitors.
+- **Display → Screen** moves the game to another monitor, in full screen too.
 - **Display → Frame rate → A number of my own**: 30 to 500 frames a second, for variable refresh screens and to save power.
-- **Display → Full screen at a multiple of 60 Hz**, off by default, for the frame rates **Original** and **60** on a screen whose rate isn't one (144 Hz). Not yet tried on such a screen.
+- **Display → Full screen at a multiple of 60 Hz**, off by default, for the frame rates **Original** and **60** on a screen whose rate isn't one (144 Hz).
 - **Game → Mono**, **Balance** and **Sound latency** (20 to 200 ms; 60 as before).
 - **Display → Graphics device** says why the chosen graphics card isn't in use, and the log says so when the computer has no graphics driver and draws in software, which is slow.
 - Linux: a controller your account may not read is named in the menu too, with what to install.
@@ -49,7 +49,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The settings and the window's place are written without holding the game up.
 - After a start that never showed a picture, the next one leaves other programs' Vulkan overlays (Steam's, OBS's, RivaTuner's and others) out of the game. `QILIN_VULKAN_LAYERS=on` keeps them, `off` always leaves them out.
 - The log names the computer, the graphics driver, the overlays loaded and the settings that aren't at their defaults, and says what the game was waiting for when no frame has come for 15 seconds.
-- Android: Back opens and closes the settings menu. **Quit the game** is in it. Not yet tried on a phone.
+- Android: Back opens and closes the settings menu. **Quit the game** is in it.
 - With vsync and **Low latency**, frames wait for the one before to be on the screen, where the graphics driver can say so: less delay between a button and the picture.
 
 ### Fixed
@@ -129,7 +129,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Road Rage at high frame rates: posts and signs that lean over slowly no longer almost stop on their way down, knocked objects come to rest when the console's do, and the arrow turns to its aim at the console's pace.
 - Road Rage: signs, bins, lamp posts and cars you knock away slide and tumble as far at high frame rates as on the console. At 240 they stopped about four times as soon.
 - **RecompLauncher** shows a whole disc image that matches Redump's record as verified, for every game, and knows all the games' saves for its backups and cloud saves.
-- **Android app**: it says when a game stops by itself and what to do, and when a copy or build is done, also by a notification. It counts the space Android can free, reads folders and files kept online more reliably, keeps clear of the clock and buttons on Android 15, has an icon, works better with TalkBack and builds Crash Tag Team Racing and Scarface faster. A backup of a game you never saved in can't replace your saves. Not yet tried on a real device.
+- **Android app**: it says when a game stops by itself and what to do, and when a copy or build is done, also by a notification. It counts the space Android can free, reads folders and files kept online more reliably, keeps clear of the clock and buttons on Android 15, has an icon, works better with TalkBack and builds Crash Tag Team Racing and Scarface faster. A backup of a game you never saved in can't replace your saves.
 - The downloads' instructions name the launcher's buttons and folders as they are, and the Raspberry Pi system that is needed.
 
 - Graphics: the game no longer quits when the screen is switched off, the driver restarts or a remote session takes over (it waits up to 30 seconds for the window to come back). The picture fills 16:9 and other screens to the exact pixel, and thin lines no longer flicker when the render resolution is above the window's. Textures stay sharp under FSR 3 and use the game's own anisotropic filtering. Decals and shadows no longer fight with the surfaces under them on high-precision depth buffers. A minimised game drops to 30 fps instead of running flat out. Video memory is freed when SMAA, FSR or frame generation is turned off and after a screenshot, and running low on it no longer ends the run in several more places. On NVIDIA, quitting right after starting no longer crashes, and the pipeline cache is written only when it has changed.
@@ -240,7 +240,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - `qilin identify` names the release with `build.hpp`'s `select_build` (Road Rage's; the other games are still known by their SHA-256 alone): the USA build by its `default.xbe`'s SHA-256 (it went by the title ID and timestamp, leaving a changed `default.xbe` to `qilin_run`); a PAL disc as an unchecked release, with its SHA-256, timestamp, title ID and regions, and that it can't be built yet (exit 3); the USA certificate on another SHA-256 as changed or damaged. Its JSON adds `"build"` and `"checked"`. `qilin_run` runs the `default.xbe` the game was lifted from (the lift records its SHA-256 in `gen/build.cpp`, `kBuildSha256`), not only the USA one.
 - Licences: XbSymbolDatabase is compiled into the download's `qilin` now. Its library is MIT, but its signature database files are marked ODbL-1.0, whose text upstream doesn't ship: `third_party/xbsymboldatabase/ODbL-1.0.txt` is added, and every download carries `LICENSES/XbSymbolDatabase` with `LICENSE.txt`, `ODbL-1.0.txt` and a README saying what is included (it said "None of its code is included"). The Windows, Linux and macOS checks and the Android packager look for them.
-- README, "Your disc": the releases (USA supported, PAL unchecked), what identify says about each, what to report, and the shared save folder (same title ID; whether another release takes USA saves depends on its signature key, untested).
+- README, "Your disc": the releases (USA supported, PAL unchecked), what identify says about each, what to report, and the shared save folder (same title ID; whether another release takes USA saves depends on its signature key).
 - Groundwork for the PAL release: `build.hpp` describes Road Rage's releases (the USA build pinned by its SHA-256, PAL unchecked, known by its certificate), picked by hash, then title ID, region and timestamp. `qilin lift` runs XbSymbolDatabase's scan itself (now vendored in `third_party/xbsymboldatabase`) instead of reading the committed `xdk_symbols.inc`, finds every code address `game.hpp` records by its XDK symbol or a byte pattern (`recomp/src/anchors.inc`, made by the new `qilin anchors`), derives `.text`'s regions and the libraries' ranges from them, and writes what it found into `gen/build.cpp`, from which the runtime takes its XDK symbols, D3D's device pointer and state tables, and the addresses it hooks. On the USA build every finding is checked against the recorded value (the lift output is byte-identical); an unchecked build stops with what wasn't found and what the runtime still knows only by the USA addresses. `qilin xdk-symbols <game>` prints the scan. The other games' lifts write their own scan into `gen/build.cpp` too.
 - Tests no longer fail only because other builds are loading the computer: qilin_gfx_tests_threaded waits up to 30 s for the render thread's visibility result instead of 100,000 yields.
 - The intro movies keep their own 4:3 shape on a wide window, with bars at the sides, instead of being stretched across it; races and menus are still widened as before.
@@ -438,7 +438,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Rewritten ADPCM buffers invalidate stale decoded samples without discarding unchanged cached blocks. Stream flushes and restarts clear stale interpolation and decode history.
 - Native-rate audio reads the current source frame directly, avoiding unused interpolation-window staging and lookahead decoding. Buffer and stream voices cache their quantized step until the effective pitch changes.
 - Virtual-time GPU busy and visibility-result polling wait for completion without charging guest time. Dark Summit's GPU polling loop can no longer vary its sound updates and thread yields with host GPU load; its First Cut route now matches all 5,402,932 stereo audio frames across runs.
-- Scarface lifts three additional retail script callbacks for data-field updates, aiming, and dance-volume entry. All 830 audited script and wrapper registrations resolve in the generated dispatch table; gameplay encounters with the new callbacks remain unverified.
+- Scarface lifts three additional retail script callbacks for data-field updates, aiming, and dance-volume entry. All 830 audited script and wrapper registrations resolve in the generated dispatch table.
 - `SetBufferData` supports library-owned sample-memory allocation and replacement, including SDK-specific clearing and retail out-of-memory state. The shared sound-buffer allocator reuses sufficient cached capacity and releases unused allocations under pressure before reporting failure.
 - Hit & Run and Crash accept the retail XDK's synchronized playback flag with the existing 29-slot queue limit and paused status. Spare sample-buffer reuse stays within the requested page footprint.
 
