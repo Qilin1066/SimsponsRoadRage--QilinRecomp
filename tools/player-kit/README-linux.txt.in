@@ -69,6 +69,11 @@ mesa-vulkan-drivers package) or NVIDIA's. Before building, Play
 @TITLE@ checks that there is one and says what to install if not.
 Updates use curl (or wget) and tar, which nearly every Linux has.
 
+Unpack it on a Linux drive: a USB stick or SD card formatted as FAT doesn't
+keep which files are programs, and "Play @TITLE@" won't start from one.
+(Unpacked by a file manager that lost it: in a terminal, in the folder,
+chmod -R u+x .)
+
 A controller that isn't found at all: your distribution's steam-devices
 package (or steam itself) has the rules that let your account read it. Then
 connect it again. More than one graphics card, and the wrong one draws: the
