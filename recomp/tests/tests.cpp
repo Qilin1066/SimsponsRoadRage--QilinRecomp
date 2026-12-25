@@ -1032,6 +1032,31 @@ void test_deep_folder() {
     const auto xbe = load_game_executable(utf8_path(folder));
     CHECK(xbe && *xbe == make_xbe());
     CHECK(identify(folder, "").id == identify_xbe(make_xbe(), "").id);  // (which game the test's file is)
+    // The disc library finds all of them: the image and the folder past the limit, given as they must be, and what is
+    // short enough by its usual name.
+    {
+        static const SupportedBuild made{"Test", "Test", "XX-000", 0, 0, "test", "", false, {}};
+        const fs::path image_there = folder.parent_path() / "inner.iso";
+        std::ofstream(image_there, std::ios::binary).write(reinterpret_cast<const char*>(image.data()), std::streamsize(image.size()));
+        const auto known = [](std::string_view hash) -> const SupportedBuild* { return hash == sha256_hex(make_xbe()) ? &made : nullptr; };
+        std::vector<fs::path> starts{top};
+        fs::path usual_top = top;
+#if defined(_WIN32)
+        usual_top = fs::path(top.native().substr(4));
+        starts.push_back(usual_top);
+#endif
+        const fs::path deep_disc = long_folder(fs::canonical(folder));  // (without links or short names, as the scan has it)
+        for (const fs::path& start : starts) {
+            const auto found = scan_disc_library(start, known);
+            CHECK(found && found->size() == 3);
+            for (const fs::path& wanted : {fs::canonical(usual_top) / "disc.iso", deep_disc.parent_path() / "inner.iso", deep_disc})
+                CHECK(found && std::ranges::contains(*found, wanted, &DiscMatch::path));
+        }
+        // (Such a folder chosen itself.)
+        const auto inside = scan_disc_library(folder, known);
+        CHECK(inside && inside->size() == 1 && inside->front().path == deep_disc);
+        fs::remove(image_there, ec);
+    }
     CHECK(normal_path(folder) == folder);
     CHECK(long_folder(folder) == folder && long_folder(folder / "audio") == folder / "audio");
     // A folder inside it chosen by mistake: the one to choose is named, in the same form.

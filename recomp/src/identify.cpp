@@ -504,32 +504,48 @@ namespace {
 // Avoid asking an unrelated or damaged image for an oversized executable.
 constexpr std::uintmax_t kMaxScannedXbe = 64ull * 1024 * 1024;
 
-const SupportedBuild* match_extracted_disc(const fs::path& executable) {
+// Windows opens nothing past 260 characters by a path's usual name. The scan names every folder so that any length
+// works (path.hpp's long_folder), and gives what it found by the usual name where that is short enough.
+fs::path usual_name(const fs::path& path) {
+#if defined(_WIN32)
+    constexpr std::wstring_view kAnyLength = L"\\\\?\\", kNetwork = L"\\\\?\\UNC\\";
+    const std::wstring& text = path.native();
+    if (text.size() < 240 + kAnyLength.size()) {
+        if (text.starts_with(kNetwork)) return fs::path(L"\\\\" + text.substr(kNetwork.size()));
+        if (text.starts_with(kAnyLength) && text.size() > 6 && text[5] == L':') return fs::path(text.substr(kAnyLength.size()));
+    }
+#endif
+    return path;
+}
+
+using KnownBuild = const SupportedBuild* (*)(std::string_view sha256);
+
+const SupportedBuild* match_extracted_disc(const fs::path& executable, KnownBuild known) {
     const auto bytes = read_xbe_file(executable);
     if (!bytes) return nullptr;
-    const SupportedBuild* build = find_game_hash(sha256_hex(*bytes));
+    const SupportedBuild* build = known(sha256_hex(*bytes));
     return build && missing_disc_part(*build, executable.parent_path()).empty() ? build : nullptr;
 }
 
-const SupportedBuild* match_disc_image(const fs::path& path) {
+const SupportedBuild* match_disc_image(const fs::path& path, KnownBuild known) {
     const auto disc = Xiso::open(utf8_path(path));
     if (!disc) return nullptr;
     const auto* executable = disc->find("default.xbe");
     if (!executable || executable->directory || !executable->size || executable->size > kMaxScannedXbe) return nullptr;
     const auto bytes = disc->read(*executable);
     if (!bytes) return nullptr;
-    const SupportedBuild* build = find_game_hash(sha256_hex(*bytes));
+    const SupportedBuild* build = known(sha256_hex(*bytes));
     return build && missing_disc_part(*build, *disc).empty() ? build : nullptr;
 }
 
 }  // namespace
 
-std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::path& folder) {
+std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::path& folder, KnownBuild known) {
     std::error_code ec;
-    const fs::path root = fs::canonical(folder, ec);
-    if (ec || !fs::is_directory(root, ec)) return std::unexpected("Can't open the disc library folder " + utf8_path(folder) + ".");
+    const fs::path root = fs::canonical(long_folder(folder), ec);  // (canonical gives the usual name)
+    if (ec || !fs::is_directory(long_folder(root), ec)) return std::unexpected("Can't open the disc library folder " + utf8_path(folder) + ".");
     std::vector<DiscMatch> matches;
-    std::vector<fs::path> pending{root};
+    std::vector<fs::path> pending{long_folder(root)};
     std::set<fs::path> visited;
     while (!pending.empty()) {
         const fs::path dir = fs::canonical(pending.back(), ec);
@@ -540,7 +556,8 @@ std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::p
 
         std::vector<fs::path> subdirs;
         const fs::directory_iterator end;
-        fs::directory_iterator entry(dir, ec);
+        const fs::path open = long_folder(dir);
+        fs::directory_iterator entry(open, ec);
         if (ec && dir == root) return std::unexpected("Can't read the disc library folder " + utf8_path(root) + ": " + ec.message());
         bool has_executable = false;
         for (; !ec && entry != end; entry.increment(ec)) {
@@ -556,15 +573,15 @@ std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::p
                 } else {
                     const std::string ext = lower(utf8_path(path.extension()));
                     if ((ext == ".iso" || ext == ".xiso" || ext == ".001") && Xiso::has_volume_descriptor(path))
-                        if (const auto* build = match_disc_image(path)) matches.push_back({build->key, path});
+                        if (const auto* build = match_disc_image(path, known)) matches.push_back({build->key, usual_name(path)});
                 }
             }
         }
         if (has_executable && !ec) {
-            const auto executable = find_extracted_xbe(dir);
+            const auto executable = find_extracted_xbe(open);
             if (executable && !executable->empty()) {
-                if (const auto* build = match_extracted_disc(*executable)) {
-                    matches.push_back({build->key, dir});
+                if (const auto* build = match_extracted_disc(*executable, known)) {
+                    matches.push_back({build->key, usual_name(open)});
                     continue;
                 }
             }

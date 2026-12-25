@@ -86,8 +86,10 @@ struct DiscMatch {
     std::filesystem::path path;
 };
 
-// Finds exact supported builds without extracting or modifying any disc.
-std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const std::filesystem::path& folder);
+// Finds exact supported builds without extracting or modifying any disc. `known`: the build with a
+// default.xbe's SHA-256, or none (the tests have a disc of their own).
+std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const std::filesystem::path& folder,
+                                                                     const SupportedBuild* (*known)(std::string_view sha256) = find_game_hash);
 std::string library_json(std::span<const DiscMatch> discs, std::string_view message = {});
 
 // "27 October 2001", the UTC date of an XBE timestamp.
