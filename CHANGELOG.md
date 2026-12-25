@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-25
+
 ### Added
 
 - Road Rage: **F1 → Game → Holiday costume** puts Halloween Bart, Pilgrim Marge, Christmas Apu or New Year's Krusty on the character select on any day (#12). By the calendar, the default, keeps each to its own day.
