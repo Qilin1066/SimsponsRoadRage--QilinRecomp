@@ -824,8 +824,8 @@ int main() {
                 std::ifstream in(file, std::ios::binary);
                 for (float x; in.read(reinterpret_cast<char*>(&x), sizeof x);) played.push_back(x);
             }
-            std::error_code ec;
-            std::filesystem::remove(file, ec);
+            std::error_code gone;
+            std::filesystem::remove(file, gone);
             CHECK(played.size() > 9600);
             double sum = 0;
             for (const float x : played) sum += double(x) * double(x);
