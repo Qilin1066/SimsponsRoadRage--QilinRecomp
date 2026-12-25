@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-25
+
 - Android: the game stays in landscape, either way up. Held upright, it turned with the phone and was a strip across the middle of the screen.
 - Android and iPad: changes made in the settings menu are kept when you leave the app with the menu open and the system ends it.
 - Android: when the game is closed it gets up to five seconds to finish what it is writing. After one second a save or the settings still being written could be cut off.
