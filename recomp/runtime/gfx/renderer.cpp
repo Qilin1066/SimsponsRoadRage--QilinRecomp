@@ -1518,6 +1518,9 @@ VkResult VulkanRenderer::create_device() {
     q.pQueuePriorities = &priority;
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = VK_TRUE;
+    // What `discard` becomes in shaders built for Vulkan 1.3. Every 1.3 device has it, but it has to
+    // be asked for.
+    f13.shaderTerminateInvocation = VK_TRUE;
     f13.synchronization2 = VK_TRUE;
     std::vector<const char*> extensions;
     if (portability_subset_) extensions.push_back("VK_KHR_portability_subset");
