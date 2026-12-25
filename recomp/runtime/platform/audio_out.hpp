@@ -9,6 +9,8 @@
 // drift between the device's clock and the host's.
 #pragma once
 
+#include "../audio_band_limit.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -133,6 +135,7 @@ private:
     std::unique_ptr<Retry> retry_;
     uint32_t fade_in_ = 0;           // frames still to fade in, after a device opened
     std::vector<float> faded_;
+    AudioBandLimit band_limit_;      // for a device of a low rate, on the samples as they are queued
     bool flowing_ = false;           // frames have gone to this stream: an empty queue now is a dry device
     GrownCushion grown_;
     uint32_t base_ms_ = 60;          // the cushion before what it has grown by (cushion_for)

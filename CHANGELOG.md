@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Sound on a headset whose microphone is in use (Bluetooth "hands-free", as during a call) and on other devices with a low sample rate no longer has a harsh hiss and whistling in the treble. Every other device plays exactly what it did.
+
 ## [0.8.1] - 2026-12-25
 
 - Windows: a save that another program (a virus scanner, a cloud folder, a backup) has open is no longer taken for lost or damaged. The game waits up to two seconds for it. If it stays in use, a message on the screen says so, and the save isn't written over or deleted until the game has read it.

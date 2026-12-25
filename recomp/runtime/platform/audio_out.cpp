@@ -470,12 +470,19 @@ void AudioOut::push(const float* frames, uint32_t count) {
     if (count > room) dropped_ += count - room, frames += size_t(count - room) * channels_, count = room;
     if (!count) return;
     flowing_ = true;
+    if (fade_in_ == kFade) band_limit_.restart();
     if (fade_in_) {
         faded_.assign(frames, frames + size_t(count) * channels_);
         for (uint32_t i = 0; i < count && fade_in_; ++i, --fade_in_) {
             const float g = 1.0f - float(fade_in_) / float(kFade + 1);
             for (uint32_t ch = 0; ch < channels_; ++ch) faded_[size_t(i) * channels_ + ch] *= g;
         }
+        frames = faded_.data();
+    }
+    band_limit_.follow(stream_, rate_);
+    if (!band_limit_.idle()) {  // (a device of a low rate)
+        if (frames != faded_.data()) faded_.assign(frames, frames + size_t(count) * channels_);
+        band_limit_.process(faded_.data(), count, channels_);
         frames = faded_.data();
     }
     if (!SDL_PutAudioStreamData(stream_, frames, int(size_t(count) * channels_ * sizeof(float)))) {
