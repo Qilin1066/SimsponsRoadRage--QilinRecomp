@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- The launcher's Update button finishes (launcher 43): the new version was put in place, but the launcher then stayed at "Unpacking and installing..." for good. 0.8.0 and 0.8.1 still do that when they update to this version: end the launcher (on Windows with Task Manager; restarting the computer does it too), then start it again, and the new version is there.
 - Sound on a headset whose microphone is in use (Bluetooth "hands-free", as during a call) and on other devices with a low sample rate no longer has a harsh hiss and whistling in the treble. Every other device plays exactly what it did.
 - Android: a phone whose battery ends, or that restarts, just after the game was built or copied no longer leaves half a game that counts as ready and ends as it starts. The app sees that it isn't whole and offers to build it.
 - Android: a build goes on by itself when Android ends one of its programs because memory is short: the program is started again up to two more times. After that the app says that memory ran out.
