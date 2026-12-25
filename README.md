@@ -247,4 +247,4 @@ This is an unofficial fan project. It is not affiliated with, authorised or endo
 - **The kernel and the hardware-facing XDK libraries are replaced natively.** The C runtime and other pure-computation libraries are lifted with the game, for exact behaviour.
 - **Ground truth is xemu** running the original game (which xemu rates "Perfect").
 
-See [`docs/`](docs/) for the roadmap and the analysis notes.
+See [`docs/`](docs/) for the roadmap and the analysis notes. Before changing anything, read [docs/shared-lessons.md](docs/shared-lessons.md): how faults are found, how improvements are judged, and what each fault taught, for all 18 sister ports.
