@@ -135,7 +135,11 @@ xcrun simctl install "$udid" "$app"
 # it ends by itself, or the check stops it after 3 minutes.
 container=$(xcrun simctl get_app_container "$udid" "$bundle" data)
 [ -n "$container" ] && [ -d "$container" ] || fail "could not find the self-test data container"
-log="$container/Documents/qilin/$game/log.txt"
+data=$game
+# (The two releases of Hit & Run keep their saves together, in the PAL one's
+# folder: runner_data_folder, run.cpp.)
+[ "$game" != hit-and-run-usa ] || data=hit-and-run
+log="$container/Documents/qilin/$data/log.txt"
 rm -f "$log"
 SIMCTL_CHILD_QILIN_IOS_SELFTEST=1 xcrun simctl launch --terminate-running-process "$udid" "$bundle"
 echo "check-ios-kit: the self test's log is $log"
@@ -147,7 +151,10 @@ until [ -f "$log" ] && grep -qE '^QILIN_IOS_SELFTEST: (passed|ended by)' "$log";
 done
 sleep 2
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
-[ -f "$log" ] || fail "the self test wrote no log"
+if ! [ -f "$log" ]; then
+    find "$container/Documents" -maxdepth 4 2>/dev/null | sed 's/^/check-ios-kit: there is /'
+    fail "the self test wrote no log"
+fi
 cp "$log" "$scratch/run.txt"
 cat "$scratch/run.txt"
 if ! grep -q '^QILIN_IOS_SELFTEST: passed' "$scratch/run.txt"; then
