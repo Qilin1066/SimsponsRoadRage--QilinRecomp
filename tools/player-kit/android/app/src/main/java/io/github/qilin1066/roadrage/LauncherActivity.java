@@ -213,6 +213,7 @@ public final class LauncherActivity extends Activity {
         super.onResume();
         leaving = false;
         resumed = true;
+        device = Device.of(this);  // (the shared storage may have come back since)
         update();
         MAIN.postDelayed(this::tellGameExit, 1000);  // (Android notes a process's end a moment after it)
     }
@@ -392,6 +393,12 @@ public final class LauncherActivity extends Activity {
             MAIN.post(() -> outcome = shown);
         });
     }
+    // The game was built here and its disc's copy is on the shared storage, which Android doesn't give now. The app
+    // asked for the disc again, as if it had never been there.
+    private boolean storageAway() {
+        return getExternalFilesDir(null) == null && Game.ALL.stream().anyMatch(game -> DeviceBuild.library(device, game).isFile());
+    }
+    static final String STORAGE_AWAY = "The device's storage isn't available right now, and the game is on it. If this stays so, restart the device.";
     private void update() {
         boolean busy = work != null;
         List<Game> games = DeviceBuild.games(device);
@@ -428,8 +435,10 @@ public final class LauncherActivity extends Activity {
         boolean supported = VulkanSupport.enough(vulkan);
         boolean ready = game != null && DeviceBuild.ready(device, game);
         String unsupported = VulkanSupport.status(vulkan);
+        boolean away = game == null && storageAway();
+        if (away) { choose.setEnabled(false); chooseImage.setEnabled(false); }
         if (!starting) show(outcome != null ? supported ? outcome : outcome + "\n" + unsupported : !supported ? unsupported
-            : game == null ? "Add a game to get started" : ready ? "Ready to play" : "Ready to build on this device");
+            : away ? STORAGE_AWAY : game == null ? "Add a game to get started" : ready ? "Ready to play" : "Ready to build on this device");
         play.setText(ready ? "Play" : "Build game");
         play.setEnabled(supported && game != null && !starting);
     }
@@ -459,6 +468,7 @@ public final class LauncherActivity extends Activity {
             if (text.contains("ENOSPC") || text.contains("No space left") || text.contains("EDQUOT") || text.contains("quota exceeded"))
                 return "There isn't enough free space on this device. Free some, then try again.";
         }
+        if (LostSource.is(e)) return LostSource.TEXT;
         String text = e.getMessage();
         return text == null || text.isEmpty() ? e.toString() : text;
     }

@@ -21,12 +21,18 @@ public final class GameActivity extends SDLActivity {
     private Device device;
     private Game game;
 
+    // Opened again from the recent apps after the game was removed, or after an update that needs a new build: there is
+    // nothing to start, and the app's own screen says what to do.
+    private boolean stale;
+
     // (SDL calls this first, in onCreate.)
     @Override public void loadLibraries() {
         device = Device.of(this);
         String key = getIntent().getStringExtra(GAME);
         game = key == null ? Game.ROAD_RAGE : Game.find(key);  // (none: begun by a version with no other game)
         if (game == null) throw new UnsatisfiedLinkError("No game was chosen. Start it from the app's own list.");
+        stale = !DeviceBuild.ready(device, game);
+        if (stale) throw new UnsatisfiedLinkError("The game has to be built first.");  // (SDL starts nothing then)
         keepLog();
         System.load(getMainSharedObject());
         nativeSetenv("XDG_DATA_HOME", getFilesDir().getAbsolutePath());
@@ -36,6 +42,11 @@ public final class GameActivity extends SDLActivity {
     // navigation bar is hidden, as SDL has it in a game; Back is then a swipe that brings the bars up, and another.
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (stale) {
+            if (isTaskRoot()) startActivity(new android.content.Intent(this, LauncherActivity.class));
+            finish();
+            return;
+        }
         getWindow().getDecorView().addOnLayoutChangeListener((view, left, top, right, bottom, l, t, r, b) ->
             view.setSystemGestureExclusionRects(List.of(new Rect(0, 0, right - left, bottom - top))));
     }
