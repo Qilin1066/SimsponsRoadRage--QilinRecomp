@@ -58,6 +58,7 @@
 #include "time.hpp"
 #include "build_line.hpp"
 #include "host.hpp"
+#include "held_save.hpp"
 #include "input.hpp"
 #include "frame_share.hpp"
 #include "hud_placement.hpp"
@@ -1280,6 +1281,47 @@ int main(int argc, char** argv) {
         CHECK(!fs::exists(root / "hdd" / "partition1" / "save.dat"));
         host::finish_file_work();
         CHECK(fs::file_size(history / "1.bin") == 7);
+#if defined(_WIN32)
+        {   // A save another program holds without sharing it (a virus scanner, a cloud folder): waited for;
+            // held for longer it is refused, and neither made anew nor deleted before the game has read it.
+            const fs::path held_file = root / "hdd" / "partition1" / "held.dat";
+            std::ofstream(held_file, std::ios::binary) << "progress";
+            const auto hold = [&] { return CreateFileW(held_file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
+            const uint32_t held_name = g.attributes("\\Device\\Harddisk0\\Partition1\\held.dat");
+            HANDLE scanner = hold();
+            CHECK(scanner != INVALID_HANDLE_VALUE);
+            std::thread lets_go([scanner] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(800));
+                CloseHandle(scanner);
+            });
+            CHECK(g.call("NtOpenFile", {handle, 0x80100000, held_name, iosb, 1, 0x60}) == 0);
+            lets_go.join();
+            CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+            CHECK(qilin::saves::unread_saves().take_note().empty());
+            qilin::saves::held_wait_ms = 50;
+            scanner = hold();
+            CHECK(g.call("NtOpenFile", {handle, 0x80100000, held_name, iosb, 1, 0x60}) == 0xC0000022);
+            CHECK(qilin::saves::unread_saves().take_note().find("held.dat") != std::string::npos);
+            CloseHandle(scanner);
+            CHECK(g.call("NtCreateFile", {handle, 0xC0100000, held_name, iosb, 0, 0x80, 0, 5, 0x60}) == 0xC0000022);  // made anew
+            CHECK(!qilin::saves::unread_saves().take_note().empty());
+            CHECK(g.call("NtOpenFile", {handle, 0x00010000, held_name, iosb, 7, 0x40}) == 0);  // DELETE
+            const uint32_t to_delete = g.u32(handle), set = g.alloc(4);
+            g.ram[set] = 1;
+            CHECK(g.call("NtSetInformationFile", {to_delete, iosb, set, 1, 13}) == 0xC0000022);
+            CHECK(g.call("NtClose", {to_delete}) == 0);
+            CHECK(fs::file_size(held_file) == 8);
+            CHECK(g.call("NtOpenFile", {handle, 0x80100000, held_name, iosb, 1, 0x60}) == 0);  // read: the game's again
+            CHECK(g.call("NtReadFile", {g.u32(handle), 0, 0, 0, iosb, buf, 8, 0}) == 0 && std::memcmp(g.ram.get() + buf, "progress", 8) == 0);
+            CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+            CHECK(g.call("NtCreateFile", {handle, 0xC0100000, held_name, iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+            CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+            host::finish_file_work();
+            CHECK(fs::file_size(held_file) == 0);
+            fs::remove(held_file);
+            qilin::saves::held_wait_ms = 2000;
+        }
+#endif
 #if !defined(_WIN32)
         // A real write failure is never success, and stays one through the
         // flush, another write and the close.

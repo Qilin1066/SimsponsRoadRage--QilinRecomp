@@ -44,6 +44,7 @@
 #include "earlier_saves.hpp"
 #include "host.hpp"
 #include "file_io.hpp"
+#include "held_save.hpp"
 #include "file_store.hpp"
 #include "file_worker.hpp"
 #include "path.hpp"
@@ -886,6 +887,9 @@ uint32_t preserve_save(const Device& device, const fs::path& path, bool deleting
     const bool exists = fs::exists(path, ec);
     if (ec) return kAccessDenied;
     if (!exists) return kSuccess;
+    // One the game couldn't read, as another program held it, isn't changed
+    // before it has: the game may take it for damaged and make a new one.
+    if (saves::unread_saves().refuses(path)) return kAccessDenied;
     if (!deleting) {
         std::error_code size_error, space_error;
         const auto size = fs::file_size(path, size_error);
@@ -902,7 +906,10 @@ uint32_t preserve_save(const Device& device, const fs::path& path, bool deleting
     fs::create_directories(folder, ec);
     if (ec) return ec == std::errc::no_space_on_device ? kDiskFull : kAccessDenied;
     std::string bytes;
-    if (!retry_while_held([&] { return platform::read_file(path, bytes); }, open_was_held)) return kAccessDenied;
+    if (!retry_while_held([&] { return platform::read_file(path, bytes); }, open_was_held)) {
+        if (saves::held_by_another(path)) saves::unread_saves().not_written(path);
+        return kAccessDenied;
+    }
     // On a nearly full disk the copy is made before the change too: queued,
     // it found no room behind a save that was then cut and didn't fit
     // either, and both were lost.
@@ -1188,9 +1195,31 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         if (!marked) qilin::log_error("qilin: %s was marked read-only: it no longer is, so the game can save\n", r->object.c_str());
     }
     std::unique_ptr<std::fstream> f;
-    errno = 0;
-    if (!retry_while_held([&] { return bool(*(f = std::make_unique<std::fstream>(r->host, mode))); }, open_was_held)) {
-        const int why = errno;
+    int why = 0;
+    const auto open = [&] {
+        errno = 0;
+        f = std::make_unique<std::fstream>(r->host, mode);
+        why = errno;
+        return bool(*f);
+    };
+    // A save already there, asked for as it is, is waited for longer than the
+    // rest (held_save.hpp), the game's other threads running meanwhile: told
+    // it can't be opened, a game may take it for damaged and make a new one.
+    bool held = false, opened = false;
+    if (exists && !truncate && r->device->partition == 1) {
+        opened = open();
+        if (!opened && saves::held_by_another(r->host, writable)) {
+            sched::off_processor([&] { opened = saves::open_waiting(r->host, writable, &held, open); });
+            if (delete_pending(r->host)) return kDeletePending;  // (meanwhile)
+        } else if (!opened) {
+            opened = open();  // (let go between the two)
+        }
+    } else {
+        opened = retry_while_held(open, open_was_held);
+    }
+    if (!opened) {
+        if (held && (granted_access & kFileReadData)) saves::unread_saves().add(r->host);
+        else if (held) saves::unread_saves().not_written(r->host);
         note_failure(r->object, truncate || writable ? "opening for writing" : "opening", reason(why));
         return truncate || writable ? stream_failure(why, r->host, 0) : kAccessDenied;
     }
@@ -1586,6 +1615,7 @@ void transfer(rt::Context& c, bool write, const char* fn) {
                                      utf8_path(h->host.filename()).c_str(), double(ns) / 1e6);
         }
     }
+    if (!write && h->device->partition == 1 && (status == kSuccess || status == kEndOfFile)) saves::unread_saves().read(h->host);
     if (status == kSuccess) h->position = off + done;
     io_status(c, iosb, status, done);
     if (event_object) sched::set_event(event_object, 1);  // the disc's and the hard disk's increment
@@ -1687,6 +1717,7 @@ uint32_t rename_file(const rt::Context& c, Handle& h, uint32_t in) {
     if (!h.device->writable) return kWriteProtected;
     if (!(h.granted_access & kDelete)) return kAccessDenied;
     if (h.host.empty() || h.host == h.device->root) return kAccessDenied;
+    if (saves::unread_saves().refuses(h.host)) return kAccessDenied;  // (moved away it is gone for the game too)
     const bool replace = rt::ld8(mem(c), in, 0) != 0;
     uint32_t status = kSuccess;
     std::string base;
@@ -1824,6 +1855,7 @@ void nt_set_information_file(rt::Context& c) {
                 if (ec) { status = filesystem_status(ec, kNameNotFound); break; }
                 if (!empty) { status = kDirectoryNotEmpty; break; }
             }
+            if (saves::unread_saves().refuses(h->host)) { status = kAccessDenied; break; }  // not read yet (held_save.hpp)
             h->delete_on_close = h->delete_requested = true;
             break;
         case 4: {  // FileBasicInformation: the timestamp callers compare when copying and caching a file

@@ -915,8 +915,8 @@ void Menu::save_screenshot() {
 }
 
 void Menu::banner(std::string text) {
+    banner_until_ = SDL_GetTicks() + std::max<uint64_t>(6000, text.size() * 60);  // (a long one: the time to read it)
     banner_ = std::move(text);
-    banner_until_ = SDL_GetTicks() + 6000;
 }
 
 void Menu::frame_shown(double ms, std::vector<std::string> details) {

@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [0.8.1] - 2026-12-25
 
+- Windows: a save that another program (a virus scanner, a cloud folder, a backup) has open is no longer taken for lost or damaged. The game waits up to two seconds for it. If it stays in use, a message on the screen says so, and the save isn't written over or deleted until the game has read it.
 - Android: the game stays in landscape, either way up. Held upright, it turned with the phone and was a strip across the middle of the screen.
 - Android and iPad: changes made in the settings menu are kept when you leave the app with the menu open and the system ends it.
 - Android: when the game is closed it gets up to five seconds to finish what it is writing. After one second a save or the settings still being written could be cut off.
