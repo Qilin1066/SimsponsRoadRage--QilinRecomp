@@ -990,7 +990,7 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
     if (cmd == "lift" && !build && selected.match == game::BuildMatch::Unchecked && !any_build) {
         // Found by shape as far as it goes, then stopped, naming the rest.
         auto facts = find_build_facts(xbe, file, selected);
-        std::println(stderr, "qilin: error: {}", facts ? std::string("an unchecked build lifted") : facts.error());
+        std::println(stderr, "qilin: error: {}", facts ? std::string("a build without a complete description lifted") : facts.error());
         std::println(stderr, "  To pin it (build.hpp's kBuilds): SHA-256 {}, timestamp {}, title ID {:08X}, regions {}.", hash, xbe.timestamp,
                      xbe.cert.title_id, xbe.cert.region);
         return 3;
@@ -1032,7 +1032,7 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
         std::println("build: {}", is_road_rage() ? "the supported build" : build ? build->title : "NOT the supported build");
         if (build) std::println("game key: {}", build->key);
         if (selected.build)
-            std::println("build description: {} ({})", selected.build->title, is_road_rage() ? "pinned" : "unchecked: known by its certificate");
+            std::println("build description: {} ({})", selected.build->title, is_road_rage() ? "pinned" : "known by its certificate, not officially supported");
         return 0;
     }
     if (cmd == "imports") {

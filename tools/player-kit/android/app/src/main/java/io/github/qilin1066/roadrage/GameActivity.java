@@ -68,6 +68,17 @@ public final class GameActivity extends SDLActivity {
     // (Android's Back opens and closes the settings menu: the game asks SDL to keep it, window.cpp.)
 
     @Override protected void onDestroy() {
+        // SDL gives the game a second to end, and then its process is ended below: a save or the settings still being
+        // written were cut off.
+        Thread running = mSDLThread;
+        if (running != null && running.isAlive()) {
+            nativeSendQuit();
+            try {
+                running.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
         super.onDestroy();
         if (isFinishing()) android.os.Process.killProcess(android.os.Process.myPid());
     }

@@ -2489,6 +2489,7 @@ bool parked_now(Device& d) {
     if (w->in_background()) {
         if (!parked) {
             d.renderer->park(true);
+            if (d.menu) d.menu->keep();
             parked = true;
             w->set_parked(true);
         }
@@ -2541,6 +2542,7 @@ void app_away(bool away) {
     if (away == std::exchange(gone, away)) return;
     if (d.config.input) d.config.input->pause_rumble(away);
     if (away) {
+        if (d.menu) d.menu->keep();
         clocks = !d.menu_pause;
         if (!clocks) return;
         since = host::clock::now();

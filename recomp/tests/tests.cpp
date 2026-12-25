@@ -566,8 +566,8 @@ void test_identify() {
         CHECK(!game::kRuntimePinned.empty());
         CHECK(i.code == 3 && !i.ok && i.id == "EA-019" && i.title == "The Simpsons: Road Rage (PAL)" && i.build == "PAL" && !i.checked);
         CHECK(i.message.starts_with("This is The Simpsons: Road Rage (PAL), EA-019 version 0: a release this port knows by its certificate (SHA-256 " +
-                                    sha256_hex(pal) + ", timestamp 1007612422 (built 6 December 2001), title ID 45410013, regions 4 (Europe)), "
-                                    "but has only been checked against the USA release. It can't be built yet"));
+                                    sha256_hex(pal) + ", timestamp 1007612422 (built 6 December 2001), title ID 45410013, regions 4 (Europe)); "
+                                    "it officially supports the USA release. It can't be built yet"));
         CHECK(i.message.ends_with("This download is for The Simpsons: Road Rage (USA), EA-019 (built 27 October 2001)."));
         // The USA certificate on other bytes: changed or damaged, refused.
         auto changed = right;

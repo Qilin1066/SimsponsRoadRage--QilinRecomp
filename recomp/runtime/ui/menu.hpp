@@ -57,6 +57,10 @@ public:
     bool open() const { return open_; }
     // Closes the menu, saving its settings, as leaving it does (for the window closing while it's open).
     void close_and_save() { close(); }
+    // What was changed so far, the menu staying open: a phone may end an app that isn't in front without a word.
+    void keep() {
+        if (open_) save();
+    }
     bool quit_requested() const { return quit_; }
 
     // An event from the window, first: true if the menu takes it (the game

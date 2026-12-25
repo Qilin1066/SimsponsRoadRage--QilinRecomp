@@ -118,6 +118,10 @@ bool start_video(std::string* error) {
     SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0");
     // The system's Back opens the settings menu (menu.cpp): it ended the game's activity, the whole game.
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    // Without it SDL lets a window that can be resized turn with the phone,
+    // whatever the app's manifest says: held upright, the game was a strip
+    // across the middle.
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         if (error) *error = std::string("can't start SDL's video: ") + SDL_GetError();
