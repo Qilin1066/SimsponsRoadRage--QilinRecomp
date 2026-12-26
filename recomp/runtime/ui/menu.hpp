@@ -25,6 +25,12 @@
 #include "settings.hpp"
 #include "touch_controls.hpp"
 
+// A phone or tablet: the menu without what only a computer has (a window, screens to choose, F keys).
+// Defined by hand too, to draw that menu in a test (menu_layout_test.cpp).
+#if (defined(QILIN_IOS) || defined(__ANDROID__)) && !defined(QILIN_MENU_HANDHELD)
+#define QILIN_MENU_HANDHELD 1
+#endif
+
 union SDL_Event;
 struct ImDrawList;
 struct ImFont;
@@ -101,6 +107,7 @@ public:
     void phone();
 
 private:
+    friend struct MenuLayoutTest;
     qilin::MenuShortcut menu_shortcut_;
     qilin::MenuPreviewInput preview_input_;
     mutable std::mutex shortcut_mutex_;  // menu_shortcut_: the window's events, and the game's look at a controller
@@ -167,7 +174,7 @@ private:
     qilin::MenuTouch menu_touch_;
     qilin::MenuTouch::Step menu_step_;
     unsigned scroll_window_ = 0;    // the ImGui window the finger scrolls (its id; 0: none yet)
-#if defined(QILIN_IOS) || defined(__ANDROID__)
+#if defined(QILIN_MENU_HANDHELD)
     bool touch_device_ = true;
 #else
     bool touch_device_ = false;

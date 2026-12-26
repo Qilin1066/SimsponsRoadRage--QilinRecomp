@@ -226,19 +226,21 @@ int main() {
         {
             Settings own = default_settings();
             own.brightness = 60, own.contrast = 70, own.gamma = 180, own.saturation = 0, own.colour_aid = Settings::ColourAid::Tritanopia;
-            own.frame_rate = Settings::FrameRate::Limit, own.frame_rate_limit = 90, own.match_refresh = true, own.menu_size = 150;
+            own.frame_rate = Settings::FrameRate::Limit, own.frame_rate_limit = 90, own.match_refresh = true, own.menu_size = 150, own.menu_language = 3;
             own.mono = true, own.balance = -40, own.sound_latency = 35;
             std::vector<std::string> notes;
             const Settings read = parse_settings(settings_text(own), notes);
             CHECK(notes.empty() && read.brightness == 60 && read.contrast == 70 && read.gamma == 180 && read.saturation == 0);
             CHECK(read.colour_aid == Settings::ColourAid::Tritanopia && read.frame_rate == Settings::FrameRate::Limit && read.frame_rate_limit == 90);
-            CHECK(read.match_refresh && read.menu_size == 150 && read.mono && read.balance == -40 && read.sound_latency == 35);
+            CHECK(read.match_refresh && read.menu_size == 150 && read.menu_language == 3 && read.mono && read.balance == -40 && read.sound_latency == 35);
             // Compared with the console's picture: its colours, but the aid a player needs stays.
             set_original_display(own, true);
             CHECK(own.brightness == 100 && own.saturation == 100 && own.colour_aid == Settings::ColourAid::Tritanopia);
             set_original_display(own, false);
             CHECK(own.brightness == 60 && own.saturation == 0);
             default_display(own), default_game(own);
+            CHECK(own.menu_language == 3);  // (the menu's language stays: with it gone, a player might not find the way back)
+            own.menu_language = 0;
             CHECK(settings_text(own) == settings_text(default_settings()));
             parse_settings("[sound]\nbalance = 101\nlatency = 5\n[display]\nframe_rate_limit = 9\n", notes);
             CHECK(notes.size() == 3);
