@@ -1141,6 +1141,74 @@ int main() {
         CHECK(hash == expected);
     }
 
+    // Streams and submixes bit for bit too, as they were before the mixer's
+    // sums were taken several at a time: packets of odd lengths at pitches
+    // down and up, starving and fed again; and a 3D submix that sounds, falls
+    // silent, is turned while silent and sounds again.
+    {
+        std::vector<uint8_t> noise(0x4000);
+        uint32_t seed = 54321;
+        for (uint8_t& x : noise) seed = seed * 1103515245u + 12345u, x = uint8_t(seed >> 16);
+        std::memcpy(mem.data() + 0x1000, noise.data(), noise.size());
+        uint64_t hash = 0xCBF29CE484222325ull;
+        auto add = [&](const audio::Bins& bins) {
+            for (float x : bins.data) {
+                uint32_t u;
+                std::memcpy(&u, &x, 4);
+                for (int k = 0; k < 4; ++k) hash = (hash ^ (u >> (8 * k) & 0xFF)) * 0x100000001B3ull;
+            }
+        };
+        const uint32_t sizes[] = {256, 37, 1, 100, 255, 3};
+        for (const auto codec : {audio::Format::Codec::Pcm, audio::Format::Codec::XboxAdpcm})
+            for (uint32_t channels = 1; channels <= 2; ++channels)
+                for (int32_t pitch : {audio::pitch_for_rate(22050), 0, 1000, 4096, -8000}) {
+                    audio::Voice s;
+                    s.set_format({codec, channels, 48000, codec == audio::Format::Codec::Pcm ? 16u : 4u});
+                    s.make_stream();
+                    s.pitch = pitch;
+                    const uint32_t unit = s.format().block_bytes();
+                    uint32_t id = 0;
+                    for (uint32_t b = 0; b < 40; ++b) {
+                        if (b % 9 == 0)  // (starved for a while before most of these)
+                            for (uint32_t k = 0; k < 3; ++k) s.queue_packet(0x1000 + 0x400 * ((b + k) % 8), unit * (3 + (b + k) % 5), ++id);
+                        const uint32_t n = sizes[b % 6];
+                        audio::Bins bins;
+                        bins.clear(n);
+                        s.mix(mem.data(), mem.size(), bins, n);
+                        add(bins);
+                        for (const auto& done : s.take_completed()) hash = (hash ^ done.id) * 0x100000001B3ull;
+                    }
+                }
+        audio::Voice sub;
+        sub.make_submix(1);
+        sub.mix_bins = {{6, 0}, {7, -300}, {10, -100}};
+        sub.three_d.active = sub.three_d.hrtf = true;
+        for (uint32_t b = 0; b < 120; ++b) {
+            const uint32_t n = sizes[b % 6];
+            if (b % 17 == 0) {
+                sub.three_d.itd = int32_t(b % 60) - 30;
+                for (uint32_t e = 0; e < 2; ++e)
+                    for (uint32_t t = 0; t < 31; ++t) sub.three_d.taps[e][t] = noise[e * 31 + t + b];
+            }
+            if (b % 23 == 0) sub.mix_bins[1].volume = -100 * int32_t(b);
+            sub.clear_input(n);
+            if (b % 40 < 10) {
+                audio::Voice src;
+                src.set_format(audio::Format{});
+                src.set_data(0x1000 + 2 * b, 2 * n);
+                src.play(false);
+                src.mix_into(mem.data(), mem.size(), sub, n);
+            }
+            audio::Bins bins;
+            bins.clear(n);
+            sub.mix(mem.data(), mem.size(), bins, n);
+            add(bins);
+        }
+        const uint64_t expected = 0x73b4f4e40ed18a73ull;
+        if (hash != expected) std::printf("stream battery hash %016llx\n", (unsigned long long)hash);
+        CHECK(hash == expected);
+    }
+
     // OutputGain: at a steady level a plain product (1 leaves the samples as
     // they are); a change, a stop and the start after it without a step.
     {
