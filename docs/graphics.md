@@ -345,7 +345,7 @@ Kept as they were here: Barbie's two-sided lighting (`two_sided` 2 when the pipe
 - **Kept:** the ids of render and depth targets, the front and back buffers' numbers, the settings, the frame count.
 - **Not brought back:** what was drawn, in the frame buffers and the targets. They are black until the game draws them again, so a picture it draws only once (a frame copied behind a menu) stays black until it does so again. FSR 3 and frame generation begin their history afresh. A visibility test whose answer went with the device answers 0 samples: nothing was seen.
 - **The run still ends,** with the reason, at the third loss in two minutes, after 90 tries, at a loss met while the first renderer is made, and at any loss without the render thread (Apple's systems, or `QILIN_RENDER_THREAD=0`).
-- `QILIN_LOSE_DEVICE=FRAME[,FRAME...]` pretends a loss as these frames are presented (counted over the whole run, presents of the open menu too).
+- `QILIN_LOSE_DEVICE=N[,N...]` pretends a loss at the game's Nth `Swap`, counted over the whole run. Pictures of the open menu aren't counted.
 
 ## Binding
 **What a draw binds** (round 7): two descriptor sets, through one pipeline layout.
