@@ -141,7 +141,11 @@ struct Settings {
     PadMap pad = default_pad_map();                // the controllers' (pad_a = a ... in the file)
     // The game pauses by itself, under the settings menu, when the window
     // loses the focus or controller 1 is unplugged.
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+    bool auto_pause = true;      // the settings menu opens while another app has the focus (split screen, a call)
+#else
     bool auto_pause = false;
+#endif
     // The same when the computer was asleep in the middle of a race.
     bool pause_asleep = true;
     // The controller drawn on the screen for fingers (touch_controls.hpp):
