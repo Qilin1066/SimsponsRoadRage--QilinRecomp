@@ -131,10 +131,11 @@ struct Thread {
     bool running = false, terminated = false, ready = false;
     bool yielding = false;  // in yield_until: its wait ends when the processor would go idle
     bool pacing = false;    // in pace_until: its wait's end takes the processor from its own priority
-    // A thread that polls (rest_from_polling): its state at the last zero wait, when that was, since when it has been
-    // the same, and whether it now rests until another thread has run.
+    // A thread that polls (rest_from_polling): its state at the last zero wait, when that was, how long it has polled
+    // with that state, and whether it now rests until another thread has run.
     uint64_t poll_state = 0;
-    Clock::time_point poll_last{}, poll_since{};
+    Clock::time_point poll_last{};
+    Clock::duration polled{};
     bool resting = false;
     int suspend = 0;
     std::condition_variable cv;
@@ -1429,31 +1430,52 @@ void nt_wait_for_multiple_objects_ex(rt::Context& c) {
 
 uint32_t yield(bool any_priority = false);
 
-// A thread that makes zero waits and does nothing else, with nobody else ready:
-// Road Rage's loading thread (0xBA0B0) so waits for its next request, a core
-// of the computer's busy through the menus, the films and every load. What it
-// waits for can come only from another guest thread, a DPC or the clock. So
-// after 2 ms of it the thread rests: until another thread has run and the
-// processor is free again, or a millisecond. It polls if it comes back within
-// 50 us with the same registers and the same words on its stack; one that
-// works between its zero waits has other ones, or takes longer.
+// A thread that makes zero waits and does nothing else: Road Rage's loading
+// thread (0xBA0B0) so waits for its next request, a core of the computer's
+// busy through the menus, the films and every load. What it waits for can
+// come only from another guest thread, a DPC or the clock. So after 2 ms of
+// it the thread rests: until another thread has run and the processor is free
+// again, or a millisecond. It polls if it comes back within 50 us with the
+// same registers and the same words on its stack; one that works between its
+// zero waits has other ones, or takes longer. A longer gap (a request served,
+// or the computer's other programs) takes an eighth of what it has polled
+// away: a thread known to poll rests again soon.
+//
+// It loses its boost, too. The game thread hands it a critical section each
+// frame, and boosted by that it stayed above the game thread, which was ready,
+// until its quantum ended: up to 20 ms of the frame spent polling. At rest it
+// uses up no quantum, and came back above the game thread each millisecond.
 constexpr auto kPollGap = std::chrono::microseconds(50), kPollRest = std::chrono::microseconds(1000);
-constexpr auto kPollFirst = std::chrono::milliseconds(2);
+constexpr Clock::duration kPollFirst = std::chrono::milliseconds(2);
 bool polls(Thread* me, const rt::Context& c) {
     uint64_t state = 0xcbf29ce484222325ull;
     const auto mix = [&state](uint32_t v) { state = (state ^ v) * 0x100000001b3ull; };
     for (const uint32_t r : {c.ebx, c.ebp, c.esi, c.edi, c.esp}) mix(r);
     for (uint32_t k = 0; k < 32 && c.esp + 4 * k < me->stack_base; ++k) mix(ld(c, c.esp + 4 * k));
     const auto now = clock::now();
-    if (state != me->poll_state || now - me->poll_last > kPollGap) me->poll_state = state, me->poll_since = now;
+    const Clock::duration gap = now - me->poll_last;
+    if (state != me->poll_state) me->poll_state = state, me->polled = {};
+    else if (gap <= kPollGap) me->polled = std::min(me->polled + gap, kPollFirst);
+    else me->polled = std::max(me->polled - kPollFirst / 8, Clock::duration{});
     me->poll_last = now;
-    return now - me->poll_since >= kPollFirst;
+    return me->polled >= kPollFirst;
 }
 void rest_from_polling(rt::Context& c) {
     Thread* me = t_self;
     if (!me || clock::is_virtual() || irql() >= kDispatchLevel || !polls(me, c)) return;
     std::unique_lock lk(s().mu);
-    if (best_ready() || !s().dpcs.empty() || s().current != me) return;
+    if (!s().dpcs.empty() || s().current != me) return;
+    if (const int base = priority_for(me->increment); me->priority > base) {
+        me->priority = base;
+        rt::st8(mem(c), me->kthread + kThreadPriority, uint8_t(base), 0);
+    }
+    if (const Thread* r = best_ready()) {
+        if (r->priority < me->priority) return;  // (below its own priority too: that one waits, as on the console)
+        lk.unlock();
+        yield();
+        me->poll_last = clock::now();
+        return;
+    }
     me->object_count = 0;
     me->wait_all = false;
     me->alertable = false;

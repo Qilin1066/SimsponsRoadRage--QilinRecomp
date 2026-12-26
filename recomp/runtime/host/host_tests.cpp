@@ -273,6 +273,32 @@ int real_time_tests() {
         CHECK(late.size() >= 30);
         if (!late.empty() && late[late.size() / 2] >= 500) std::printf("polling: a look %lld us after the other thread\n", static_cast<long long>(late[late.size() / 2]));
         CHECK(!late.empty() && late[late.size() / 2] < 500);
+        // Boosted by what it waited for, it stood above the other thread, which was ready, and polled until its quantum
+        // ended, 20 ms: a poller gives way.
+        static uint32_t event = 0;
+        static std::vector<int64_t> away;
+        event = g.alloc(16);
+        g.put32(event, 1);  // a synchronization event, not set
+        turns = 0;
+        host::sched::init_main_call_for_tests([](rt::Context&, uint32_t, std::initializer_list<uint32_t>) {
+            for (int k = 0; k < 20; ++k) {
+                host::sched::sleep_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(2));
+                host::sched::set_event(event, 1);
+                const int64_t from = steady();
+                host::sched::yield_ready();  // (the waiter, boosted, runs)
+                away.push_back(steady() - from);
+                ++turns;
+            }
+        });
+        CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 0, 0, 0x12340000, 0, 0, 0, 0}) == 0);
+        for (int k = 0; k < 20; ++k) {
+            CHECK(g.call("KeWaitForSingleObject", {event, 0, 0, 0, 0}) == 0);
+            for (const auto end = now() + std::chrono::seconds(2); turns <= k && now() < end;) g.call("KeDelayExecutionThread", {1, 0, zero});
+        }
+        CHECK(turns == 20);
+        std::ranges::sort(away);
+        if (away[away.size() / 2] >= 8000) std::printf("polling: a ready thread waited %lld us\n", static_cast<long long>(away[away.size() / 2]));
+        CHECK(away[away.size() / 2] < 8000);
     }
     if (!failures) std::printf("real-time scheduler tests passed\n");
     std::fflush(stdout);
