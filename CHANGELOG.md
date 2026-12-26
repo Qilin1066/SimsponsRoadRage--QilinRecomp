@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 
+- The settings menu and the hint at the start call a controller's buttons by the names on your controller: View and Menu, Create and Options, Cross or Circle, instead of an Xbox 360 controller's.
 - Android: the app speaks German, French, Spanish and Italian as well as English: your phone's language, or the one chosen for the app in Android's settings.
 
 - Road Rage's opening and title screen run at 60 pictures a second again where they fell to 48, with far less work for the processor: the game's loading thread, waiting for something to load, kept a whole core busy and the game waiting.
