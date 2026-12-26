@@ -25,6 +25,7 @@
 #include "menu_language.hpp"
 #include "menu_layout.hpp"
 #include "menu_widgets.hpp"
+#include "pad_words.hpp"
 #include "path.hpp"
 #include "refused_text.hpp"
 #include "screenshot_name.hpp"
@@ -158,7 +159,14 @@ int pad_control(int axis, bool positive) {
     }
 }
 
-const char* pad_label(platform::Control c) { return platform::pad_input_label(c); }
+const char* pad_label(platform::Control c) {
+    // (The first four letters: what the player's own controller has there.)
+    const std::array kFaces{platform::kCtlA, platform::kCtlB, platform::kCtlX, platform::kCtlY};
+    if (const auto* words = qilin::text::g_buttons.load(std::memory_order_relaxed))
+        for (std::size_t i = 0; i < kFaces.size(); ++i)
+            if (c == kFaces[i] && words->faces[i]) return words->faces[i];
+    return platform::pad_input_label(c);
+}
 
 #if !defined(QILIN_MENU_HANDHELD)
 // A folder as an address the system opens (in its file manager).
@@ -867,6 +875,7 @@ void Menu::tick() {
         if (fonts->Fonts.empty()) fonts->AddFontDefault();  // (the menu's stays the first)
         touch_font_ = fonts->AddFontDefaultVector();
     }
+    qilin::text::name_buttons();
     ImGui_ImplVulkan_NewFrame();
     apply_menu_size(window_.sdl(), menu_size_, screen_scale_, open_ && finger_menu_);
     ImGui_ImplSDL3_NewFrame();

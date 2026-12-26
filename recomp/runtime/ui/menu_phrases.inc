@@ -88,3 +88,8 @@
 {"{0} presses all of {1} and {2} (choose it under one of them to remove it there).", {"{0} drückt {1} und {2} zugleich (zum Entfernen dort auswählen).", "{0} active à la fois {1} et {2} (choisissez-la sous l'une d'elles pour l'y enlever).", "{0} pulsa a la vez {1} y {2} (elígela en uno de ellos para quitarla ahí).", "{0} preme insieme {1} e {2} (sceglilo sotto uno di essi per toglierlo lì)."}},
 {"{0} (can't be used now)", {"{0} (gerade nicht verfügbar)", "{0} (indisponible pour le moment)", "{0} (no disponible ahora)", "{0} (ora non disponibile)"}},
 {"it has no name", {"er hat keinen Namen", "il n'a pas de nom", "no tiene nombre", "non ha un nome"}},
+// What a PlayStation pad's buttons are called.
+{"Cross", {"Kreuz", "Croix", "Cruz", "Croce"}},
+{"Circle", {"Kreis", "Rond", "Círculo", "Cerchio"}},
+{"Square", {"Quadrat", "Carré", "Cuadrado", "Quadrato"}},
+{"Triangle", {"Dreieck", "Triangle", "Triángulo", "Triangolo"}},
