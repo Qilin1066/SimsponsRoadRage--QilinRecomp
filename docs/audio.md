@@ -87,6 +87,8 @@ Round 10 (again sample for sample: the race's `--dump-audio` is byte-identical t
 
 Wave 7 (the same bits: all 65,536 positions of the cursor in `qilin_audio_tests`, and 20,000 random voices against the old code): the eight weights are worked out two at a time (`resample.hpp`: SSE2 on x86-64, Neon on ARM64, plain code elsewhere, one definition checked against the other), the sum takes left and right together, and a block's source frames are decoded in one run rather than a frame at a time.
 
+The voice filters (the same bits: a battery of voices hashed in `qilin_audio_tests`, and 6,000 random voices against the old code): the filters' 28-bit registers are counted in whole steps of 1/2^27, which a float holds as exactly, so that rounding up is one conversion instead of a multiplication, a `ceil` and a division; a stereo voice's two sides go through the low-pass side by side; the envelope's loop runs only for a voice that has one; a stream's source frames go into a window kept from block to block. A stereo stream at 44.1 kHz went from 56 to 37 ns an output frame, with the low-pass from 115 to 57; a 3D voice at 22 kHz from 55 to 39.
+
 ## The same sound on every device
 
 The mix is the same sample for sample on every platform and processor (Windows with MSVC, Linux with glibc on x86-64 and ARM64, macOS on Intel and Apple silicon, a Raspberry Pi): one build, one code path. Two things would break that, and neither reaches a sample:

@@ -142,11 +142,14 @@ struct Batch {
     uint32_t presents = 0, draw_count = 0;
     size_t texels = 0;  // bytes in textures and images
     size_t last_fs = kNone;  // the last draw's pixel uniforms in bytes (a draw with the same takes them)
+    size_t last_vs = kNone;  // and the last vertex uniforms copied there, of which last_vs_held (a bit a vec4)
+    std::array<uint64_t, 4> last_vs_held{};
+    uint64_t last_vs_id = 0, last_fs_id = 0, same_fs_id = 0;  // their numbers (DrawCmd); same_fs_id: another with last_fs's bytes
     void clear() {
         cmds.clear(), bytes.clear(), draws.clear(), textures.clear(), images.clear(), copies.clear(), overlays.clear();
         presents = draw_count = 0;
         texels = 0;
-        last_fs = kNone;
+        last_fs = last_vs = kNone;
     }
 };
 
@@ -408,28 +411,56 @@ public:
         if (c.vs_uniforms) {
             // Only the vec4s the program reads (a few dozen of the 194): the
             // renderer looks at no others (put_vertex_uniforms).
-            Read& read = read_[size_t(c.vs_key ^ c.vs_key >> 32) % read_.size()];
-            if (!read.valid || read.key != c.vs_key) read = {true, c.vs_key, vs_uniforms_read(rec.cmd.vs_program)};
-            auto keep = [&](const float* uniforms, size_t* at_bytes) {
+            Read& read = read_[(c.vs_key ^ c.vs_key >> 29 ^ c.vs_key >> 47) & 63];
+            if (!read.valid || read.key != c.vs_key) read.set(c.vs_key, vs_uniforms_read(rec.cmd.vs_program));
+            const auto copy = [&](const float* uniforms, size_t* at_bytes) {
                 std::byte* to = b.bytes.take(size_t(nv2a::kVsUniformVec4s) * 16, at_bytes);
                 const auto* from = reinterpret_cast<const std::byte*>(uniforms);
-                for (uint32_t w = 0; w < 4; ++w)
-                    for (uint64_t bits = read.bits[w]; bits;) {
-                        const uint32_t lo = uint32_t(std::countr_zero(bits)), n = uint32_t(std::countr_one(bits >> lo));
-                        const size_t at = size_t(w) * 64 + lo, count = std::min<size_t>(n, nv2a::kVsUniformVec4s > at ? nv2a::kVsUniformVec4s - at : 0);
-                        if (count) std::memcpy(to + at * 16, from + at * 16, count * 16);
-                        bits = lo + n >= 64 ? 0 : bits & ~((uint64_t(1) << (lo + n)) - 1);
+                for (uint32_t k = 0; k < read.runs; ++k) {
+                    const size_t at = size_t(read.run[k].first) * 16, end = at + size_t(read.run[k].count) * 16;
+                    // (Most are a matrix or less: without a call for each.)
+                    if (end - at > 8 * 16) {
+                        std::memcpy(to + at, from + at, end - at);
+                        continue;
                     }
+                    for (size_t vec = at; vec < end; vec += 16) std::memcpy(to + vec, from + vec, 16);
+                }
             };
-            keep(c.vs_uniforms, &rec.vs_uniforms);
-            if (c.vs_uniforms_before) keep(c.vs_uniforms_before, &rec.vs_uniforms_before);
+            // The copy before's when the vec4s it reads are the same there
+            // (six draws in ten of a race's): read, never written, by the
+            // render thread.
+            const auto there = [&] {
+                if (b.last_vs == kNone) return false;
+                for (size_t w = 0; w < 4; ++w)
+                    if (read.mask[w] & ~b.last_vs_held[w]) return false;
+                const std::byte* last = b.bytes.at(b.last_vs);
+                const auto* now = reinterpret_cast<const std::byte*>(c.vs_uniforms);
+                for (uint32_t k = 0; k < read.runs; ++k)
+                    if (std::memcmp(last + size_t(read.run[k].first) * 16, now + size_t(read.run[k].first) * 16, size_t(read.run[k].count) * 16) != 0) return false;
+                return true;
+            };
+            if (there()) {
+                rec.vs_uniforms = b.last_vs;
+            } else {
+                copy(c.vs_uniforms, &rec.vs_uniforms);
+                b.last_vs = rec.vs_uniforms, b.last_vs_held = read.mask, b.last_vs_id = ++vs_copies_;
+            }
+            rec.cmd.vs_uniforms_id = b.last_vs_id;
+            if (c.vs_uniforms_before) copy(c.vs_uniforms_before, &rec.vs_uniforms_before);
         }
         if (c.fs_uniforms) {
             // The draw before's when the same (most are): read, never
             // written, by the render thread.
             constexpr size_t kFsBytes = size_t(nv2a::kFsUniformVec4s) * 16;
-            if (b.last_fs != kNone && std::memcmp(b.bytes.at(b.last_fs), c.fs_uniforms, kFsBytes) == 0) rec.fs_uniforms = b.last_fs;
-            else rec.fs_uniforms = b.last_fs = b.bytes.put(c.fs_uniforms, kFsBytes);
+            const uint64_t id = c.fs_uniforms_id;
+            const bool named = b.last_fs != kNone && id && (id == b.last_fs_id || id == b.same_fs_id);
+            if (named || (b.last_fs != kNone && std::memcmp(b.bytes.at(b.last_fs), c.fs_uniforms, kFsBytes) == 0)) {
+                rec.fs_uniforms = b.last_fs, rec.cmd.fs_uniforms_id = b.last_fs_id;
+                if (!named) b.same_fs_id = id;
+            } else {
+                rec.fs_uniforms = b.last_fs = b.bytes.put(c.fs_uniforms, kFsBytes);
+                b.last_fs_id = id, b.same_fs_id = 0;
+            }
         }
         b.cmds.push_back({Op::Draw, 0, 0, 0, 0, b.draws.size() - 1});
         if (++b.draw_count >= kBatchDraws) submit();
@@ -534,12 +565,27 @@ private:
     // The vertex uniforms programs read (vs_uniforms_read), by their keys:
     // the last few (the game switches between a handful of programs from
     // draw to draw).
+    // As the runs of vec4s next to one another.
     struct Read {
+        struct Run {
+            uint8_t first, count;
+        };
         bool valid = false;
         uint64_t key = 0;
-        std::array<uint64_t, 4> bits{};
+        uint32_t runs = 0;
+        std::array<Run, (nv2a::kVsUniformVec4s + 1) / 2> run;
+        std::array<uint64_t, 4> mask{};  // the same, a bit each
+        void set(uint64_t k, const std::array<uint64_t, 4>& bits) {
+            valid = true, key = k, runs = 0, mask = bits;
+            for (uint32_t n = 0; n < nv2a::kVsUniformVec4s; ++n) {
+                if (!(bits[n / 64] >> (n % 64) & 1)) continue;
+                if (runs && uint32_t(run[runs - 1].first) + run[runs - 1].count == n) ++run[runs - 1].count;
+                else run[runs++] = {uint8_t(n), 1};
+            }
+        }
     };
-    std::array<Read, 32> read_{};
+    std::array<Read, 64> read_{};
+    uint64_t vs_copies_ = 0;  // vertex uniforms queued so far: their numbers
     void queued_texels(size_t bytes) {
         if ((cur_->texels += bytes) >= kBatchTexels) submit();
     }

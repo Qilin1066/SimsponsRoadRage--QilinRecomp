@@ -274,6 +274,7 @@ private:
     std::vector<float> window_;        // render(): the source frames around the cursor, left and right
 
     void decode_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, float* lr);
+    void decode_at(const uint8_t* mem, size_t mem_size, uint64_t base, uint64_t local, uint64_t frame, float* lr);
     void decode_run(const uint8_t* mem, size_t mem_size, uint64_t frame, uint32_t count, float* lr);
     // The last frames decoded, by index (direct-mapped): the resampler
     // reads 8 around each position, and a stream's are still wanted after
@@ -283,7 +284,6 @@ private:
         float lr[2] = {};
     };
     std::array<RecentFrame, 16> recent_;
-    void recent_frame(const uint8_t* mem, size_t mem_size, uint64_t frame, float* lr);
     void reset_stream_cache();
     uint64_t region_end() const;
     double resample_step();
