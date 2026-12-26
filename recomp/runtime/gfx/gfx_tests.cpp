@@ -648,6 +648,28 @@ void kept_on_the_card(bool threaded) {
             }
             r->present(false);
         }
+        // FSR 3 with things that moved on their own: their uniforms of now and of the frame before.
+        gfx::Picture upscaled;
+        upscaled.fsr3 = true, upscaled.fsr3_ratio = 1.5f;
+        r->set_picture(upscaled);
+        std::vector<float> before = vsu;
+        gfx::Renderer::SceneEnd end;
+        end.camera = true, end.reproject[0] = end.reproject[5] = end.reproject[10] = end.reproject[15] = 1;
+        d.depth_test = d.depth_write = true;
+        d.vs_uniforms_before = before.data();
+        for (uint32_t frame = 0; frame < 8; ++frame) {
+            r->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, black, 1, 0);
+            for (uint32_t k = 0; k < (frame == 5 ? 1800u : 200u); ++k) {
+                const Run& run = runs[k % runs.size()];
+                d.arena[0] = d.arena[3] = run.at, d.vertex_count = run.vertices;
+                vsu[90 * 4] = float(random(440)), vsu[90 * 4 + 1] = float(random(330));
+                before[90 * 4] = vsu[90 * 4] - float(random(9)), before[90 * 4 + 1] = vsu[90 * 4 + 1] + float(random(9));
+                r->draw(d);
+            }
+            r->end_scene(end);
+            r->present(true);
+            seen.push_back(r->read_front_buffer());
+        }
         CHECK(r->validation_errors() == 0);
         if (card == Card::Used) copies = r->counts().arena_copies;
         else CHECK(r->counts().arena_copies == 0);
@@ -655,7 +677,7 @@ void kept_on_the_card(bool threaded) {
         return seen;
     };
     const auto here = pictures(Card::Used), there = pictures(Card::Off), full = pictures(Card::Full);
-    CHECK(here.size() == 8 && there.size() == 8 && full.size() == 8);
+    CHECK(here.size() == 16 && there.size() == 16 && full.size() == 16);
     for (size_t i = 0; i < std::min({here.size(), there.size(), full.size()}); ++i) {
         CHECK(here[i].rgba == there[i].rgba && here[i].rgba == full[i].rgba);
         CHECK(std::ranges::count_if(here[i].rgba, [](uint8_t v) { return v != 0 && v != 255; }) > 10000);  // (something is drawn)
