@@ -587,6 +587,7 @@ private:
         // command to its last, and the present pass (SMAA, FSR, scaling, the
         // menu) within it. Milliseconds, summed.
         double gpu_ms = 0, present_ms = 0;
+        uint64_t arena_drawn = 0, arena_copied = 0;  // bytes of the arena's vertices (card_vertices)
         std::vector<std::array<uint32_t, 2>> target_sizes;  // the game's render and depth targets', each logged once
     } stats_;
     // QILIN_GPU_STATS's timestamps: four a slot (its submission's start and
@@ -1156,6 +1157,11 @@ private:
         VkBuffer ring = VK_NULL_HANDLE;
         VkDeviceMemory ring_memory = VK_NULL_HANDLE;
         uint8_t* ring_mapped = nullptr;
+        // Uniforms again, in the GPU's own memory (make_near; null without), and set 0 over it.
+        VkBuffer near_buffer = VK_NULL_HANDLE;
+        VkDeviceMemory near_memory = VK_NULL_HANDLE;
+        uint8_t* near_mapped = nullptr;
+        VkDescriptorSet near_set = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
         std::vector<VkQueryPool> visibility_pools;
         std::vector<std::shared_ptr<VisibilityTest>> visibility_segments;
@@ -1194,6 +1200,10 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         uint8_t* mapped = nullptr;
         std::thread toucher;  // reads its pages in (make_plane)
+        // The arena's vertices once more in the GPU's own memory, where the
+        // plane isn't there itself (card_vertices); null without.
+        VkBuffer card = VK_NULL_HANDLE;
+        VkDeviceMemory card_memory = VK_NULL_HANDLE;
     } planes_[16];
     // A plane is made by whichever thread first wants it: the render thread
     // drawing, or the game's writing a run into the arena (gfx::make_threaded).
@@ -1205,6 +1215,29 @@ private:
     static void touch_pages(const uint8_t* at, size_t bytes) {
         for (size_t i = 0; i < bytes; i += 4096) (void)static_cast<const volatile uint8_t*>(at)[i];
     }
+    // The arena's vertices are written once and drawn from for hundreds of
+    // frames: read from the computer's memory they cross the bus in every one.
+    // So a run's are copied into its planes' `card` buffers ahead of the first
+    // submission that draws with them, and drawn from there. By a run's first
+    // vertex: how many are there, and of which attributes (0: none).
+    struct CardRun {
+        uint32_t vertices = 0, attributes = 0;
+    };
+    std::vector<CardRun> card_runs_;
+    bool card_copies_ = false;  // copies wait in the slot's `uploads`, their barrier still to come (submit)
+    VkBuffer card_vertices(uint32_t attribute, uint32_t at, uint32_t count);
+    void make_card_plane(Plane& p);
+    // Uniforms in the GPU's own memory, if the CPU can write some of it: every
+    // draw's shaders read them several times (Slot::near).
+    bool near_on_ = false;
+    // QILIN_CARD_MEMORY=0: neither, everything the CPU writes stays in its own memory (to compare).
+    const bool card_memory_ = [] { const char* e = std::getenv("QILIN_CARD_MEMORY"); return !(e && *e == '0'); }();
+    VkDeviceSize near_used_ = 0;
+    uint8_t* uniforms_mapped_ = nullptr;  // where the blocks go now: the slot's `near`, or its ring
+    VkDeviceSize uniform_alloc(VkDeviceSize bytes, const void* data);
+    void make_near(Slot& slot);
+    VkDescriptorSet uniform_set_over(VkBuffer buffer);
+    VkCommandBuffer uploads();
     uint32_t arena_vertices_ = 0;  // the arena's size, by the GPU's memory (create_draw_objects)
     std::map<uint32_t, uint32_t> arena_free_;  // first vertex → vertices, merged with neighbours
     // Vertices given back while this submission is recorded: its slot's at
@@ -2028,6 +2061,8 @@ void VulkanRenderer::destroy() {
             if (sl.depth_unpack_memory) vkFreeMemory(device_, sl.depth_unpack_memory, nullptr);
             if (sl.ring) vkDestroyBuffer(device_, sl.ring, nullptr);
             if (sl.ring_memory) vkFreeMemory(device_, sl.ring_memory, nullptr);
+            if (sl.near_buffer) vkDestroyBuffer(device_, sl.near_buffer, nullptr);
+            if (sl.near_memory) vkFreeMemory(device_, sl.near_memory, nullptr);
             if (sl.pool) vkDestroyDescriptorPool(device_, sl.pool, nullptr);
             for (VkQueryPool pool : sl.visibility_pools) vkDestroyQueryPool(device_, pool, nullptr);
             if (sl.fence) vkDestroyFence(device_, sl.fence, nullptr);
@@ -2042,6 +2077,8 @@ void VulkanRenderer::destroy() {
             if (p.toucher.joinable()) p.toucher.join();
             if (p.buffer) vkDestroyBuffer(device_, p.buffer, nullptr);
             if (p.memory) vkFreeMemory(device_, p.memory, nullptr);
+            if (p.card) vkDestroyBuffer(device_, p.card, nullptr);
+            if (p.card_memory) vkFreeMemory(device_, p.card_memory, nullptr);
         }
         if (pipeline_layout_) vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr);
         if (set_layout_) vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
@@ -2255,6 +2292,8 @@ void VulkanRenderer::print_stats() {
     if (times_)
         qilin::log_error("qilin: gpu stats: the GPU busy %.2f ms a frame, the present pass (SMAA, FSR, scaling, the menu) %.2f ms of it\n",
                      s.gpu_ms / f, s.present_ms / f);
+    qilin::log_error("qilin: gpu stats: %.1f KB of kept vertices drawn a frame, %.1f KB copied to the GPU's own memory; uniforms in %s\n", s.arena_drawn / f / 1e3,
+                 s.arena_copied / f / 1e3, slots_[0].near_mapped ? "the GPU's own memory" : "the ring");
     if (fg_made_) qilin::log_error("qilin: gpu stats: frame generation has made %llu frames\n", (unsigned long long)fg_made_);
     static const char* const kWhy[] = {"other", "present", "show", "flush", "write", "read", "submission", "upload", "destroy",
                                        "copy", "scale", "create target", "pack depth", "set target", "sample target"};
@@ -2330,6 +2369,14 @@ void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
     VkCommandBufferSubmitInfo cb[2] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}, {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
     uint32_t buffers = 0;
     if (Slot& sl = slots_[slot_]; sl.uploads_open) {
+        if (std::exchange(card_copies_, false)) {  // the runs copied, before the draws read them
+            VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+            b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT, b.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
+            VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            dep.memoryBarrierCount = 1, dep.pMemoryBarriers = &b;
+            vkCmdPipelineBarrier2(sl.uploads, &dep);
+        }
         check(vkEndCommandBuffer(sl.uploads), "vkEndCommandBuffer");
         sl.uploads_open = false;
         cb[buffers++].commandBuffer = sl.uploads;
@@ -4085,20 +4132,21 @@ bool VulkanRenderer::make_object_motion() {
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &push;
     if (vkCreatePipelineLayout(device_, &pl, nullptr, &motion_layout_) != VK_SUCCESS) return false;
-    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * kSlots};
+    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 * kSlots};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = kSlots;
+    dp.maxSets = 2 * kSlots;
     dp.poolSizeCount = 1;
     dp.pPoolSizes = &size;
     if (vkCreateDescriptorPool(device_, &dp, nullptr, &motion_pool_) != VK_SUCCESS) return false;
-    motion_sets_.assign(kSlots, VK_NULL_HANDLE);
-    for (uint32_t i = 0; i < kSlots; ++i) {
+    motion_sets_.assign(2 * kSlots, VK_NULL_HANDLE);  // over the slots' rings, then over their `near`
+    for (uint32_t i = 0; i < 2 * kSlots; ++i) {
+        const VkBuffer other = i < kSlots ? VK_NULL_HANDLE : slots_[i - kSlots].near_buffer;
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = motion_pool_;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &motion_set_layout_;
         if (vkAllocateDescriptorSets(device_, &ai, &motion_sets_[i]) != VK_SUCCESS) return false;
-        const VkDescriptorBufferInfo ub{slots_[i].ring, 0, nv2a::kVsUniformVec4s * 16};
+        const VkDescriptorBufferInfo ub{i < kSlots ? slots_[i].ring : other ? other : slots_[i - kSlots].ring, 0, nv2a::kVsUniformVec4s * 16};
         VkWriteDescriptorSet w[2]{};
         for (uint32_t k = 0; k < 2; ++k) {
             w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -4242,7 +4290,7 @@ void VulkanRenderer::draw_object_motion(Target& depth) {
         const DrawRecord& r = m.r;
         if (p != bound) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, p), bound = p;
         const uint32_t offsets[2] = {r.set_offsets[0], m.before};
-        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout_, 0, 1, &motion_sets_[slot_], 2, offsets);
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout_, 0, 1, &motion_sets_[slot_ + (r.uniform_set == slots_[slot_].uniform_set ? 0 : kSlots)], 2, offsets);
         const float half[2] = {r.viewport.width * 0.5f, r.viewport.height * 0.5f};
         vkCmdPushConstants(cmd_, motion_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof half, half);
         for (uint32_t bits = r.inputs; bits; bits &= bits - 1) {
@@ -4761,9 +4809,9 @@ void VulkanRenderer::create_draw_objects() {
         for (Slot& slot : slots_) check(vkCreateDescriptorPool(device_, &dp, nullptr, &slot.pool), "vkCreateDescriptorPool");
     }
     {
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * kSlots};
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 * kSlots};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets = kSlots;
+        dp.maxSets = 2 * kSlots;
         dp.poolSizeCount = 1;
         dp.pPoolSizes = &size;
         check(vkCreateDescriptorPool(device_, &dp, nullptr, &uniform_pool_), "vkCreateDescriptorPool");
@@ -4791,22 +4839,8 @@ void VulkanRenderer::create_draw_objects() {
         check(vkMapMemory(device_, slot.ring_memory, 0, ring_size_, 0, &mapped), "vkMapMemory");
         slot.ring_mapped = static_cast<uint8_t*>(mapped);
 
-        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ai.descriptorPool = uniform_pool_;
-        ai.descriptorSetCount = 1;
-        ai.pSetLayouts = &set_layout_;
-        check(vkAllocateDescriptorSets(device_, &ai, &slot.uniform_set), "vkAllocateDescriptorSets");
-        const VkDescriptorBufferInfo ub[2] = {{slot.ring, 0, nv2a::kVsUniformVec4s * 16}, {slot.ring, 0, nv2a::kFsUniformVec4s * 16}};
-        VkWriteDescriptorSet writes[2]{};
-        for (uint32_t i = 0; i < 2; ++i) {
-            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = slot.uniform_set;
-            writes[i].dstBinding = i;
-            writes[i].descriptorCount = 1;
-            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-            writes[i].pBufferInfo = &ub[i];
-        }
-        vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+        slot.uniform_set = uniform_set_over(slot.ring);
+        make_near(slot);
     }
     // (A GPU sharing the system's memory, the Raspberry Pi's, Apple's, keeps
     // the smallest: its device-local heap is the whole of that memory.)
@@ -4820,6 +4854,9 @@ void VulkanRenderer::create_draw_objects() {
                       : device_memory >= kLargeArenaMemory ? kArenaVerticesLarge
                                                            : kArenaVerticesSmall;
     arena_free_ = {{0u, arena_vertices_}};
+    // (Room is taken from the lowest vertices up, and a race has come to 285,000: half the arena, 16 MB
+    // of an 8 GB card's memory for each of its six attributes. A run past it is drawn from its plane.)
+    card_runs_.resize(arena_vertices_ / 2);
     // QILIN_GPU_STATS: the GPU's time by timestamps, where its queue has them.
     if (stats_.on) {
         uint32_t n = 0;
@@ -4839,6 +4876,121 @@ void VulkanRenderer::create_draw_objects() {
     use_slot(0);
 }
 
+// Set 0 over a buffer: both blocks, by dynamic offsets.
+VkDescriptorSet VulkanRenderer::uniform_set_over(VkBuffer buffer) {
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = uniform_pool_;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &set_layout_;
+    check(vkAllocateDescriptorSets(device_, &ai, &set), "vkAllocateDescriptorSets");
+    const VkDescriptorBufferInfo ub[2] = {{buffer, 0, nv2a::kVsUniformVec4s * 16}, {buffer, 0, nv2a::kFsUniformVec4s * 16}};
+    VkWriteDescriptorSet writes[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        writes[i].pBufferInfo = &ub[i];
+    }
+    vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+    return set;
+}
+
+// A slot's uniforms in the GPU's own memory where the CPU can write some of it
+// (a window of 256 MB or so without resizable BAR, of which they take little).
+// With none, or none left, they stay in the ring, as where the ring is in the
+// GPU's own already. Only written by the CPU, never read (it may be
+// write-combined) and never written by the GPU.
+constexpr VkDeviceSize kNearBytes = 8ull << 20;  // a slot's
+void VulkanRenderer::make_near(Slot& slot) {
+    if (!card_memory_) return;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = kNearBytes;
+    bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device_, &bi, nullptr, &slot.near_buffer) != VK_SUCCESS) return;
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device_, slot.near_buffer, &req);
+    constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr VkMemoryPropertyFlags own = visible | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    alloc.allocationSize = req.size, alloc.memoryTypeIndex = UINT32_MAX;
+    // (Exactly these, or with the CPU's cache: not a vendor's special kinds, slower to read.)
+    if (!(memory_.memoryTypes[memory_type(req.memoryTypeBits, visible)].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+        for (uint32_t i = 0; i < memory_.memoryTypeCount && alloc.memoryTypeIndex == UINT32_MAX; ++i)
+            if ((req.memoryTypeBits >> i & 1) && (memory_.memoryTypes[i].propertyFlags & ~VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) == own)
+                alloc.memoryTypeIndex = i;
+    void* mapped = nullptr;
+    if (alloc.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(device_, &alloc, nullptr, &slot.near_memory) == VK_SUCCESS &&
+        vkBindBufferMemory(device_, slot.near_buffer, slot.near_memory, 0) == VK_SUCCESS &&
+        vkMapMemory(device_, slot.near_memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS) {
+        slot.near_mapped = static_cast<uint8_t*>(mapped);
+        slot.near_set = uniform_set_over(slot.near_buffer);
+        return;
+    }
+    vkDestroyBuffer(device_, slot.near_buffer, nullptr);
+    if (slot.near_memory) vkFreeMemory(device_, slot.near_memory, nullptr);
+    slot.near_buffer = VK_NULL_HANDLE, slot.near_memory = VK_NULL_HANDLE;
+}
+
+// What runs ahead of the submission being recorded: new textures' texels, and
+// kept vertices on their way to the GPU's own memory.
+VkCommandBuffer VulkanRenderer::uploads() {
+    Slot& sl = slots_[slot_];
+    if (!sl.uploads_open) {
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(sl.uploads, &begin), "vkBeginCommandBuffer");
+        sl.uploads_open = true;
+    }
+    return sl.uploads;
+}
+
+// A plane's copy in the GPU's own memory (Plane::card), where there is room.
+void VulkanRenderer::make_card_plane(Plane& p) {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = VkDeviceSize(card_runs_.size()) * 16;
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    if (vkCreateBuffer(device_, &bi, nullptr, &buffer) != VK_SUCCESS) return;
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device_, buffer, &req);
+    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    alloc.allocationSize = req.size, alloc.memoryTypeIndex = UINT32_MAX;
+    for (uint32_t i = 0; i < memory_.memoryTypeCount && alloc.memoryTypeIndex == UINT32_MAX; ++i)
+        if ((req.memoryTypeBits >> i & 1) && memory_.memoryTypes[i].propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) alloc.memoryTypeIndex = i;
+    if (alloc.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(device_, &alloc, nullptr, &p.card_memory) == VK_SUCCESS &&
+        vkBindBufferMemory(device_, buffer, p.card_memory, 0) == VK_SUCCESS) {
+        p.card = buffer;
+        return;
+    }
+    vkDestroyBuffer(device_, buffer, nullptr);
+    if (p.card_memory) vkFreeMemory(device_, p.card_memory, nullptr), p.card_memory = VK_NULL_HANDLE;
+}
+
+// The buffer a run in the arena is drawn from: the copy, made now if this is
+// its first draw, or the plane itself where there is none.
+VkBuffer VulkanRenderer::card_vertices(uint32_t attribute, uint32_t at, uint32_t count) {
+    const Plane& p = planes_[attribute];
+    if (!p.card || size_t(at) + count > card_runs_.size()) return p.buffer;
+    CardRun& run = card_runs_[at];
+    if (!run.attributes) run.vertices = count;
+    else if (count > run.vertices) return p.buffer;
+    if (!(run.attributes >> attribute & 1)) {
+        run.attributes |= 1u << attribute;
+        const VkBufferCopy region{VkDeviceSize(at) * 16, VkDeviceSize(at) * 16, VkDeviceSize(run.vertices) * 16};
+        record();
+        vkCmdCopyBuffer(uploads(), p.buffer, p.card, 1, &region);
+        card_copies_ = true;
+        ++counts_.arena_copies;
+        if (stats_.on) stats_.arena_copied += region.size;
+    }
+    return p.card;
+}
+
 // An attribute's plane, made when first wanted: device-local memory the
 // CPU can write where the GPU has it (integrated GPUs, Apple's, the
 // Raspberry Pi's, resizable BAR), else host memory, which the GPU reads as
@@ -4850,7 +5002,7 @@ VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute, bool ahead
     const VkDeviceSize bytes = VkDeviceSize(arena_vertices_ + kSlots * kSlotVertices) * 16;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = bytes;
-    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    bi.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     check(vkCreateBuffer(device_, &bi, nullptr, &p.buffer), "vkCreateBuffer");
     VkMemoryRequirements req{};
@@ -4870,7 +5022,8 @@ VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute, bool ahead
     // out: then host memory.)
     VkResult made = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     if (type != UINT32_MAX) alloc.memoryTypeIndex = type, made = vkAllocateMemory(device_, &alloc, nullptr, &p.memory);
-    if (made != VK_SUCCESS) made = allocate(req, visible, &p.memory);
+    const bool on_card = made == VK_SUCCESS;
+    if (!on_card) made = allocate(req, visible, &p.memory);
     if (ahead && no_memory(made)) {  // no draw wants it yet: asked for again when one does
         vkDestroyBuffer(device_, p.buffer, nullptr);
         p.buffer = VK_NULL_HANDLE, p.memory = VK_NULL_HANDLE;
@@ -4881,6 +5034,7 @@ VulkanRenderer::Plane& VulkanRenderer::make_plane(uint32_t attribute, bool ahead
     void* mapped = nullptr;
     check(vkMapMemory(device_, p.memory, 0, bytes, 0, &mapped), "vkMapMemory");
     p.mapped = static_cast<uint8_t*>(mapped);
+    if (!on_card && card_memory_) make_card_plane(p);
     // Its pages touched ahead of the vertices (a fault for each page as they
     // go in, else, mid-frame), on a thread of their own: clearing the whole
     // plane here held the frame that first wanted it for tens of
@@ -4923,6 +5077,7 @@ float* VulkanRenderer::arena_attribute(uint32_t attribute, uint32_t first) {
 // with this submission, after its fence (retire).
 void VulkanRenderer::arena_free(uint32_t first, uint32_t vertices) {
     if (vertices) arena_freed_.push_back({first, vertices});
+    for (size_t i = first, end = std::min(size_t(first) + vertices, card_runs_.size()); i < end; ++i) card_runs_[i] = {};
 }
 
 void VulkanRenderer::arena_release(uint32_t first, uint32_t vertices) {
@@ -4950,6 +5105,8 @@ void VulkanRenderer::use_slot(uint32_t i) {
     acquired_ = sl.acquired;
     ring_used_ = 0;
     slot_vertices_ = 0;
+    near_on_ = sl.near_mapped != nullptr, near_used_ = 0;
+    uniforms_mapped_ = near_on_ ? sl.near_mapped : ring_mapped_;
     for (UniformCopy& u : last_uniforms_) u.valid = false;
     for (ConstantCopy& k : last_constants_) k.valid = false;
 }
@@ -5163,10 +5320,10 @@ uint32_t VulkanRenderer::put_vertex_uniforms(const DrawCmd& c) {
     }
     // Only the vec4s read go in (a program reads a few dozen of the 194);
     // the shader never looks at the rest.
-    const uint32_t at = uint32_t(ring_alloc(VkDeviceSize(n) * sizeof(float), uniform_align_, nullptr));
+    const uint32_t at = uint32_t(uniform_alloc(VkDeviceSize(n) * sizeof(float), nullptr));
     u.data.resize(n);
     for (const auto& [first, count] : read.runs) {
-        std::memcpy(ring_mapped_ + at + first * 16, c.vs_uniforms + first * 4, count * 16);
+        std::memcpy(uniforms_mapped_ + at + first * 16, c.vs_uniforms + first * 4, count * 16);
         std::memcpy(u.data.data() + first * 4, c.vs_uniforms + first * 4, count * 16);
     }
     u.at = at, u.valid = true, u.held = read.mask, u.id = c.vs_uniforms_id;
@@ -5186,7 +5343,7 @@ uint32_t VulkanRenderer::put_uniforms(uint32_t block, const float* data, VkDevic
 uint32_t VulkanRenderer::store_uniforms(uint32_t block, const float* data, VkDeviceSize bytes) {
     UniformCopy& u = last_uniforms_[block];
     const size_t n = size_t(bytes / sizeof(float));
-    const uint32_t at = uint32_t(ring_alloc(bytes, uniform_align_, data));
+    const uint32_t at = uint32_t(uniform_alloc(bytes, data));
     // (ring_alloc may have started the ring over, forgetting both blocks: this one is valid from here.)
     u.data.resize(n);
     std::memcpy(u.data.data(), data, size_t(bytes));
@@ -5238,6 +5395,16 @@ VkDeviceSize VulkanRenderer::ring_alloc(VkDeviceSize bytes, VkDeviceSize align, 
     }
     if (data) std::memcpy(ring_mapped_ + at, data, size_t(bytes));
     ring_used_ = at + bytes;
+    return at;
+}
+
+// Space for a uniform block: in the slot's `near`, else in its ring (draw
+// chooses, so that a draw's blocks are in one place).
+VkDeviceSize VulkanRenderer::uniform_alloc(VkDeviceSize bytes, const void* data) {
+    if (!near_on_) return ring_alloc(bytes, uniform_align_, data);
+    const VkDeviceSize at = near_used_;
+    near_used_ = (at + bytes + uniform_align_ - 1) / uniform_align_ * uniform_align_;
+    if (data) std::memcpy(uniforms_mapped_ + at, data, size_t(bytes));
     return at;
 }
 
@@ -6139,14 +6306,7 @@ bool VulkanRenderer::upload_texels(VkImage image, const TextureData& t, bool fre
     record();
     VkCommandBuffer cmd = cmd_;
     if (fresh) {
-        Slot& sl = slots_[slot_];
-        cmd = sl.uploads;
-        if (!sl.uploads_open) {
-            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            check(vkBeginCommandBuffer(cmd, &begin), "vkBeginCommandBuffer");
-            sl.uploads_open = true;
-        }
+        cmd = uploads();
     }
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     if (!fresh) {  // after every earlier draw's sampling, in this submission or one before
@@ -6860,6 +7020,10 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         const VkDeviceSize need = VkDeviceSize(std::popcount(c.constant_inputs)) * 32 + (indexed ? VkDeviceSize(c.index_count) * 4 + 4 : 0) +
                                   3 * (nv2a::kVsUniformVec4s * 16 + uniform_align_);
         if (ring_used_ + need > ring_size_) ring_alloc(need, 16, nullptr), ring_used_ = 0;
+        if (near_on_ && near_used_ + 3 * (nv2a::kVsUniformVec4s * 16 + uniform_align_) > kNearBytes) {  // full: the rest in the ring
+            near_on_ = false, uniforms_mapped_ = ring_mapped_;
+            for (UniformCopy& u : last_uniforms_) u.valid = false;
+        }
     }
     // The vertices the draw brings (attributes neither in the arena nor
     // constant) get vertex indices of their own, before anything goes into
@@ -6923,7 +7087,9 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         const Plane& to = plane(n);
         const uint32_t at = (brought >> n & 1) ? own : c.arena[n];
         if (brought >> n & 1) std::memcpy(to.mapped + size_t(at) * 16, c.attributes[n], size_t(c.vertex_count) * 16);
-        r.buffers[n] = to.buffer, r.offsets[n] = VkDeviceSize(at - lowest) * 16;
+        if (stats_.on && !(brought >> n & 1)) stats_.arena_drawn += uint64_t(c.vertex_count) * 16;
+        r.buffers[n] = brought >> n & 1 ? to.buffer : card_vertices(n, at, c.vertex_count);
+        r.offsets[n] = VkDeviceSize(at - lowest) * 16;
     }
     VkDeviceSize index_at = 0;
     if (c.indices) index_at = ring_alloc(VkDeviceSize(c.index_count) * 4, 4, c.indices);
@@ -6944,16 +7110,16 @@ void VulkanRenderer::draw(const DrawCmd& c) {
                        target_has_depth() && topology_class(c.primitive) == uint8_t(Primitive::Triangles);
     uint32_t before = 0;
     if (moved) {
-        before = uint32_t(ring_alloc(VkDeviceSize(nv2a::kVsUniformVec4s) * 16, uniform_align_, nullptr));
+        before = uint32_t(uniform_alloc(VkDeviceSize(nv2a::kVsUniformVec4s) * 16, nullptr));
         for (const auto& [first, count] : constants_read(c).runs)
-            std::memcpy(ring_mapped_ + before + size_t(first) * 16, c.vs_uniforms_before + size_t(first) * 4, size_t(count) * 16);
+            std::memcpy(uniforms_mapped_ + before + size_t(first) * 16, c.vs_uniforms_before + size_t(first) * 4, size_t(count) * 16);
     }
     // (A ring flush above may have ended the pass: make sure it's open.)
     begin_pass();
 
     drawn_in_frame_ = true;
     r.pipeline = pl, r.build = std::move(pending);
-    r.uniform_set = slots_[slot_].uniform_set, r.texture_set = set;
+    r.uniform_set = near_on_ ? slots_[slot_].near_set : slots_[slot_].uniform_set, r.texture_set = set;
     r.set_offsets[0] = uniform_offsets[0], r.set_offsets[1] = uniform_offsets[1];
     const int32_t tw = int32_t(target().width), th = int32_t(target().height);
     r.viewport = {0, 0, float(tw), float(th), 0, 1};
