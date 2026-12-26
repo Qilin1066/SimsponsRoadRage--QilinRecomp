@@ -76,6 +76,7 @@
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
 #include "scarface_build.hpp"
+#include "qilin/host/thread_priority.hpp"
 #include "sched.hpp"
 #include "start_up.hpp"
 #include "surface_memory.hpp"
@@ -1045,6 +1046,7 @@ void frame_pacing(rt::Context& c, Device& d) {
             return;
         }
         const uint32_t target = std::max(d.vblanks + d.interval, vblanks_elapsed(d) + 1);
+        host::report_game_work(int64_t(1e9 * std::max(d.interval, 1u) / kVblankHz));
         // The thread blocks until then, as on the console: other guest threads run.
         pace_to(d.epoch + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(target) / kVblankHz)));
         d.vblanks = target;
@@ -1082,6 +1084,7 @@ void frame_pacing(rt::Context& c, Device& d) {
     const bool minimized = d.config.window && d.config.window->minimized();
     if (minimized) hz = std::min(hz, 30.0f);
     const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / hz));
+    host::report_game_work(std::chrono::nanoseconds(period).count());  // (Android: what this frame took of its time)
     const auto now = Clock::now();
     bool by_display = false;
     // A frame with time to spare waits for its time, the guest's other

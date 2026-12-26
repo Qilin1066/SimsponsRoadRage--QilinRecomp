@@ -26,6 +26,7 @@
 #include "texture.hpp"
 #include "vsh.hpp"
 #include "log.hpp"
+#include "qilin/host/thread_priority.hpp"
 
 #include <algorithm>
 #include <array>
@@ -780,6 +781,8 @@ private:
         // GPU is done its next frame shouldn't wait behind a busy machine's
         // other programs.
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#else
+        host::raise_this_thread(host::ThreadRole::game);  // (a picture waits for it as for the game's own)
 #endif
         for (;;) {
             std::unique_ptr<Batch> b;

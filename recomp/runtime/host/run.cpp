@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "qilin/host/thread_priority.hpp"
 #include "start_began.hpp"
 #include "audio.hpp"
 #include "audio_out.hpp"
@@ -268,6 +269,7 @@ int main(int argc, char** argv) {
     const qilin::CommandLine command_line(argc, argv);
     argc = command_line.count();
     argv = command_line.values();
+    host::raise_through_desktop();  // (Linux: where the player has no right to one)
     host::sched::run_above_background();
     const char* path = nullptr;
     const char* game_dir = nullptr;

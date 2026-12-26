@@ -48,6 +48,7 @@
 #include "strf.hpp"
 #include "time.hpp"
 #include "log.hpp"
+#include "qilin/host/thread_priority.hpp"
 
 namespace qilin::rt {
 void preempt();
@@ -100,6 +101,7 @@ void start_host_thread(F body) {
     const auto start = [](void* p) -> void* {
         std::unique_ptr<std::function<void()>> f(static_cast<std::function<void()>*>(p));
         guard_thread_stack();
+        raise_this_thread(ThreadRole::game);
         (*f)();
         return nullptr;
     };

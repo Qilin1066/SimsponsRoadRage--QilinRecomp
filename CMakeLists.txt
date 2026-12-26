@@ -205,9 +205,16 @@ add_test(NAME qilin_file_io_tests COMMAND qilin_file_io_tests)
 add_executable(qilin_precise_wait_test recomp/runtime/host/precise_wait_test.cpp
                recomp/runtime/host/precise_wait.cpp recomp/runtime/host/clock.cpp)
 target_include_directories(qilin_precise_wait_test PRIVATE recomp/runtime)
-target_link_libraries(qilin_precise_wait_test PRIVATE qilin_warnings)
+target_link_libraries(qilin_precise_wait_test PRIVATE qilin_file_store qilin_warnings)
 add_test(NAME qilin_precise_wait_test COMMAND qilin_precise_wait_test)
 set_tests_properties(qilin_precise_wait_test PROPERTIES TIMEOUT 60)
+# The threads a picture waits for, ahead of the rest (host/include/qilin/host/thread_priority.hpp).
+add_executable(qilin_thread_priority_test host/tests/thread_priority_test.cpp host/src/thread_priority.cpp)
+target_include_directories(qilin_thread_priority_test PRIVATE host/include)
+target_link_libraries(qilin_thread_priority_test PRIVATE qilin_warnings Threads::Threads ${CMAKE_DL_LIBS})
+add_test(NAME qilin_thread_priority_test COMMAND qilin_thread_priority_test)
+add_test(NAME qilin_thread_priority_off_test COMMAND qilin_thread_priority_test off)
+set_tests_properties(qilin_thread_priority_off_test PROPERTIES ENVIRONMENT "QILIN_PRIORITY=normal")
 add_executable(qilin_fine_condition_test recomp/runtime/host/fine_condition_test.cpp recomp/runtime/host/fine_condition.cpp)
 target_link_libraries(qilin_fine_condition_test PRIVATE qilin_warnings)
 add_test(NAME qilin_fine_condition_test COMMAND qilin_fine_condition_test)
@@ -330,9 +337,9 @@ endif()
 target_link_libraries(qilin_volk PUBLIC ${CMAKE_DL_LIBS})
 # The player's files (settings, pipeline cache, save history), replaced whole
 # through a checked, synced temporary (recomp/runtime/platform/file_store.hpp).
-add_library(qilin_file_store STATIC recomp/runtime/platform/file_store.cpp)
-target_include_directories(qilin_file_store PUBLIC recomp/runtime/platform)
-target_link_libraries(qilin_file_store PRIVATE qilin_warnings)
+add_library(qilin_file_store STATIC host/src/thread_priority.cpp recomp/runtime/platform/file_store.cpp)
+target_include_directories(qilin_file_store PUBLIC host/include recomp/runtime/platform)
+target_link_libraries(qilin_file_store PRIVATE qilin_warnings ${CMAKE_DL_LIBS})
 add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/threaded_renderer.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/fsr3/fsr3_inputs.cpp recomp/runtime/gfx/fsr3/fsr3_upscale.cpp recomp/runtime/gfx/fsr3/fsr3_fg.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/capture.cpp recomp/runtime/gfx/vsh.cpp
     recomp/runtime/gfx/spirv.cpp recomp/runtime/gfx/nv2a_vs.cpp recomp/runtime/gfx/nv2a_ps.cpp recomp/runtime/gfx/shader_cache.cpp recomp/runtime/gfx/texture.cpp)
 target_include_directories(qilin_gfx PUBLIC recomp/runtime/gfx PRIVATE recomp/runtime tools/player-kit/launcher)
@@ -435,7 +442,7 @@ if(NOT TARGET SDL3::SDL3)
     endif()
 endif()
 find_package(Threads REQUIRED)
-add_library(qilin_platform STATIC recomp/runtime/platform/window.cpp recomp/runtime/platform/input.cpp recomp/runtime/platform/settings.cpp
+add_library(qilin_platform STATIC host/src/thread_priority_desktop.cpp recomp/runtime/platform/window.cpp recomp/runtime/platform/input.cpp recomp/runtime/platform/settings.cpp
     recomp/runtime/platform/audio_out.cpp recomp/runtime/platform/earlier_saves.cpp)
 target_include_directories(qilin_platform PUBLIC recomp/runtime/platform PRIVATE recomp/runtime)
 if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")  # window.cpp makes its Vulkan surface itself there

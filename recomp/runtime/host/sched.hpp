@@ -67,12 +67,15 @@ void spare_processor(bool spare);
 // leaves it), so a busy machine's other programs (a build, say) don't take
 // the processor from the game's threads for seconds (GBTGhoulies' 0.51.0:
 // with a build beside it, its game thread waited in the window's message
-// pump for up to 1.6 s). Nothing elsewhere. In precise_wait.cpp.
+// pump for up to 1.6 s).
+// Elsewhere the calling thread alone, the program's main one, as
+// thread_priority.hpp has it. In precise_wait.cpp.
 void run_above_background();
 // Windows: the calling thread (the guest's clock, asleep but for a moment each
 // millisecond) goes before the program's others when its time comes. At their
 // priority it waited for its turn on a busy computer, some 20 ms, and the
-// guest's timers and waits with it. Nothing elsewhere. In precise_wait.cpp.
+// guest's timers and waits with it. Elsewhere as
+// thread_priority.hpp has it for a clock. In precise_wait.cpp.
 void run_on_time();
 // The calling thread's work can wait, but holds what others may want
 // meanwhile (a graphics driver's locks): a little behind the game's threads,

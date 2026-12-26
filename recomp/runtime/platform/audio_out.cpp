@@ -1,5 +1,6 @@
 #include "audio_out.hpp"
 #include "log.hpp"
+#include "qilin/host/thread_priority.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -13,6 +14,12 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(__ANDROID__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace qilin::platform {
 
@@ -50,7 +57,15 @@ bool still_connected(SDL_AudioDeviceID id) {
 
 std::atomic<int> AudioOut::refuse_opens{0};
 
-bool raise_mixer_priority() { return SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH); }
+bool raise_mixer_priority() {
+#if defined(__ANDROID__)
+    // SDL leaves the priority alone here: above the game's own threads (thread_priority.hpp), as the system's sound is.
+    if (!host::priorities_raised()) return true;
+    return setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), -16) == 0;
+#else
+    return SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+#endif
+}
 
 bool GrownCushion::dry(uint64_t now) {
     frames_ = 0;
