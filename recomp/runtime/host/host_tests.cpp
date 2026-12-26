@@ -494,6 +494,41 @@ int main(int argc, char** argv) {
         };
         for (const int step : {2, 4, 6, 8, 12}) CHECK(std::fabs(aim(step) - aim(16)) < 1e-4f);
         CHECK(steps::eased_from(5.0f, 1.0f, 0.2f, 15) == 5.0f && steps::eased_from(5.0f, 1.0f, 0.2f, 0) == 5.0f);
+        // The chase camera stays as far behind a car as in the console's updates of
+        // 8 ms, at an even speed and as the car speeds up and brakes, and is as
+        // quick when its target jumps; by its own short steps it was further behind.
+        for (const double pace : {0.1, 0.2, 0.3}) {  // a camera's, by 16 ms
+            const auto drive = [&](int ms, bool shared, bool jump, auto&& seen) {
+                steps::Spring s{};
+                double was = 0.0, speed = 0.0, car = 0.0;
+                for (int now = 1; now <= 4000; ++now) {
+                    speed = std::clamp(speed + (now < 2500 ? 0.04 : -0.08), 0.0, 80.0);  // m/s, by the ms
+                    car += jump ? 0.0 : speed / 1000.0;
+                    if (now % ms) continue;
+                    const double target = jump && now > 1000 ? 5.0 : car, t = pace * ms / 16.0;
+                    const auto part = shared ? steps::spring_share(s, target, target - was, t, float(ms) / 1000.0f) : std::nullopt;
+                    CHECK(part.has_value() == (shared && ms < 8));
+                    s = part ? *part : steps::spring_step(s, target, t);
+                    was = target;
+                    if (now % 56 == 0) seen(target - s.at);
+                }
+            };
+            for (const bool jump : {false, true}) {
+                std::vector<double> console;
+                drive(8, true, jump, [&](double behind) { console.push_back(behind); });
+                for (const int ms : {1, 2, 4, 7}) {
+                    double worst = 0.0, worst_own = 0.0;
+                    size_t i = 0, j = 0;
+                    drive(ms, true, jump, [&](double behind) { worst = std::max(worst, std::fabs(behind - console[i++])); });
+                    drive(ms, false, jump, [&](double behind) { worst_own = std::max(worst_own, std::fabs(behind - console[j++])); });
+                    // A jump of 5 m is seen within an update of when
+                    // the console sees it, and no more is asked of it.
+                    CHECK(jump ? worst < 5.0 * 0.4 * pace + (ms == 7 ? 5.0 * 0.3 * pace : 0.0) : worst < 0.001 && worst_own > 0.05);
+                    CHECK(i == console.size());
+                }
+            }
+        }
+        CHECK(!steps::spring_share({1.0, 1.0}, 0.0, 0.0, 0.1, 0.0085f) && !steps::spring_share({1.0, 1.0}, 0.0, 0.0, 0.0, 0.004f));
         CHECK(steps::particles_due(1.75f, 1000, 16) == 1.75f && steps::particles_due(1.75f, 1000, 15) == 1.75f && steps::particles_due(0.0f, 1000, 0) == 0.0f);
     }
     // Destination texture stages select source UV sets independently of TEXn.

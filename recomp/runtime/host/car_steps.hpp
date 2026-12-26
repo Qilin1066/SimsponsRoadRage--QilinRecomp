@@ -113,4 +113,43 @@ inline float particles_due(float due, uint32_t now, uint32_t step) {
     return frame(now) == frame(now - step) ? 0.0f : due * (1001.0f / 60.0f / float(step));
 }
 
+// The chase camera follows the car by springs (0x48DB0): one step of `t` (its
+// pace by the update's length) takes `at` along the cubic that starts there
+// with `speed` and would rest at the target after a whole one.
+struct Spring {
+    double at = 0.0, speed = 0.0;
+};
+inline Spring spring_step(Spring s, double target, double t) {
+    const double off = s.at - target, bend = -3.0 * off - 2.0 * s.speed, twist = 2.0 * off + s.speed;
+    return {s.at + t * (s.speed + t * (bend + t * twist)), s.speed + t * (2.0 * bend + t * 3.0 * twist)};
+}
+
+// The same, in an update of `update` seconds, for the camera to be where the
+// console's updates would have it: shorter steps left it further behind a
+// moving car (0.27 m of some 8 at 80 m/s and 240 frames a second). The step is
+// the console's own to the power of the update's share, and its way behind a
+// target that moves evenly (`way` since the last update) is the console's too.
+// None on the console's updates, and for a step too long to have such a power.
+inline std::optional<Spring> spring_share(Spring s, double target, double way, double t, float update) {
+    const double part = share(update);
+    if (part == 1.0 || !(t > 0.0)) return std::nullopt;
+    const double full = t / part;
+    // The console's step, about the target: {a, b; c, d}.
+    const Spring by_at = spring_step({1.0, 0.0}, 0.0, full), by_speed = spring_step({0.0, 1.0}, 0.0, full);
+    const double a = by_at.at, b = by_speed.at, c = by_at.speed, d = by_speed.speed;
+    const double middle = (a + d) / 2.0, size = a * d - b * c, turn2 = size - middle * middle;
+    if (!(size > 0.0) || !(turn2 > 0.0)) return std::nullopt;
+    const double turn = std::sqrt(turn2), angle = part * std::atan2(turn, middle), left = std::pow(size, part / 2.0);
+    const double even = left * std::cos(angle), odd = left * std::sin(angle) / turn;
+    const auto shared = [&](Spring v) {
+        return Spring{even * v.at + odd * ((a - middle) * v.at + b * v.speed), even * v.speed + odd * (c * v.at + (d - middle) * v.speed)};
+    };
+    // Where the console's steps keep it behind a target going `way / part` a
+    // step: s = M(s - way), so s = -(1 - M)^-1 M way.
+    const double whole = way / part, det = (1.0 - a) * (1.0 - d) - b * c;
+    const Spring behind{-((1.0 - d) * a + b * c) * whole / det, -(c * a + (1.0 - a) * c) * whole / det};
+    const Spring moved = shared({s.at - (target - way) - behind.at, s.speed - behind.speed});
+    return Spring{target + behind.at + moved.at, behind.speed + moved.speed};
+}
+
 }  // namespace qilin::host::car_steps

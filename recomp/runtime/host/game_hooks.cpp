@@ -238,6 +238,42 @@ void arrow_aim(rt::Context& c) {
     }
 }
 
+// The chase camera (0x46560, up to 0x47000) follows the car by springs
+// (0x48DB0, cdecl: where it is, its speed, the target, the step), each stepped
+// once a cars' update: its place, what it looks at and the way it faces. A
+// short update's step is made here, and the game's own then has none left.
+// The spring's other users are left alone. A speed of 0 is a cut: the camera
+// was just put on its target, whose last place says nothing.
+constexpr uint32_t kChaseCameraSize = 0xAA0;
+
+void camera_spring(rt::Context& c) {
+    struct Followed {
+        uint32_t spring = 0;
+        float target = 0.0f;
+    };
+    static std::array<Followed, 32> springs{};  // eight a camera
+    static uint32_t next = 0;
+    static const uint32_t camera = find_build_address("chase camera");
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.esp, 0) - camera >= kChaseCameraSize) return;
+    const float update = short_update(m);
+    if (update == 0.0f) return;
+    const uint32_t at = rt::ld32(m, c.esp + 4, 0), speed = rt::ld32(m, c.esp + 8, 0);
+    const float target = f32(m, c.esp + 0xC), step = f32(m, c.esp + 0x10);
+    Followed* followed = nullptr;
+    for (Followed& f : springs)
+        if (f.spring == at) followed = &f;
+    const bool known = followed && f32(m, speed) != 0.0f;
+    if (!followed) followed = &springs[next++ % springs.size()];
+    const float way = known ? target - followed->target : 0.0f;
+    *followed = {at, target};
+    const auto s = car_steps::spring_share({f32(m, at), f32(m, speed)}, target, way, step, update);
+    if (!s) return;
+    set_f32(m, at, float(s->at));
+    set_f32(m, speed, float(s->speed));
+    set_f32(m, c.esp + 0x10, 0.0f);
+}
+
 // A skidding wheel's mark on the road (0x6BFD0, thiscall: the place, half its
 // width, how strong, which wheel's, the ground; once a frame a wheel) is a
 // ring of some 25 pieces, a new one for each frame the wheel moved 0.35: at
@@ -947,6 +983,8 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == object_ground) return host::object_ground(c);
     static const uint32_t arrow_aim = host::find_build_address("arrow aim");
     if (fn == arrow_aim) return host::arrow_aim(c);
+    static const uint32_t camera_spring = host::find_build_address("camera spring");
+    if (fn == camera_spring) return host::camera_spring(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
     if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
     if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock

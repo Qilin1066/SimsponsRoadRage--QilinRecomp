@@ -200,7 +200,9 @@ inline Conventions conventions() {
     // arrow's aim is eased (0x363F0, thiscall, a place, ret 0xC), once a frame.
     // And before the ground is put under a knocked object (0x2B4E0, thiscall,
     // the object, ret 4), once a frame: what sinks below it is caught.
-    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10, 0xD6AB0, 0x2BAD0, 0x2AAB0, 0x363F0, 0x2B4E0};
+    // And before a camera's spring is stepped (0x48DB0, cdecl), for the chase
+    // camera's once a cars' update.
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10, 0xD6AB0, 0x2BAD0, 0x2AAB0, 0x363F0, 0x2B4E0, 0x48DB0};
     return c;
 }
 
@@ -283,6 +285,8 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"body turn", 0xA61E0},               // game_hooks.cpp: after_return
     {"arrow aim", 0x363F0},               // game_hooks.cpp: before_entry
     {"object ground", 0x2B4E0},           // game_hooks.cpp: before_entry
+    {"camera spring", 0x48DB0},           // game_hooks.cpp: before_entry
+    {"chase camera", 0x46560},            // game_hooks.cpp: whose springs they are
 };
 
 // XDK functions the symbol database doesn't name, identified by reading
