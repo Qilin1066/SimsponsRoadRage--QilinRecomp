@@ -58,6 +58,7 @@
 #include "file_store.hpp"
 #include "build.hpp"
 #include "crash_tag_team_racing_build.hpp"
+#include "device_lost.hpp"
 #include "gfx.hpp"
 #include "held_save.hpp"
 #include "nv2a_shaders.hpp"
@@ -636,6 +637,9 @@ struct Device {
     // in a later frame (stream_from_arena).
     std::unordered_map<uint64_t, uint32_t, KeyHash> run_candidates;
     uint64_t runs_admitted = 0, runs_turned_away = 0;
+    gfx::LossWatch losses;  // of the graphics device (graphics_anew)
+    enum class CardBack : uint8_t { No, Same, Another } card_back = CardBack::No;  // to be said by the menu, once it can
+    uint64_t card_back_from = 0;  // frames_shown then
     bool muted = false;  // the sound off while the window lacks the focus (apply_volume)
     uint32_t arena_full = 0;  // runs converted for their draw only, for want of room in the arena
     uint32_t vertex_pressure_sweep = UINT32_MAX;  // the last swap swept for lack of arena space
@@ -700,6 +704,8 @@ struct Device {
 };
 Device* g_device = nullptr;
 void apply_settings(Device& d, const platform::Settings& s);
+void graphics_anew(Device& d);  // (before swap)
+void menu_anew(Device& d);
 
 // A movie keeps its own shape. The game plays its movies (Bink) by copying
 // each decoded picture whole into the back buffer (CopyRects, 0x138660) and
@@ -2647,6 +2653,90 @@ void long_frames(Device& d, std::chrono::steady_clock::time_point present_from) 
     d.frame_began = now;
 }
 
+// ------------------------------------------------- the graphics device lost
+// Its driver updated or reset under the game, or the card pulled out
+// (docs/graphics.md, "A lost device"): the game stands still, here between two
+// frames, until there is a renderer again. What the lost one had of the
+// game's is made from the console's memory as it's drawn next: its textures
+// and vertices (with the copies of those in the graphics card's own memory)
+// are forgotten here. What the game drew into textures is gone; those keep
+// their places, black, until it draws them again. (GBTGhoulies'.)
+void forget_vertex_run(Device& d, Device::VertexRun& r);  // (with stream_from_arena)
+void forget_graphics(Device& d) {
+    for (auto& [key, r] : d.vertex_runs) forget_vertex_run(d, r);
+    d.vertex_runs.clear();
+    d.vertex_runs_front.clear(), d.last_run = nullptr;
+    for (auto& [key, t] : d.textures)
+        if (t.id) d.renderer->destroy_texture(t.id);
+    d.textures.clear();
+    d.textures_front.clear(), d.kept_textures.fill({});
+    for (auto it = d.targets.begin(); it != d.targets.end();) {
+        // One whose texels the memory has too starts from those.
+        if (it->second.guest_current) d.renderer->destroy_texture(it->second.texture.id), it = d.targets.erase(it);
+        else ++it;
+    }
+    for (auto& [data, t] : d.depth_targets) t.packed_drawn = ~0ull;
+    d.device_depth.packed_drawn = ~0ull, d.back_buffer_snapshot_valid = false;
+    d.scene.had = false;  // (FSR 3 begins without a frame before)
+}
+void graphics_anew(Device& d) {
+    if (!d.renderer->lost()) return;
+    const std::string why = d.renderer->lost_why(), card = d.renderer->device_name();
+    qilin::log_error("qilin: %s\n", why.c_str());
+    if (!d.losses.goes_on(std::chrono::steady_clock::now())) {
+        qilin::log_error("qilin: the third time in two minutes: the run ends\n");
+        gfx::stop_run(why);
+    }
+    qilin::log_error("qilin: the graphics device was lost: the game stands still until there is one again\n");
+    // As under the settings menu: the time is taken off the game's clock and the sound's.
+    const bool under_menu = d.menu && d.menu->open();  // (they stand still already)
+    const auto paused = host::clock::now();
+    if (!under_menu) {
+        if (d.config.input) d.config.input->pause_rumble(true);
+        pause_audio(true);
+        host::game_clock_pause(true);
+    }
+    const auto from = std::chrono::steady_clock::now();
+    if (d.menu) d.menu->let_go();
+    forget_graphics(d);
+    // A driver being installed takes its card away for up to a minute, and
+    // another one is there meanwhile: the same one is waited for first.
+    constexpr int kSameCard = 10, kTries = 90;
+    std::string error;
+    int tries = 1;
+    while (!d.renderer->renew(tries > kSameCard, &error)) {
+        if (tries == 1 || tries == kSameCard) qilin::log_error("qilin: not yet: %s\n", error.c_str());
+        if (++tries > kTries) {
+            qilin::log_error("qilin: no graphics device for %d tries: %s\n", kTries, error.c_str());
+            gfx::stop_run(why);
+        }
+        for (int k = 0; k < 20; ++k) {  // (the window answers meanwhile, and can be closed)
+            pump_window(d);
+            guest_pause(std::chrono::milliseconds(50));
+        }
+    }
+    const bool another = d.renderer->device_name() != card;
+    qilin::log_error("qilin: drawing goes on with %s after %.1f s (tries: %d)\n", d.renderer->device_name().c_str(),
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(), tries);
+    // What another card takes may differ, and what was set meanwhile.
+    if (d.config.settings) apply_settings(d, *d.config.settings);
+    // Told once a whole frame is there again to show it over.
+    d.card_back = another ? Device::CardBack::Another : Device::CardBack::Same, d.card_back_from = d.frames_shown + 2;
+    if (!under_menu) {
+        pause_audio(false);
+        vblanks_held(d, paused);  // (in virtual time, the pauses' time)
+        host::game_clock_pause(false);
+        if (d.config.input) d.config.input->pause_rumble(false);
+        d.last_shown = {}, d.frame_began = {};
+    }
+}
+// The menu's own part, once the window has images again.
+void menu_anew(Device& d) {
+    if (d.menu && d.menu->let_go_of()) (void)d.menu->take_up();
+    if (d.card_back == Device::CardBack::No || !d.menu || d.menu->let_go_of() || (d.frames_shown < d.card_back_from && !d.menu->open())) return;
+    d.menu->card_back(std::exchange(d.card_back, Device::CardBack::No) == Device::CardBack::Another);
+}
+
 // DWORD D3DDevice_Swap(DWORD Flags): shows the frame at the vblank the
 // presentation interval asks for and returns the swap count (the device's
 // +0x2C38, which the original keeps). As the original (0x1652F0): flags 0
@@ -2697,6 +2787,8 @@ void swap(rt::Context& c) {
 #if defined(QILIN_IOS)
     park_in_background(d);
 #endif
+    graphics_anew(d);
+    menu_anew(d);
     // The surface objects by role, as the device's array holds them: the
     // back buffer, the front buffer, the next (with two back buffers).
     const uint32_t n_fb = uint32_t(d.frame_buffers.size()), was_back = d.renderer->back_index();
@@ -2807,6 +2899,8 @@ void swap(rt::Context& c) {
                 continue;
             }
 #endif
+            graphics_anew(d);
+            menu_anew(d);
             d.menu->tick();
             d.renderer->present_again();
             guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)

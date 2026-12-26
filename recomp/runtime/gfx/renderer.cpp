@@ -35,6 +35,7 @@
 #include <span>
 #include <unordered_map>
 
+#include "device_lost.hpp"
 #include "fsr/fsr_constants.hpp"
 #include "fsr3/fsr3_inputs.hpp"
 #include "fsr3/fsr3_upscale.hpp"
@@ -170,19 +171,42 @@ std::string vk_result_text(VkResult r) {
     return text;
 }
 
-[[noreturn]] void fatal(const char* what, VkResult r) {
+}  // namespace
+void stop_run(const std::string& text) {
+    if (t_catches == Catches::AnyFailure) throw DeviceLost{text};
     std::fflush(stdout);
     qilin::say_build_line(stderr);
-    qilin::log_error("qilin: Vulkan: %s failed: %s\n", what, vk_result_text(r).c_str());
+    qilin::log_error("qilin: %s\n", text.c_str());
     std::fflush(stderr);
-    qilin::notify_stop((std::string("The graphics driver failed: ") + what + ": " + vk_result_text(r)).c_str());
+    qilin::notify_stop(("The graphics driver failed: " + text).c_str());
     // At once, without exit's destructors: they wait on the render thread
     // and the GPU, which after a lost device never answer (the window hung).
     std::_Exit(3);
 }
+namespace {
+void note_lost();       // the renderer last made is on a lost device (below the class)
+bool on_lost_device();  // whether it is one, asked of the device (below the class)
+// (Most calls have no way to say that the device is lost: vkAllocateMemory,
+// vkMapMemory, vkCreate... fail on one with another word. So it is asked.)
+[[noreturn]] void fatal(const char* what, VkResult r) {
+    const bool lost = r == VK_ERROR_DEVICE_LOST || on_lost_device();
+    const std::string text = std::string("Vulkan: ") + what + " failed: " + vk_result_text(r) +
+                             (lost && r != VK_ERROR_DEVICE_LOST ? ", as the device is lost" : "");
+    if (lost && t_catches != Catches::None) {
+        note_lost();
+        throw DeviceLost{text};
+    }
+    stop_run(text);
+}
+}  // namespace
+void overlay_failed(int result) {
+    if (t_catches == Catches::Loss && (result == VK_ERROR_DEVICE_LOST || on_lost_device())) fatal("a call of the settings menu's", VkResult(result));
+}
+namespace {
 // After the caller's own message: ends the run at once, for fatal's reasons
 // (std::exit here, on the render thread, waited for that same thread).
 [[noreturn]] void give_up() {
+    if (t_catches == Catches::AnyFailure) throw DeviceLost{"the graphics card can't show the game's picture"};
     std::fflush(stdout);
     std::fflush(stderr);
     qilin::notify_stop("The graphics driver or the window failed, and the game can't go on drawing.");
@@ -218,9 +242,10 @@ void wait_fence(VkDevice device, VkFence fence) {
     }
 }
 // The answers a smaller picture or one feature fewer can follow. (Too many
-// objects: the most allocations or samplers the driver keeps.)
+// objects: the most allocations or samplers the driver keeps.) On a lost
+// device it is no shortage: nothing is given up for it, `fatal` says it.
 bool no_memory(VkResult r) {
-    return r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS;
+    return (r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_TOO_MANY_OBJECTS) && !on_lost_device();
 }
 
 struct Target {
@@ -299,6 +324,7 @@ public:
     const std::vector<std::string>& cards() const override { return cards_; }
     const std::string& card_refused() const override { return card_refused_; }
     const Config& config() const override { return config_; }
+    bool device_lost() const { return ask_fence_ && vkGetFenceStatus(device_, ask_fence_) == VK_ERROR_DEVICE_LOST; }  // (from any thread)
     std::vector<uint32_t> vertex_shader(const vsh::Program& program, uint32_t inputs) override;
     std::vector<uint32_t> fragment_shader(const nv2a::CombinerSetup& setup) override;
     void clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) override;
@@ -737,6 +763,8 @@ private:
     std::atomic<size_t> cache_written_{0};  // a hash of the bytes the cache file holds (0: unknown)
     std::string cache_file_;                // config_.pipeline_cache, or this card's own beside it (load_pipeline_cache)
     std::string card_refused_;              // why config_.card doesn't draw (card_refused())
+    VkFence ask_fence_ = VK_NULL_HANDLE;    // never submitted: only asked for its status (device_lost)
+    bool given_up_ = false;                 // in destroy(), over a lost device: nothing is waited for or saved
     std::vector<std::string> cards_;        // those that can draw (cards())
     void load_pipeline_cache();
     void save_pipeline_cache();  // now, on this thread (at the end)
@@ -1279,6 +1307,32 @@ std::atomic<VulkanRenderer*> g_save_at_exit{nullptr};
 void save_at_exit() {
     if (VulkanRenderer* r = g_save_at_exit.exchange(nullptr)) r->save_caches();
 }
+// The renderer last made; and the one whose device was lost, and that was
+// let go for it: its driver's cache isn't saved.
+std::atomic<const VulkanRenderer*> g_running{nullptr}, g_lost{nullptr};
+void note_lost() { g_lost = g_running.load(); }
+bool on_lost_device() {
+    const VulkanRenderer* now = g_running.load();
+    return now && now->device_lost();
+}
+// QILIN_LOSE_DEVICE=FRAME[,FRAME...]: a lost device pretended as these frames
+// are presented, counted over the whole run.
+bool pretend_loss() {
+    static const std::vector<uint64_t> at = [] {
+        std::vector<uint64_t> frames;
+        const char* e = std::getenv("QILIN_LOSE_DEVICE");
+        while (e && *e) {
+            char* end = nullptr;
+            const uint64_t n = std::strtoull(e, &end, 10);
+            if (end == e) break;
+            frames.push_back(n);
+            e = *end == ',' ? end + 1 : end;
+        }
+        return frames;
+    }();
+    static uint64_t presented = 0;  // (by whichever thread draws: one)
+    return !at.empty() && std::ranges::find(at, ++presented) != at.end();
+}
 
 bool VulkanRenderer::create_instance(std::string* error) {
     driver_ahead::wait();
@@ -1420,6 +1474,10 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
         bool compute = false;
         if (std::ranges::find(refused, devices[i]) != refused.end()) {
             why = "its driver didn't start";
+        } else if (!config_.only_card.empty() && config_.only_card != props.deviceName) {
+            why = "not the one there was";
+        } else if (config_.no_software && cards[i].software) {
+            why = "it draws on the processor";
         } else if (props.apiVersion < VK_API_VERSION_1_3) {
             old_driver = true;
             why = "its driver has Vulkan " + std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "." +
@@ -1658,6 +1716,8 @@ VkResult VulkanRenderer::create_device() {
         check(vkAllocateCommandBuffers(device_, &alloc, &sl.uploads), "vkAllocateCommandBuffers");
         check(vkCreateFence(device_, &fence, nullptr, &sl.fence), "vkCreateFence");
     }
+    check(vkCreateFence(device_, &fence, nullptr, &ask_fence_), "vkCreateFence");
+    g_running = this;
     cmd_ = slots_[0].cmd, fence_ = slots_[0].fence;
     return VK_SUCCESS;
 }
@@ -1949,8 +2009,11 @@ bool VulkanRenderer::init(const Config& config, std::string* error) {
     if (config_.vertex_planes) {
         try {
             plane_maker_ = std::thread([this, wanted = config_.vertex_planes] {
-                for (uint32_t a = 0; a < 16; ++a)
-                    if (wanted >> a & 1) make_plane(a, true);
+                const Catching with(Catches::Loss);
+                try {
+                    for (uint32_t a = 0; a < 16; ++a)
+                        if (wanted >> a & 1) make_plane(a, true);
+                } catch (const DeviceLost&) {}  // (met again by the first call of the render thread's)
             });
         } catch (const std::system_error&) {}  // no thread to be had: each is made when it is wanted
     }
@@ -1974,13 +2037,21 @@ bool VulkanRenderer::drop_spare_targets() {
 }
 
 void VulkanRenderer::destroy() {
+    const Catching none(Catches::None);  // (nothing is thrown out of here)
     VulkanRenderer* self = this;
     g_save_at_exit.compare_exchange_strong(self, nullptr);
-    bool keep_device = false;
     if (device_) {
+        if (plane_maker_.joinable()) plane_maker_.join();
         stop_library();
         stop_builder();
-        if (plane_maker_.joinable()) plane_maker_.join();
+        stop_saver();
+    }
+    // (Those threads ask through it whether the device is lost: only now.)
+    const VulkanRenderer *running = this, *gone = this;
+    g_running.compare_exchange_strong(running, nullptr);
+    given_up_ = g_lost.compare_exchange_strong(gone, nullptr);
+    bool keep_device = false;
+    if (device_) {
         vkDeviceWaitIdle(device_);
         for (const Target& t : color_) destroy_target(t);
         destroy_target(packed_back_);
@@ -2037,8 +2108,7 @@ void VulkanRenderer::destroy() {
         for (PoolBlock& b : texture_blocks_)
             if (b.memory) vkFreeMemory(device_, b.memory, nullptr);
         texture_blocks_.clear();
-        stop_saver();
-        save_pipeline_cache();
+        if (!given_up_) save_pipeline_cache();
         if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
         for (auto& [k, pl] : pipelines_) vkDestroyPipeline(device_, pl, nullptr);
         for (auto& [k, m] : shaders_) vkDestroyShaderModule(device_, m, nullptr);
@@ -2050,10 +2120,11 @@ void VulkanRenderer::destroy() {
             if (sl.ring_memory) vkFreeMemory(device_, sl.ring_memory, nullptr);
             if (sl.pool) vkDestroyDescriptorPool(device_, sl.pool, nullptr);
             for (VkQueryPool pool : sl.visibility_pools) vkDestroyQueryPool(device_, pool, nullptr);
-            if (sl.fence) vkDestroyFence(device_, sl.fence, nullptr);
+            if (sl.fence) vkDestroyFence(device_, sl.fence, nullptr);  // (work pending on a lost device never ends)
             if (sl.acquired) vkDestroySemaphore(device_, sl.acquired, nullptr);
             for (VkSemaphore sem : sl.acquire_waited) vkDestroySemaphore(device_, sem, nullptr);
         }
+        if (ask_fence_) vkDestroyFence(device_, ask_fence_, nullptr), ask_fence_ = VK_NULL_HANDLE;
         for (VkSemaphore sem : acquire_free_) vkDestroySemaphore(device_, sem, nullptr);
         acquire_free_.clear();
         if (early_signal_) vkDestroySemaphore(device_, early_signal_, nullptr), early_signal_ = VK_NULL_HANDLE;
@@ -2082,8 +2153,8 @@ void VulkanRenderer::destroy() {
         // takes its pool down: such a thread calls a null pointer and the
         // process ends in it (581.80, in a program that only makes and
         // destroys devices too). The device's objects are gone and a renderer
-        // goes only as the run ends: the device and instance are left to the
-        // process's end there.
+        // goes only as the run ends or its device is lost: the device and
+        // instance are left to the process's end there.
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(gpu_, &props);
         keep_device = props.vendorID == 0x10DE;
@@ -2816,6 +2887,7 @@ void VulkanRenderer::rotate_packed_display() {
 }
 
 void VulkanRenderer::present(bool flip, bool shown) {
+    if (pretend_loss()) fatal("QILIN_LOSE_DEVICE", VK_ERROR_DEVICE_LOST);
     if (saver_.failed.exchange(false)) {
         // Again in a minute (or five seconds after the next new pipeline):
         // on a full disk the whole cache was written again every 5 s.
@@ -5127,6 +5199,7 @@ void VulkanRenderer::release_texture_sets() {
 
 void VulkanRenderer::retire(uint32_t i) {
     Slot& sl = slots_[i];
+    if (sl.pending && given_up_) sl.pending = sl.timed = sl.timed_present = false, sl.visibility_segments.clear();
     if (sl.pending) {
         wait_fence(device_, sl.fence);
         for (uint32_t first = 0; first < sl.visibility_segments.size(); first += kVisibilityBatch) {
@@ -5516,6 +5589,7 @@ void VulkanRenderer::ask_builder(const std::shared_ptr<Build>& wanted) {
     builder_.wake.notify_one();
     if (enough || builder_.workers.size() >= builder_.most) return;
     const auto work = [this] {
+        const Catching with(Catches::Loss);
         for (;;) {
             std::shared_ptr<Build> b;
             {
@@ -5527,7 +5601,10 @@ void VulkanRenderer::ask_builder(const std::shared_ptr<Build>& wanted) {
                 b = builder_.queue.front();
                 builder_.queue.pop_front();
             }
-            const VkPipeline p = make_pipeline(b->key, b->vs, b->fs);
+            VkPipeline p = VK_NULL_HANDLE;  // (on a lost device: the draw is left out, the next submission meets the loss)
+            try {
+                p = make_pipeline(b->key, b->vs, b->fs);
+            } catch (const DeviceLost&) {}
             {
                 std::lock_guard<std::mutex> hold(builder_.lock);
                 b->made = p, b->done = true;
@@ -5783,6 +5860,7 @@ void VulkanRenderer::start_library() {
             }
             return handle;
         };
+        const Catching with(Catches::Loss);
         for (const Entry& e : entries) {
             if (library_.stop) break;
             {
@@ -5800,6 +5878,8 @@ void VulkanRenderer::start_library() {
                 p = make_pipeline(e.key, vs, fs);
             } catch (const std::exception&) {
                 p = VK_NULL_HANDLE;  // made when a draw wants it, or reported then
+            } catch (const DeviceLost&) {
+                p = VK_NULL_HANDLE;
             }
             {
                 std::lock_guard<std::mutex> hold(library_.lock);

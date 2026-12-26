@@ -21,6 +21,7 @@
 #include "cache_seal.hpp"
 #include "capture.hpp"
 #include "card_choice.hpp"
+#include "device_lost.hpp"
 #include "device_rules.hpp"
 #include "gfx.hpp"
 #include "nv2a_shaders.hpp"
@@ -28,6 +29,7 @@
 #include "show_watch.hpp"
 #include "spirv.hpp"
 #include "texture.hpp"
+#include "volk.h"
 #include "vsh.hpp"
 
 using namespace qilin;
@@ -1114,8 +1116,243 @@ void rules() {
     }
 }
 
+void loss_watch_checks() {
+    using namespace std::chrono_literals;
+    gfx::LossWatch watch;
+    const auto t = std::chrono::steady_clock::time_point{} + 100h;
+    CHECK(watch.goes_on(t) && watch.goes_on(t + 30s));
+    CHECK(!watch.goes_on(t + 1min));       // the third in two minutes
+    CHECK(watch.goes_on(t + 2min + 1s));   // (the first is long ago by now)
+    CHECK(!watch.goes_on(t + 2min + 2s));
+}
+
+// A cyan triangle over the top left corner, its positions and colours the
+// draw's own, through a vertex program and the combiners.
+struct CyanTriangle {
+    gfx::vsh::Program prog;
+    gfx::nv2a::CombinerSetup setup{};
+    std::vector<uint32_t> vs, fs;
+    float pos[3][4] = {{0, 0, 0.5f, 1}, {40, 0, 0.5f, 1}, {0, 40, 0.5f, 1}}, col[3][4] = {{0, 1, 1, 1}, {0, 1, 1, 1}, {0, 1, 1, 1}};
+    std::vector<float> vsu = std::vector<float>(gfx::nv2a::kVsUniformVec4s * 4, 0.0f), fsu = std::vector<float>(gfx::nv2a::kFsUniformVec4s * 4, 0.0f);
+    gfx::DrawCmd d;
+    CyanTriangle(const gfx::Config& cfg, uint64_t vs_key, uint64_t fs_key) {
+        gfx::vsh::Instruction to_pos;
+        to_pos.mac = gfx::vsh::Mac::Mov;
+        to_pos.a.kind = gfx::vsh::Src::Input;
+        to_pos.out_mask = 0xF;
+        to_pos.out_address = gfx::vsh::kPos;
+        gfx::vsh::Instruction to_d0 = to_pos;
+        to_d0.a.index = 3;
+        to_d0.out_address = gfx::vsh::kD0;
+        to_d0.final = true;
+        prog.code = {to_pos, to_d0};
+        setup.final_abcd = 0x00000004u, setup.final_efgh = 0x00001400u;
+        vs = gfx::nv2a::vertex_program(prog, 0b1001), fs = gfx::nv2a::combiners(setup);
+        vsu[gfx::nv2a::kVsPixels * 4] = vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1.0f;
+        vsu[gfx::nv2a::kVsScreen * 4] = 2.0f / float(cfg.width), vsu[gfx::nv2a::kVsScreen * 4 + 1] = 2.0f / float(cfg.height);
+        vsu[gfx::nv2a::kVsScreen * 4 + 2] = 1.0f;
+        d.vs_key = vs_key, d.fs_key = fs_key, d.vs_code = &vs, d.fs_code = &fs, d.vs_program = &prog, d.fs_setup = &setup;
+        d.inputs = 0b1001, d.vertex_count = 3;
+        d.attributes[0] = &pos[0][0], d.attributes[3] = &col[0][0];
+        d.vs_uniforms = vsu.data(), d.fs_uniforms = fsu.data();
+        d.scissor = {0, 0, cfg.width, cfg.height};
+    }
+    CyanTriangle(const CyanTriangle&) = delete;
+    CyanTriangle& operator=(const CyanTriangle&) = delete;
+};
+
+// A lost device, met by the render thread at a submission: nothing reaches
+// the renderer from then on, reads are black in their size, and one made anew
+// has the targets under their ids, the frame buffers' numbers and the
+// settings of before. What main checks after this, it checks on that one.
+void lost_device(gfx::Renderer& r, const gfx::Config& cfg) {
+    const float red[4] = {1, 0, 0, 1}, blue[4] = {0, 0, 1, 1};
+    const auto black = [](const gfx::Image& im, uint32_t w, uint32_t h) {
+        return im.width == w && im.height == h && im.rgba.size() == size_t(w) * h * 4 && std::ranges::all_of(im.rgba, [](uint8_t v) { return v == 0; });
+    };
+    gfx::TextureData two;
+    two.width = two.height = 2, two.rgba.assign(16, 255);
+    const uint32_t texture = r.create_texture(two), target = r.create_render_target(32, 16);
+    const uint32_t depth = r.create_depth_target(32, 16);
+    r.set_render_target(target, depth);
+    r.clear(nullptr, 0, gfx::kClearColor, red, 1, 0);
+    r.set_render_target(0, gfx::Renderer::kDeviceDepth);
+    if (r.back_index() == 0) r.present();  // (a new renderer's begins as 0)
+    CHECK(pixel_is(r.read_render_target(target), 3, 3, 255, 0, 0, 255));
+    CyanTriangle triangle(cfg, 0x51B0, 0x51B1);
+    // The triangle from the arena, drawn over some frames.
+    const auto kept = [&] {
+        const float none[4] = {0, 0, 0, 1};
+        uint32_t at = 0;
+        CHECK(r.arena_alloc(3, &at));
+        std::copy_n(&triangle.pos[0][0], 12, r.arena_attribute(0, at)), std::copy_n(&triangle.col[0][0], 12, r.arena_attribute(3, at));
+        gfx::DrawCmd d = triangle.d;
+        d.attributes[0] = d.attributes[3] = nullptr, d.arena[0] = d.arena[3] = at;
+        gfx::Image seen;
+        for (int k = 0; k < 4; ++k) {
+            r.clear(nullptr, 0, gfx::kClearColor, none, 1, 0);
+            r.draw(d);
+            seen = r.read_back_buffer();
+            r.present();
+        }
+        r.arena_free(at, 3);
+        CHECK(pixel_is(seen, 5, 5, 0, 255, 255, 255));
+        return seen.rgba;
+    };
+    const std::vector<uint8_t> picture_before = kept();
+    if (r.back_index() == 0) r.present();
+    gfx::Picture picture = r.picture();
+    picture.brightness = 0.75f;
+    r.set_picture(picture);
+    r.flush();
+    vkQueueSubmit2 = [](VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) -> VkResult { return VK_ERROR_DEVICE_LOST; };  // (volk's own again as a device is made)
+    CHECK(!r.lost());
+    r.clear(nullptr, 0, gfx::kClearColor, red, 1, 0);
+    const bool counts = r.begin_visibility_test() && r.end_visibility_test(77);
+    r.present(), r.present();
+    r.finish_overlay();
+    CHECK(r.lost() && r.lost_why().find("VK_ERROR_DEVICE_LOST") != std::string::npos);
+    using Status = gfx::Renderer::VisibilityStatus;
+    uint64_t samples = 5;
+    CHECK(!counts || (r.visibility_test_result(77, samples) == Status::Ready && samples == 0));
+    const uint32_t back = r.back_index(), front = r.front_index();
+    const uint64_t frames = r.frames_presented();
+    const std::string card = r.device_name();
+    CHECK(black(r.read_back_buffer(), cfg.width, cfg.height) && black(r.read_render_target(target), 32, 16));
+    uint32_t first = 0;
+    CHECK(!r.arena_alloc(8, &first) && r.arena_attribute(0, 0) != nullptr);
+    const uint32_t meanwhile = r.create_texture(two), late = r.create_render_target(8, 8);
+    CHECK(meanwhile && late);
+    r.destroy_texture(texture), r.destroy_texture(meanwhile);
+    std::string why;
+    gfx::Config other = cfg;
+    other.only_card = "a card that isn't there";
+    CHECK(!gfx::Renderer::create(other, &why) && why.find("not the one there was") != std::string::npos);
+    const bool again = r.renew(false, &why);
+    CHECK(again);
+    if (!again) {
+        std::fprintf(stderr, "no renderer again: %s\n", why.c_str());
+        std::exit(1);
+    }
+    samples = 5;
+    CHECK(!counts || (r.visibility_test_result(77, samples) == Status::Ready && samples == 0));
+    if (counts) {
+        triangle.d.vertex_count = 3;
+        CHECK(r.begin_visibility_test());
+        r.draw(triangle.d);
+        CHECK(r.end_visibility_test(77));
+        r.finish();
+        CHECK(r.visibility_test_result(77, samples) == Status::Ready && samples > 5);
+    }
+    CHECK(!r.lost() && r.back_index() == back && r.front_index() == front && r.frames_presented() == frames && r.device_name() == card);
+    CHECK(r.picture() == picture && r.config().scale_x == cfg.scale_x);
+    CHECK(black(r.read_render_target(target), 32, 16) && black(r.read_render_target(late), 8, 8));
+    r.set_render_target(target, depth);
+    r.clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, blue, 1, 0);
+    r.set_render_target(0, gfx::Renderer::kDeviceDepth);
+    r.clear(nullptr, 0, gfx::kClearColor, red, 1, 0);
+    r.present();
+    CHECK(pixel_is(r.read_render_target(target), 3, 3, 0, 0, 255, 255) && pixel_is(r.read_front_buffer(), 3, 3, 255, 0, 0, 255));
+    CHECK(kept() == picture_before);  // (drawn from the graphics card's own memory again, where it has some)
+    r.destroy_texture(target), r.destroy_texture(late), r.destroy_texture(depth);
+    picture.brightness = 1.0f;
+    r.set_picture(picture);
+    CHECK(r.validation_errors() == 0);
+    std::puts("a lost device: a renderer made anew goes on");
+}
+
+// From here on every one of Vulkan's calls that can fail does, as on a card
+// that is gone: the few that may say so say the device is lost, the others
+// what they have for a failure. (`submits`: work is still taken and done, so
+// that something else meets the loss.) volk's own again as a device is made.
+template <VkResult R, typename... A>
+void answers(VkResult(VKAPI_PTR*& call)(A...)) {
+    call = [](A...) -> VkResult { return R; };
+}
+void card_gone(bool submits) {
+    answers<VK_ERROR_DEVICE_LOST>(vkGetFenceStatus);
+    if (!submits) {
+        answers<VK_ERROR_DEVICE_LOST>(vkQueueSubmit2);
+        answers<VK_ERROR_DEVICE_LOST>(vkWaitForFences);
+        answers<VK_ERROR_DEVICE_LOST>(vkDeviceWaitIdle);
+        answers<VK_ERROR_DEVICE_LOST>(vkQueueWaitIdle);
+        answers<VK_ERROR_OUT_OF_DEVICE_MEMORY>(vkResetFences);
+        answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkBeginCommandBuffer);
+        answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkEndCommandBuffer);
+    }
+    answers<VK_ERROR_DEVICE_LOST>(vkCreateGraphicsPipelines);
+    answers<VK_ERROR_DEVICE_LOST>(vkCreateComputePipelines);
+    answers<VK_ERROR_MEMORY_MAP_FAILED>(vkMapMemory);
+    answers<VK_ERROR_OUT_OF_DEVICE_MEMORY>(vkAllocateMemory);
+    answers<VK_ERROR_OUT_OF_DEVICE_MEMORY>(vkCreateBuffer);
+    answers<VK_ERROR_OUT_OF_DEVICE_MEMORY>(vkCreateImage);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkCreateImageView);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkCreateSampler);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkCreateShaderModule);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkCreateDescriptorPool);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkAllocateDescriptorSets);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkCreateFence);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkCreateSemaphore);
+    answers<VK_ERROR_OUT_OF_HOST_MEMORY>(vkGetPipelineCacheData);
+}
+
+// The card gone for good in the middle of the work, first met by something
+// else each time: the run goes on, nothing is given up for want of memory,
+// and the renderer made anew draws.
+void card_gone_checks(gfx::Renderer& r, const gfx::Config& cfg) {
+    enum class Met { Texture, Pipeline, Vertices, Scale };
+    CyanTriangle triangle(cfg, 0x51A0, 0x51A1);
+    const float black[4] = {0, 0, 0, 1};
+    const auto draws = [&](uint8_t mask) {
+        r.clear(nullptr, 0, gfx::kClearColor, black, 1, 0);
+        triangle.d.write_mask = mask;
+        r.draw(triangle.d);
+        return pixel_is(r.read_back_buffer(), 5, 5, 0, 255, mask == 0xF ? 255 : 0, 255);
+    };
+    gfx::TextureData two;
+    two.width = two.height = 2, two.rgba.assign(16, 255);
+    const auto menu_throws = [] {
+        const gfx::Catching with(gfx::Catches::Loss);
+        try {
+            gfx::overlay_failed(VK_ERROR_MEMORY_MAP_FAILED);
+        } catch (const gfx::DeviceLost&) {
+            return true;
+        }
+        return false;
+    };
+    for (const Met met : {Met::Texture, Met::Pipeline, Met::Vertices, Met::Scale}) {
+        CHECK(draws(0xF) && !r.lost() && !menu_throws());  // (read back: nothing is under way)
+        uint32_t first = 0;
+        CHECK(r.arena_alloc(8, &first));
+        card_gone(met == Met::Scale);
+        CHECK(menu_throws());
+        switch (met) {
+            case Met::Texture: r.destroy_texture(r.create_texture(two)); break;
+            case Met::Pipeline: triangle.d.write_mask = 0xB, r.draw(triangle.d); break;
+            case Met::Vertices: CHECK(r.arena_attribute(15, first) != nullptr); break;  // (on this thread, the game's)
+            case Met::Scale: r.set_resolution_scale(2, 2); break;
+        }
+        r.present();
+        const gfx::Image none = r.read_back_buffer();
+        CHECK(none.width == cfg.width && none.height == cfg.height && std::ranges::all_of(none.rgba, [](uint8_t v) { return v == 0; }));
+        CHECK(r.lost());
+        std::string why;
+        if (!r.renew(false, &why)) {
+            std::fprintf(stderr, "no renderer again: %s\n", why.c_str());
+            std::exit(1);
+        }
+        const uint32_t scale = met == Met::Scale ? 2 : 1;
+        CHECK(!r.lost() && r.resolution_scale_x() == scale && r.resolution_scale_y() == scale);
+        CHECK(draws(0xF) && draws(0xB));
+    }
+    r.set_resolution_scale(1, 1);
+    CHECK(r.validation_errors() == 0);
+    std::puts("a card gone for good, met by a texture, a pipeline, vertices and a new resolution: each time a renderer made anew goes on");
+}
+
 int main(int argc, char** argv) {
     rules();
+    loss_watch_checks();
     // The direct and threaded test processes run at the same time in CTest.
 #if defined(_WIN32)
     const std::string fixture_id = std::to_string(_getpid());
@@ -2775,6 +3012,26 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         CHECK(r->validation_errors() == 0);
     }
 
+    if (threaded) {
+        r->set_resolution_scale(1, 1);
+        // The packed back buffer first, its display buffers turned once, as Dark Summit has them.
+        constexpr auto kReady = gfx::Renderer::FrameBufferStatus::Ready;
+        CHECK(r->reconfigure_frame_buffers(cfg.width, cfg.height, 2, true, true, false) == kReady);
+        r->rotate_packed_display();
+        const uint32_t shows = r->front_index(), draws = r->back_index();
+        card_gone(false);
+        r->copy_back_to_front();
+        const gfx::Image samples = r->read_back_buffer_samples();
+        CHECK(r->lost() && samples.width == cfg.width * 2 && samples.height == cfg.height && samples.rgba.size() == size_t(cfg.width) * cfg.height * 8);
+        std::string reason;
+        CHECK(r->renew(false, &reason) && r->front_index() == shows && r->back_index() == draws && r->config().packed_2x_back_buffer);
+        const float green[4] = {0, 1, 0, 1};
+        r->clear(nullptr, 0, gfx::kClearColor, green, 1, 0);
+        r->copy_back_to_front();
+        CHECK(pixel_is(r->read_front_buffer(), 3, 3, 0, 255, 0, 255));
+        CHECK(r->reconfigure_frame_buffers(cfg.width, cfg.height, cfg.back_buffers, true, false, false) == kReady);
+        lost_device(*r, cfg), card_gone_checks(*r, cfg);
+    }
     r.reset();
     goes_on_with_less(threaded);
     kept_on_the_card(threaded);

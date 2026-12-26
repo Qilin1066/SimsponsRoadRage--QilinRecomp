@@ -21,6 +21,7 @@
 // one before it is done.
 #include "gfx.hpp"
 
+#include "device_lost.hpp"
 #include "nv2a_shaders.hpp"
 #include "texture.hpp"
 #include "vsh.hpp"
@@ -37,6 +38,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -68,6 +70,8 @@ constexpr size_t kMostQueued = 64;
 // And the most bytes of texels queued: past it the game's thread waits too
 // (64 batches of 16 MB were a gigabyte of copies a load could stack up).
 constexpr size_t kMostTexels = size_t(256) << 20;
+// The most vertices the arena gives at once: where a lost device's are written instead (arena_attribute).
+constexpr size_t kMostInArena = size_t(1) << 20;
 
 
 // Bytes copied for the render thread, each piece 16-byte aligned, the memory
@@ -156,10 +160,9 @@ struct Batch {
 class ThreadedRenderer final : public Renderer {
 public:
     explicit ThreadedRenderer(std::unique_ptr<Renderer> inner) : r_(std::move(inner)) {
-        device_name_ = r_->device_name(), cards_ = r_->cards();
-        takes_blocks_ = r_->takes_blocks(), wide_lines_ = r_->wide_lines(), packs_depth_ = r_->packs_depth();
-        counts_visibility_ = r_->counts_visibility();
-        max_anisotropy_ = r_->max_anisotropy();
+        mirror_card();
+        back_ = r_->back_index(), front_ = r_->front_index();
+        frames_ = r_->frames_presented();
         resync();
         stats_ = std::getenv("QILIN_DRAW_STATS") != nullptr;
         cur_ = std::make_unique<Batch>();
@@ -190,7 +193,7 @@ public:
 
     const std::string& device_name() const override { return device_name_; }
     const std::vector<std::string>& cards() const override { return cards_; }
-    const std::string& card_refused() const override { return r_->card_refused(); }  // (said once, as it is made)
+    const std::string& card_refused() const override { return card_refused_; }  // (said once, as it is made)
     // (This side's copy: the render thread lowers the resolution where a target the game makes has no room at it.)
     const Config& config() const override { return config_; }
 
@@ -215,8 +218,7 @@ public:
         queue_present();
     }
     void park(bool parked) override {
-        wait_idle("park");
-        r_->park(parked);
+        direct("park", [&] { r_->park(parked); });
     }
     bool acquire_early() override { return false; }  // (the render thread takes the window's image at the present)
     uint64_t frames_presented() const override { return frames_; }
@@ -232,13 +234,12 @@ public:
         k.at = cur_->bytes.put(&s, sizeof s);
         cur_->cmds.push_back(k);
     }
-    void set_anisotropy(uint32_t level) override { cur_->cmds.push_back({Op::SetAnisotropy, level}); }
+    void set_anisotropy(uint32_t level) override { cur_->cmds.push_back({Op::SetAnisotropy, anisotropy_ = level}); }
     uint32_t max_anisotropy() const override { return max_anisotropy_; }
     bool overlay(Overlay& out) const override {
-        const_cast<ThreadedRenderer*>(this)->wait_idle("overlay");
-        return r_->overlay(out);
+        return const_cast<ThreadedRenderer*>(this)->answer("overlay", [&] { return r_->overlay(out); });
     }
-    uint32_t window_format() const override { return r_->window_format(); }
+    uint32_t window_format() const override { return lost_ ? 0 : r_->window_format(); }
     void set_overlay(std::function<void(void* command_buffer)> draw) override {
         cur_->cmds.push_back({Op::SetOverlay, 0, 0, 0, 0, cur_->overlays.size()});
         cur_->overlays.push_back(std::move(draw));
@@ -263,24 +264,32 @@ public:
     }
     FrameBufferStatus reconfigure_frame_buffers(uint32_t width, uint32_t height, uint32_t back_buffers, bool depth_stencil, bool packed_2x,
                                                 bool quincunx) override {
-        wait_idle("reconfigure_frame_buffers");
-        const FrameBufferStatus status = r_->reconfigure_frame_buffers(width, height, back_buffers, depth_stencil, packed_2x, quincunx);
-        resync();
-        return status;
+        const FrameBufferStatus status = answer("reconfigure_frame_buffers", [&] {
+            return r_->reconfigure_frame_buffers(width, height, back_buffers, depth_stencil, packed_2x, quincunx);
+        });
+        if (!lost_) {
+            resync();
+            back_ = r_->back_index(), front_ = r_->front_index();
+            return status;
+        }
+        // On a lost device: the next one's.
+        config_.width = width, config_.height = height, config_.back_buffers = back_buffers;
+        config_.depth_stencil = depth_stencil, config_.packed_2x_back_buffer = packed_2x, config_.quincunx_resolve = packed_2x && quincunx;
+        buffers_ = back_buffers + 1, back_ = 0, front_ = back_buffers;
+        return FrameBufferStatus::Ready;
     }
     // In order with the rest: the renderer submits what it has when the
     // render thread gets to it.
     void flush() override { cur_->cmds.push_back({Op::Flush}); }
     void finish() override {
-        wait_idle("finish");
-        r_->finish();
+        direct("finish", [&] { r_->finish(); });
     }
     void block_until_idle() override { cur_->cmds.push_back({Op::FlushOneBehind}); }
     // Busy while anything is queued; else the renderer's own answer.
     bool busy() const override {
         auto* self = const_cast<ThreadedRenderer*>(this);
         if (!self->idle_now()) return true;
-        return r_->busy();
+        return self->answer("busy", [&] { return r_->busy(); });
     }
 
     // Begin and End answer from what this side knows (the device's precise
@@ -317,20 +326,23 @@ public:
             }
         }
         if (!idle_now()) return VisibilityStatus::Pending;
-        return r_->visibility_test_result(index, samples);
+        const VisibilityStatus got = answer("visibility_test_result", [&] { return r_->visibility_test_result(index, samples); });
+        if (!lost_ && ended->second > visibility_lost_) return got;
+        samples = 0;  // the answer went with its device: nothing was seen
+        return VisibilityStatus::Ready;
     }
     bool counts_visibility() const override { return counts_visibility_; }
 
-    Image read_front_buffer() override { return answer("read_front_buffer", [&] { return r_->read_front_buffer(); }); }
-    Image read_back_buffer() override { return answer("read_back_buffer", [&] { return r_->read_back_buffer(); }); }
-    Image read_front_buffer_full() override { return answer("read_front_buffer_full", [&] { return r_->read_front_buffer_full(); }); }
+    Image read_front_buffer() override { return sized(answer("read_front_buffer", [&] { return r_->read_front_buffer(); })); }
+    Image read_back_buffer() override { return sized(answer("read_back_buffer", [&] { return r_->read_back_buffer(); })); }
+    Image read_front_buffer_full() override { return sized(answer("read_front_buffer_full", [&] { return r_->read_front_buffer_full(); })); }
     Image read_shown(uint32_t width, uint32_t height) override {
         return answer("read_shown", [&] { return r_->read_shown(width, height); });
     }
     Image read_presented(uint32_t width, uint32_t height, bool with_overlay) override {
         return answer("read_presented", [&] { return r_->read_presented(width, height, with_overlay); });
     }
-    Image read_frame_buffer(uint32_t index) override { return answer("read_frame_buffer", [&] { return r_->read_frame_buffer(index); }); }
+    Image read_frame_buffer(uint32_t index) override { return sized(answer("read_frame_buffer", [&] { return r_->read_frame_buffer(index); })); }
     void write_frame_buffer(uint32_t index, const Image& image) override {
         cur_->cmds.push_back({Op::WriteFrameBuffer, index, 0, 0, 0, cur_->images.size()});
         cur_->images.push_back(image);
@@ -341,7 +353,10 @@ public:
         cur_->images.push_back(image);
         queued_texels(image.rgba.size());
     }
-    Image read_back_buffer_samples() override { return answer("read_back_buffer_samples", [&] { return r_->read_back_buffer_samples(); }); }
+    Image read_back_buffer_samples() override {
+        Image im = answer("read_back_buffer_samples", [&] { return r_->read_back_buffer_samples(); });
+        return im.rgba.empty() && lost_ ? black(config_.width * (config_.packed_2x_back_buffer ? 2 : 1), config_.height) : im;
+    }
     void write_back_buffer_samples(uint32_t x, uint32_t y, const Image& image) override {
         cur_->cmds.push_back({Op::WriteBackBufferSamples, x, y, 0, 0, cur_->images.size()});
         cur_->images.push_back(image);
@@ -355,6 +370,7 @@ public:
         Cmd k{Op::SetGammaRamp};
         k.at = cur_->bytes.put(ramp, 3 * 256);
         cur_->cmds.push_back(k);
+        std::memcpy(gamma_, ramp, sizeof gamma_), gamma_set_ = true;
     }
 
     uint32_t create_texture(const TextureData& data) override {
@@ -387,8 +403,24 @@ public:
     // The arena's allocations are the renderer's own, under its lock; a free
     // goes in order with the draws, as the renderer frees after what was
     // recorded before it.
-    bool arena_alloc(uint32_t vertices, uint32_t* first) override { return r_->arena_alloc(vertices, first); }
-    float* arena_attribute(uint32_t attribute, uint32_t first) override { return r_->arena_attribute(attribute, first); }
+    bool arena_alloc(uint32_t vertices, uint32_t* first) override {
+        if (lost_ || vertices > kMostInArena || !r_->arena_alloc(vertices, first)) return false;
+        arena_given_ = std::max(arena_given_, vertices);
+        return true;
+    }
+    float* arena_attribute(uint32_t attribute, uint32_t first) override {
+        if (!lost_) {
+            const Catching with(Catches::Loss);
+            try {
+                return r_->arena_attribute(attribute, first);
+            } catch (const DeviceLost& l) {
+                lose(l);
+            }
+        }
+        // Given room before the loss, and written for nothing.
+        nowhere_.resize(std::max(nowhere_.size(), size_t(std::max(arena_given_, 1u)) * 4));
+        return nowhere_.data();
+    }
     void arena_free(uint32_t first, uint32_t vertices) override { cur_->cmds.push_back({Op::ArenaFree, first, vertices}); }
 
     void draw(const DrawCmd& c) override {
@@ -498,10 +530,13 @@ public:
     }
     bool packs_depth() const override { return packs_depth_; }
     bool unpack_depth(uint32_t render_target, uint32_t depth_target) override {
-        return answer("unpack_depth", [&] { return r_->unpack_depth(real(render_target), real(depth_target)); });
+        const bool done = answer("unpack_depth", [&] { return r_->unpack_depth(real(render_target), real(depth_target)); });
+        return done || lost_;  // (both are empty then: the game goes on to the end of its frame)
     }
     Image read_render_target(uint32_t id) override {
-        return answer("read_render_target", [&] { return r_->read_render_target(real(id)); });
+        Image im = answer("read_render_target", [&] { return r_->read_render_target(real(id)); });
+        const auto it = made_.find(id);
+        return im.rgba.empty() && lost_ && it != made_.end() ? black(it->second.width, it->second.height) : im;
     }
     void write_render_target(uint32_t id, const Image& image) override {
         cur_->cmds.push_back({Op::WriteRenderTarget, id, 0, 0, 0, cur_->images.size()});
@@ -529,14 +564,57 @@ public:
         return std::exchange(costs_, Costs{});
     }
     void set_resolution_scale(uint32_t x, uint32_t y) override {
-        wait_idle("set_resolution_scale");
-        r_->set_resolution_scale(x, y);
-        resync();
+        direct("set_resolution_scale", [&] { r_->set_resolution_scale(x, y); });
+        if (!lost_) return resync();
+        config_.scale_x = std::clamp(x, 1u, 8u), config_.scale_y = std::clamp(y, 1u, 8u);  // the next one's
+        std::lock_guard<std::mutex> hold(m_);  // (nor taken back at the next present: take_posted)
+        posted_.scale_x = now_.scale_x = config_.scale_x, posted_.scale_y = now_.scale_y = config_.scale_y;
     }
     uint32_t resolution_scale_x() const override { return config_.scale_x; }
     uint32_t resolution_scale_y() const override { return config_.scale_y; }
     // As the render thread had them a present ago.
     Refusals refusals() const override { return now_.refusals; }
+
+    bool lost() const override { return lost_; }
+    std::string lost_why() const override {
+        std::lock_guard<std::mutex> hold(m_);
+        return lost_why_;
+    }
+    bool renew(bool any_card, std::string* error) override {
+        wait_idle("renew");  // (what was queued since is passed over)
+        if (!lost_) return true;
+        r_.reset();  // first: a window has one surface at a time
+        Config want = config_;
+        want.only_card = any_card ? std::string() : device_name_;
+        want.no_software = any_card;
+        if (any_card) want.gpu = -1, want.card.clear();
+        const Catching with(Catches::AnyFailure);
+        try {
+            std::unique_ptr<Renderer> made = Renderer::create(want, error);
+            if (!made) return false;
+            for (uint32_t k = 0; k < buffers_ && made->back_index() != back_; ++k) made->present(true, false);
+            if (made->front_index() != front_) made->rotate_packed_display();
+            made->set_picture(picture_);
+            made->set_anisotropy(anisotropy_);
+            if (gamma_set_) made->set_gamma_ramp(gamma_);
+            std::ranges::fill(real_, 0);
+            for (const auto& [id, m] : made_) {
+                if (m.kind == Kind::RenderTarget) set_real(id, made->create_render_target(m.width, m.height));
+                else if (m.kind == Kind::DepthTarget) set_real(id, made->create_depth_target(m.width, m.height));
+            }
+            r_ = std::move(made);
+        } catch (const DeviceLost& l) {
+            if (error) *error = l.text;
+            return false;
+        }
+        nowhere_ = {}, arena_given_ = 0;
+        visibility_lost_ = visibility_ends_, visibility_asked_.clear();
+        if (visibility_open_) r_->begin_visibility_test();
+        mirror_card();
+        lost_ = false;
+        resync();
+        return true;
+    }
 
 private:
     enum class Kind : uint8_t { Texture, RenderTarget, DepthTarget };
@@ -636,9 +714,39 @@ private:
     template <class F>
     auto answer(const char* why, F&& f) -> decltype(f()) {  // (declared, not deduced: used above its body)
         wait_idle(why);
-        return f();
+        if (lost_) return {};
+        const Catching with(Catches::Loss);
+        try {
+            return f();
+        } catch (const DeviceLost& l) {
+            lose(l);
+        }
+        return {};
+    }
+    template <class F>
+    void direct(const char* why, F&& f) {
+        (void)answer(why, [&] { return f(), true; });
+    }
+    static Image black(uint32_t width, uint32_t height) { return {width, height, std::vector<uint8_t>(size_t(width) * height * 4)}; }
+    // A frame read back; from a lost device a black one of the game's size (its callers count on that).
+    Image sized(Image&& im) const { return im.rgba.empty() && lost_ ? black(config_.width, config_.height) : std::move(im); }
+    void mirror_card() {
+        device_name_ = r_->device_name(), cards_ = r_->cards(), card_refused_ = r_->card_refused();
+        takes_blocks_ = r_->takes_blocks(), wide_lines_ = r_->wide_lines(), packs_depth_ = r_->packs_depth();
+        counts_visibility_ = r_->counts_visibility();
+        max_anisotropy_ = r_->max_anisotropy();
+    }
+    // The device is gone: the renderer is called no more. (On the thread that met it: the
+    // render thread, or the game's with that one idle or, for the arena, at work.)
+    void lose(const DeviceLost& l) {
+        std::lock_guard<std::mutex> hold(m_);
+        if (lost_) return;
+        lost_why_ = l.text;
+        lost_ = true;
     }
     // What this side mirrors, as the renderer has it (on this thread, the render thread idle).
+    // The frame buffers' numbers and the count of frames are this side's own from the start on:
+    // a renderer made anew begins its own.
     void resync() {
         config_ = r_->config();
         {
@@ -646,8 +754,6 @@ private:
             posted_ = now_ = {config_.scale_x, config_.scale_y, r_->refusals()};
         }
         buffers_ = config_.back_buffers + 1;
-        back_ = r_->back_index(), front_ = r_->front_index();
-        frames_ = r_->frames_presented();
         picture_ = r_->picture();
     }
     // What the render thread last posted (under m_).
@@ -668,6 +774,7 @@ private:
 
     // ---- the render thread
     void work() {
+        const Catching with(Catches::Loss);
 #if defined(_WIN32)
         // Above the game's thread: it mostly waits for the GPU, and when the
         // GPU is done its next frame shouldn't wait behind a busy machine's
@@ -684,21 +791,19 @@ private:
                 queue_.pop_front();
                 busy_ = true;
             }
-            run(*b);
-            const Costs k = r_->take_costs();
-            const Posted posted{r_->resolution_scale_x(), r_->resolution_scale_y(), r_->refusals()};
             done_now_.clear();
-            if (b->presents)
-                for (auto it = visibility_asked_.begin(); it != visibility_asked_.end();) {
-                    uint64_t samples = 0;
-                    const VisibilityStatus st = r_->visibility_test_result(it->first, samples);
-                    if (st == VisibilityStatus::Pending) {
-                        ++it;
-                        continue;
-                    }
-                    if (st == VisibilityStatus::Ready) done_now_.push_back({it->first, {it->second, samples}});
-                    it = visibility_asked_.erase(it);
+            Costs k;
+            std::optional<Posted> posted;
+            if (!lost_) {
+                try {
+                    run(*b);
+                    k = r_->take_costs();
+                    posted = Posted{r_->resolution_scale_x(), r_->resolution_scale_y(), r_->refusals()};
+                    if (b->presents) ask_visibility();
+                } catch (const DeviceLost& l) {
+                    lose(l);
                 }
+            }  // (else passed over: renew has what counts of it from the game's side)
             // Emptied before the lock is taken: its textures' megabytes are
             // freed here, and the game's thread wants the lock at each batch.
             const uint32_t presents = b->presents;
@@ -709,13 +814,26 @@ private:
                 for (const auto& [index, done] : done_now_) visibility_done_[index] = done;
                 costs_.pipelines += k.pipelines, costs_.textures += k.textures;
                 costs_.pipeline_ms += k.pipeline_ms, costs_.texture_ms += k.texture_ms;
-                posted_ = posted;
+                if (posted) posted_ = *posted;
                 presents_done_ += presents;
                 texels_waiting_ -= texels;
                 busy_ = false;
                 spare_.push_back(std::move(b));
             }
             to_producer_.notify_all();
+        }
+    }
+    // The answers to the visibility tests that are there.
+    void ask_visibility() {
+        for (auto it = visibility_asked_.begin(); it != visibility_asked_.end();) {
+            uint64_t samples = 0;
+            const VisibilityStatus st = r_->visibility_test_result(it->first, samples);
+            if (st == VisibilityStatus::Pending) {
+                ++it;
+                continue;
+            }
+            if (st == VisibilityStatus::Ready) done_now_.push_back({it->first, {it->second, samples}});
+            it = visibility_asked_.erase(it);
         }
     }
     // What this side's id became (0, kDeviceDepth and kBackBufferTexture as they are).
@@ -830,6 +948,14 @@ private:
     Posted now_;
     uint64_t frames_ = 0, presents_queued_ = 0;
     Picture picture_;
+    // And what a renderer made anew is told again (renew).
+    std::string card_refused_;
+    uint32_t anisotropy_ = 1;
+    uint8_t gamma_[3][256] = {};
+    bool gamma_set_ = false;
+    std::vector<float> nowhere_;  // arena_attribute's on a lost device
+    uint32_t arena_given_ = 0;    // the most vertices given room for at once
+    uint64_t visibility_lost_ = 0;  // tests ended up to this one went with a lost device
     uint32_t next_id_ = 1;
     std::unordered_map<uint32_t, Made> made_;  // live textures and targets by producer-side id
     Kept<std::vector<uint32_t>> codes_[2];  // vertex, fragment: by key
@@ -846,7 +972,7 @@ private:
     std::unordered_map<uint32_t, uint64_t> visibility_asked_;
     std::vector<std::pair<uint32_t, VisibilityDone>> done_now_;
     // Between them, under m_.
-    std::mutex m_;
+    mutable std::mutex m_;
     std::condition_variable to_worker_, to_producer_;
     std::deque<std::unique_ptr<Batch>> queue_;
     std::vector<std::unique_ptr<Batch>> spare_;
@@ -855,6 +981,8 @@ private:
     size_t texels_waiting_ = 0;  // bytes of texels in the batches queued and the one being done
     std::unordered_map<uint32_t, VisibilityDone> visibility_done_;  // by index
     bool busy_ = false, stop_ = false;
+    std::atomic<bool> lost_{false};
+    std::string lost_why_;
     Costs costs_;
     std::thread worker_;
 };

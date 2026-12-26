@@ -31,6 +31,7 @@ struct ImFont;
 
 namespace qilin::gfx {
 class Renderer;
+struct Overlay;
 }
 namespace qilin::platform {
 class Window;
@@ -81,6 +82,15 @@ public:
     // The computer slept in the middle of the game: this menu opens, if
     // the player has asked for that.
     void computer_slept();
+    // A renderer was made in a lost one's place (gfx::Renderer::renew). Before
+    // it, on the lost device still: what the menu has there is given up, and
+    // it draws nothing. After it, once the window has shown a frame: made
+    // again; false where it can't be yet. Then said to the player, the game
+    // paused as after the computer's sleep.
+    void let_go();
+    bool take_up();
+    bool let_go_of() const { return gone_; }
+    void card_back(bool another);
     // A line shown bottom left for a few seconds (where the hint goes).
     void banner(std::string text);
     // For the preview's pictures of the pages: the page to open at, how far
@@ -170,6 +180,8 @@ private:
     std::array<platform::PadState, 4> direct_{};  // each port's direct controller as last seen (all released: none)
     std::array<bool, 4> direct_there_{};
 
+    bool start_drawing(const gfx::Overlay& o);  // ImGui's part on the renderer's device
+    bool gone_ = false;                         // let_go: until take_up
     platform::Window& window_;
     gfx::Renderer& renderer_;
     platform::Settings& s_;

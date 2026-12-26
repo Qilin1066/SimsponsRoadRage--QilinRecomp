@@ -32,6 +32,10 @@ struct Config {
     bool depth_stencil = true;           // a 24-bit depth, 8-bit stencil buffer
     int gpu = -1;                        // index among the Vulkan devices; -1 picks the best one
     std::string card;                    // with gpu -1: the one of this name (card_choice.hpp), where it can draw; empty: the best one
+    // For a renderer made in a lost one's place (Renderer::renew): the device
+    // of this name or none, and none that draws on the processor.
+    std::string only_card;
+    bool no_software = false;
     bool validation = false;             // Vulkan validation layers, if installed (also QILIN_VK_VALIDATION=1)
     // Where compiled pipelines are kept between runs (Vulkan's pipeline
     // cache, saved as the driver gives it); empty for none.
@@ -495,6 +499,23 @@ public:
         float fov_y = 1.0f, near_plane = 0.1f, far_plane = 1000.0f;
     };
     virtual void end_scene(const SceneEnd& s) { (void)s; }
+
+    // The graphics device was lost (docs/graphics.md, "A lost device"): from
+    // then on nothing is drawn, what is read back is black and arena_alloc
+    // has no room, until renew has made another renderer. Only through
+    // make_threaded; without it a loss ends the run.
+    virtual bool lost() const { return false; }
+    // What the run would have ended with.
+    virtual std::string lost_why() const { return {}; }
+    // One try at it, on the card there was or on `any_card`: false, with the
+    // reason, where it isn't there (yet). The ids of targets stay, black
+    // (depth 0); those of textures and what lay in the arena have to be given
+    // back before. The settings, the front and back buffers' numbers and the
+    // count of frames stay too; the overlay has to be set again.
+    virtual bool renew(bool any_card, std::string* error) {
+        (void)any_card, (void)error;
+        return false;
+    }
 };
 
 // The renderer's work on a thread of its own (threaded_renderer.cpp): the
