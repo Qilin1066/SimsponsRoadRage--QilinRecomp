@@ -533,7 +533,7 @@ int main() {
     // are saved there and read back, and a log written there reads back.
     {
         namespace fs = std::filesystem;
-        const fs::path base = fs::temp_directory_path() / fs::path(u8"qilin-テスト-éè");
+        const fs::path base = (fs::temp_directory_path() / fs::path(u8"qilin-テスト-éè")).concat("-" + std::to_string(std::random_device{}()));
         std::error_code ec;
         fs::remove_all(base, ec);
         {

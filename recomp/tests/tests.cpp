@@ -13,6 +13,7 @@
 #include <limits>
 #include <iterator>
 #include <print>
+#include <random>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -592,7 +593,7 @@ void test_identify() {
     CHECK(xbe_date(0) == "1 January 1970" && xbe_date(951782400) == "29 February 2000" && xbe_date(b.timestamp) == "27 October 2001");
 
     // On folders, as the launcher runs it (a Unicode name, any case).
-    const fs::path top = fs::temp_directory_path() / fs::path(u8"roadrage-identify-\u4fdd\u5b58");
+    const fs::path top = (fs::temp_directory_path() / fs::path(u8"roadrage-identify-\u4fdd\u5b58")).concat("-" + std::to_string(std::random_device{}()));
     std::error_code ec;
     fs::remove_all(top, ec);
     const fs::path dir = top / "disc";
@@ -804,7 +805,7 @@ void test_identify() {
     // command line, which Windows gives a narrow main() in the ANSI code page
     // (command_line.hpp reads the UTF-16 one).
     {
-        const fs::path unicode = fs::temp_directory_path() / fs::path(u8"roadrage-identify-\u4fdd\u5b58 \u00e9t\u00e9");
+        const fs::path unicode = (fs::temp_directory_path() / fs::path(u8"roadrage-identify-\u4fdd\u5b58 \u00e9t\u00e9")).concat("-" + std::to_string(std::random_device{}()));
         fs::remove_all(unicode, ec);
         fs::create_directories(unicode);
         make_disc_parts(unicode);
@@ -1007,7 +1008,7 @@ void test_xiso() {
 // characters, and read back from there. The launcher gives such a folder as \\?\C:\...
 void test_deep_folder() {
     namespace fs = std::filesystem;
-    fs::path top = fs::absolute(fs::temp_directory_path() / "roadrage-deep");
+    fs::path top = fs::absolute((fs::temp_directory_path() / "roadrage-deep").concat("-" + std::to_string(std::random_device{}())));
 #if defined(_WIN32)
     top = fs::path(L"\\\\?\\" + top.make_preferred().native());
 #endif
@@ -1111,7 +1112,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     {  // Xbe::load on a path outside the ANSI code page (UTF-8 in, as the command line gives it)
-        const auto path = std::filesystem::temp_directory_path() / std::filesystem::path(u8"roadrage-\u00e9-\u4fdd\u5b58.xbe");
+        const auto path = std::filesystem::temp_directory_path() / std::filesystem::path(std::to_string(std::random_device{}()) + "-").concat(u8"roadrage-\u00e9-\u4fdd\u5b58.xbe");
         const auto bytes = make_xbe();
         { std::ofstream output(path, std::ios::binary); output.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size())); }
         CHECK(Xbe::load(utf8_path(path)).has_value());

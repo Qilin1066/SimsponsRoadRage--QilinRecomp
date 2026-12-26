@@ -1738,7 +1738,7 @@ int main(int argc, char** argv) {
     // A real DirectSound mixer starts on another thread and must be joined
     // before its guest RAM goes away. Shutdown finalises the capture, twice safely.
     {
-        const auto wav_path = std::filesystem::temp_directory_path() / std::filesystem::path("roadrage-mixer.wav");
+        const auto wav_path = std::filesystem::temp_directory_path() / (std::to_string(std::random_device{}()) + "-roadrage-mixer.wav");
         Guest guest;
         guest.ram = std::make_unique<uint8_t[]>(16 * 1024 * 1024);
         guest.c.mem = guest.ram.get(); guest.c.mem_size = 16 * 1024 * 1024;

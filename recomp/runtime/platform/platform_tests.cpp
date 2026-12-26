@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numbers>
+#include <random>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -78,7 +79,7 @@ int main() {
         // One copy of the game at a time on a data folder (run.cpp): a second
         // lock on it is refused while it's held; let go, the lock file is gone
         // on Windows (none left behind after a run) and it can be taken again.
-        const fs::path held = fs::temp_directory_path() / "qilin-roadrage-lock-test";
+        const fs::path held = (fs::temp_directory_path() / "qilin-roadrage-lock-test").concat("-" + std::to_string(std::random_device{}()));
         fs::create_directories(held);
         std::string why;
         CHECK(lock_folder(held, "test.lock", 0, &why) && why.empty());
@@ -428,7 +429,7 @@ int main() {
         {
             // The player's gamecontrollerdb.txt saved by Notepad as "Unicode" (UTF-16), or with a UTF-8 mark: read as the text it is
             // (SDL finds no layout in the one, and not the first in the other).
-            const auto file = std::filesystem::temp_directory_path() / "qilin-gamecontrollerdb-marked.txt";
+            const auto file = std::filesystem::temp_directory_path() / (std::to_string(std::random_device{}()) + "-qilin-gamecontrollerdb-marked.txt");
             const std::string rest = ",Marked pad,a:b1,start:b0,platform:" + std::string(SDL_GetPlatform()) + ",\r\n";
             std::string wide = "\xFF\xFE";
             for (const char ch : "03000000fe0000007e51000000000000" + rest) (wide += ch) += '\0';
