@@ -360,6 +360,7 @@ void register_kernel_crypto();  // XcSHA*, XcHMAC (kernel_crypto.cpp); register_
 struct IoConfig {
     std::filesystem::path disc, data;
     bool warm_disc = false;  // read the disc's files through once in the background, so the system has them in memory
+    uint64_t warm_limit = UINT64_MAX;  // at most so many bytes of them
 };
 void register_kernel_io(const IoConfig& cfg);
 // Nanoseconds the calling guest thread has spent reading the game's files since

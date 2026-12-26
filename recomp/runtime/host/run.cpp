@@ -802,7 +802,9 @@ int main(int argc, char** argv) {
     }
     // With a window, the disc's files are read through once in the background (kernel_io.cpp, warm_disc);
     // a headless run (a test, virtual time) reads only what the game does.
-    host::register_kernel_io({disc, data, !headless});
+    // No more of them than a third of the computer's memory.
+    const int memory_mb = SDL_GetSystemRAM();
+    host::register_kernel_io({disc, data, !headless, memory_mb > 0 ? uint64_t(memory_mb) * (1u << 20) / 3 : UINT64_MAX});
     qilin::log_out("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
     host::catch_quit_requests(!headless);
     if (!headless) host::watch_session_end();

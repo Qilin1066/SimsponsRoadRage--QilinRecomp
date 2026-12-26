@@ -45,6 +45,7 @@
 #include "car_steps.hpp"
 #include "clock.hpp"
 #include "crypto.hpp"
+#include "disc_order.hpp"
 #include "earlier_saves.hpp"
 #include "log.hpp"
 #include "path.hpp"
@@ -591,6 +592,33 @@ int main(int argc, char** argv) {
     rt::call_unlifted(c, host::kernel_addr(190));
     CHECK(g_seen == 42 && c.eax == 42 && c.ret_to == 0x1234u && c.esp == 0x8000);
 
+    {  // disc_order.hpp: what the game opened first is read ahead first, from run to run
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / strf("qilin-disc-order-%u", unsigned(std::random_device{}()));
+        const fs::path disc = root / "disc", list = root / "disc-order.txt";
+        std::error_code ec;
+        fs::create_directories(root, ec);
+        host::DiscOrder order;
+        order.opened(disc / "a", disc);
+        order.keep();  // (no list: nothing kept)
+        CHECK(!fs::exists(list));
+        order.begin(list);
+        for (const char* f : {"Levels/L2.rcf", "levels/l2.RCF", "menu.rcf"}) order.opened(disc / f, disc);
+        order.keep();
+        using Names = std::vector<std::string>;
+        CHECK((host::DiscOrder::read(list) == Names{"levels/l2.rcf", "menu.rcf"}));
+        order.begin(list);  // another run: its own first, then the earlier one's
+        order.keep();
+        CHECK((host::DiscOrder::read(list) == Names{"levels/l2.rcf", "menu.rcf"}));
+        for (const char* f : {"intro", "menu.rcf"}) order.opened(disc / f, disc);
+        order.keep();
+        const Names names = host::DiscOrder::read(list);
+        CHECK((names == Names{"intro", "menu.rcf", "levels/l2.rcf"}));
+        std::vector<fs::path> files{disc / "z", disc / "MENU.rcf", disc / "b", disc / "Levels" / "L2.rcf"};
+        host::DiscOrder::arrange(files, disc, names);
+        CHECK((files == std::vector<fs::path>{disc / "MENU.rcf", disc / "Levels" / "L2.rcf", disc / "b", disc / "z"}));
+        fs::remove_all(root, ec);
+    }
     // The earlier save picked in the menu, put back as the game starts; what was there goes into the history.
     {
         namespace fs = std::filesystem;
