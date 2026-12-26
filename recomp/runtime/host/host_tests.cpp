@@ -500,10 +500,10 @@ int main(int argc, char** argv) {
         for (const double pace : {0.1, 0.2, 0.3}) {  // a camera's, by 16 ms
             const auto drive = [&](int ms, bool shared, bool jump, auto&& seen) {
                 steps::Spring s{};
-                double was = 0.0, speed = 0.0, car = 0.0;
+                double was = 0.0, going = 0.0, car = 0.0;
                 for (int now = 1; now <= 4000; ++now) {
-                    speed = std::clamp(speed + (now < 2500 ? 0.04 : -0.08), 0.0, 80.0);  // m/s, by the ms
-                    car += jump ? 0.0 : speed / 1000.0;
+                    going = std::clamp(going + (now < 2500 ? 0.04 : -0.08), 0.0, 80.0);  // m/s, by the ms
+                    car += jump ? 0.0 : going / 1000.0;
                     if (now % ms) continue;
                     const double target = jump && now > 1000 ? 5.0 : car, t = pace * ms / 16.0;
                     const auto part = shared ? steps::spring_share(s, target, target - was, t, float(ms) / 1000.0f) : std::nullopt;
