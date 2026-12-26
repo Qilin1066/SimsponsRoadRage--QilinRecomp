@@ -314,13 +314,12 @@ else()
     # fetched, with the Vulkan headers of the same release), and given
     # MoltenVK's vkGetInstanceProcAddr (platform/window.cpp).
     include(FetchContent)
-    FetchContent_Declare(qilin_ios_volk
-        URL https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
-        URL_HASH SHA256=1547d8d74395d4048fb3f4a6313da56db626e89b55db238d0d7e8944c8a645f3
+    include(cmake/fetch_file.cmake)
+    qilin_declare_archive(qilin_ios_volk https://github.com/zeux/volk/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+        1547d8d74395d4048fb3f4a6313da56db626e89b55db238d0d7e8944c8a645f3
         DOWNLOAD_EXTRACT_TIMESTAMP ON SOURCE_SUBDIR no-cmake)
-    FetchContent_Declare(qilin_ios_vulkan_headers
-        URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
-        URL_HASH SHA256=4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e
+    qilin_declare_archive(qilin_ios_vulkan_headers https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
+        4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e
         DOWNLOAD_EXTRACT_TIMESTAMP ON SOURCE_SUBDIR no-cmake)
     FetchContent_MakeAvailable(qilin_ios_volk qilin_ios_vulkan_headers)
     add_library(qilin_volk STATIC ${qilin_ios_volk_SOURCE_DIR}/volk.c)
@@ -510,6 +509,9 @@ endif()
 if(Python3_Interpreter_FOUND)
     add_test(NAME qilin_shell_syntax_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/shell_syntax_test.py)
     set_tests_properties(qilin_shell_syntax_test PROPERTIES SKIP_RETURN_CODE 77)
+    # The pinned files' downloads, against a server of the test's own: refused, wrong, gone.
+    add_test(NAME qilin_fetch_file_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/fetch_file_test.py --cmake ${CMAKE_COMMAND})
+    set_tests_properties(qilin_fetch_file_test PROPERTIES TIMEOUT 300)
     add_test(NAME qilin_shader_build_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/shader_build_test.py)
     # What RecompLauncher reads: every game with its disc, its known dump and its saves.
     add_test(NAME qilin_recomplauncher_json_test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/tests/recomplauncher_json_test.py)

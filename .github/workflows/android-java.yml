@@ -50,11 +50,11 @@ jobs:
           java-version: '17'
       - name: Compile and test the app's Java
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
+          bash tools/player-kit/try-again.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' > /dev/null
           url="$(sed -nE 's/^ *URL (https:.*SDL3-[0-9.]+\.tar\.gz)$/\1/p' CMakeLists.txt)"
           sum="$(sed -n "/SDL3-[0-9.]*\.tar\.gz/{n;s/.*SHA256=\([0-9a-f]*\).*/\1/p;}" CMakeLists.txt)"
           work="$RUNNER_TEMP/java" && mkdir -p "$work/sdl"
-          curl -sSfL --retry 3 --retry-all-errors -o "$work/sdl.tar.gz" "$url"
+          curl -sSfL --retry 6 --retry-all-errors --connect-timeout 30 -o "$work/sdl.tar.gz" "$url"
           echo "$sum  $work/sdl.tar.gz" | sha256sum -c
           tar xzf "$work/sdl.tar.gz" -C "$work/sdl" --strip-components 1
           tools/tests/android/run.sh "$work/sdl" "$ANDROID_HOME/platforms/android-35/android.jar" "$work/tests"
@@ -80,8 +80,8 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q ninja-build
           ndk="$(sed -nE 's/^ *NDK_VERSION: ([0-9.]+)$/\1/p' .github/workflows/android-apk.yml)"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
-          cmake -S . -B build-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          bash tools/player-kit/try-again.sh "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" > /dev/null
+          bash tools/player-kit/try-again.sh cmake -S . -B build-android -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/$ndk/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 -DANDROID_STL=c++_static \
             -DQILIN_PLAYER_KIT=ON -DQILIN_WERROR=ON
