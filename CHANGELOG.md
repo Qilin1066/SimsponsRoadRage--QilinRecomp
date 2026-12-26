@@ -4,32 +4,29 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
+- The earlier saves in the menu (About, "At the next start"): after your computer's clock was set back, the newest copy is the first in the list, and each choice gives back the state it stands for.
+- The earlier saves in the menu: saves made a few seconds apart, one after another, become choices of their own. All of them were one choice, the state before the first.
+- An earlier state of a save is given back whole. A file of it could come from an older copy or be left out.
 - Less work for the processor in a race: a draw costs the game's main thread about 8% less, and music and filtered sounds are mixed in about two thirds of the time. The picture and the sound are the same to the byte.
-- Windows: the start is a little shorter. The graphics driver is loaded while the window is made, not after it (0.13 s on the computer this was measured on).
-- The earlier saves in the menu (About, "At the next start"): after the clock of your computer was set back, the newest copy is the first in the list, and each choice gives back the state it stands for. An older one could be given back for it.
-- The earlier saves in the menu (About, "At the next start"): saves made a few seconds apart, one after another, are choices of their own once half a minute has passed. All of them were one choice, the state before the first.
-- The launcher's download line and building time are wholly in German, French, Spanish and Italian: the time left and the seconds were in English.
-- "The image is damaged" is said only when the image is. A full drive or a folder that can't be written to is named for what it is.
-- Windows: with a very long folder path, the launcher finds the files of a disc's folder, on a network drive too.
-- Windows: when the connection breaks off during an update or another download, the launcher goes on from there. It took what had come for the whole file, refused it and began again from the start.
-- An update that was cut off is finished at a later start, once the new version's own files are seen to be whole, and its folder (over 1 GB, beside the game's) goes. The old launcher stayed with the new version, and the folder stayed for good.
-- An update that is cut off (the power, Task Manager) always leaves a "Play ..." file to start. In one short moment there was none.
-- Mac, iPad and iPhone: textures seen from far away use the level of detail the game asks for, and FSR 3's sharper textures work. Metal ignored both. The same change is tested with a drawing test in Grabbed by the Ghoulies' port on an Apple M1, not yet in this game.
-- The launcher's Update button finishes (launcher 43): the new version was put in place, but the launcher then stayed at "Unpacking and installing..." for good. 0.8.0 and 0.8.1 still do that when they update to this version: end the launcher (on Windows with Task Manager; restarting the computer does it too), then start it again, and the new version is there.
-- Sound on a headset whose microphone is in use (Bluetooth "hands-free", as during a call) and on other devices with a low sample rate no longer has a harsh hiss and whistling in the treble. Every other device plays exactly what it did.
-- Android: a phone whose battery ends, or that restarts, just after the game was built or copied no longer leaves half a game that counts as ready and ends as it starts. The app sees that it isn't whole and offers to build it.
-- Android: a build goes on by itself when Android ends one of its programs because memory is short: the program is started again up to two more times. After that the app says that memory ran out.
-- Android: a build that was cut off while the compiler's files were still being unpacked is told of too when you next open the app.
-- Windows: a message about saves another program has in use names every one of them, and a save deep inside folders is waited for too.
-- Windows: a disc image can be unpacked into a folder very deep inside others (paths of more than 260 characters), and the game plays from there. Unpacking was refused with "choose a folder with a shorter path", and the game looked for its files in the wrong place. "Scan a folder for discs" finds discs that deep too.
-- Windows: the game no longer keeps one core of the processor busy as long as it runs. A laptop stays cooler and its battery lasts longer.
-- Android: when the game is opened from the recent apps after it was removed, or after an update that needs a new build, the app's own screen comes up and says what to do. An error in Android's own words came up instead.
-- Android: when the device doesn't give the app its shared storage, the app says that your game is on it. It asked for the game again, as if you had never added it.
-- Android: when an SD card or a USB drive is taken out during a copy, the app says in plain words what to do.
-- Android: a saves file that was cut off while it was copied is refused, also when the cut lies exactly between two files, and nothing is changed. It was taken for a whole one, and the saves after the cut were gone from the game (they stayed in the copy the app keeps of the saves before).
-- Windows: a file whose name holds half a character (Windows allows it, other programs rarely make one) no longer ends the program when it lies beside the game's files.
-- A `gamecontrollerdb.txt` saved in Windows' Notepad as "Unicode" is read. No layout was found in it, and one saved as "UTF-8 with BOM" lost its first.
-- An earlier state of a save is given back whole. By chance, a file of it could come from a copy older than the one chosen, or be left out, and the saves then didn't match the date in the list.
+- The launcher's download line and building time are wholly in German, French, Spanish and Italian. The time left was in English.
+- The launcher calls a disc image damaged only when it is. A full drive or a folder that can't be written to is named for what it is.
+- Windows: a download or update in the launcher that breaks off goes on where it stopped. It began again from the start.
+- The launcher finishes an update that was cut off (a power cut, say) the next time you start it, and its leftover folder of over 1 GB is removed. A "Play ..." file to start is always there.
+- The launcher's Update button finishes. 0.8.0 and 0.8.1 still stay at "Unpacking and installing..." when updating to this version, though it is in place by then: end the launcher (on Windows with Task Manager, or restart the computer) and start it again.
+- Windows: the game starts a little sooner.
+- Windows: the launcher finds a disc's files in a very deep folder, on a network drive too.
+- Windows: a message about saves another program has in use names every one of them, and a save in a very deep folder is waited for too.
+- Windows: a disc image can be unpacked into a very deep folder (paths of more than 260 characters), the game plays from there, and "Scan a folder for discs" finds discs there too.
+- Windows: the game no longer keeps one core of the processor busy as long as it runs, so a laptop stays cooler and its battery lasts longer.
+- Windows: a file with half a character in its name (rare) no longer ends the program when it lies beside the game's files.
+- Mac, iPad and iPhone: textures seen from far away have the detail the game asks for, and FSR 3's sharper textures work. Metal ignored both.
+- Android: a phone that goes off or restarts just after the game was built or copied no longer leaves half a game that counts as ready. The app sees that it isn't whole and offers to build it.
+- Android: when memory is short and Android ends a part of the build, that part is started again, up to twice, instead of the whole build stopping. After that the app says that memory ran out.
+- Android: a build that was cut off while the compiler was being unpacked is told of when you next open the app.
+- Android: plain messages, with what to do, when the game has to be built first, when an SD card or USB drive is taken out during a copy, and when the phone doesn't give the app its storage. In that case the app asked for the game again; it now says that your game is still there.
+- Android: a saves file that was cut off while it was copied is always refused, and your saves stay as they are. One cut exactly between two files was taken for whole, and the saves after the cut were gone from the game.
+- A `gamecontrollerdb.txt` saved in Windows' Notepad is read in full. One saved as "Unicode" gave no layouts, one saved as "UTF-8 with BOM" lost its first.
 
 ## [0.8.1] - 2026-12-25
 
