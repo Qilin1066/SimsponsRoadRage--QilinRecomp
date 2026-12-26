@@ -23,9 +23,13 @@ constexpr int64_t kOneSaving = 30;      // seconds: changes this close together 
 fs::path history_of(const fs::path& data) { return data / "save-history" / "partition1"; }
 
 int64_t seconds_of(fs::file_time_type t) {
-    // (clock_cast isn't in every library the runtime is built with.)
-    const auto ago = std::chrono::duration_cast<std::chrono::seconds>(fs::file_time_type::clock::now() - t);
-    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() - ago.count();
+    using namespace std::chrono;
+    // The same file must give the same second at every call: the player's choice is found again by it at the next
+    // start. (By its distance from now, each clock rounded on its own, it was one second or the next, and a copy a
+    // second older than the choice was passed over.) So the distance between the two clocks' beginnings is taken
+    // once, to the minute, which it is whole in on every library (clock_cast isn't in every one).
+    static const minutes between = round<minutes>(system_clock::now().time_since_epoch() - duration_cast<system_clock::duration>(fs::file_time_type::clock::now().time_since_epoch()));
+    return floor<seconds>(t.time_since_epoch()).count() + seconds(between).count();
 }
 
 struct Copy {

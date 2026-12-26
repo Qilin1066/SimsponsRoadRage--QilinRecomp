@@ -184,6 +184,16 @@ int main() {
             CHECK(!restore_asked(data) && ask_restore(data, list[1]) && restore_asked(data) && *restore_asked(data) == list[1]);
             cancel_restore(data);
             CHECK(!restore_asked(data));
+            // The choice is the same moment whenever it is looked at, for a file of any fraction of a second (it was
+            // one second or the next by when it was read, and the save given back was then another).
+            bool same = true;
+            for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1100); std::chrono::steady_clock::now() < until;) {
+                const auto again = earlier_saves(data);
+                const auto files = earlier_files(data, list[1], &why);
+                same = same && again == list && files && files->size() == 2;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            CHECK(same);
         }
         EarlierSave elsewhere;
         elsewhere.folder = "UDATA/../..", elsewhere.before = 1;

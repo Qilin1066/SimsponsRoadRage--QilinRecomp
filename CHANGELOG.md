@@ -24,6 +24,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Android: a saves file that was cut off while it was copied is refused, also when the cut lies exactly between two files, and nothing is changed. It was taken for a whole one, and the saves after the cut were gone from the game (they stayed in the copy the app keeps of the saves before).
 - Windows: a file whose name holds half a character (Windows allows it, other programs rarely make one) no longer ends the program when it lies beside the game's files.
 - A `gamecontrollerdb.txt` saved in Windows' Notepad as "Unicode" is read. No layout was found in it, and one saved as "UTF-8 with BOM" lost its first.
+- An earlier state of a save is given back whole. By chance, a file of it could come from a copy older than the one chosen, or be left out, and the saves then didn't match the date in the list.
 
 ## [0.8.1] - 2026-12-25
 
