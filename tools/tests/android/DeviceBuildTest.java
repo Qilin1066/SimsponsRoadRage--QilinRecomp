@@ -19,10 +19,15 @@ final class DeviceBuildTest {
     private static final class Pc extends Device {
         String version = "1";
         long memory = 8L << 30, space = 1L << 40, asked;
-        private final byte[] kit;
+        private byte[] kit;
 
         Pc(Path root) throws IOException {
             super(Files.createDirectories(root.resolve("files")).toFile(), root.resolve("recompile"), root.resolve("shared"));
+            bring("", "");
+        }
+
+        // The app's kit, with another compiler or another header than the last.
+        void bring(String compiler, String header) throws IOException {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
                 List<String> names = new ArrayList<>(List.of("runtime.a", "builtins.a", "compiler-id", "sysroot/usr/lib/aarch64-linux-android/33/crtbegin_so.o",
@@ -31,6 +36,7 @@ final class DeviceBuildTest {
                 for (String name : names) {
                     zip.putNextEntry(new ZipEntry(name));
                     zip.write(1);
+                    zip.write((name.equals("compiler-id") ? compiler : name.startsWith("include/") ? header : "").getBytes());
                     zip.closeEntry();
                 }
             }
@@ -198,6 +204,14 @@ final class DeviceBuildTest {
         DeviceBuild.build(device, summit, text -> {});
         same("only the one missing", compiled(device), 1);
         same("those no longer used gone", objects.toFile().list().length, 2);
+        // Never for another header or another compiler: all of it is compiled again then.
+        for (List<String> brought : List.of(List.of("", "another"), List.of("another", "another"))) {
+            device.bring(brought.get(0), brought.get(1));
+            device.version += "+";
+            DeviceBuild.library(device, summit).setWritable(true);
+            DeviceBuild.build(device, summit, text -> {});
+            same("all compiled for " + brought, compiled(device), 2);
+        }
 
         Files.writeString(DeviceBuild.disc(device, usa).toPath().resolve("bad"), "");
         same("why a build failed", refused(() -> DeviceBuild.build(device, usa, text -> {})), "it can't be lifted");
