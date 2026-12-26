@@ -19,7 +19,10 @@ namespace qilin::host::clock {
 using Clock = std::chrono::steady_clock;
 
 // Switches to virtual time; before the runtime starts.
-void use_virtual();
+// `stride`: how many times over what the guest spends counts (spend). A loop
+// that asks the time until a movie's next picture is due then goes round that
+// much less often. For runs whose pictures nobody compares (--prepare-shaders).
+void use_virtual(int64_t stride = 1);
 bool is_virtual();
 
 // Now: the host's clock, or the virtual time (from where it began).

@@ -133,18 +133,13 @@ struct ShaderWarmup {
     uint64_t frames;
     std::string_view input;
     bool virtual_time;
+    int64_t stride = 1;     // clock::use_virtual's
+    std::string_view tapped = {};  // buttons tapped every 90 frames from frame 500 on, instead of `input`
 };
 
 // Each route is tied to the exact executable checked before running it.
 // Change the revision when the routes change so existing installs can warm them once.
-constexpr std::string_view kShaderWarmupRevision = "1";
-// Both releases reach the opening scene at the same frames.
-constexpr const char* kHitAndRunWarmup =
-    "500:start+a/5,590:start+a/5,680:start+a/5,770:start+a/5,860:start+a/5,950:start+a/5,"
-    "1040:start+a/5,1130:start+a/5,1220:start+a/5,1310:start+a/5,1400:start+a/5,1490:start+a/5,"
-    "1580:start+a/5,1670:start+a/5,1760:start+a/5,1850:start+a/5,1940:start+a/5,2030:start+a/5,"
-    "2120:start+a/5,2210:start+a/5,2300:start+a/5,2390:start+a/5,2480:start+a/5,2570:start+a/5,"
-    "2660:start+a/5,2750:start+a/5,2840:start+a/5,2930:start+a/5,3020:start+a/5,3110:start+a/5";
+constexpr std::string_view kShaderWarmupRevision = "2";
 constexpr ShaderWarmup kShaderWarmups[] = {
     {kRoadRage, 4200, "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,"
                      "2400:a,2700:a,3000:a,3300:a,3400:a/700", true},
@@ -152,8 +147,13 @@ constexpr ShaderWarmup kShaderWarmups[] = {
                        "360:a+start,405:a+start,460:a/20,510:a/20,560:a/20,610:a/20,650:start/30,710:start/15,"
                        "760:a/20,810:a/20", false},
     {kCrashTagTeamRacing, 400, "", false},
-    {kHitAndRun, 3200, kHitAndRunWarmup, true},
-    {kHitAndRunUsa, 3200, kHitAndRunWarmup, true},
+    // Until its time is up: past the opening movies, the front end and the first
+    // level's loading into Springfield (just within the 14 seconds on an Apple M1). By
+    // the plain virtual clock the movies' waits took all of it: it ended in
+    // the third movie, and the first play still made every scene's pipelines
+    // as they were drawn (0.3 seconds at the front end, and again in the level).
+    {kHitAndRun, 200000, "", true, 8, "start+a"},
+    {kHitAndRunUsa, 200000, "", true, 8, "start+a"},
     {kScarface, 525, "80:a/15,150:a/15,225:a/15,300:a+start/15,415:a/15,520:a/15", false},
 };
 
@@ -524,14 +524,18 @@ int main(int argc, char** argv) {
             return 2;
         }
         constexpr ShaderWarmup warmup = shader_warmup(kRunnerBuild.sha256);
-        if (!warmup.input.empty()) {
+        std::string input(warmup.input);
+        if (!warmup.tapped.empty())
+            for (uint64_t frame = 500; frame < warmup.frames; frame += 90)
+                input += (input.empty() ? "" : ",") + std::to_string(frame) + ":" + std::string(warmup.tapped) + "/5";
+        if (!input.empty()) {
             std::string why;
-            if (!host::set_input_script(warmup.input, &why, 0)) {
+            if (!host::set_input_script(input, &why, 0)) {
                 qilin::log_error("qilin_run: invalid shader warm-up input: %s\n", why.c_str());
                 return 2;
             }
         }
-        if (warmup.virtual_time) host::clock::use_virtual();
+        if (warmup.virtual_time) host::clock::use_virtual(warmup.stride);
         mute = headless = true;
         // Leave time to flush the caches before the launcher's 18-second cap.
         d3d.shader_warmup = host::D3dConfig::ShaderWarmup{stamp, std::chrono::steady_clock::now() + std::chrono::seconds(14)};
