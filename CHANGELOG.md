@@ -12,6 +12,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The earlier saves in the menu: saves made a few seconds apart, one after another, become choices of their own. All of them were one choice, the state before the first.
 - An earlier state of a save is given back whole. A file of it could come from an older copy or be left out.
 - Less work for the processor in a race: a draw costs the game's main thread about 8% less, and music and filtered sounds are mixed in about two thirds of the time. The picture and the sound are the same to the byte.
+- Less work for a graphics card with memory of its own: it keeps the scenery there instead of fetching it from the computer's memory for every picture. In a race a GTX 1080 Ti needs about half as long for a picture at the original resolution.
 - The launcher's download line and building time are wholly in German, French, Spanish and Italian. The time left was in English.
 - The launcher calls a disc image damaged only when it is. A full drive or a folder that can't be written to is named for what it is.
 - Windows: a download or update in the launcher that breaks off goes on where it stopped. It began again from the start.

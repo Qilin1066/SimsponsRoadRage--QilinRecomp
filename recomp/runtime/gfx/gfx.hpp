@@ -438,6 +438,7 @@ public:
         uint64_t draws = 0, pipeline_binds = 0, set_binds = 0, vertex_binds = 0, vertex_bind_draws = 0;
         uint32_t arena_peak = 0, planes = 0;
         uint32_t own_in_arena = 0, room_submissions = 0;
+        uint64_t arena_copies = 0;  // runs of an attribute copied into the GPU's own memory (none where the arena is there itself)
         uint32_t picture_images = 0;  // held for the picture's options: FSR 1's, SMAA's, FSR 3's own and its frame generation's
     };
     virtual Counts counts() const = 0;
