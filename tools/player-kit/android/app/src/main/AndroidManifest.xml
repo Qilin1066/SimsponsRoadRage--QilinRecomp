@@ -8,7 +8,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:hasFragileUserData="true" android:hasCode="true" android:appCategory="game">
+    <application android:localeConfig="@xml/languages" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:hasFragileUserData="true" android:hasCode="true" android:appCategory="game">
         <!-- Android's own modes for a game: the game sees to the battery mode itself (GameActivity.savesPower). -->
         <meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode" />
         <activity android:name=".LauncherActivity" android:exported="true"

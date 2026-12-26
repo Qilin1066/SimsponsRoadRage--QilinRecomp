@@ -94,7 +94,7 @@ public final class LauncherActivity extends Activity {
     }
     private Button button(LinearLayout view, String text, View.OnClickListener pressed) {
         Button button = new Button(this);
-        button.setText(text);
+        button.setText(Say.it(this, text));
         button.setAllCaps(false);
         button.setOnClickListener(pressed);
         view.addView(button);
@@ -123,7 +123,7 @@ public final class LauncherActivity extends Activity {
         name.setTypeface(null, android.graphics.Typeface.BOLD);
         name.setAccessibilityHeading(true); view.addView(name);
         TextView notice = new TextView(this);
-        notice.setText("Experimental Android build\nAndroid 13+ · ARM64 · Vulkan 1.3");
+        notice.setText(Say.it(this, "Experimental Android build\nAndroid 13+ · ARM64 · Vulkan 1.3"));
         notice.setTextSize(14); notice.setPadding(0, 8, 0, pad); view.addView(notice);
         status = new TextView(this); status.setTextSize(18);
         status.setTypeface(null, android.graphics.Typeface.BOLD); view.addView(status);
@@ -144,9 +144,9 @@ public final class LauncherActivity extends Activity {
             update();
         });
         TextView instruction = new TextView(this);
-        instruction.setText("Add a game from your own Xbox disc: its disc image (.iso), or the folder it was extracted to, the one "
+        instruction.setText(Say.it(this, "Add a game from your own Xbox disc: its disc image (.iso), or the folder it was extracted to, the one "
             + "holding default.xbe. The app sees which game it is. If an image is split in parts, select all of them "
-            + "together: hold one down until it is ticked, then tap the others.");
+            + "together: hold one down until it is ticked, then tap the others."));
         instruction.setPadding(0, pad, 0, 12); view.addView(instruction);
         chooseImage = button(view, "Add a game from a disc image", v -> pick(new Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), IMPORT_IMAGE));
@@ -168,10 +168,10 @@ public final class LauncherActivity extends Activity {
             Game game = chosen();
             if (work != null || game == null) return;
             if (gameRunning()) { message("A game is running", "Leave the game first, then remove it."); return; }
-            new AlertDialog.Builder(this).setTitle("Remove " + game + "?")
-                .setMessage("This frees the space of its disc files and its build. Its saves stay. To play it again, add its disc again.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Remove", (dialog, which) -> start("Removing " + game + "…", false, "Could not remove the game",
+            new AlertDialog.Builder(this).setTitle(Say.it(this, "Remove " + game + "?"))
+                .setMessage(Say.it(this, "This frees the space of its disc files and its build. Its saves stay. To play it again, add its disc again."))
+                .setNegativeButton(Say.it(this, "Cancel"), null)
+                .setPositiveButton(Say.it(this, "Remove"), (dialog, which) -> start("Removing " + game + "…", false, "Could not remove the game",
                     game + " is removed. Its saves are still here.", app -> DeviceBuild.removeGame(Device.of(app), game))).show();
         });
         scroll = new ScrollView(this);
@@ -337,7 +337,8 @@ public final class LauncherActivity extends Activity {
 
     // What is going on, read out by TalkBack when it changes: each new count of a copy's megabytes or a build's files
     // would never let it finish.
-    private void show(String text) {
+    private void show(String english) {
+        String text = Say.it(this, english);
         String before = status.getText().toString();
         boolean count = !before.isEmpty() && text.replaceAll("\\d+", "").equals(before.replaceAll("\\d+", ""));
         status.setAccessibilityLiveRegion(count ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -409,7 +410,7 @@ public final class LauncherActivity extends Activity {
             list.removeAllViews();
             for (Game each : games) {
                 RadioButton choice = new RadioButton(this);
-                choice.setText(each.title);
+                choice.setText(Say.it(this, each.title));
                 choice.setTextSize(16);
                 choice.setOnClickListener(v -> { choose(this, each); outcome = null; update(); });
                 list.addView(choice);
@@ -439,7 +440,7 @@ public final class LauncherActivity extends Activity {
         if (away) { choose.setEnabled(false); chooseImage.setEnabled(false); }
         if (!starting) show(outcome != null ? supported ? outcome : outcome + "\n" + unsupported : !supported ? unsupported
             : away ? STORAGE_AWAY : game == null ? "Add a game to get started" : ready ? "Ready to play" : "Ready to build on this device");
-        play.setText(ready ? "Play" : "Build game");
+        play.setText(Say.it(this, ready ? "Play" : "Build game"));
         play.setEnabled(supported && game != null && !starting);
     }
     private void buildGame(Game game) {
@@ -459,7 +460,7 @@ public final class LauncherActivity extends Activity {
     private void message(String title, String text) {
         // (A copy or build that ends after the player has left the app: a dialog on the closed window ended the app.)
         if (isFinishing() || isDestroyed()) return;
-        new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("OK", null).show();
+        new AlertDialog.Builder(this).setTitle(Say.it(this, title)).setMessage(Say.it(this, text)).setPositiveButton("OK", null).show();
     }
     // What went wrong, for the player: a full device said as that.
     private static String reason(Exception e) {
@@ -549,10 +550,10 @@ public final class LauncherActivity extends Activity {
             names[i] = SaveBackup.title(folders.get(i));
             wanted[i] = true;
         }
-        new AlertDialog.Builder(this).setTitle("Replace the saves of:")
+        new AlertDialog.Builder(this).setTitle(Say.it(this, "Replace the saves of:"))
             .setMultiChoiceItems(names, wanted, (dialog, which, on) -> wanted[which] = on)
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Restore", (dialog, which) -> {
+            .setNegativeButton(Say.it(this, "Cancel"), null)
+            .setPositiveButton(Say.it(this, "Restore"), (dialog, which) -> {
                 places.values().removeIf(folder -> !wanted[folders.indexOf(folder)]);
                 if (places.isEmpty()) return;
                 if (gameRunning()) { message("A game is running", "Leave the game first, then restore your saves."); return; }
