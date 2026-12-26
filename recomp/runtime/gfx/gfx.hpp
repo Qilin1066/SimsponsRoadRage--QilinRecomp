@@ -516,4 +516,8 @@ bool write_png(const std::string& path, const Image& image);
 void write_png_later(std::string path, Image image);
 void finish_png_writes();
 
+// The graphics driver loaded on a thread of its own from here on, while the window is made (driver_ahead.hpp): after
+// the decision about other programs' layers. The renderer waits for it.
+void load_driver_ahead();
+
 }  // namespace qilin::gfx

@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Windows: the start is a little shorter. The graphics driver is loaded while the window is made, not after it (0.13 s on the computer this was measured on).
 - The earlier saves in the menu (About, "At the next start"): after the clock of your computer was set back, the newest copy is the first in the list, and each choice gives back the state it stands for. An older one could be given back for it.
 - The earlier saves in the menu (About, "At the next start"): saves made a few seconds apart, one after another, are choices of their own once half a minute has passed. All of them were one choice, the state before the first.
 - The launcher's download line and building time are wholly in German, French, Spanish and Italian: the time left and the seconds were in English.

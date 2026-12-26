@@ -656,6 +656,7 @@ int main(int argc, char** argv) {
     // A run the player looks at (not a test's or the shaders' preparation).
     const bool played = !headless && !shader_disk && !d3d.max_frames;
     if (played) host::begin_start(player_data);
+    if (!headless) gfx::load_driver_ahead();  // (while the game is read and the window made)
     host::log_computer();
     if (const auto* profile = runner_profile()) {
         constexpr bool hit_and_run_runner = is_hit_and_run(kRunnerBuild);
