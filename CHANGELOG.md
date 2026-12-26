@@ -26,7 +26,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The launcher's line on which file to choose is in German, French, Spanish and Italian too.
 - Windows: the game starts a little sooner.
 - Windows: the launcher finds a disc's files in a very deep folder, on a network drive too.
-- Windows: a message about saves another program has in use names every one of them, and a save in a very deep folder is waited for too.
+- Windows: when another program has several saves in use, the message names them. Of more than three it names two and says how many more there are. A save in a very deep folder is waited for too.
 - Windows: a disc image can be unpacked into a very deep folder (paths of more than 260 characters), the game plays from there, and "Scan a folder for discs" finds discs there too.
 - Windows: the game no longer keeps one core of the processor busy as long as it runs, so a laptop stays cooler and its battery lasts longer.
 - Windows: a file with half a character in its name (rare) no longer ends the program when it lies beside the game's files.
