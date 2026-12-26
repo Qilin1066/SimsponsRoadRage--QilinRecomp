@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Mac: the game's picture is shown in its window. The window could stay black, with the game running and heard behind it.
 - A save that can't be written (a full drive, a folder that can't be written to) is told on the screen, with the reason and what to do.
 - Phones and tablets: a new installation pauses the game when a call or another app comes over it. The setting is in the menu, as before.
 - Steam Deck: in game mode the game starts full screen. Its small window was enlarged and blurred.
