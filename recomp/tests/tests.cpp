@@ -1062,6 +1062,11 @@ void test_deep_folder() {
     // A folder inside it chosen by mistake: the one to choose is named, in the same form.
     CHECK(identify(folder / "audio", "").message.contains("choose that folder, " + utf8_path(folder)));
 #if defined(_WIN32)
+    // Half a UTF-16 pair in a name beside the game's (Windows allows it): an answer, not an exception.
+    CHECK(utf8_path(fs::path(L"odd\xD83D.iso")) == "odd\xEF\xBF\xBD.iso");
+    std::ofstream(folder / fs::path(L"odd\xD83D.iso")) << "not a disc";
+    CHECK(identify(folder / "audio", "").message.contains("choose that folder, "));
+    CHECK(!load_game_executable(utf8_path(folder / fs::path(L"odd\xD83D.iso"))));
     // A save there that another program holds is seen to be held.
     {
         const fs::path save = folder / "save.dat";

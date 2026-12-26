@@ -328,7 +328,8 @@ bool TexturePacks::update() {
                     const std::string name = pack_name(w, h, hash);
                     if (const auto [at, fresh] = index_.emplace(name, it->path()); !fresh) {
                         auto ignored = it->path();
-                        if (ignored.lexically_relative(load_).generic_u8string() < at->second.lexically_relative(load_).generic_u8string())
+                        if (ignored.lexically_relative(load_).generic_string<std::filesystem::path::value_type>() <
+                            at->second.lexically_relative(load_).generic_string<std::filesystem::path::value_type>())
                             std::swap(at->second, ignored);
                         qilin::log_error("qilin: texture packs: using %s for %s; ignoring %s\n",
                                      qilin::utf8_path(at->second).c_str(), name.c_str(), qilin::utf8_path(ignored).c_str());

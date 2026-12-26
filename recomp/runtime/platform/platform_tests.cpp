@@ -415,6 +415,18 @@ int main() {
     {
         Input input;
         CHECK(input.start());
+        {
+            // The player's gamecontrollerdb.txt saved by Notepad as "Unicode" (UTF-16), or with a UTF-8 mark: read as the text it is
+            // (SDL finds no layout in the one, and not the first in the other).
+            const auto file = std::filesystem::temp_directory_path() / "qilin-gamecontrollerdb-marked.txt";
+            const std::string rest = ",Marked pad,a:b1,start:b0,platform:" + std::string(SDL_GetPlatform()) + ",\r\n";
+            std::string wide = "\xFF\xFE";
+            for (const char ch : "03000000fe0000007e51000000000000" + rest) (wide += ch) += '\0';
+            CHECK(atomic_write(file, wide) && input.add_mappings(file) == 1);
+            CHECK(atomic_write(file, "\xEF\xBB\xBF" "03000000fd0000007e51000000000000" + rest) && input.add_mappings(file) == 1);
+            std::error_code gone;
+            std::filesystem::remove(file, gone);
+        }
         input.set_keys(default_settings().keys);
         CHECK(hold_key("Space", true));
         CHECK(input.state(0).analog[kPadA] == 255);

@@ -141,6 +141,8 @@ bool same_key(std::string_view a, std::string_view b) {
     return std::ranges::equal(a, b, [&](char x, char y) { return lower(x) == lower(y); });
 }
 
+}  // namespace
+
 // The file's text as UTF-8 with one '\n' a line: a file saved as UTF-16
 // (Windows Notepad's "Unicode" and "Unicode big endian", told by their
 // byte-order mark) converted, a UTF-8 byte-order mark dropped, and lines
@@ -187,6 +189,8 @@ std::string normalized_text(const std::string& text) {
     }
     return lines;
 }
+
+namespace {
 
 // In any case ("On", "TRUE"): roadrage.ini is edited by hand too (the
 // players' READMEs say so), and "fullscreen = True" was ignored with a warning.

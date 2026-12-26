@@ -99,8 +99,10 @@ final class SaveBackupTest {
         }
         same("another file refused", refused.startsWith("There are no saves in this file."), true);
         for (String[] bad : new String[][] {
-                { "a backup with no save", "There are no saves in this file." }, { "a zip cut short", "This zip is damaged, or wasn't copied whole." } }) {
-            byte[] bytes = bad[0].startsWith("a zip") ? java.util.Arrays.copyOf(backup, new String(backup, java.nio.charset.StandardCharsets.ISO_8859_1).indexOf("A.SAV") + 8)
+                { "a backup with no save", "There are no saves in this file." }, { "a zip cut short", "This zip is damaged, or wasn't copied whole." },
+                { "a zip cut off after a file", "This zip is damaged, or wasn't copied whole." } }) {
+            byte[] bytes = bad[0].endsWith("a file") ? java.util.Arrays.copyOf(backup, new String(backup, java.nio.charset.StandardCharsets.ISO_8859_1).indexOf("PK\1\2"))
+                : bad[0].startsWith("a zip") ? java.util.Arrays.copyOf(backup, new String(backup, java.nio.charset.StandardCharsets.ISO_8859_1).indexOf("A.SAV") + 8)
                 : zip("roadrage/partition1/UDATA/45410013/TitleMeta.xbx").readAllBytes();
             refused = "";
             try {
