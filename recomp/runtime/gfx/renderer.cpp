@@ -591,6 +591,12 @@ private:
         Other, Present, Show, Flush, Write, Read, Submission, Upload, Destroy, Copy, Scale, CreateTarget, PackDepth, SetTarget, SampleTarget, Count
     };
     void end_pass(EndWhy why = EndWhy::Other);
+    struct PendingClear;
+    void open_pass(Target& back, Target* dt, const PendingClear& clear, VkAttachmentStoreOp keep_depth = VK_ATTACHMENT_STORE_OP_STORE,
+                   VkAttachmentStoreOp keep_stencil = VK_ATTACHMENT_STORE_OP_STORE);  // its commands
+    void release_pass(EndWhy why);                   // the held pass's commands (hold_)
+    void hold_given_back(uint32_t slot);             // what the kept draws (kept_) may read stays for them
+    void restore_depth();                            // the device's depth buffer as memory should hold it (left_)
     // QILIN_GPU_STATS=1: the GPU's work for the frames, printed every 300
     // frames: render passes, what their attachments load and store (the
     // memory traffic a tile-based GPU has for them), why each ended, clears
@@ -865,6 +871,41 @@ private:
     } pending_;
     uint64_t frames_ = 0;
 
+    // The device's depth buffer isn't stored where nothing will read it. On
+    // a tile-based GPU a pass's store writes the whole of it to memory, and
+    // the game nearly always clears it as its next frame begins. How it was
+    // left by the last pass that used it, the depth and the stencil apart:
+    //  - Stored: memory holds it.
+    //  - Even: cleared and never written since: every pixel has one value,
+    //    known here, and the next pass clears to it instead of loading.
+    //  - Kept: drawn, and not stored on the guess that the next use clears
+    //    it. The pass's draws are kept until then (kept_); a use that reads
+    //    it after all draws them again first (restore_depth): the same
+    //    commands from the same clears, so the same pixels, colour too.
+    // Which of them a pass leaves is known only at its end, and Vulkan asks
+    // as it begins. So a pass into the back buffer with that depth buffer is
+    // held (hold_): its draws wait in deferred_, its clears beside them, and
+    // all are recorded as it ends (release_pass), in their order.
+    // QILIN_DEPTH_STORE=1: held and left out nothing, as before.
+    enum class Left : uint8_t { Stored, Even, Kept };
+    struct {
+        Left depth = Left::Stored, stencil = Left::Stored;
+        float depth_value = 0;       // where Even
+        uint32_t stencil_value = 0;
+        bool presented = false;      // by a frame's last pass, not used since
+    } left_;
+    // The frames in a row whose last pass's depth was cleared before
+    // anything read it; it takes some to guess, and more after a wrong one.
+    static constexpr int kGuessAfter = 8, kWrongGuess = -120;
+    int cleared_next_ = 0;
+    bool leave_depth_ = true;
+    struct HeldClear {
+        size_t before = 0;  // the draw it comes before
+        uint32_t count = 0;
+        VkClearAttachment attachments[2]{};
+        std::vector<VkClearRect> rects;
+    };
+
     // Drawing: two descriptor sets, the vertex planes (below) for the
     // vertices, a ring buffer for each submission's indices, uniforms and
     // constant attributes, and caches.
@@ -954,6 +995,24 @@ private:
         uint32_t count = 0, first_index = 0;  // vertices, or indices from first_index
     };
     std::vector<DrawRecord> deferred_;
+    struct Hold {  // the held pass (left_), but for its draws
+        bool on = false;
+        bool samples_target = false;  // a draw samples a render target, which may be another picture later
+        PendingClear clear;           // what it begins with
+        std::vector<HeldClear> clears;
+        std::vector<uint32_t> textures;  // what its draws sample (repeats and all)
+    } hold_;
+    struct Kept {  // the last held pass, its depth not stored
+        bool on = false;
+        uint32_t color = 0, slot = 0;  // its back buffer; the submission slot whose ring it reads
+        uint64_t submission = 0;
+        VkBuffer ring = VK_NULL_HANDLE;
+        PendingClear clear;
+        std::vector<DrawRecord> draws;
+        std::vector<HeldClear> clears;
+        std::vector<uint32_t> textures;
+    } kept_;
+    void record_held(const std::vector<DrawRecord>& draws, const std::vector<HeldClear>& clears);
     void record_draw(const DrawRecord& r);
     // FSR 3's motion of things that move on their own (DrawCmd::
     // vs_uniforms_before): each such draw of the scene kept, with last
@@ -1917,6 +1976,7 @@ Renderer::FrameBufferStatus VulkanRenderer::reconfigure_frame_buffers(uint32_t w
     color_ = std::move(color);
     packed_back_ = packed;
     depth_ = depth;
+    left_ = {}, kept_.on = false;
     config_.width = width;
     config_.height = height;
     config_.back_buffers = buffers;
@@ -1952,6 +2012,7 @@ Renderer::FrameBufferStatus VulkanRenderer::reconfigure_frame_buffers(uint32_t w
 
 bool VulkanRenderer::init(const Config& config, std::string* error) {
     config_ = config;
+    leave_depth_ = std::getenv("QILIN_DEPTH_STORE") == nullptr;
     stats_.on = std::getenv("QILIN_GPU_STATS") != nullptr;
     if (!config.width || !config.height || config.width > 16384 || config.height > 16384 || config.back_buffers == 0 || config.back_buffers > 3 ||
         config.scale_x - 1 > 7 || config.scale_y - 1 > 7) {
@@ -2185,6 +2246,11 @@ void VulkanRenderer::record() {
 }
 
 void VulkanRenderer::transition(Target& t, VkImageLayout to) {
+    // Something else is about to use the depth buffer, or to write over the
+    // picture the kept draws would be drawn into again.
+    if (&t == &depth_ && to != VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) restore_depth();
+    if (kept_.on && t.image == color_[kept_.color].image && to != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && to != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+        restore_depth();
     // Dynamic-rendering instances have no implicit external dependency: a
     // layout kept from one pass to the next still needs a barrier to order
     // the first pass's writes before the second's.
@@ -2210,27 +2276,52 @@ void VulkanRenderer::begin_pass() {
     if (pass_open_) return;
     record();
     Target& back = target();
+    Target* const dt = depth_target();
+    const bool whole = dt == &depth_ && back.width == dt->width && back.height == dt->height;
+    if (whole) {
+        // An even one is as good as cleared to its value here.
+        if (left_.depth == Left::Even && !pending_.depth) pending_.depth = true, pending_.depth_value = left_.depth_value;
+        if (left_.stencil == Left::Even && !pending_.stencil) pending_.stencil = true, pending_.stencil_value = left_.stencil_value;
+        const bool cleared = pending_.depth && pending_.stencil;
+        if (std::exchange(left_.presented, false)) cleared_next_ = cleared ? std::min(cleared_next_ + 1, kGuessAfter) : std::min(cleared_next_, 0);
+        if (cleared) kept_.on = false, kept_.draws.clear();
+        else if (left_.depth == Left::Kept || left_.stencil == Left::Kept) restore_depth();
+        left_ = {};
+    } else if (dt == &depth_) {
+        restore_depth();
+        left_ = {};
+    }
     transition(back, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    if (dt) transition(*dt, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    if (whole && leave_depth_ && current_rt_ == 0 && !packed_back_.image && !in_scene() && !active_visibility_) {
+        hold_.on = pass_open_ = true, hold_.samples_target = false;
+        hold_.clear = std::exchange(pending_, {});
+        hold_.clears.clear(), hold_.textures.clear();
+        return;
+    }
+    open_pass(back, dt, std::exchange(pending_, {}));
+}
+
+void VulkanRenderer::open_pass(Target& back, Target* dt, const PendingClear& clear, VkAttachmentStoreOp keep_depth, VkAttachmentStoreOp keep_stencil) {
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color.imageView = back.view;
     color.imageLayout = back.layout;
-    color.loadOp = pending_.color ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    color.loadOp = clear.color ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = pending_.color_value;
+    color.clearValue.color = clear.color_value;
     VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, stencil{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
     info.renderArea = {{0, 0}, {back.width, back.height}};
     info.layerCount = 1;
     info.colorAttachmentCount = 1;
     info.pColorAttachments = &color;
-    if (Target* dt = depth_target()) {
-        transition(*dt, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    if (dt) {
         depth.imageView = stencil.imageView = dt->view;
         depth.imageLayout = stencil.imageLayout = dt->layout;
-        depth.storeOp = stencil.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        depth.loadOp = pending_.depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        stencil.loadOp = pending_.stencil ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-        depth.clearValue.depthStencil = stencil.clearValue.depthStencil = {pending_.depth_value, pending_.stencil_value};
+        depth.storeOp = keep_depth, stencil.storeOp = keep_stencil;
+        depth.loadOp = clear.depth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        stencil.loadOp = clear.stencil ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        depth.clearValue.depthStencil = stencil.clearValue.depthStencil = {clear.depth_value, clear.stencil_value};
         info.pDepthAttachment = &depth;
         info.pStencilAttachment = &stencil;
     }
@@ -2262,15 +2353,16 @@ void VulkanRenderer::begin_pass() {
         ++s.passes;
         s.target_passes += current_rt_ != 0;
         s.pass_color = VkDeviceSize(back.width) * back.height * 4;
-        s.color_clears += pending_.color, s.color_loads += !pending_.color;
-        if (!pending_.color) s.loaded += s.pass_color;
+        s.color_clears += clear.color, s.color_loads += !clear.color;
+        if (!clear.color) s.loaded += s.pass_color;
         s.pass_depth = 0;
-        if (Target* dt = depth_target()) {
+        if (dt) {
             ++s.depth_passes;
-            s.pass_depth = VkDeviceSize(dt->width) * dt->height * (depth_format_ == VK_FORMAT_D24_UNORM_S8_UINT ? 4 : 5);
-            const bool cleared = pending_.depth && pending_.stencil;  // both aspects: nothing of it read
+            const VkDeviceSize bytes = VkDeviceSize(dt->width) * dt->height * (depth_format_ == VK_FORMAT_D24_UNORM_S8_UINT ? 4 : 5);
+            const bool cleared = clear.depth && clear.stencil;  // both aspects: nothing of it read
             s.depth_clears += cleared, s.depth_loads += !cleared;
-            if (!cleared) s.loaded += s.pass_depth;
+            if (!cleared) s.loaded += bytes;
+            if (keep_depth == VK_ATTACHMENT_STORE_OP_STORE || keep_stencil == VK_ATTACHMENT_STORE_OP_STORE) s.pass_depth = bytes;
             if (auto it = s.depth_unread.find(dt->image); it != s.depth_unread.end()) {
                 if (cleared) s.depth_stored_unread += it->second;
                 s.depth_unread.erase(it);
@@ -2278,13 +2370,14 @@ void VulkanRenderer::begin_pass() {
             s.pass_depth_image = dt->image;
         }
     }
-    pending_ = {};
 }
 
 void VulkanRenderer::end_pass(EndWhy why) {
-    flush_deferred();
+    if (!hold_.on) flush_deferred();
     if (pending_.color || pending_.depth || pending_.stencil) begin_pass();  // clears nothing drew after still happen
     if (!pass_open_) return;
+    if (hold_.on) release_pass(why);
+    if (why == EndWhy::Present) left_.presented = depth_target() == &depth_;
     if (active_visibility_) {
         const Slot& slot = slots_[slot_];
         const uint32_t segment = uint32_t(slot.visibility_segments.size() - 1);
@@ -2298,6 +2391,105 @@ void VulkanRenderer::end_pass(EndWhy why) {
         stats_.depth_stored += stats_.pass_depth;
         if (stats_.pass_depth) stats_.depth_unread[stats_.pass_depth_image] = stats_.pass_depth;
     }
+}
+
+void VulkanRenderer::record_held(const std::vector<DrawRecord>& draws, const std::vector<HeldClear>& clears) {
+    size_t next = 0;
+    for (size_t i = 0; i <= draws.size(); ++i) {
+        for (; next < clears.size() && clears[next].before == i; ++next)
+            vkCmdClearAttachments(cmd_, clears[next].count, clears[next].attachments, uint32_t(clears[next].rects.size()), clears[next].rects.data());
+        if (i < draws.size()) record_draw(draws[i]);
+    }
+}
+
+// The held pass ends: how it leaves its depth is known now (left_), and it is recorded.
+void VulkanRenderer::release_pass(EndWhy why) {
+    hold_.on = false;
+    std::vector<DrawRecord> draws = std::move(deferred_);
+    deferred_.clear();
+    bool depth = false, stencil = false;  // written
+    for (DrawRecord& r : draws) {
+        if (r.build) r.pipeline = take_build(r.build), r.build.reset();
+        depth = depth || (r.depth_test && r.depth_write);
+        stencil = stencil || (r.stencil_test && r.stencil_write);
+    }
+    for (const HeldClear& c : hold_.clears)
+        for (uint32_t i = 0; i < c.count; ++i) {
+            depth = depth || (c.attachments[i].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT);
+            stencil = stencil || (c.attachments[i].aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT);
+        }
+    const PendingClear& clear = hold_.clear;
+    const bool keep = why == EndWhy::Present && cleared_next_ >= kGuessAfter && clear.color && clear.depth && clear.stencil && !hold_.samples_target;
+    const auto leaves = [&](bool cleared, bool written) { return cleared && !written ? Left::Even : keep ? Left::Kept : Left::Stored; };
+    left_.depth = leaves(clear.depth, depth), left_.stencil = leaves(clear.stencil, stencil);
+    left_.depth_value = clear.depth_value, left_.stencil_value = clear.stencil_value;
+    const auto store = [](Left l) { return l == Left::Stored ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; };
+    open_pass(target(), &depth_, clear, store(left_.depth), store(left_.stencil));
+    counts_.depth_left += left_.depth != Left::Stored;
+    record_held(draws, hold_.clears);
+    if (left_.depth == Left::Kept || left_.stencil == Left::Kept) {
+        kept_.on = true, kept_.color = back_, kept_.slot = slot_, kept_.submission = submissions_, kept_.ring = ring_, kept_.clear = clear;
+        std::swap(kept_.draws, draws), std::swap(kept_.clears, hold_.clears), std::swap(kept_.textures, hold_.textures);
+    }
+    draws.clear();
+    deferred_ = std::move(draws);  // its storage, for the next
+}
+
+// Textures, sets and arena vertices given back since the kept draws were
+// recorded, which may read them: they go with the submission being recorded
+// instead of the slot's own.
+void VulkanRenderer::hold_given_back(uint32_t i) {
+    if ((i + slot_count_ - kept_.slot) % slot_count_ > (slot_ + slot_count_ - kept_.slot) % slot_count_) return;
+    Slot& sl = slots_[i];
+    released_sets_.insert(released_sets_.end(), sl.released.begin(), sl.released.end());
+    dead_textures_.insert(dead_textures_.end(), sl.dead.begin(), sl.dead.end());
+    arena_freed_.insert(arena_freed_.end(), sl.arena_freed.begin(), sl.arena_freed.end());
+    sl.released.clear(), sl.dead.clear(), sl.arena_freed.clear();
+}
+
+// What memory doesn't hold of the device's depth buffer is made there, outside any pass, before something reads it.
+void VulkanRenderer::restore_depth() {
+    if (std::exchange(left_.presented, false)) cleared_next_ = std::min(cleared_next_, 0);  // (read, not cleared)
+    const auto was = left_;
+    left_.depth = left_.stencil = Left::Stored;  // (first: the transitions below ask)
+    if (was.depth == Left::Stored && was.stencil == Left::Stored) return;
+    record();
+    ++counts_.depth_restored;
+    if (!std::exchange(kept_.on, false)) {
+        transition(depth_, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depth.imageView = depth_.view, depth.imageLayout = depth_.layout;
+        depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depth.clearValue.depthStencil = {was.depth_value, was.stencil_value};
+        VkRenderingAttachmentInfo stencil = depth;
+        depth.loadOp = was.depth == Left::Even ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        stencil.loadOp = was.stencil == Left::Even ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        VkRenderingInfo info{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        info.renderArea = {{0, 0}, {depth_.width, depth_.height}};
+        info.layerCount = 1, info.pDepthAttachment = &depth, info.pStencilAttachment = &stencil;
+        vkCmdBeginRendering(cmd_, &info);
+        vkCmdEndRendering(cmd_);
+        return;
+    }
+    cleared_next_ = kWrongGuess;
+    for (uint32_t i = 0; i < slot_count_; ++i) hold_given_back(i);  // (this submission reads them now)
+    Target& color = color_[kept_.color];
+    const VkImageLayout before = color.layout;
+    transition(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    transition(depth_, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    const auto test = std::exchange(active_visibility_, nullptr);  // (a test open by now doesn't count them)
+    open_pass(color, &depth_, kept_.clear);
+    active_visibility_ = test;
+    std::swap(ring_, kept_.ring);
+    drawn_.valid = false;
+    record_held(kept_.draws, kept_.clears);
+    std::swap(ring_, kept_.ring);
+    drawn_.valid = false;
+    vkCmdEndRendering(cmd_);
+    pass_open_ = false;
+    if (stats_.on) stats_.stored += stats_.pass_color + stats_.pass_depth, stats_.depth_stored += stats_.pass_depth;
+    kept_.draws.clear();
+    if (before == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || before == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) transition(color, before);
 }
 
 bool VulkanRenderer::begin_visibility_test() {
@@ -2341,11 +2533,11 @@ void VulkanRenderer::print_stats() {
     qilin::log_error("qilin: gpu stats, %llu frames: %.2f passes a frame (%.2f into textures; colour %.2f loaded, %.2f cleared; "
                  "depth %.2f loaded, %.2f cleared); %.2f MB loaded, %.2f MB stored a frame (%.2f MB of it depth); "
                  "%.2f clears inside passes, %.2f texture uploads (%.1f KB) a frame; gamma ramps %llu (%llu the identity); "
-                 "depth stored and never read %.2f MB a frame\n",
+                 "depth stored and never read %.2f MB a frame, not stored in %llu passes, made again after %llu\n",
                  (unsigned long long)s.frames, s.passes / f, s.target_passes / f, s.color_loads / f, s.color_clears / f, s.depth_loads / f,
                  s.depth_clears / f, s.loaded / f / 1e6, s.stored / f / 1e6, s.depth_stored / f / 1e6, s.clear_attachments / f, s.uploads / f,
                  s.upload_bytes / f / 1e3, (unsigned long long)s.gamma_sets, (unsigned long long)s.gamma_identity,
-                 s.depth_stored_unread / f / 1e6);
+                 s.depth_stored_unread / f / 1e6, (unsigned long long)counts_.depth_left, (unsigned long long)counts_.depth_restored);
     if (times_)
         qilin::log_error("qilin: gpu stats: the GPU busy %.2f ms a frame, the present pass (SMAA, FSR, scaling, the menu) %.2f ms of it\n",
                      s.gpu_ms / f, s.present_ms / f);
@@ -2366,7 +2558,7 @@ void VulkanRenderer::print_stats() {
 }
 
 void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, const float rgba[4], float depth, uint32_t stencil) {
-    flush_deferred();
+    if (!hold_.on) flush_deferred();
     if (!target_has_depth()) flags &= ~uint32_t(kClearDepth | kClearStencil);
     if (!(flags & (kClearColor | kClearDepth | kClearStencil))) return;
     const uint32_t tw = target().width, th = target().height, sx = target().sx, sy = target().sy;
@@ -2390,10 +2582,12 @@ void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, co
     VkClearColorValue color{};
     for (int k = 0; k < 4; ++k) color.float32[k] = rgba[k];
 
-    if (whole && !pass_open_) {  // becomes the load operation of the pass that follows
-        if (flags & kClearColor) pending_.color = true, pending_.color_value = color;
-        if (flags & kClearDepth) pending_.depth = true, pending_.depth_value = depth;
-        if (flags & kClearStencil) pending_.stencil = true, pending_.stencil_value = stencil;
+    const bool begins = hold_.on && deferred_.empty() && hold_.clears.empty();  // (a held pass with nothing in it yet)
+    if (whole && (!pass_open_ || begins)) {  // becomes the load operation of the pass that follows
+        PendingClear& to = begins ? hold_.clear : pending_;
+        if (flags & kClearColor) to.color = true, to.color_value = color;
+        if (flags & kClearDepth) to.depth = true, to.depth_value = depth;
+        if (flags & kClearStencil) to.stencil = true, to.stencil_value = stencil;
         return;
     }
     begin_pass();
@@ -2412,13 +2606,16 @@ void VulkanRenderer::clear(const Rect* rects, uint32_t count, uint32_t flags, co
         attachments[n].aspectMask = aspect;
         attachments[n++].clearValue.depthStencil = {depth, stencil};
     }
-    vkCmdClearAttachments(cmd_, n, attachments, uint32_t(clipped.size()), clipped.data());
+    if (hold_.on) hold_.clears.push_back({deferred_.size(), n, {attachments[0], attachments[1]}, std::move(clipped)});
+    else vkCmdClearAttachments(cmd_, n, attachments, uint32_t(clipped.size()), clipped.data());
     stats_.clear_attachments += stats_.on;
 }
 
 void VulkanRenderer::submit(VkSemaphore wait, VkSemaphore signal) {
     flush_deferred();  // (end_pass has recorded them already)
     if (!recording_) return;
+    // The kept draws' ring and vertices are there until their slot records again: next.
+    if (kept_.on && kept_.submission != submissions_ && (slot_ + 1) % slot_count_ == kept_.slot) restore_depth();
     if (times_ && slots_[slot_].timed) vkCmdWriteTimestamp2(cmd_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, times_, slot_ * 4 + 1);
     check(vkEndCommandBuffer(cmd_), "vkEndCommandBuffer");
     recording_ = false;
@@ -5228,6 +5425,7 @@ void VulkanRenderer::retire(uint32_t i) {
         sl.pending = false;
         vkResetDescriptorPool(device_, sl.pool, 0);
     }
+    if (kept_.on) hold_given_back(i);
     free_texture_sets_.insert(free_texture_sets_.end(), sl.released.begin(), sl.released.end());
     sl.released.clear();
     acquire_free_.insert(acquire_free_.end(), sl.acquire_waited.begin(), sl.acquire_waited.end());
@@ -6272,6 +6470,8 @@ bool VulkanRenderer::update_texture(uint32_t id, const TextureData& t) {
     const Texture& x = it->second;
     if (x.width != t.width || x.height != t.height || x.depth != t.depth || x.levels != t.levels || x.faces != t.faces || x.blocks != t.blocks)
         return false;
+    // (The kept draws may be drawn again: with the texels they had.)
+    if (kept_.on && std::ranges::find(kept_.textures, id) != kept_.textures.end()) end_pass(EndWhy::Upload), restore_depth();
     if (x.packing == Packing::Rgba) {  // takes any texels
         return upload_texels(x.image, t, false, t.rgba, 4);  // (false, no memory for the upload: made again, smaller)
     }
@@ -6550,6 +6750,7 @@ bool VulkanRenderer::rescale(uint32_t x, uint32_t y, bool must) {
         return true;
     }
     end_pass(EndWhy::Scale);
+    restore_depth();  // (while its images are there: they stay if the new size is refused)
     submit();
     wait_idle();
     // Every new image before anything changes, so that one there's no memory
@@ -6994,6 +7195,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         return t.view;
     };
     VkImageView views[kSamplers] = {};
+    bool samples_target = false;
     for (uint32_t i = 0; i < kSamplers; ++i) {
         if (!c.textures[i]) continue;
         if (c.textures[i] == DrawCmd::kBackBufferTexture) {
@@ -7001,7 +7203,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
                 qilin::log_error("qilin: renderer: a draw needs a snapshot of the back buffer\n");
                 give_up();
             }
-            views[i] = sample_target(color_[back_]);
+            views[i] = sample_target(color_[back_]), samples_target = true;
             continue;
         }
         ViewSlot& known = texture_views_[c.textures[i] & 255];
@@ -7018,7 +7220,7 @@ void VulkanRenderer::draw(const DrawCmd& c) {
             qilin::log_error("qilin: renderer: a draw samples the texture it draws into\n");
             give_up();
         }
-        views[i] = sample_target(rt->second);
+        views[i] = sample_target(rt->second), samples_target = true;
     }
     std::shared_ptr<Build> pending;
     const VkPipeline pl = pipeline(c, &pending);
@@ -7179,7 +7381,12 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         m.before = before, m.program = c.vs_program, m.vs_key = c.vs_key, m.constant_inputs = c.constant_inputs & c.inputs;
         m.submission = submissions_;
     }
-    if (r.build || !deferred_.empty()) deferred_.push_back(std::move(r));
+    if (hold_.on) {
+        hold_.samples_target = hold_.samples_target || samples_target;
+        for (const uint32_t id : c.textures)
+            if (id && (hold_.textures.empty() || hold_.textures.back() != id)) hold_.textures.push_back(id);
+    }
+    if (hold_.on || r.build || !deferred_.empty()) deferred_.push_back(std::move(r));
     else record_draw(r);
 }
 

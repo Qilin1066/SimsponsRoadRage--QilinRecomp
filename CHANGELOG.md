@@ -4,10 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
-### Added
-
 - Android: the app speaks German, French, Spanish and Italian as well as English: your phone's language, or the one chosen for the app in Android's settings.
 
+- Phones and tablets: less traffic to memory for each picture. The depth of a finished picture, which the next one nearly always throws away, is no longer written out; where it is wanted after all it is drawn again. The picture is the same.
 - Road Rage's opening and title screen run at 60 pictures a second again where they fell to 48, with far less work for the processor: the game's loading thread, waiting for something to load, kept a whole core busy and the game waiting.
 - Windows: less work for the processor before each picture. The game watched the clock for the last 2 thousandths of a second, an eighth of the time at 60 pictures a second; now only for as long as this computer needs to be on time. (The original frame rate keeps the whole of it.)
 - Laptops and handhelds: while the game waits for its next picture the processor can rest. A clock woke it a thousand times a second.
