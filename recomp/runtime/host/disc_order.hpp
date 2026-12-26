@@ -42,8 +42,8 @@ public:
         }
         return names;
     }
-    // The files as the list has them, then those it doesn't by path.
-    static void arrange(std::vector<std::filesystem::path>& files, const std::filesystem::path& disc, const std::vector<std::string>& names) {
+    // The files as the list has them, then those it doesn't by path. Returns how many it has.
+    static size_t arrange(std::vector<std::filesystem::path>& files, const std::filesystem::path& disc, const std::vector<std::string>& names) {
         std::map<std::string_view, size_t> place;
         for (const std::string& n : names) place.emplace(n, place.size());
         std::vector<std::pair<size_t, std::filesystem::path>> placed;
@@ -54,6 +54,7 @@ public:
         }
         std::ranges::sort(placed);
         for (size_t k = 0; k < files.size(); ++k) files[k] = std::move(placed[k].second);
+        return size_t(std::ranges::count_if(placed, [&](const auto& p) { return p.first < place.size(); }));
     }
 
     // The list of this run's: empty for none.

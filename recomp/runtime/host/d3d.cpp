@@ -50,6 +50,7 @@
 #include <utility>
 #include <vector>
 
+#include "start_steps.hpp"
 #include "audio_out.hpp"
 #include "capture.hpp"
 #include "hud_placement.hpp"
@@ -1125,6 +1126,15 @@ void stop_run(const Device& d) {
 // ---------------------------------------------------------------- frames out
 void deliver_frame(Device& d) {
     const uint64_t n = ++d.frames_shown;
+    if (qilin::start_steps()) {  // (each picture read back until one isn't black: this start is that much slower)
+        static bool seen = false, presented = false;
+        if (!std::exchange(presented, true)) qilin::start_step("the first picture handed over");
+        if (!seen) {
+            const gfx::Image im = d.renderer->read_front_buffer();
+            for (size_t k = 0; !seen && k + 4 <= im.rgba.size(); k += 4) seen = im.rgba[k] > 16 || im.rgba[k + 1] > 16 || im.rgba[k + 2] > 16;
+            if (seen) qilin::start_step(strf("the first picture that isn't black, picture %llu", (unsigned long long)n).c_str());
+        }
+    }
     frame_shown();
     start_done();
     if (!d.config.window && quit_asked()) {  // (with one, pump_window looks)
@@ -1401,7 +1411,9 @@ void create_device(rt::Context& c) {
         };
     }
     std::string error;
+    qilin::start_step("the game asks for its picture");
     d->renderer = gfx::Renderer::create(gc, &error);
+    qilin::start_step("the graphics card");
     if (!d->renderer) {
         std::fflush(stdout);
         qilin::say_build_line(stderr);

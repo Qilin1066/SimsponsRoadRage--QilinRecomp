@@ -2362,11 +2362,13 @@ void warm_disc(fs::path disc, fs::path list, uint64_t limit) try {
         for (auto it = fs::recursive_directory_iterator(disc, fs::directory_options::skip_permission_denied, ec); !ec && it != fs::recursive_directory_iterator();
              it.increment(ec))
             if (it->is_regular_file(ec)) files.push_back(it->path());
-        DiscOrder::arrange(files, disc, DiscOrder::read(list));
+        const size_t known = DiscOrder::arrange(files, disc, DiscOrder::read(list));
+        const char* const trace = std::getenv("QILIN_TRACE_FILES");  // (each file as it is read)
         size_t read = 0;
         for (const fs::path& f : files) {
             if (total >= limit) break;
             ++read;
+            if (trace && *trace == '1') std::fprintf(stderr, "qilin: read ahead: %s\n", DiscOrder::name(f, disc).c_str());
             std::ifstream in(f, std::ios::binary);
             while (total < limit) {
                 stand_aside();
@@ -2375,8 +2377,8 @@ void warm_disc(fs::path disc, fs::path list, uint64_t limit) try {
             }
         }
         char line[160];  // (in one write, so that it doesn't end up inside another thread's line)
-        const int n = std::snprintf(line, sizeof line, "qilin: %zu of the disc's %zu files (%.0f MB) read into the system's memory in %.1f s\n",
-                                    read, files.size(), double(total) / 1e6, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        const int n = std::snprintf(line, sizeof line, "qilin: %zu of the disc's %zu files (%.0f MB), %zu in the order earlier runs opened them, read into the system's memory in %.1f s\n",
+                                    read, files.size(), double(total) / 1e6, std::min(known, read), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         std::fwrite(line, 1, std::min(size_t(n), sizeof line - 1), stderr);
         } catch (const std::exception&) {}
     }).detach();

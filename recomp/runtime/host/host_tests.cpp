@@ -615,7 +615,7 @@ int main(int argc, char** argv) {
         const Names names = host::DiscOrder::read(list);
         CHECK((names == Names{"intro", "menu.rcf", "levels/l2.rcf"}));
         std::vector<fs::path> files{disc / "z", disc / "MENU.rcf", disc / "b", disc / "Levels" / "L2.rcf"};
-        host::DiscOrder::arrange(files, disc, names);
+        CHECK(host::DiscOrder::arrange(files, disc, names) == 2);  // (as many as the list has)
         CHECK((files == std::vector<fs::path>{disc / "MENU.rcf", disc / "Levels" / "L2.rcf", disc / "b", disc / "z"}));
         fs::remove_all(root, ec);
     }
