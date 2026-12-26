@@ -687,6 +687,188 @@ void kept_on_the_card(bool threaded) {
     else std::puts("the kept vertices are in the graphics card's own memory already: no copies to check");
 }
 
+// The depth buffer left out of memory where the next frame clears it
+// (renderer.cpp, left_): the same pictures as with every pass's stored, also
+// where a frame reads it after all, with each thing in between that the
+// draws kept for it could miss.
+void depth_left_out(bool threaded) {
+    const auto set = [](const char* name, const char* value) {
+#if defined(_WIN32)
+        _putenv_s(name, value);
+#else
+        if (*value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    };
+    enum Between : uint32_t { Nothing, Uploaded, Destroyed, Freed, Submitted, Copied, Written, OtherSize, Scaled, Shown, Unbound, DepthOnly, StencilOnly, Counted, Cases };
+    uint64_t left = 0, restored = 0;
+    const auto pictures = [&](bool stored, const char* slots) {
+        std::vector<gfx::Image> seen;
+        std::vector<uint64_t> counted;
+        gfx::Config cfg;
+        cfg.validation = true;
+        std::string error;
+        const char* const before = std::getenv("QILIN_GPU_SLOTS");
+        const std::string slots_before = before ? before : "";
+        set("QILIN_DEPTH_STORE", stored ? "1" : ""), set("QILIN_GPU_SLOTS", slots);
+        auto r = gfx::Renderer::create(cfg, &error);
+        set("QILIN_DEPTH_STORE", ""), set("QILIN_GPU_SLOTS", slots_before.c_str());
+        CHECK(r != nullptr);
+        if (!r) return std::pair{seen, counted};
+        if (threaded) r = gfx::make_threaded(std::move(r));
+        gfx::vsh::Program program;
+        for (const auto& [input, output] : {std::pair{0u, gfx::vsh::kPos}, {3u, gfx::vsh::kD0}, {9u, gfx::vsh::kT0}}) {
+            gfx::vsh::Instruction mov{};
+            mov.mac = gfx::vsh::Mac::Mov, mov.a.kind = gfx::vsh::Src::Input, mov.a.index = uint8_t(input);
+            mov.out_mask = 0xF, mov.out_address = uint8_t(output);
+            program.code.push_back(mov);
+        }
+        program.code.back().final = true;
+        constexpr uint32_t inputs = 1u | 1u << 3 | 1u << 9;
+        const auto vs = gfx::nv2a::vertex_program(program, inputs);
+        gfx::nv2a::CombinerSetup diffuse{}, textured{};
+        diffuse.combiner_count = 1, diffuse.final_abcd = 4, diffuse.final_efgh = 0x1400;
+        textured.texture_modes = 1, textured.texture_dims[0] = 2, textured.final_abcd = 8, textured.final_efgh = 0x1800;
+        const auto plain = gfx::nv2a::combiners(diffuse), sampled = gfx::nv2a::combiners(textured);
+        std::vector<float> vsu(gfx::nv2a::kVsUniformVec4s * 4, 0), fsu(gfx::nv2a::kFsUniformVec4s * 4, 0);
+        vsu[gfx::nv2a::kVsPixels * 4] = vsu[gfx::nv2a::kVsPixels * 4 + 1] = 1;
+        vsu[gfx::nv2a::kVsScreen * 4] = 2.0f / float(cfg.width), vsu[gfx::nv2a::kVsScreen * 4 + 1] = 2.0f / float(cfg.height);
+        vsu[gfx::nv2a::kVsScreen * 4 + 2] = 1;
+        for (int i = 0; i < 4; ++i) fsu[gfx::nv2a::kFsTexScale * 4 + i] = 1;
+        uint32_t seed = 7;
+        const auto random = [&](uint32_t below) { return (seed = seed * 1664525 + 1013904223) / 65536 % below; };
+        const float w = float(cfg.width), h = float(cfg.height);
+        gfx::TextureData t;
+        t.width = t.height = 2;
+        const auto texels = [&] {
+            t.rgba.clear();
+            for (int i = 0; i < 16; ++i) t.rgba.push_back(uint8_t(i % 4 == 3 ? 255 : random(256)));
+        };
+        texels();
+        uint32_t texture = r->create_texture(t);
+        // Triangles at depths of their own: indexed, with vertices of their own or from the arena.
+        uint32_t run = 0;
+        const auto fill = [&] {
+            CHECK(r->arena_alloc(3, &run));
+            for (uint32_t v = 0; v < 3; ++v) {
+                const float at[4] = {v == 1 ? w : float(random(cfg.width / 3)), v == 2 ? h : 0, float(random(100)) / 100, 1}, white[4] = {1, 1, .5f, 1};
+                std::copy_n(at, 4, r->arena_attribute(0, run) + 4 * v), std::copy_n(white, 4, r->arena_attribute(3, run) + 4 * v);
+            }
+        };
+        fill();
+        const auto draws = [&](uint32_t count, bool stencil) {
+            for (uint32_t k = 0; k < count; ++k) {
+                float at[3][4], colour[3][4];
+                const float uv[4] = {float(random(2)) / 2 + .25f, float(random(2)) / 2 + .25f, 0, 1};
+                for (int v = 0; v < 3; ++v) {
+                    const float a[4] = {float(random(cfg.width)), float(random(cfg.height)), float(random(1000)) / 1000, 1};
+                    const float in[4] = {float(random(256)) / 255, float(random(256)) / 255, float(random(256)) / 255, 1};
+                    std::copy_n(a, 4, at[v]), std::copy_n(in, 4, colour[v]);
+                }
+                const uint32_t order[3] = {0, 2, 1};
+                gfx::DrawCmd d;
+                d.vs_key = 30000, d.vs_code = &vs, d.inputs = inputs, d.constant_inputs = 1u << 9, d.vertex_count = 3;
+                d.fs_key = k % 3 ? 30001 : 30002, d.fs_code = k % 3 ? &plain : &sampled;
+                if (k % 3 == 0) d.textures[0] = texture;
+                d.attributes[9] = uv, d.attributes[0] = &at[0][0], d.attributes[3] = &colour[0][0];
+                if (k % 5 == 2) d.arena[0] = d.arena[3] = run;
+                else if (k % 2) d.indices = order, d.index_count = 3;
+                d.vs_uniforms = vsu.data(), d.fs_uniforms = fsu.data(), d.scissor = {0, 0, cfg.width, cfg.height};
+                d.depth_test = true, d.depth_write = k % 4 != 3, d.depth_compare = gfx::Compare::LessEqual;
+                d.stencil_test = stencil, d.stencil_ref = uint8_t(k), d.stencil_pass = gfx::StencilOp::IncrementClamp;
+                d.stencil_compare = k % 4 ? gfx::Compare::Always : gfx::Compare::NotEqual;
+                r->draw(d);
+            }
+        };
+        const float blue[4] = {0, 0, .3f, 1};
+        // Work of other submissions: their slots' rings and vertices written, and textures and arena vertices made anew.
+        const uint32_t aside = r->create_render_target(16, 16);
+        const auto elsewhere = [&](int times) {
+            for (int i = 0; i < times; ++i) {
+                r->set_render_target(aside, 0);
+                draws(5, false);
+                seen.push_back(r->read_render_target(aside));
+                texels(), r->destroy_texture(texture), texture = r->create_texture(t);
+                r->arena_free(run, 3), fill();
+            }
+            r->set_render_target(0, gfx::Renderer::kDeviceDepth);
+        };
+        for (uint32_t round = 0; round < 2 * Cases; ++round) {
+            const bool stencil = round & 1;
+            // (Long enough that the guess is made again after the last round's was wrong.)
+            for (uint32_t frame = 0; frame < 132; ++frame) {
+                r->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth | gfx::kClearStencil, blue, 1, 3);
+                draws(3, stencil);
+                const gfx::Rect part{5, 5, 20, 20};
+                if (frame % 3 == 0) r->clear(&part, 1, gfx::kClearDepth, blue, .4f, 0), draws(1, stencil);
+                if (frame == 131 && round / 2 == Destroyed) r->destroy_texture(texture), texels(), texture = r->create_texture(t);
+                if (frame == 131 && round / 2 == Freed) r->arena_free(run, 3), fill();
+                r->present(true);
+            }
+            switch (Between(round / 2)) {
+            case Uploaded: texels(); CHECK(r->update_texture(texture, t)); break;
+            case Destroyed: case Freed: elsewhere(1); break;
+            case Submitted: elsewhere(4); break;
+            case Copied: r->copy_back_to_front(); break;
+            case Written: {
+                gfx::Image im{cfg.width, cfg.height, {}};
+                im.rgba.assign(size_t(cfg.width) * cfg.height * 4, 90);
+                r->write_frame_buffer(r->front_index(), im);
+                break;
+            }
+            case OtherSize: {
+                const uint32_t small = r->create_render_target(16, 16);
+                r->set_render_target(small, gfx::Renderer::kDeviceDepth);
+                draws(4, stencil);
+                seen.push_back(r->read_render_target(small));
+                r->set_render_target(0, gfx::Renderer::kDeviceDepth), r->destroy_texture(small);
+                break;
+            }
+            case Scaled: r->set_resolution_scale(stencil ? 1 : 2, stencil ? 1 : 2); break;
+            case Shown: for (int i = 0; i < 3; ++i) r->present_again(); break;
+            case Unbound: r->set_render_target(0, 0), draws(2, false), r->set_render_target(0, gfx::Renderer::kDeviceDepth); break;
+            case DepthOnly: r->clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth, blue, 1, 0); break;
+            case StencilOnly: r->clear(nullptr, 0, gfx::kClearStencil, blue, 1, 1); break;
+            default: break;
+            }
+            // Drawn against the depth and the stencil the last frame left, and again against this one's.
+            const bool count = round / 2 == Counted && r->counts_visibility() && r->begin_visibility_test();
+            draws(6, true);
+            if (count) {
+                CHECK(r->end_visibility_test(round));
+                uint64_t samples = 0;
+                auto status = gfx::Renderer::VisibilityStatus::Pending;
+                while ((status = r->visibility_test_result(round, samples)) == gfx::Renderer::VisibilityStatus::Pending) std::this_thread::yield();
+                CHECK(status == gfx::Renderer::VisibilityStatus::Ready);
+                counted.push_back(samples);
+            }
+            seen.push_back(r->read_back_buffer()), seen.push_back(r->read_front_buffer());  // (the kept draws' picture too)
+            draws(4, true);
+            r->present(true);
+            seen.push_back(r->read_front_buffer());
+        }
+        CHECK(r->validation_errors() == 0);
+        const auto counts = r->counts();
+        if (stored) CHECK(counts.depth_left == 0 && counts.depth_restored == 0);
+        else left = counts.depth_left, restored = counts.depth_restored;
+        r->destroy_texture(texture), r->destroy_texture(aside);
+        return std::pair{seen, counted};
+    };
+    const auto with = pictures(true, "");
+    for (const char* slots : {"2", ""}) {  // (submissions on their way at once: the kept draws' slot records again sooner)
+        const auto without = pictures(false, slots);
+        CHECK(with.first.size() == without.first.size() && with.second == without.second);
+        for (size_t i = 0; i < std::min(with.first.size(), without.first.size()); ++i) {
+            const bool same = with.first[i].rgba == without.first[i].rgba;
+            CHECK(same);
+            if (!same) std::fprintf(stderr, "depth left out: picture %zu of %zu differs\n", i, with.first.size());
+        }
+        CHECK(left > 100 && restored >= Cases);
+    }
+    std::printf("depth left out of memory in %llu passes, made again after %llu: the same pictures as with all stored\n",
+                static_cast<unsigned long long>(left), static_cast<unsigned long long>(restored));
+}
+
 // Synthetic readback regressions: lighting, transparent effects, temporary
 // depth attachments, texture detail and submission rollover, without a disc.
 void graphics_regressions(gfx::Renderer& r, const gfx::Config& cfg) {
@@ -1204,7 +1386,16 @@ void lost_device(gfx::Renderer& r, const gfx::Config& cfg) {
     gfx::Picture picture = r.picture();
     picture.brightness = 0.75f;
     r.set_picture(picture);
+    // Frames that begin with everything cleared: the last one's draws are kept for its depth, and wanted as the device goes.
+    gfx::DrawCmd deep = triangle.d;
+    deep.depth_test = deep.depth_write = true;
+    for (int k = 0; k < 12; ++k) {
+        r.clear(nullptr, 0, gfx::kClearColor | gfx::kClearDepth | gfx::kClearStencil, blue, 1, 0);
+        r.draw(deep);
+        r.present();
+    }
     r.flush();
+    r.draw(deep);
     vkQueueSubmit2 = [](VkQueue, uint32_t, const VkSubmitInfo2*, VkFence) -> VkResult { return VK_ERROR_DEVICE_LOST; };  // (volk's own again as a device is made)
     CHECK(!r.lost());
     r.clear(nullptr, 0, gfx::kClearColor, red, 1, 0);
@@ -3035,6 +3226,7 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
     r.reset();
     goes_on_with_less(threaded);
     kept_on_the_card(threaded);
+    depth_left_out(threaded);
 
     if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
     else std::printf("all renderer tests passed\n");
