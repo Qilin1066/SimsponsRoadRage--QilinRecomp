@@ -91,7 +91,7 @@ inline void interpolate8(const float* x, const float w[8], float s[2]) {
     __m128 sum = _mm_setzero_ps();
     for (int j = 0; j < 8; ++j)
         sum = _mm_add_ps(sum, _mm_mul_ps(_mm_set1_ps(w[j]), _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(x + 2 * j)))));
-    _mm_store_sd(reinterpret_cast<double*>(s), _mm_castps_pd(sum));
+    _mm_storel_pi(reinterpret_cast<__m64*>(s), sum);  // (not store_sd: floats written as a double, GCC took them for unset)
 #elif defined(QILIN_RESAMPLE_NEON)
     float32x2_t sum = vdup_n_f32(0.0f);
     for (int j = 0; j < 8; ++j) sum = vadd_f32(sum, vmul_n_f32(vld1_f32(x + 2 * j), w[j]));
