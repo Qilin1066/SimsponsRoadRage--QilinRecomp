@@ -1349,6 +1349,9 @@ int main(int argc, char** argv) {
             CloseHandle(scanner);
             CHECK(g.call("NtCreateFile", {handle, 0xC0100000, held_name, iosb, 0, 0x80, 0, 5, 0x60}) == 0xC0000022);  // made anew
             CHECK(!qilin::saves::unread_saves().take_note().empty());
+            qilin::saves::unread_saves().failed("saves/full.dat", "the disk is full");  // (the reason, on screen)
+            CHECK(qilin::saves::unread_saves().take_note().starts_with("full.dat couldn't be saved (the disk is full)."));
+            CHECK(qilin::saves::unread_saves().take_note().empty());
             CHECK(g.call("NtOpenFile", {handle, 0x00010000, held_name, iosb, 7, 0x40}) == 0);  // DELETE
             const uint32_t to_delete = g.u32(handle), set = g.alloc(4);
             g.ram[set] = 1;

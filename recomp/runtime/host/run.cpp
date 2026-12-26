@@ -659,6 +659,13 @@ int main(int argc, char** argv) {
     // A run the player looks at (not a test's or the shaders' preparation).
     const bool played = !headless && !shader_disk && !d3d.max_frames;
     if (played) host::begin_start(player_data);
+#if defined(__linux__) && !defined(__ANDROID__)
+    // Steam's game mode (gamescope) shows every window over the whole screen: a smaller one was drawn
+    // small and enlarged, blurred.
+    const char* const desktop = SDL_getenv("XDG_CURRENT_DESKTOP");
+    const char* const gamescope = SDL_getenv("GAMESCOPE_WAYLAND_DISPLAY");
+    fullscreen = fullscreen || (!headless && !shader_disk && ((desktop && std::string_view(desktop) == "gamescope") || (gamescope && *gamescope)));
+#endif
     if (!headless) gfx::load_driver_ahead();  // (while the game is read and the window made)
     host::log_computer();
     if (const auto* profile = runner_profile()) {

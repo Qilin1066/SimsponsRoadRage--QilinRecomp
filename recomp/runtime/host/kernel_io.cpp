@@ -254,6 +254,10 @@ std::vector<Device>& devices() {
     static std::vector<Device> d;
     return d;
 }
+// A save's failure on the screen too, with the reason (the saves are partition 1's, the console's E:).
+void save_failed(const Device& device, const fs::path& path, const std::string& why) {
+    if (device.partition == 1) saves::unread_saves().failed(path, why);
+}
 std::set<fs::path>& made_roots() {  // partition folders made this run (resolve)
     static std::set<fs::path> m;
     return m;
@@ -1226,6 +1230,7 @@ uint32_t create_file(const rt::Context& c, uint32_t phandle, uint32_t access, ui
         if (held && (granted_access & kFileReadData)) saves::unread_saves().add(r->host);
         else if (held) saves::unread_saves().not_written(r->host);
         note_failure(r->object, truncate || writable ? "opening for writing" : "opening", reason(why));
+        if (!held && (truncate || writable)) save_failed(*r->device, r->host, reason(why));
         return truncate || writable ? stream_failure(why, r->host, 0) : kAccessDenied;
     }
     Handle h{Handle::Kind::File};
@@ -1286,7 +1291,10 @@ void nt_close(rt::Context& c) {
             errno = 0;
             if (status == kSuccess && !file_io::flush(*h.file)) status = stream_failure(errno, h.host, 0);
             if (status != kSuccess) {
-                if (!h.write_error) note_failure(h.object, "writing", "its last bytes couldn't be written (a full disk?)");
+                if (!h.write_error) {
+                    note_failure(h.object, "writing", "its last bytes couldn't be written (a full disk?)");
+                    save_failed(*h.device, h.host, "is the disk full?");
+                }
                 h.file->close();
                 put_back_save(h);
             } else {
@@ -1543,6 +1551,7 @@ void transfer(rt::Context& c, bool write, const char* fn) {
                 const int why = errno;
                 h->write_error = status = stream_failure(why, h->host, len);
                 note_failure(h->object, "writing", status == kDiskFull ? "the disk is full" : reason(why));
+                save_failed(*h->device, h->host, status == kDiskFull ? "the disk is full" : reason(why));
             }
         }
     } else {
