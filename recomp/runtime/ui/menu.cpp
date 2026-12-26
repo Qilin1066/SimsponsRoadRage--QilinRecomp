@@ -1585,7 +1585,7 @@ void Menu::game_page() {
         dim("(from the next time you open the character select)");
     }
     ImGui::SeparatorText("Pause");
-    if (ImGui::Checkbox("Pause when I leave the window", &s_.auto_pause)) changed();
+    if (ImGui::Checkbox(touch_device_ ? "Pause when another app is in front" : "Pause when I leave the window", &s_.auto_pause)) changed();
     dim_beside("(or controller 1 is unplugged: this menu opens)");
     if (!touch_device_ && ImGui::Checkbox("Pause when the computer sleeps", &s_.pause_asleep)) changed();
     ImGui::SeparatorText("Sound and language");

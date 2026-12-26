@@ -5,7 +5,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 - A save that can't be written (a full drive, a folder that can't be written to) is told on the screen, with the reason and what to do.
-- Phones and tablets: a new installation pauses the game when a call or another app comes over it. The setting is in the menu, as before.
+- Phones and tablets: on a new installation the settings menu opens, with the game paused, when another app comes to the front (a call's screen, the notifications). "Pause when another app is in front" in the menu turns this on or off.
 - Steam Deck: in game mode the game starts full screen. Its small window was enlarged and blurred.
 - Sound: on a Bluetooth headset whose microphone is in use, and other devices of a low sample rate, music and voices no longer have a harsh hiss or ringing over them. Every other device sounds exactly as before.
 - The earlier saves in the menu (About, "At the next start"): after your computer's clock was set back, the newest copy is the first in the list, and each choice gives back the state it stands for.

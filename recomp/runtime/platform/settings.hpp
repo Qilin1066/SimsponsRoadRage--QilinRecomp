@@ -142,7 +142,7 @@ struct Settings {
     // The game pauses by itself, under the settings menu, when the window
     // loses the focus or controller 1 is unplugged.
 #if defined(__ANDROID__) || defined(QILIN_IOS)
-    bool auto_pause = true;      // the settings menu opens while another app has the focus (split screen, a call)
+    bool auto_pause = true;      // the settings menu opens while another app has the focus (split screen, the notifications, a call's screen)
 #else
     bool auto_pause = false;
 #endif
