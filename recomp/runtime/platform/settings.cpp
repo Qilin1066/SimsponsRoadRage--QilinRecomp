@@ -488,6 +488,8 @@ std::string settings_text(const Settings& s) {
          "performance_overlay = " << on(s.performance_overlay) << "\n"
          "# The settings menu's size, 75-200 percent (as far as the window has room).\n"
          "menu_size = " << s.menu_size << "\n"
+         "# The settings menu's own language: system, english, german, french, spanish or italian.\n"
+         "menu_language = " << (s.menu_language >= 1 && s.menu_language <= std::size(kMenuLanguages) ? kMenuLanguages[s.menu_language - 1] : "system") << "\n"
          "# Texture filtering: 1 (the console's), 2, 4, 8 or 16.\n"
          "anisotropy = " << s.anisotropy << "\n"
          "# texture_packs: PNG files named <width>x<height>_<hash>.png in\n"
@@ -727,6 +729,11 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
             } else if (key == "frame_rate_limit") ok = number(Settings::kLeastFrameRate, Settings::kMostFrameRate, &s.frame_rate_limit);
             else if (key == "match_refresh") ok = flag(&s.match_refresh);
             else if (key == "menu_size") ok = number(75, 200, &s.menu_size);
+            else if (key == "menu_language") {
+                const auto at = std::ranges::find(kMenuLanguages, std::string_view(lv), [](const char* name) { return std::string_view(name); });
+                ok = lv == "system" || at != std::end(kMenuLanguages);
+                if (ok) s.menu_language = lv == "system" ? 0 : uint32_t(at - std::begin(kMenuLanguages)) + 1;
+            }
             else if (key == "low_latency") ok = flag(&s.low_latency);
             else if (key == "performance_overlay") ok = flag(&s.performance_overlay);
             else if (key == "graphics_card") {

@@ -493,6 +493,23 @@ add_test(NAME qilin_touch_menu COMMAND qilin_menu_preview --data-dir ${CMAKE_BIN
 set_tests_properties(qilin_touch_menu PROPERTIES PASS_REGULAR_EXPRESSION "controls on the screen: always.*the menu is shut")
 set_tests_properties(qilin_menu_preview qilin_menu_preview_list qilin_touch_controls qilin_touch_menu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 # The menu's logic without a window: the controller shortcut and the frame-time figures (header-only).
+# The settings menu in its languages: every text has its phrase (menu_text.hpp), and every page fits a
+# computer's window and, drawn as a phone or tablet has it, theirs. No window and no graphics card.
+if(NOT QILIN_IOS AND NOT ANDROID)
+    add_executable(qilin_menu_text_test recomp/runtime/ui/menu_text_test.cpp)
+    target_include_directories(qilin_menu_text_test PRIVATE recomp/runtime/ui)
+    target_link_libraries(qilin_menu_text_test PRIVATE qilin_imgui qilin_warnings)
+    add_test(NAME qilin_menu_text_test COMMAND qilin_menu_text_test ${CMAKE_CURRENT_SOURCE_DIR}/recomp/runtime/ui ${CMAKE_CURRENT_SOURCE_DIR}/recomp/runtime)
+    foreach(test qilin_menu_layout_test qilin_menu_layout_phone_test)
+        add_executable(${test} recomp/runtime/ui/menu_layout_test.cpp)
+        target_include_directories(${test} PRIVATE recomp/runtime)
+        target_compile_definitions(${test} PRIVATE QILIN_VERSION="${PROJECT_VERSION}")
+        target_link_libraries(${test} PRIVATE qilin_gfx qilin_platform qilin_imgui qilin_warnings)
+        add_test(NAME ${test} COMMAND ${test})
+    endforeach()
+    target_compile_definitions(qilin_menu_layout_phone_test PRIVATE QILIN_MENU_HANDHELD=1)
+    set_tests_properties(qilin_menu_text_test qilin_menu_layout_test qilin_menu_layout_phone_test PROPERTIES TIMEOUT 60)
+endif()
 add_executable(qilin_ui_logic_tests recomp/runtime/ui/ui_logic_tests.cpp)
 target_include_directories(qilin_ui_logic_tests PRIVATE recomp/runtime/ui recomp/runtime/platform)
 target_link_libraries(qilin_ui_logic_tests PRIVATE qilin_warnings)

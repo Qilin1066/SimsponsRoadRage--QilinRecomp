@@ -50,6 +50,9 @@ constexpr PadMap default_pad_map() {
 // capture), F11 (full screen).
 bool key_reserved(const std::string& sdl_key_name);
 
+// menu_language's names in the settings file (ui/menu_text.hpp's languages).
+inline constexpr const char* kMenuLanguages[] = {"english", "german", "french", "spanish", "italian"};
+
 struct Settings {
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool first_start = false;          // this run created roadrage.ini
@@ -100,6 +103,7 @@ struct Settings {
     // 1% and 0.1% lows, the worst frame and a graph of the last four seconds.
     bool performance_overlay = false;
     uint32_t menu_size = 100;          // the settings menu's text and all, 75-200 percent (as far as the window has room)
+    uint32_t menu_language = 0;        // the settings menu's own words: 0 the system's language, else 1 + its place in kMenuLanguages
     // The graphics card that draws, by the name the settings menu lists it
     // under (gfx::Renderer::cards); empty: the best one. From the next start.
     std::string graphics_card;
