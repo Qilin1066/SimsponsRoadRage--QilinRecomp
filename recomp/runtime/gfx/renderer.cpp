@@ -1157,11 +1157,6 @@ private:
         VkBuffer ring = VK_NULL_HANDLE;
         VkDeviceMemory ring_memory = VK_NULL_HANDLE;
         uint8_t* ring_mapped = nullptr;
-        // Uniforms again, in the GPU's own memory (make_near; null without), and set 0 over it.
-        VkBuffer near_buffer = VK_NULL_HANDLE;
-        VkDeviceMemory near_memory = VK_NULL_HANDLE;
-        uint8_t* near_mapped = nullptr;
-        VkDescriptorSet near_set = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
         std::vector<VkQueryPool> visibility_pools;
         std::vector<std::shared_ptr<VisibilityTest>> visibility_segments;
@@ -1227,16 +1222,8 @@ private:
     bool card_copies_ = false;  // copies wait in the slot's `uploads`, their barrier still to come (submit)
     VkBuffer card_vertices(uint32_t attribute, uint32_t at, uint32_t count);
     void make_card_plane(Plane& p);
-    // Uniforms in the GPU's own memory, if the CPU can write some of it: every
-    // draw's shaders read them several times (Slot::near).
-    bool near_on_ = false;
-    // QILIN_CARD_MEMORY=0: neither, everything the CPU writes stays in its own memory (to compare).
+    // QILIN_CARD_MEMORY=0: no copies, everything the CPU writes stays in its own memory (to compare).
     const bool card_memory_ = [] { const char* e = std::getenv("QILIN_CARD_MEMORY"); return !(e && *e == '0'); }();
-    VkDeviceSize near_used_ = 0;
-    uint8_t* uniforms_mapped_ = nullptr;  // where the blocks go now: the slot's `near`, or its ring
-    VkDeviceSize uniform_alloc(VkDeviceSize bytes, const void* data);
-    void make_near(Slot& slot);
-    VkDescriptorSet uniform_set_over(VkBuffer buffer);
     VkCommandBuffer uploads();
     uint32_t arena_vertices_ = 0;  // the arena's size, by the GPU's memory (create_draw_objects)
     std::map<uint32_t, uint32_t> arena_free_;  // first vertex → vertices, merged with neighbours
@@ -2061,8 +2048,6 @@ void VulkanRenderer::destroy() {
             if (sl.depth_unpack_memory) vkFreeMemory(device_, sl.depth_unpack_memory, nullptr);
             if (sl.ring) vkDestroyBuffer(device_, sl.ring, nullptr);
             if (sl.ring_memory) vkFreeMemory(device_, sl.ring_memory, nullptr);
-            if (sl.near_buffer) vkDestroyBuffer(device_, sl.near_buffer, nullptr);
-            if (sl.near_memory) vkFreeMemory(device_, sl.near_memory, nullptr);
             if (sl.pool) vkDestroyDescriptorPool(device_, sl.pool, nullptr);
             for (VkQueryPool pool : sl.visibility_pools) vkDestroyQueryPool(device_, pool, nullptr);
             if (sl.fence) vkDestroyFence(device_, sl.fence, nullptr);
@@ -2292,8 +2277,8 @@ void VulkanRenderer::print_stats() {
     if (times_)
         qilin::log_error("qilin: gpu stats: the GPU busy %.2f ms a frame, the present pass (SMAA, FSR, scaling, the menu) %.2f ms of it\n",
                      s.gpu_ms / f, s.present_ms / f);
-    qilin::log_error("qilin: gpu stats: %.1f KB of kept vertices drawn a frame, %.1f KB copied to the GPU's own memory; uniforms in %s\n", s.arena_drawn / f / 1e3,
-                 s.arena_copied / f / 1e3, slots_[0].near_mapped ? "the GPU's own memory" : "the ring");
+    qilin::log_error("qilin: gpu stats: %.1f KB of kept vertices drawn a frame, %.1f KB copied to the GPU's own memory\n", s.arena_drawn / f / 1e3,
+                 s.arena_copied / f / 1e3);
     if (fg_made_) qilin::log_error("qilin: gpu stats: frame generation has made %llu frames\n", (unsigned long long)fg_made_);
     static const char* const kWhy[] = {"other", "present", "show", "flush", "write", "read", "submission", "upload", "destroy",
                                        "copy", "scale", "create target", "pack depth", "set target", "sample target"};
@@ -4132,21 +4117,20 @@ bool VulkanRenderer::make_object_motion() {
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &push;
     if (vkCreatePipelineLayout(device_, &pl, nullptr, &motion_layout_) != VK_SUCCESS) return false;
-    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 * kSlots};
+    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * kSlots};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = 2 * kSlots;
+    dp.maxSets = kSlots;
     dp.poolSizeCount = 1;
     dp.pPoolSizes = &size;
     if (vkCreateDescriptorPool(device_, &dp, nullptr, &motion_pool_) != VK_SUCCESS) return false;
-    motion_sets_.assign(2 * kSlots, VK_NULL_HANDLE);  // over the slots' rings, then over their `near`
-    for (uint32_t i = 0; i < 2 * kSlots; ++i) {
-        const VkBuffer other = i < kSlots ? VK_NULL_HANDLE : slots_[i - kSlots].near_buffer;
+    motion_sets_.assign(kSlots, VK_NULL_HANDLE);
+    for (uint32_t i = 0; i < kSlots; ++i) {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = motion_pool_;
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &motion_set_layout_;
         if (vkAllocateDescriptorSets(device_, &ai, &motion_sets_[i]) != VK_SUCCESS) return false;
-        const VkDescriptorBufferInfo ub{i < kSlots ? slots_[i].ring : other ? other : slots_[i - kSlots].ring, 0, nv2a::kVsUniformVec4s * 16};
+        const VkDescriptorBufferInfo ub{slots_[i].ring, 0, nv2a::kVsUniformVec4s * 16};
         VkWriteDescriptorSet w[2]{};
         for (uint32_t k = 0; k < 2; ++k) {
             w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -4290,7 +4274,7 @@ void VulkanRenderer::draw_object_motion(Target& depth) {
         const DrawRecord& r = m.r;
         if (p != bound) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, p), bound = p;
         const uint32_t offsets[2] = {r.set_offsets[0], m.before};
-        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout_, 0, 1, &motion_sets_[slot_ + (r.uniform_set == slots_[slot_].uniform_set ? 0 : kSlots)], 2, offsets);
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout_, 0, 1, &motion_sets_[slot_], 2, offsets);
         const float half[2] = {r.viewport.width * 0.5f, r.viewport.height * 0.5f};
         vkCmdPushConstants(cmd_, motion_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof half, half);
         for (uint32_t bits = r.inputs; bits; bits &= bits - 1) {
@@ -4809,9 +4793,9 @@ void VulkanRenderer::create_draw_objects() {
         for (Slot& slot : slots_) check(vkCreateDescriptorPool(device_, &dp, nullptr, &slot.pool), "vkCreateDescriptorPool");
     }
     {
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 4 * kSlots};
+        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * kSlots};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets = 2 * kSlots;
+        dp.maxSets = kSlots;
         dp.poolSizeCount = 1;
         dp.pPoolSizes = &size;
         check(vkCreateDescriptorPool(device_, &dp, nullptr, &uniform_pool_), "vkCreateDescriptorPool");
@@ -4839,8 +4823,22 @@ void VulkanRenderer::create_draw_objects() {
         check(vkMapMemory(device_, slot.ring_memory, 0, ring_size_, 0, &mapped), "vkMapMemory");
         slot.ring_mapped = static_cast<uint8_t*>(mapped);
 
-        slot.uniform_set = uniform_set_over(slot.ring);
-        make_near(slot);
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = uniform_pool_;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &set_layout_;
+        check(vkAllocateDescriptorSets(device_, &ai, &slot.uniform_set), "vkAllocateDescriptorSets");
+        const VkDescriptorBufferInfo ub[2] = {{slot.ring, 0, nv2a::kVsUniformVec4s * 16}, {slot.ring, 0, nv2a::kFsUniformVec4s * 16}};
+        VkWriteDescriptorSet writes[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = slot.uniform_set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            writes[i].pBufferInfo = &ub[i];
+        }
+        vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
     }
     // (A GPU sharing the system's memory, the Raspberry Pi's, Apple's, keeps
     // the smallest: its device-local heap is the whole of that memory.)
@@ -4874,65 +4872,6 @@ void VulkanRenderer::create_draw_objects() {
         }
     }
     use_slot(0);
-}
-
-// Set 0 over a buffer: both blocks, by dynamic offsets.
-VkDescriptorSet VulkanRenderer::uniform_set_over(VkBuffer buffer) {
-    VkDescriptorSet set = VK_NULL_HANDLE;
-    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = uniform_pool_;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &set_layout_;
-    check(vkAllocateDescriptorSets(device_, &ai, &set), "vkAllocateDescriptorSets");
-    const VkDescriptorBufferInfo ub[2] = {{buffer, 0, nv2a::kVsUniformVec4s * 16}, {buffer, 0, nv2a::kFsUniformVec4s * 16}};
-    VkWriteDescriptorSet writes[2]{};
-    for (uint32_t i = 0; i < 2; ++i) {
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet = set;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
-        writes[i].pBufferInfo = &ub[i];
-    }
-    vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
-    return set;
-}
-
-// A slot's uniforms in the GPU's own memory where the CPU can write some of it
-// (a window of 256 MB or so without resizable BAR, of which they take little).
-// With none, or none left, they stay in the ring, as where the ring is in the
-// GPU's own already. Only written by the CPU, never read (it may be
-// write-combined) and never written by the GPU.
-constexpr VkDeviceSize kNearBytes = 8ull << 20;  // a slot's
-void VulkanRenderer::make_near(Slot& slot) {
-    if (!card_memory_) return;
-    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size = kNearBytes;
-    bi.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
-    bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(device_, &bi, nullptr, &slot.near_buffer) != VK_SUCCESS) return;
-    VkMemoryRequirements req{};
-    vkGetBufferMemoryRequirements(device_, slot.near_buffer, &req);
-    constexpr VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    constexpr VkMemoryPropertyFlags own = visible | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    alloc.allocationSize = req.size, alloc.memoryTypeIndex = UINT32_MAX;
-    // (Exactly these, or with the CPU's cache: not a vendor's special kinds, slower to read.)
-    if (!(memory_.memoryTypes[memory_type(req.memoryTypeBits, visible)].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
-        for (uint32_t i = 0; i < memory_.memoryTypeCount && alloc.memoryTypeIndex == UINT32_MAX; ++i)
-            if ((req.memoryTypeBits >> i & 1) && (memory_.memoryTypes[i].propertyFlags & ~VkMemoryPropertyFlags(VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) == own)
-                alloc.memoryTypeIndex = i;
-    void* mapped = nullptr;
-    if (alloc.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(device_, &alloc, nullptr, &slot.near_memory) == VK_SUCCESS &&
-        vkBindBufferMemory(device_, slot.near_buffer, slot.near_memory, 0) == VK_SUCCESS &&
-        vkMapMemory(device_, slot.near_memory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS) {
-        slot.near_mapped = static_cast<uint8_t*>(mapped);
-        slot.near_set = uniform_set_over(slot.near_buffer);
-        return;
-    }
-    vkDestroyBuffer(device_, slot.near_buffer, nullptr);
-    if (slot.near_memory) vkFreeMemory(device_, slot.near_memory, nullptr);
-    slot.near_buffer = VK_NULL_HANDLE, slot.near_memory = VK_NULL_HANDLE;
 }
 
 // What runs ahead of the submission being recorded: new textures' texels, and
@@ -5105,8 +5044,6 @@ void VulkanRenderer::use_slot(uint32_t i) {
     acquired_ = sl.acquired;
     ring_used_ = 0;
     slot_vertices_ = 0;
-    near_on_ = sl.near_mapped != nullptr, near_used_ = 0;
-    uniforms_mapped_ = near_on_ ? sl.near_mapped : ring_mapped_;
     for (UniformCopy& u : last_uniforms_) u.valid = false;
     for (ConstantCopy& k : last_constants_) k.valid = false;
 }
@@ -5320,10 +5257,10 @@ uint32_t VulkanRenderer::put_vertex_uniforms(const DrawCmd& c) {
     }
     // Only the vec4s read go in (a program reads a few dozen of the 194);
     // the shader never looks at the rest.
-    const uint32_t at = uint32_t(uniform_alloc(VkDeviceSize(n) * sizeof(float), nullptr));
+    const uint32_t at = uint32_t(ring_alloc(VkDeviceSize(n) * sizeof(float), uniform_align_, nullptr));
     u.data.resize(n);
     for (const auto& [first, count] : read.runs) {
-        std::memcpy(uniforms_mapped_ + at + first * 16, c.vs_uniforms + first * 4, count * 16);
+        std::memcpy(ring_mapped_ + at + first * 16, c.vs_uniforms + first * 4, count * 16);
         std::memcpy(u.data.data() + first * 4, c.vs_uniforms + first * 4, count * 16);
     }
     u.at = at, u.valid = true, u.held = read.mask, u.id = c.vs_uniforms_id;
@@ -5343,7 +5280,7 @@ uint32_t VulkanRenderer::put_uniforms(uint32_t block, const float* data, VkDevic
 uint32_t VulkanRenderer::store_uniforms(uint32_t block, const float* data, VkDeviceSize bytes) {
     UniformCopy& u = last_uniforms_[block];
     const size_t n = size_t(bytes / sizeof(float));
-    const uint32_t at = uint32_t(uniform_alloc(bytes, data));
+    const uint32_t at = uint32_t(ring_alloc(bytes, uniform_align_, data));
     // (ring_alloc may have started the ring over, forgetting both blocks: this one is valid from here.)
     u.data.resize(n);
     std::memcpy(u.data.data(), data, size_t(bytes));
@@ -5395,16 +5332,6 @@ VkDeviceSize VulkanRenderer::ring_alloc(VkDeviceSize bytes, VkDeviceSize align, 
     }
     if (data) std::memcpy(ring_mapped_ + at, data, size_t(bytes));
     ring_used_ = at + bytes;
-    return at;
-}
-
-// Space for a uniform block: in the slot's `near`, else in its ring (draw
-// chooses, so that a draw's blocks are in one place).
-VkDeviceSize VulkanRenderer::uniform_alloc(VkDeviceSize bytes, const void* data) {
-    if (!near_on_) return ring_alloc(bytes, uniform_align_, data);
-    const VkDeviceSize at = near_used_;
-    near_used_ = (at + bytes + uniform_align_ - 1) / uniform_align_ * uniform_align_;
-    if (data) std::memcpy(uniforms_mapped_ + at, data, size_t(bytes));
     return at;
 }
 
@@ -7020,10 +6947,6 @@ void VulkanRenderer::draw(const DrawCmd& c) {
         const VkDeviceSize need = VkDeviceSize(std::popcount(c.constant_inputs)) * 32 + (indexed ? VkDeviceSize(c.index_count) * 4 + 4 : 0) +
                                   3 * (nv2a::kVsUniformVec4s * 16 + uniform_align_);
         if (ring_used_ + need > ring_size_) ring_alloc(need, 16, nullptr), ring_used_ = 0;
-        if (near_on_ && near_used_ + 3 * (nv2a::kVsUniformVec4s * 16 + uniform_align_) > kNearBytes) {  // full: the rest in the ring
-            near_on_ = false, uniforms_mapped_ = ring_mapped_;
-            for (UniformCopy& u : last_uniforms_) u.valid = false;
-        }
     }
     // The vertices the draw brings (attributes neither in the arena nor
     // constant) get vertex indices of their own, before anything goes into
@@ -7110,16 +7033,16 @@ void VulkanRenderer::draw(const DrawCmd& c) {
                        target_has_depth() && topology_class(c.primitive) == uint8_t(Primitive::Triangles);
     uint32_t before = 0;
     if (moved) {
-        before = uint32_t(uniform_alloc(VkDeviceSize(nv2a::kVsUniformVec4s) * 16, nullptr));
+        before = uint32_t(ring_alloc(VkDeviceSize(nv2a::kVsUniformVec4s) * 16, uniform_align_, nullptr));
         for (const auto& [first, count] : constants_read(c).runs)
-            std::memcpy(uniforms_mapped_ + before + size_t(first) * 16, c.vs_uniforms_before + size_t(first) * 4, size_t(count) * 16);
+            std::memcpy(ring_mapped_ + before + size_t(first) * 16, c.vs_uniforms_before + size_t(first) * 4, size_t(count) * 16);
     }
     // (A ring flush above may have ended the pass: make sure it's open.)
     begin_pass();
 
     drawn_in_frame_ = true;
     r.pipeline = pl, r.build = std::move(pending);
-    r.uniform_set = near_on_ ? slots_[slot_].near_set : slots_[slot_].uniform_set, r.texture_set = set;
+    r.uniform_set = slots_[slot_].uniform_set, r.texture_set = set;
     r.set_offsets[0] = uniform_offsets[0], r.set_offsets[1] = uniform_offsets[1];
     const int32_t tw = int32_t(target().width), th = int32_t(target().height);
     r.viewport = {0, 0, float(tw), float(th), 0, 1};

@@ -549,12 +549,11 @@ void goes_on_with_less(bool threaded) {
     std::puts("short of memory and of image size: the picture goes on with less");
 }
 
-// Kept vertices are drawn from a copy in the graphics card's own memory, and
-// uniforms are written there: the same pictures, to the byte, as with both in
-// the computer's (QILIN_CARD_MEMORY=0), or with no memory for the copies. Runs
-// are drawn again for several frames, drawn in part first, given back and their
-// places taken by others while earlier frames are in flight; the uniforms
-// outgrow their room.
+// Kept vertices are drawn from a copy in the graphics card's own memory: the
+// same pictures, to the byte, as from the computer's (QILIN_CARD_MEMORY=0), or
+// with no memory for the copies. Runs are drawn again for several frames, drawn
+// in part first, given back and their places taken by others while earlier
+// frames are in flight.
 void kept_on_the_card(bool threaded) {
     enum class Card { Used, Off, Full };
     const auto use_card = [](bool on) {
@@ -682,7 +681,7 @@ void kept_on_the_card(bool threaded) {
         CHECK(here[i].rgba == there[i].rgba && here[i].rgba == full[i].rgba);
         CHECK(std::ranges::count_if(here[i].rgba, [](uint8_t v) { return v != 0 && v != 255; }) > 10000);  // (something is drawn)
     }
-    if (copies) std::printf("kept vertices and uniforms in the graphics card's own memory, %llu runs copied: the same pictures as without\n", static_cast<unsigned long long>(copies));
+    if (copies) std::printf("kept vertices in the graphics card's own memory, %llu runs copied: the same pictures as without\n", static_cast<unsigned long long>(copies));
     else std::puts("the kept vertices are in the graphics card's own memory already: no copies to check");
 }
 
