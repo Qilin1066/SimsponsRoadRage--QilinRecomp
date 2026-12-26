@@ -8,6 +8,7 @@
 #include <mutex>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <system_error>
 
 #if defined(_WIN32)
@@ -81,6 +82,8 @@ std::expected<fs::path, std::string> extraction_path(std::string_view path) {
             relative /= component;
         } catch (const std::system_error& e) {  // (filesystem_error is one; MSVC throws the plain one for bytes that aren't UTF-8)
             return std::unexpected("cannot convert a disc file name: " + e.code().message());
+        } catch (const std::runtime_error&) {  // (libc++, which the downloads have, throws this)
+            return std::unexpected("cannot convert a disc file name");
         }
         if (slash == std::string_view::npos) return relative;
         path.remove_prefix(slash + 1);
