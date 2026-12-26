@@ -114,6 +114,10 @@ private:
     std::atomic<bool> even_requested_{false};
     bool even_refresh_ = false;      // as pump() last applied it
     ::SDL_Window* window_ = nullptr;
+#if defined(__APPLE__) && !defined(QILIN_IOS)
+    void* metal_view_ = nullptr;  // SDL's, made with the window
+    bool vulkan_held_ = false;    // the Vulkan library, held past the view's making
+#endif
     bool quit_ = false;
     std::atomic<bool> cursor_wanted_{false};
     CursorTimer cursor_;

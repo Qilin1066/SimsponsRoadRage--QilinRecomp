@@ -10,6 +10,7 @@ namespace qilin::host::clock {
 namespace {
 std::atomic<bool> g_virtual{false};
 std::atomic<int64_t> g_ns{0};  // virtual time: nanoseconds since it began
+std::atomic<int64_t> g_stride{1};  // use_virtual's
 const Clock::time_point g_base = Clock::now();
 using Nanoseconds = std::chrono::nanoseconds;
 const int64_t kVirtualLimit = std::numeric_limits<int64_t>::max() -
@@ -19,7 +20,10 @@ const Clock::time_point kLatestVirtualTime = g_base + std::chrono::duration_cast
 constexpr int64_t kVirtualStart = 116444736000000000LL + 1005782400LL * 10000000;
 }  // namespace
 
-void use_virtual() { g_virtual.store(true); }
+void use_virtual(int64_t stride) {
+    g_stride.store(std::max<int64_t>(1, stride));
+    g_virtual.store(true);
+}
 bool is_virtual() { return g_virtual.load(std::memory_order_relaxed); }
 
 Clock::time_point now() {
@@ -37,9 +41,11 @@ void advance_to(Clock::time_point t) {
 
 void spend(std::chrono::nanoseconds d) {
     if (!is_virtual() || d.count() <= 0) return;
+    const int64_t stride = g_stride.load(std::memory_order_relaxed);
+    const int64_t step = d.count() > kVirtualLimit / stride ? kVirtualLimit : d.count() * stride;
     int64_t cur = g_ns.load(std::memory_order_relaxed);
     while (cur < kVirtualLimit) {
-        const int64_t next = cur + std::min<int64_t>(d.count(), kVirtualLimit - cur);
+        const int64_t next = cur + std::min<int64_t>(step, kVirtualLimit - cur);
         if (g_ns.compare_exchange_weak(cur, next, std::memory_order_relaxed)) break;
     }
 }

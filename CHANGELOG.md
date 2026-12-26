@@ -5,6 +5,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 - When the graphics driver stops or is updated while you play, the game waits for the graphics card and goes on where it was. It ended, and what wasn't saved was lost. (Not on a Mac or iPad.)
+- Hit & Run: the launcher's preparation after a build gets as far as Springfield. It ended in the opening movies, so the first play stopped for up to a third of a second at the menu and as the first level began.
+- Mac: the game's picture is shown in its window. The window could stay black, with the game running and heard behind it.
 - A save that can't be written (a full drive, a folder that can't be written to) is told on the screen, with the reason and what to do.
 - Phones and tablets: on a new installation the settings menu opens, with the game paused, when another app comes to the front (a call's screen, the notifications). "Pause when another app is in front" in the menu turns this on or off.
 - Steam Deck: in game mode the game starts full screen. Its small window was enlarged and blurred.

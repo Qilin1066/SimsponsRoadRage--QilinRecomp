@@ -40,5 +40,12 @@ int main() {
     if (tsc_now() != 733333) return 4;
     const auto before = tsc_now();
     if (qilin::rt::rdtsc(0) <= before || qilin::rt::rdtsc(0) <= before + 14) return 5;
+    // --prepare-shaders' clock: what is spent counts several times over, a wait's end doesn't.
+    clock::use_virtual(8);
+    const auto at = clock::now();
+    clock::spend(1ms);
+    if (clock::now() - at != 8ms) return 6;
+    clock::advance_to(at + 10ms);
+    if (clock::now() - at != 10ms) return 7;
     std::puts("tsc_test: passed");
 }
