@@ -4,6 +4,8 @@
 #include "file_worker.hpp"
 #include "input.hpp"
 #include "log.hpp"
+#include "power_saving.hpp"
+#include "screen_rest.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -538,6 +540,10 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
         }
     }
     tell_left();
+#if defined(__ANDROID__)
+    static uint64_t next_look = 0;
+    if (const uint64_t now = SDL_GetTicks(); now >= next_look) next_look = now + 5000, saves_power_ = platform::saves_power();
+#endif
     // (SDL hides it only over this window.)
     // Kept while a button is held, and while another window has the focus.
     bool wanted = cursor_wanted_ || SDL_GetMouseState(nullptr, nullptr) != 0;
@@ -551,7 +557,8 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
     }
     // Minimised, the game kept the screen lit and the computer awake for a
     // picture nobody saw (SDL holds the screen saver off while video runs).
-    if (const bool sleep = minimized(); sleep != SDL_ScreenSaverEnabled()) sleep ? (void)SDL_EnableScreenSaver() : (void)SDL_DisableScreenSaver();
+    // As it did under the open menu, where the game waits (screen_rest.hpp).
+    if (const bool sleep = screen_may_rest(waiting_) || minimized(); sleep != SDL_ScreenSaverEnabled()) sleep ? (void)SDL_EnableScreenSaver() : (void)SDL_DisableScreenSaver();
 #if !defined(QILIN_IOS) && !defined(__ANDROID__)
     note_place();
     // A window opened behind another (Windows refuses the focus to a program

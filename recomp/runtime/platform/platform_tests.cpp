@@ -35,6 +35,7 @@
 #include "file_worker.hpp"
 #include "input.hpp"
 #include "linux_pads.hpp"
+#include "pause_rest.hpp"
 #include "quick_presses.hpp"
 #include "wheel.hpp"
 #include "window_place.hpp"
@@ -883,6 +884,23 @@ int main() {
         CHECK(heard(12000, 0) > 0.15);      // (0.35, less the silence it starts with)
         CHECK(heard(1000, 16000) > 0.15);
         CHECK(heard(12000, 16000) < 0.02);
+    }
+    // The frame rate while a phone saves its battery, and the rate its screen is asked for (settings.hpp).
+    {
+        using S = Settings;
+        using R = S::FrameRate;
+        CHECK(S::saving_rate(R::Original, 0) == R::Original && S::saving_rate(R::Display, 0) == R::Sixty && S::saving_rate(R::Unlimited, 0) == R::Sixty);
+        CHECK(S::picture_rate(R::Sixty, 0, false) == 60 && S::picture_rate(R::Display, 0, true) == 0 && S::picture_rate(R::Original, 0, true) == 120);
+        CHECK(S::saving_rate(R::Limit, 40) == R::Limit && S::saving_rate(R::Limit, 90) == R::Sixty && S::picture_rate(R::Limit, 90, false) == 90);
+    }
+    // When the screen may go off while the game waits (pause_rest.hpp).
+    {
+        constexpr uint64_t kSecond = 1'000'000'000;
+        PauseRest rest;
+        CHECK(!rest.may(500 * kSecond, 0, false));
+        CHECK(!rest.may(600 * kSecond, 0, true) && !rest.may(659 * kSecond, 0, true) && rest.may(660 * kSecond, 0, true));
+        CHECK(!rest.may(661 * kSecond, 661 * kSecond, true) && !rest.may(720 * kSecond, 661 * kSecond, true) && rest.may(721 * kSecond, 661 * kSecond, true));
+        CHECK(!rest.may(722 * kSecond, 661 * kSecond, false) && !rest.may(723 * kSecond, 661 * kSecond, true));
     }
     if (failures) return 1;
     std::printf("all platform tests passed\n");

@@ -81,6 +81,15 @@ struct Settings {
     // or a number of the player's own (frame_rate_limit; with vsync, no more
     // than the display's).
     enum class FrameRate : uint8_t { Original, Sixty, Display, Unlimited, Limit } frame_rate = FrameRate::Display;
+    // The rate while a phone saves its battery (power_saving.hpp): no more than 60 pictures a second.
+    static constexpr FrameRate saving_rate(FrameRate chosen, uint32_t limit) {
+        return chosen == FrameRate::Original || (chosen == FrameRate::Limit && limit <= 60) ? chosen : FrameRate::Sixty;
+    }
+    // The pictures a second a phone's screen is asked to follow (picture_rate.hpp), twice as many with one put between each
+    // two (FSR 3's frame generation); 0: no wish.
+    static constexpr int picture_rate(FrameRate rate, uint32_t limit, bool generated) {
+        return (generated ? 2 : 1) * (rate == FrameRate::Original || rate == FrameRate::Sixty ? 60 : rate == FrameRate::Limit ? int(limit) : 0);
+    }
     static constexpr uint32_t kLeastFrameRate = 30, kMostFrameRate = 500;
     uint32_t frame_rate_limit = 120;
     bool match_refresh = false;        // full screen at a multiple of 60 Hz where the desktop's isn't, for the frame rates 60 and original

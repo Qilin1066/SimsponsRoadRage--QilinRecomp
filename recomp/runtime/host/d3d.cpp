@@ -78,6 +78,7 @@
 #include "start_up.hpp"
 #include "surface_memory.hpp"
 #include "texcoord_routes.hpp"
+#include "picture_rate.hpp"
 #include "window.hpp"
 #include "input.hpp"
 #include "menu.hpp"
@@ -384,6 +385,7 @@ struct Device {
     // the display (frame_pacing).
     platform::Settings::FrameRate frame_rate = platform::Settings::FrameRate::Original;
     uint32_t frame_rate_limit = 0;  // with FrameRate::Limit
+    bool saves_power = false;       // the phone saves its battery, as last looked at (Window::saves_power)
     std::chrono::steady_clock::time_point next_frame{};    // the next frame's time, pacing without vsync
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
@@ -2385,6 +2387,8 @@ void apply_settings(Device& d, const platform::Settings& s) {
     // Virtual time paces frames by the console's vblanks only.
     d.frame_rate = host::clock::is_virtual() ? platform::Settings::FrameRate::Original : s.frame_rate;
     d.frame_rate_limit = s.frame_rate_limit;
+    if (d.saves_power) d.frame_rate = platform::Settings::saving_rate(d.frame_rate, d.frame_rate_limit), p.fsr3_fg = false;
+    platform::ask_picture_rate(platform::Settings::picture_rate(d.frame_rate, d.frame_rate_limit, p.fsr3_fg));
     if (d.config.window) d.config.window->request_even_refresh(s.match_refresh && s.vsync && s.frame_rate <= platform::Settings::FrameRate::Sixty);
     p.aspect = d.aspect ? d.aspect : 16.0f / 9.0f;  // a new shape comes with the game's next frame (update_aspect)
     show_picture(d);
@@ -2769,6 +2773,8 @@ void swap(rt::Context& c) {
         if (m->ok()) d.menu = std::move(m);
     }
     if (const uint64_t slept = host::times_slept(); std::exchange(d.slept_seen, slept) != slept && d.menu) d.menu->computer_slept();
+    if (const bool saves = d.config.window && d.config.window->saves_power(); d.config.settings && std::exchange(d.saves_power, saves) != saves)
+        apply_settings(d, *d.config.settings);
     // The menu open: the game stands still under it. Its frame is shown again
     // with the menu over it until it closes; the time it was open is taken off
     // the game's clock (its vblanks) and the sound's, so nothing jumps.
@@ -2780,6 +2786,7 @@ void swap(rt::Context& c) {
         host::game_clock_pause(true);  // the time-stamp counter and KeTickCount
         pause_audio(true);
         d.menu_pause = true;
+        if (d.config.window) d.config.window->set_waiting(true);
         while (d.menu->open()) {
             pump_window(d);
 #if defined(QILIN_IOS)
@@ -2793,6 +2800,7 @@ void swap(rt::Context& c) {
             guest_pause(std::chrono::milliseconds(15));  // the events' thread takes its turn (guest_pause)
         }
         d.menu_pause = false;
+        if (d.config.window) d.config.window->set_waiting(false);
         if (d.config.input) {
             d.config.input->pause_rumble(false);
             d.config.input->hold_until_released();  // the press that closed the menu isn't also the game's

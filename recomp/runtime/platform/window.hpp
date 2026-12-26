@@ -47,6 +47,10 @@ public:
     // The drawable area in pixels. Either output may be null.
     void pixel_size(uint32_t* width, uint32_t* height) const;
     bool minimized() const;
+    // The game and its sound wait (its menu is open): the screen may go off (screen_rest.hpp). Any thread.
+    void set_waiting(bool waiting) { waiting_ = waiting; }
+    // The phone or tablet saves its battery (power_saving.hpp; looked at every five seconds). Any thread.
+    bool saves_power() const { return saves_power_; }
     // The shape (width / height) of the desktop on the display the window is
     // on, or of the main display before there's a window; 0 if unknown.
     float screen_aspect() const;
@@ -123,6 +127,7 @@ private:
     uint32_t place_display_ = 0;  // (SDL_DisplayID) the screen a maximised or full-screen window's place was brought to
     bool place_kept_ = false;
     void note_place();
+    std::atomic<bool> waiting_{false}, saves_power_{false};
     std::atomic<bool> fullscreen_{false};
     std::atomic<FullscreenChange> fullscreen_requested_{FullscreenChange::None};
     std::atomic<FullscreenChange> fullscreen_accepted_{FullscreenChange::None};

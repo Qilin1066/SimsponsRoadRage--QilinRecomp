@@ -1283,6 +1283,7 @@ void Menu::display_page() {
         static const char* const kRates[] = {"Original (the console's)", "60", "The display's refresh rate", "Unlimited", "A number of my own"};
         int rate = int(s_.frame_rate);
         if (list("Frame rate", &rate, kRates, 5)) s_.frame_rate = platform::Settings::FrameRate(rate), changed();
+        if (window_.saves_power()) dim("(60 at most while this device saves its battery)");
         if (s_.frame_rate == platform::Settings::FrameRate::Limit) {
             int limit = int(s_.frame_rate_limit);
             if (ImGui::SliderInt("Frames a second", &limit, int(platform::Settings::kLeastFrameRate), int(platform::Settings::kMostFrameRate), "%d",
