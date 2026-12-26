@@ -196,6 +196,32 @@ int main() {
             }
             CHECK(same);
         }
+        // A clock set back between two savings: the copy made last is dated before the older ones, and is still the
+        // newest. Savings a few seconds apart are choices of their own once half a minute is over.
+        const fs::path clocked = root / "clocked", its = clocked / "save-history" / "partition1" / "UDATA" / "4541000d" / "00000001" / "game.sav";
+        const auto dated = [&](const char* file, std::string_view bytes, int minutes_ago) {
+            put(its / file, bytes, 0);
+            fs::last_write_time(its / file, now - std::chrono::minutes(minutes_ago));
+        };
+        dated("1.bin", "newest", 120), dated("2.bin", "middle", 30), dated("3.bin", "first", 180);
+        const auto by_number = earlier_saves(clocked);
+        CHECK(by_number.size() == 3);
+        for (size_t k = 0; k < by_number.size() && k < 3; ++k) {
+            const auto state = earlier_files(clocked, by_number[k], &why);
+            CHECK(state && state->front().second == (k == 0 ? "newest" : k == 1 ? "middle" : "first"));
+        }
+        fs::remove_all(clocked);
+        const fs::path quick = root / "quick", often = quick / "save-history" / "partition1" / "UDATA" / "4541000d" / "00000001" / "game.sav";
+        for (int n = 1; n <= 4; ++n) {
+            put(often / (std::to_string(n) + ".bin"), "state " + std::to_string(n), 0);
+            fs::last_write_time(often / (std::to_string(n) + ".bin"), now - std::chrono::seconds(20 * n));
+        }
+        const auto quickly = earlier_saves(quick);
+        CHECK(quickly.size() == 2);
+        if (quickly.size() == 2) {
+            const auto newest = earlier_files(quick, quickly[0], &why);
+            CHECK(newest && newest->front().second == "state 2");
+        }
         EarlierSave elsewhere;
         elsewhere.folder = "UDATA/../..", elsewhere.before = 1;
         CHECK(!earlier_files(data, elsewhere, &why) && ask_restore(data, elsewhere) && !restore_asked(data));

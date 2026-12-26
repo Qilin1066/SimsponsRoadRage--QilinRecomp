@@ -6,6 +6,7 @@
 #include <ctime>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string_view>
 #include <system_error>
 
@@ -36,7 +37,10 @@ struct Copy {
     fs::path file;
     int64_t at = 0;
 };
-// A file's copies, oldest first.
+// A file's copies, oldest first: by their numbers, which are the order they were made in whatever the clock did.
+// Where it was set back, a copy from before is dated later than one made after it: it counts as made one saving
+// earlier than that. (Sorted by their dates, the newest copy stood among the old ones, and an older one was given
+// back for it.)
 std::vector<Copy> copies_of(const fs::path& folder) {
     std::vector<Copy> found;
     for (int n = kKept; n >= 1; --n) {
@@ -45,7 +49,8 @@ std::vector<Copy> copies_of(const fs::path& folder) {
         const auto t = fs::last_write_time(file, ec);
         if (!ec) found.push_back({file, seconds_of(t)});
     }
-    std::ranges::stable_sort(found, {}, &Copy::at);
+    for (size_t k = found.size(); k-- > 1;)
+        if (found[k - 1].at > found[k].at) found[k - 1].at = found[k].at - kOneSaving - 1;
     return found;
 }
 
@@ -136,11 +141,12 @@ std::vector<EarlierSave> earlier_saves(const fs::path& data) {
             std::string name = given_name(data / "partition1" / native_path(folder) / "SaveMeta.xbx");
             if (name.empty()) name = utf8_path(save->path().filename());
             std::vector<EarlierSave> here;
-            int64_t last = 0;
+            // (From the saving's first change on: counted from the change before, savings a few seconds apart ran
+            // together into one, however many, and only the state before the first of them was offered.)
+            std::optional<int64_t> first;
             for (const int64_t at : moments) {
-                const bool same = last && at - last <= kOneSaving;
-                last = at;
-                if (same) continue;
+                if (first && at - *first <= kOneSaving) continue;
+                first = at;
                 bool lost = false;
                 for (const auto& [file, copies] : files) (void)copy_at(copies, at, &lost);
                 if (!lost) here.push_back({folder, name, at, local_time(at)});

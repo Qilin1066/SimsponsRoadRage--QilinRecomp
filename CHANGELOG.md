@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- "Restore an earlier save": after the clock of your computer was set back, the newest copy is the first in the list, and each choice gives back the state it stands for. An older one could be given back for it.
+- "Restore an earlier save": saves made a few seconds apart, one after another, are choices of their own once half a minute has passed. All of them were one choice, the state before the first.
 - The launcher's download line and building time are wholly in German, French, Spanish and Italian: the time left and the seconds were in English.
 - "The image is damaged" is said only when the image is. A full drive or a folder that can't be written to is named for what it is.
 - Windows: with a very long folder path, the launcher finds the files of a disc's folder, on a network drive too.
