@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Less work for the processor in Road Rage's opening, menus and loading: the game's loading thread kept a whole core busy while it waited for something to load.
+- Windows: less work for the processor before each picture. The game watched the clock for the last 2 thousandths of a second, an eighth of the time at 60 pictures a second; now only for as long as this computer needs to be on time. (The original frame rate keeps the whole of it.)
+- Laptops and handhelds: while the game waits for its next picture the processor can rest. A clock woke it a thousand times a second.
 - When the graphics driver stops or is updated while you play, the game waits for the graphics card and goes on where it was. It ended, and what wasn't saved was lost. (Not on a Mac or iPad.)
 - Hit & Run: the launcher's preparation after a build gets as far as Springfield. It ended in the opening movies, so the first play stopped for up to a third of a second at the menu and as the first level began.
 - Mac: the game's picture is shown in its window. The window could stay black, with the game running and heard behind it.

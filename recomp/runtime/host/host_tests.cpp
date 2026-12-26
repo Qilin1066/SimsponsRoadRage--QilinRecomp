@@ -214,6 +214,66 @@ int real_time_tests() {
     });
     CHECK(seen == 1);
     CHECK(ran == 1);
+    // The clock's thread rests while no guest thread has the processor, not a
+    // look each millisecond; KeTickCount is right as soon as one has it again,
+    // and goes on.
+    {
+        const uint32_t ticks = g.alloc(4);
+        host::sched::set_data_export(156, ticks);  // KeTickCount
+        const auto now = [] { return std::chrono::steady_clock::now(); };
+        host::sched::sleep_until(now() + std::chrono::milliseconds(30));
+        const uint32_t first = g.u32(ticks);
+        const auto from = now();
+        const uint64_t looks = host::sched::clock_looks();
+        host::sched::sleep_until(from + std::chrono::milliseconds(400));
+        const uint64_t looked = host::sched::clock_looks() - looks;
+        CHECK(looked >= 1 && looked <= 30);  // (400 before)
+        CHECK(g.u32(ticks) - first >= 399);
+        const uint32_t held = g.u32(ticks);
+        for (int k = 0; k < 1000 && g.u32(ticks) - held < 20; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(g.u32(ticks) - held >= 20);  // this thread has the processor: the ticks go on by themselves
+    }
+    // A thread that polls with zero waits, nobody else ready, rests between its looks (it had a core to itself); one
+    // that works between them doesn't; and once another thread has run it looks again at once.
+    {
+        const uint32_t zero = g.alloc(8);
+        const auto now = [] { return std::chrono::steady_clock::now(); };
+        const auto looks_in = [&](std::chrono::milliseconds time, uint32_t work) {
+            const auto end = now() + time;
+            unsigned looks = 0;
+            for (; now() < end; ++looks) {
+                g.c.ebx += work;
+                CHECK(g.call("KeDelayExecutionThread", {1, 0, zero}) == 0);
+            }
+            return looks;
+        };
+        const unsigned polled = looks_in(std::chrono::milliseconds(300), 0), worked_at = looks_in(std::chrono::milliseconds(300), 1);
+        if (polled * 4 > worked_at) std::printf("polling: %u looks in 300 ms, working %u\n", polled, worked_at);
+        CHECK(polled > 50 && polled * 4 < worked_at);
+        // (A second guest thread runs for a millisecond now and then: a look comes as soon as it is done.)
+        static std::atomic<int64_t> ended{0};
+        static std::atomic<int> turns{0};
+        static const auto steady = [] { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        host::sched::init_main_call_for_tests([](rt::Context&, uint32_t, std::initializer_list<uint32_t>) {
+            for (int k = 0; k < 40; ++k) {
+                host::sched::sleep_until(std::chrono::steady_clock::now() + std::chrono::microseconds(7300));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                ended = steady();
+                ++turns;
+            }
+        });
+        CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 0, 0, 0x12340000, 0, 0, 0, 0}) == 0);
+        std::vector<int64_t> late;
+        const auto give_up = now() + std::chrono::seconds(20);
+        for (int seen_turns = 0; turns < 40 && now() < give_up;) {
+            CHECK(g.call("KeDelayExecutionThread", {1, 0, zero}) == 0);
+            if (turns != seen_turns) seen_turns = turns, late.push_back(steady() - ended);
+        }
+        std::ranges::sort(late);
+        CHECK(late.size() >= 30);
+        if (!late.empty() && late[late.size() / 2] >= 500) std::printf("polling: a look %lld us after the other thread\n", static_cast<long long>(late[late.size() / 2]));
+        CHECK(!late.empty() && late[late.size() / 2] < 500);
+    }
     if (!failures) std::printf("real-time scheduler tests passed\n");
     std::fflush(stdout);
     std::_Exit(failures != 0);  // (the clock's thread is still running)

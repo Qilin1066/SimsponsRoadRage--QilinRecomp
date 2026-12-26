@@ -1038,6 +1038,7 @@ void frame_pacing(rt::Context& c, Device& d) {
         d.vblanks = std::max(d.vblanks, vblanks_elapsed(d));
         return;
     }
+    host::sched::spare_processor(d.frame_rate != Rate::Original);
     if (d.frame_rate == Rate::Original) {
         if (!d.interval) {
             d.vblanks = vblanks_elapsed(d);

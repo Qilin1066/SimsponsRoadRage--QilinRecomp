@@ -131,6 +131,11 @@ struct Thread {
     bool running = false, terminated = false, ready = false;
     bool yielding = false;  // in yield_until: its wait ends when the processor would go idle
     bool pacing = false;    // in pace_until: its wait's end takes the processor from its own priority
+    // A thread that polls (rest_from_polling): its state at the last zero wait, when that was, since when it has been
+    // the same, and whether it now rests until another thread has run.
+    uint64_t poll_state = 0;
+    Clock::time_point poll_last{}, poll_since{};
+    bool resting = false;
     int suspend = 0;
     std::condition_variable cv;
     // A wait: the objects, any or all, until when; the status it ends with.
@@ -156,12 +161,14 @@ struct Thread {
 
 struct State {
     std::mutex mu;
-    FineCondition clock_cv;  // (the clock's waits are a millisecond long at most: fine_condition.hpp)
+    FineCondition clock_cv;  // (the clock's waits are a millisecond long while a thread runs: fine_condition.hpp)
+    std::atomic<uint64_t> clock_looks{0};  // how often the clock thread woke
     Clock::time_point clock_until = Clock::time_point::min();  // what the clock thread waits for (min while it doesn't)
     std::vector<std::unique_ptr<Thread>> threads;
     Thread* current = nullptr;   // holding the processor
     Thread* prompt = nullptr;    // a frame's wait just over (pace_until): next at its priority
     bool dpc_running = false;    // the clock thread runs DPCs on an idle processor
+    unsigned resting = 0;        // threads that rest from polling
     std::deque<Thread*> ready[32];
     std::vector<Thread*> waiting;
     std::deque<uint32_t> dpcs;   // queued KDPCs
@@ -239,6 +246,16 @@ Thread* best_ready() {
     return nullptr;
 }
 
+void ticks_go_on();
+
+// Another thread than these has run, or a DPC: what they poll for may be
+// there, and dispatch gives them the processor once nobody else wants it.
+void rested(const Thread* but) {
+    if (!s().resting) return;
+    for (Thread* w : s().waiting)
+        if (w->resting && w != but) w->yielding = true;
+}
+
 // Gives the processor to `t` (ready): the KPCR's thread fields become its.
 void run(Thread* t) {
     auto& q = s().ready[t->priority];
@@ -254,6 +271,8 @@ void run(Thread* t) {
     rt::st8(mem(c), kpcr() + 0x24, t->irql, 0);
     s().quantum_end = clock::now() + kQuantum;
     note_due(s().quantum_end);
+    if (!clock::is_virtual()) ticks_go_on();
+    rested(t);
     t->cv.notify_one();
 }
 
@@ -607,6 +626,7 @@ void process_time(std::unique_lock<std::mutex>& lk, Clock::time_point now) {
         s().dpc_running = true;
         run_dpcs(lk);
         s().dpc_running = false;
+        rested(nullptr);
         dispatch();
     }
     if (!s().current) dispatch();
@@ -623,9 +643,27 @@ Clock::time_point next_wait_or_timer() {
 // the clock has only the waits and timers to keep: a look every 10 ms rather
 // than each millisecond lets a laptop's processor rest (a sleep of the
 // computer's, over seconds, still shows).
+//
+// With no thread on the processor nobody reads KeTickCount, and no quantum
+// runs: the clock sleeps until the next wait's end or timer (a tenth of a
+// second at most, so that a computer's sleep still shows), and run() has the
+// ticks go on. A game that keeps its frame rate with time to spare waits
+// most of each frame, and a thousand wakes a second kept a handheld's or a
+// laptop's processor from resting then.
 Clock::time_point next_clock_deadline() {
+    if (!clock::is_virtual() && !s().current) return std::min(s().next_ms + std::chrono::milliseconds(100), next_wait_or_timer());
     const bool resting = !clock::is_virtual() && game_clock_paused();
     return std::min(s().next_ms + std::chrono::milliseconds(resting ? 10 : 1), next_wait_or_timer());
+}
+
+// A thread has the processor after none had: KeTickCount as it is now, and
+// the clock's thread back at its ticks if it sleeps past the next one.
+void ticks_go_on() {
+    if (const Clock::time_point now = clock::now(); now >= s().next_ms + std::chrono::milliseconds(1)) {
+        s().next_ms = now - (now - s().next_ms) % std::chrono::milliseconds(1);
+        write_tick_count(now);
+    }
+    if (next_clock_deadline() < s().clock_until) s().clock_cv.notify_one();
 }
 
 // Virtual time: when preempt() next has work (see g_due).
@@ -695,6 +733,7 @@ void clock_thread() {
         s().clock_cv.wait_until(lk, s().clock_until);
         s().clock_until = Clock::time_point::min();
         const Clock::time_point now = clock::now();
+        s().clock_looks.fetch_add(1, std::memory_order_relaxed);
         process_time(lk, now);
         watch_frames(now);
     }
@@ -1388,8 +1427,50 @@ void nt_wait_for_multiple_objects_ex(rt::Context& c) {
     ret(c, r, 24);
 }
 
-// NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE, BOOLEAN Alertable, PLARGE_INTEGER Interval) (99)
 uint32_t yield(bool any_priority = false);
+
+// A thread that makes zero waits and does nothing else, with nobody else ready:
+// Road Rage's loading thread (0xBA0B0) so waits for its next request, a core
+// of the computer's busy through the menus, the films and every load. What it
+// waits for can come only from another guest thread, a DPC or the clock. So
+// after 2 ms of it the thread rests: until another thread has run and the
+// processor is free again, or a millisecond. It polls if it comes back within
+// 50 us with the same registers and the same words on its stack; one that
+// works between its zero waits has other ones, or takes longer.
+constexpr auto kPollGap = std::chrono::microseconds(50), kPollRest = std::chrono::microseconds(1000);
+constexpr auto kPollFirst = std::chrono::milliseconds(2);
+bool polls(Thread* me, const rt::Context& c) {
+    uint64_t state = 0xcbf29ce484222325ull;
+    const auto mix = [&state](uint32_t v) { state = (state ^ v) * 0x100000001b3ull; };
+    for (const uint32_t r : {c.ebx, c.ebp, c.esi, c.edi, c.esp}) mix(r);
+    for (uint32_t k = 0; k < 32 && c.esp + 4 * k < me->stack_base; ++k) mix(ld(c, c.esp + 4 * k));
+    const auto now = clock::now();
+    if (state != me->poll_state || now - me->poll_last > kPollGap) me->poll_state = state, me->poll_since = now;
+    me->poll_last = now;
+    return now - me->poll_since >= kPollFirst;
+}
+void rest_from_polling(rt::Context& c) {
+    Thread* me = t_self;
+    if (!me || clock::is_virtual() || irql() >= kDispatchLevel || !polls(me, c)) return;
+    std::unique_lock lk(s().mu);
+    if (best_ready() || !s().dpcs.empty() || s().current != me) return;
+    me->object_count = 0;
+    me->wait_all = false;
+    me->alertable = false;
+    me->waiting = true;
+    me->resting = true;
+    ++s().resting;
+    me->deadline = clock::now() + kPollRest;
+    s().waiting.push_back(me);
+    note_due(me->deadline);
+    switch_out(me, lk);
+    me->resting = false;
+    me->yielding = false;
+    --s().resting;
+    me->poll_last = clock::now();
+}
+
+// NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE, BOOLEAN Alertable, PLARGE_INTEGER Interval) (99)
 void ke_delay_execution_thread(rt::Context& c) {
     const auto until = timeout_at(c, arg(c, 2));
     const bool alertable = (arg(c, 0) & 0xFF) == 1 && (arg(c, 1) & 0xFF);
@@ -1402,7 +1483,7 @@ void ke_delay_execution_thread(rt::Context& c) {
             r = kStatusSuccess;
         }
     } else if (elapsed) {
-        yield();
+        if (yield() == kStatusNoYield) rest_from_polling(c);
     } else {
         wait({}, false, until);
     }
@@ -1703,6 +1784,10 @@ void refresh_tick_count() {
 
 uint32_t tick_count() { return s().tick_count ? ld(mc(), s().tick_count) : 0; }
 
+void init_main_call_for_tests(GuestCall call) { s().call = call; }
+
+uint64_t clock_looks() { return s().clock_looks.load(std::memory_order_relaxed); }
+
 void yield_ready() {
     if (!t_self || !started()) std::this_thread::yield();
     else yield();
@@ -1764,7 +1849,7 @@ void off_processor(const std::function<void()>& work) {
     me->running = false;
     s().current = nullptr;
     dispatch();
-    s().clock_cv.notify_one();
+    wake_clock();
     lk.unlock();
     work();
     lk.lock();
