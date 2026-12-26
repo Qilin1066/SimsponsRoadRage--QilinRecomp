@@ -22,6 +22,7 @@
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_vulkan.h"
 #include "input.hpp"
+#include "menu_keys.hpp"
 #include "menu_language.hpp"
 #include "menu_layout.hpp"
 #include "menu_widgets.hpp"
@@ -45,20 +46,21 @@ namespace {
 // A key as the player's keyboard layout names it: the settings keep SDL's
 // scancode names (the key's place on a US keyboard), which on AZERTY or
 // QWERTZ name another key than the one written on it (AZERTY's A key
-// was shown as "Q").
+// was shown as "Q"). In the menu's language ("Space" is "Leertaste").
 std::string key_label(const std::string& scancode_name) {
+    const auto said = [](const std::string& name) { return text::key_words(text::g_language.load(std::memory_order_relaxed), name); };
     const SDL_Scancode scancode = SDL_GetScancodeFromName(scancode_name.c_str());
-    if (scancode == SDL_SCANCODE_UNKNOWN) return scancode_name;
+    if (scancode == SDL_SCANCODE_UNKNOWN) return said(scancode_name);
     const char* name = SDL_GetKeyName(SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, false));
-    if (!name || !*name) return scancode_name;
+    if (!name || !*name) return said(scancode_name);
     // A letter the menu's font doesn't have (a Russian or Greek layout's: all
     // of them were "?"): the key's place on a US keyboard instead.
     if (const auto& fonts = ImGui::GetIO().Fonts->Fonts; !fonts.empty()) {
         const char* p = name;
         while (const Uint32 c = SDL_StepUTF8(&p, nullptr))
-            if (c > 0xFFFF || !fonts[0]->IsGlyphInFont(ImWchar(c))) return scancode_name;
+            if (c > 0xFFFF || !fonts[0]->IsGlyphInFont(ImWchar(c))) return said(scancode_name);
     }
-    return name;
+    return said(name);
 }
 
 // The next item on the last one's line if `width` more fits there, else on
@@ -1493,8 +1495,10 @@ void Menu::controls_page() {
     if (!note_.empty()) warn(note_);
     // A key on two controls (a hand edit; the menu moves a key it's given)
     // presses both: said here, not only in the log.
-    for (const std::string& shared : platform::shared_keys(s_))
-        warn(shared + " (choose it under one of them to remove it there).");
+    for (const std::string& shared : platform::shared_keys(s_)) {
+        const std::string key = shared.substr(0, shared.find(" presses "));  // (as the settings file has it)
+        warn(key_label(key) + shared.substr(key.size()) + " (choose it under one of them to remove it there).");
+    }
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH)) {
         ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthFixed, ImGui::GetContentRegionAvail().x * 0.25f);
         ImGui::TableSetupColumn("Keys");

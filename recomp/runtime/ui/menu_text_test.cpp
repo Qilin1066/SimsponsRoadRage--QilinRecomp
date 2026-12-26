@@ -16,6 +16,7 @@
 
 #include <imgui.h>
 
+#include "menu_keys.hpp"
 #include "menu_text.hpp"
 #include "menu_widgets.hpp"
 
@@ -286,6 +287,21 @@ void test_messages() {
     is("Paused: the computer slept.", "Angehalten: Der Computer war im Ruhezustand.");
 }
 
+// The keys' names (menu_keys.inc): each in every language, with letters the menu's font has.
+void test_key_names() {
+    using text::key_words;
+    for (const text::Phrase& key : text::kKeyWords)
+        for (const char* other : key.other) {
+            if (!*other) fail(std::string("a key without its name: ") + key.english);
+            for (const char* at = other; *at; ++at)
+                if (static_cast<unsigned char>(*at) > 0xC3) fail(std::string("a key's name beyond Latin-1: ") + other);
+        }
+    check(key_words(Language::German, "Space") == "Leertaste" && key_words(Language::Italian, "Keypad 8") == "Tast. num. 8", "keys' names in a language");
+    check(key_words(Language::French, "W") == "W" && key_words(Language::English, "Space") == "Space", "keys' names left as they are");
+    // (In a message the name is a value already in the language: it stays as it is.)
+    check(text::translate(Language::German, "Leertaste moved here from Start.") == "Leertaste ist jetzt hier statt bei Start.", "a key's name in a message");
+}
+
 // The names on the player's controller stand in for an Xbox 360 pad's (pad_words.hpp).
 void test_button_names() {
     namespace say = qilin::text;
@@ -324,6 +340,7 @@ int main(int argc, char** argv) {
     test_table();
     test_code(folder, {argv + 2, argv + argc});
     test_messages();
+    test_key_names();
     test_button_names();
     ImGui::EndFrame();
     ImGui::DestroyContext();
