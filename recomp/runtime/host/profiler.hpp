@@ -9,7 +9,8 @@
 // by function, leaf and inclusive. Lifted guest functions are ordinary C++
 // calls, so the host stack is the guest call stack as well. Windows only
 // (it needs the build's PDB for names: see docs/runtime.md); a no-op
-// elsewhere.
+// elsewhere. Set QILIN_PROFILE_FROM to the first recorded frame to count
+// in the timing summary and slow-frame comparison, leaving out startup.
 #pragma once
 
 #include <cstdint>

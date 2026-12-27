@@ -26,6 +26,17 @@
 namespace qilin::host::profiler {
 namespace {
 
+// QILIN_PROFILE_FROM=<frame>: the frames before it are set aside as a
+// capture's are, so a scene is measured without the start, the menus and
+// the loading that lead to it.
+bool before_wanted(size_t frame) {
+    static const unsigned long long from = [] {
+        const char* env = std::getenv("QILIN_PROFILE_FROM");
+        return env ? std::strtoull(env, nullptr, 10) : 0ull;
+    }();
+    return frame < from;
+}
+
 constexpr int kDepth = 48;  // return addresses kept per sample, leaf first
 
 struct Frame {
@@ -220,7 +231,7 @@ void report() {
     for (uint32_t i : order) sorted.push_back(s.frames[i].total_ms);
     std::sort(sorted.begin(), sorted.end());
     auto pct = [&](double p) { return sorted.empty() ? 0.0 : double(sorted[std::min(sorted.size() - 1, size_t(p * double(sorted.size())))]); };
-    std::fprintf(f, "QILIN_PROFILE: %zu frames (and %zu of captures, left out), %zu samples of the game thread (%llu failed)\n", n, all - n,
+    std::fprintf(f, "QILIN_PROFILE: %zu frames (and %zu of captures or before QILIN_PROFILE_FROM, left out), %zu samples of the game thread (%llu failed)\n", n, all - n,
                  s.sample_frame.size(), static_cast<unsigned long long>(s.failed));
     if (n) {
         std::fprintf(f, "average %.2f ms (%.1f fps); 1%% low %.1f fps, 0.1%% low %.1f fps; worst %.1f ms\n", sum / double(n),
@@ -359,7 +370,7 @@ void frame(double total_ms, double game_ms, bool aside) {
         qilin::log_error("qilin: profiling the game thread into %s\n", g->path.c_str());
         return;  // the first frame's time runs from before the profile began
     }
-    g->frames.push_back({float(total_ms), float(game_ms), aside, g->sched_late_ms, g->late_ms});
+    g->frames.push_back({float(total_ms), float(game_ms), aside || before_wanted(g->frames.size()), g->sched_late_ms, g->late_ms});
     g->sched_late_ms = g->late_ms = 0;
     g->frames_done.store(uint32_t(g->frames.size()), std::memory_order_relaxed);
 }
