@@ -44,6 +44,16 @@ if mode == "tool":
         run(["image", fixture, "--any-build", target], 0, "base")
         assert target.is_file() and target.stat().st_size > 0
         assert not (pathlib.Path(directory) / "--any-build").exists()
+
+        # Another region of a registered game is still an unsupported executable.
+        pal = bytearray(fixture.read_bytes())
+        pal[0x408:0x40c] = (0x56550041).to_bytes(4, "little")
+        pal[0x4a0:0x4a4] = (4).to_bytes(4, "little")
+        other = pathlib.Path(directory) / "crash-pal.xbe"
+        other.write_bytes(pal)
+        result = run(["info", other], 4, "this is not the supported build of Crash Tag Team Racing")
+        assert "supported release: Crash Tag Team Racing (USA)" in result.stderr
+        assert "Road Rage" not in result.stderr
 elif mode == "runner":
     for option in ["--ram-mb", "--audio-channels", "--frames", "--dump-every", "--gpu"]:
         for value in ["1garbage", "-1", "99999999999999999999999999999999999"]:

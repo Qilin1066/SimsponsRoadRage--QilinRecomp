@@ -996,11 +996,15 @@ int run(std::string_view cmd, const std::string& path, std::span<const std::stri
         return 3;
     }
     if (!build && !any_build) {
-        std::println(stderr,
-                     "qilin: error: this is not the supported build of {} (USA).\n"
-                     "  its SHA-256:  {}\n  supported:    {}\n"
-                     "  Run qilin games to see the recognised builds, or use --any-build to inspect this executable.",
-                     game::kTitle, hash, game::kSha256);
+        const SupportedBuild& expected = detect_build(file);
+        if (expected.title_id == xbe.cert.title_id) {
+            std::println(stderr, "qilin: error: this is not the supported build of {}.", expected.game);
+            std::println(stderr, "  supported release: {}\n  supported SHA-256: {}", expected.title, expected.sha256);
+        } else {
+            std::println(stderr, "qilin: error: this is not the supported build of any registered game (title ID {:08X}).", xbe.cert.title_id);
+        }
+        std::println(stderr, "  this executable's SHA-256: {}", hash);
+        std::println(stderr, "  Run qilin games to see the recognised builds, or use --any-build to inspect this executable.");
         if (selected.match == game::BuildMatch::Unchecked)
             std::println(stderr, "  By its certificate it is {}, which this port doesn't pin yet: `qilin lift` reports what it finds of it.",
                          selected.build->title);
