@@ -255,6 +255,8 @@ bool camera_aspect(float aspect);
 void set_output_volume(float volume);
 // Both sides the same, and the left (-1) or the right (1) louder than the other.
 void set_output_sides(bool mono, float balance);
+// Quiet sounds up and loud ones down (audio/night_mode.hpp).
+void set_night_mode(bool on);
 void pause_audio(bool paused);
 // The sound settings changed while the game runs: the output opened again on
 // the device named (empty: the system's default), or with 2 or 6 channels

@@ -198,6 +198,39 @@ struct MenuLayoutTest {
         menu.open_ = true;
         menu.pause_why_ = "The graphics card stopped and was started again: the game goes on where it was. If it happens often, update its driver.";
         page("Controls", tab(0));
+        // A controller tried out: a virtual one, its stick pushed.
+        (void)SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+        SDL_VirtualJoystickDesc desc;
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD, desc.naxes = SDL_GAMEPAD_AXIS_COUNT, desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        desc.name = "A controller with quite a long name of its own (Bluetooth)";
+        const SDL_JoystickID virtual_pad = SDL_AttachVirtualJoystick(&desc);
+        SDL_Gamepad* const tried = virtual_pad ? SDL_OpenGamepad(virtual_pad) : nullptr;
+        if (!tried) std::printf("FAIL no virtual controller: %s\n", SDL_GetError()), ++failures;
+        SDL_SetJoystickVirtualAxis(SDL_GetGamepadJoystick(tried), SDL_GAMEPAD_AXIS_LEFTX, 20000);
+        for (int b = 0; b < SDL_GAMEPAD_BUTTON_DPAD_RIGHT; ++b) SDL_SetJoystickVirtualButton(SDL_GetGamepadJoystick(tried), b, true);
+        SDL_UpdateGamepads();
+        page("Controls, a controller there", {});
+        page("Controls, a controller tried", press_on(0, "Try the controllers"));
+        if (!menu.trying_pads_) std::printf("FAIL the controllers' page didn't open\n"), ++failures;
+        // Nothing going on: drawn four times a second only; an event draws at once. (A pushed stick is something going on.)
+        SDL_CloseGamepad(tried);
+        SDL_DetachVirtualJoystick(virtual_pad);
+        menu.used_at_ = 0, menu.drawn_at_ = 0;
+        const auto expect = [&](bool ok, const char* what) {
+            if (!ok) std::printf("FAIL %s\n", what), ++failures;
+        };
+        const uint64_t started = SDL_GetTicks();
+        if (started < 2500) SDL_Delay(Uint32(2500 - started));  // (SDL's clock past the time the menu counts as just used)
+        expect(menu.wants_frame() && !menu.wants_frame(), "a menu at rest is drawn once, then not again at once");
+        menu.used_at_ = SDL_GetTicks();
+        expect(menu.wants_frame() && menu.wants_frame(), "a menu in use is drawn each time");
+        // The buttons on the screen moved with the mouse, over the game.
+        menu.arranging_ = true;
+        page("Controls, being moved", {}, &Menu::draw_arranging);
+        menu.arranging_ = false;
+        // The mute's key: awaited, given, and taken by a control later.
+        settings.mute_key = "M";
         settings.touch = platform::Settings::Touch::Always, settings.keyboard_player = 2;
         page("Controls, on the screen", {});
         page("Controls, back to the defaults", press_on(0, "This page back to the defaults"));
@@ -210,6 +243,8 @@ struct MenuLayoutTest {
         page("Controls, a button awaited", {});
         menu.capture_ = -1, menu.capture_pad_ = false, menu.note_.clear();
         page("Display", tab(1));
+        platform::choose_quality(settings, platform::Quality::Light);
+        page("Display, light", {});
         page("Display, back to the defaults", press_on(1, "This page back to the defaults"));
         asked("the display");
         settings.fsr = true, settings.fsr3 = platform::Settings::Fsr3::Balanced, settings.fsr3_fg = true;

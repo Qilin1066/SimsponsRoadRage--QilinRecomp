@@ -51,6 +51,7 @@
 #include <vector>
 
 #include "audio.hpp"
+#include "night_mode.hpp"
 #include "audio_out.hpp"
 #include "clock.hpp"
 #include "crash_tag_team_racing_audio.hpp"
@@ -186,6 +187,8 @@ struct DirectSound {
     std::thread mixer;
     std::atomic<bool> quit{false};
     float volume = 1.0f;  // the settings' volume, on what goes to the device
+    audio::NightMode night;  // before it, as far as night_mode asks (set_night_mode)
+    bool night_mode = false;
     audio::OutputGain gain;  // what applies it, without a step
     bool mono = false;       // set_output_sides
     float balance = 0;
@@ -382,10 +385,12 @@ void mix_block(DirectSound& d, uint32_t n) {
             o[0] = fl[i], o[1] = fr[i], o[2] = fc[i], o[3] = lfe[i], o[4] = bl[i], o[5] = br[i];
         }
         d.gain.sides(d.speakers.data(), d.stereo.data(), n, 6, d.mono, d.balance);
+        d.night.process(d.speakers.data(), n, 6, d.night_mode);
         d.gain.process(d.speakers.data(), n, 6, d.volume);
         d.out->push(d.speakers.data(), n);
     } else if (d.out) {
         d.gain.sides(d.stereo.data(), d.stereo.data(), n, 2, d.mono, d.balance);
+        d.night.process(d.stereo.data(), n, 2, d.night_mode);
         d.gain.process(d.stereo.data(), n, 2, d.volume);
         d.out->push(d.stereo.data(), n);
     }
@@ -1476,6 +1481,11 @@ void set_output_volume(float volume) {
 void set_output_sides(bool mono, float balance) {
     Lock lock_(ds().m);
     ds().mono = mono, ds().balance = std::clamp(balance, -1.0f, 1.0f);
+}
+
+void set_night_mode(bool on) {
+    Lock lock_(ds().m);
+    ds().night_mode = on;
 }
 
 // The game paused (the settings menu): the mix brought up to now, then

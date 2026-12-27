@@ -51,6 +51,9 @@ public:
     void set_waiting(bool waiting) { waiting_ = waiting; }
     // The phone or tablet saves its battery (power_saving.hpp; looked at every five seconds). Any thread.
     bool saves_power() const { return saves_power_; }
+    void hide();  // the end: gone from the screen at once, while saving goes on. The window's thread.
+    // It is too hot to go on as it is (looked at as often). Any thread.
+    bool hot() const { return hot_; }
     // The shape (width / height) of the desktop on the display the window is
     // on, or of the main display before there's a window; 0 if unknown.
     float screen_aspect() const;
@@ -112,6 +115,9 @@ private:
     bool move_to_screen(int index);  // the same
     std::atomic<int> screen_requested_{-1};
     std::atomic<bool> even_requested_{false};
+    bool take_full_mode();           // full screen's mode, chosen for the screen the window is on now
+    uint32_t mode_screen_ = 0, moved_screen_ = 0;  // (SDL_DisplayID) the screen it was chosen for; the one the window was last seen on
+    uint64_t moved_at_ = 0;
     bool even_refresh_ = false;      // as pump() last applied it
     ::SDL_Window* window_ = nullptr;
 #if defined(__APPLE__) && !defined(QILIN_IOS)
@@ -131,7 +137,7 @@ private:
     uint32_t place_display_ = 0;  // (SDL_DisplayID) the screen a maximised or full-screen window's place was brought to
     bool place_kept_ = false;
     void note_place();
-    std::atomic<bool> waiting_{false}, saves_power_{false};
+    std::atomic<bool> waiting_{false}, saves_power_{false}, hot_{false};
     std::atomic<bool> fullscreen_{false};
     std::atomic<FullscreenChange> fullscreen_requested_{FullscreenChange::None};
     std::atomic<FullscreenChange> fullscreen_accepted_{FullscreenChange::None};

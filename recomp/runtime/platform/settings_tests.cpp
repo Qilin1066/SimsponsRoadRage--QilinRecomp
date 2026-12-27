@@ -26,6 +26,7 @@
 
 #include "file_store.hpp"
 #include "path.hpp"
+#include "quick_choice.hpp"
 #include "settings.hpp"
 
 using namespace qilin::platform;
@@ -223,6 +224,32 @@ int main() {
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
         CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);
         CHECK(b.holiday_costume == Settings::HolidayCostume::NewYear);
+        {  // The mute, the night mode and the buttons on the screen put elsewhere: off, and kept.
+            const Settings usual = default_settings();
+            CHECK(!usual.muted && usual.mute_key.empty() && usual.mute_button.empty() && !usual.night_mode && usual.touch_moved == TouchMoves{} && !usual.phone_rumble && !usual.touch_feel);
+            Settings own = usual;
+            own.muted = own.night_mode = own.phone_rumble = own.touch_feel = true, own.mute_key = ";", own.mute_button = "paddle1";
+            own.touch_moved[size_t(TouchPart::Face)] = {-12, 40}, own.touch_moved[size_t(TouchPart::Pad)] = {0, -7};
+            std::vector<std::string> said;
+            const Settings read = parse_settings(settings_text(own), said);
+            CHECK(said.empty() && read.muted && read.night_mode && read.phone_rumble && read.touch_feel && read.mute_key == ";" && read.mute_button == "paddle1");
+            CHECK(read.touch_moved == own.touch_moved);
+            for (const char* bad : {"face", "face 1", "face 1 2 3", "nose 1 2", "face 3000 0", "face a b"}) {
+                said.clear();
+                CHECK(parse_settings("[controls]\ntouch_moved = " + std::string(bad) + "\n", said).touch_moved == TouchMoves{} && said.size() == 1);
+            }
+        }
+        {  // Several settings by one choice; what isn't theirs stays.
+            Settings s1 = default_settings();
+            s1.brightness = 80, s1.fsr3 = Settings::Fsr3::Quality, s1.fsr3_fg = true;
+            for (const Quality q : {Quality::Light, Quality::Balanced, Quality::Best}) {
+                choose_quality(s1, q);
+                for (const Quality other : {Quality::Light, Quality::Balanced, Quality::Best}) CHECK(has_quality(s1, other) == (other == q));
+            }
+            CHECK(s1.brightness == 80 && s1.fsr3 == Settings::Fsr3::Off && !has_least_delay(s1));
+            choose_least_delay(s1);
+            CHECK(has_least_delay(s1) && has_quality(s1, Quality::Best) && s1.frame_rate == default_settings().frame_rate);
+        }
         {
             Settings own = default_settings();
             own.brightness = 60, own.contrast = 70, own.gamma = 180, own.saturation = 0, own.colour_aid = Settings::ColourAid::Tritanopia;
@@ -437,7 +464,7 @@ int main() {
         CHECK(warnings.size() == 5 && !s.vsync);
         const std::string text = settings_text(s);
         CHECK(has(text, "\nfuture_mode = Bright\n") && has(text, "\nturbo = on\n") && has(text, "\npad_turbo = a\n"));
-        CHECK(has(text, "\n[network]\nPort = 1234\n") && !has(text, "loud"));
+        CHECK(has(text, "\n[network]\nPort = 1234\n") && !has(text, "\nvolume = loud\n"));
         CHECK(text.find("future_mode") < text.find("[controls]") && text.find("turbo = on") > text.find("[controls]"));
         CHECK(text.find("turbo = on") < text.find("[sound]") && text.find("pad_turbo = a") < text.find("[sound]"));
         // Read again and written again: the same text, nothing doubled.

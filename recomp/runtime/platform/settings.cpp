@@ -227,6 +227,33 @@ constexpr std::string_view kHolidayCostumes[] = {"calendar", "halloween", "thank
 // touch_controls' values, in Settings::Touch's order.
 constexpr std::string_view kTouch[] = {"auto", "always", "off"};
 
+// touch_moved's: the parts moved, by name, each with how far in and up.
+constexpr std::string_view kTouchPartNames[kTouchParts] = {"face", "left_trigger", "right_trigger", "white", "black", "pad"};
+std::string touch_moves_text(const TouchMoves& moves) {
+    std::string out;
+    for (size_t k = 0; k < kTouchParts; ++k) {
+        if (moves[k] == TouchMove{}) continue;
+        if (!out.empty()) out += ", ";
+        out.append(kTouchPartNames[k]).append(" ").append(std::to_string(moves[k].in)).append(" ").append(std::to_string(moves[k].up));
+    }
+    return out;
+}
+bool read_touch_moves(const std::string& text, TouchMoves* out) {
+    TouchMoves moves{};
+    std::istringstream parts(text);
+    for (std::string part; std::getline(parts, part, ',');) {
+        std::istringstream words(part);
+        std::string name, more;
+        int in = 0, up = 0;
+        if (!(words >> name)) continue;  // (nothing between two commas)
+        const auto at = std::ranges::find(kTouchPartNames, std::string_view(name));
+        if (at == std::end(kTouchPartNames) || !(words >> in >> up) || words >> more || in < -2000 || in > 2000 || up < -2000 || up > 2000) return false;
+        moves[size_t(at - std::begin(kTouchPartNames))] = {int16_t(in), int16_t(up)};
+    }
+    *out = moves;
+    return true;
+}
+
 bool known_section(std::string_view section) {
     return section == "display" || section == "controls" || section == "sound" || section == "console";
 }
@@ -286,6 +313,9 @@ void default_controls(Settings& s) {
     s.touch_size = d.touch_size;
     s.touch_opacity = d.touch_opacity;
     s.touch_left_handed = d.touch_left_handed;
+    s.touch_moved = d.touch_moved;
+    s.phone_rumble = d.phone_rumble;
+    s.touch_feel = d.touch_feel;
 }
 
 void default_display(Settings& s) {
@@ -333,6 +363,9 @@ void default_game(Settings& s) {
     s.auto_pause = d.auto_pause;
     s.pause_asleep = d.pause_asleep;
     s.volume = d.volume;
+    s.muted = d.muted;
+    s.mute_key = d.mute_key, s.mute_button = d.mute_button;
+    s.night_mode = d.night_mode;
     s.mute_unfocused = d.mute_unfocused;
     s.mono = d.mono;
     s.balance = d.balance;
@@ -553,6 +586,13 @@ std::string settings_text(const Settings& s) {
          "touch_size = " << s.touch_size << "\n"
          "touch_opacity = " << s.touch_opacity << "\n"
          "touch_left_handed = " << on(s.touch_left_handed) << "\n"
+         "# Its buttons put elsewhere (the menu's \"Move the buttons\"): face, left_trigger,\n"
+         "# right_trigger, white, black or pad, each with how far in and up; empty: none.\n"
+         "touch_moved = " << touch_moves_text(s.touch_moved) << "\n"
+         "# Android, on or off: the phone's own motor plays the rumble while no controller\n"
+         "# is connected; and it ticks under each button pressed on the screen.\n"
+         "phone_rumble = " << on(s.phone_rumble) << "\n"
+         "touch_feel = " << on(s.touch_feel) << "\n"
          "# The keyboard's keys for each of the Xbox controller's controls (SDL's\n"
          "# names, several separated by commas; empty for none). A key on two\n"
          "# controls presses both.\n";
@@ -570,6 +610,15 @@ std::string settings_text(const Settings& s) {
     o << "\n[sound]\n"
          "# 0-100.\n"
          "volume = " << s.volume << "\n"
+         "# on: no sound at all; the volume stays as it is.\n"
+         "muted = " << on(s.muted) << "\n"
+         "# What turns that on and off in play: a key, by its name (\"M\"), and a button only\n"
+         "# some controllers have: misc1 (share), touchpad, paddle1 to paddle4, or leftstick or\n"
+         "# rightstick (the sticks pressed in). Empty: none.\n"
+         "mute_key = " << write_string(s.mute_key) << "\n"
+         "mute_button = " << s.mute_button << "\n"
+         "# on: quiet sounds louder and loud ones quieter, for the evening.\n"
+         "night_mode = " << on(s.night_mode) << "\n"
          "# Silent while another window has the focus: on or off.\n"
          "mute_unfocused = " << on(s.mute_unfocused) << "\n"
          "# on: both sides play the same (for one ear, or a single speaker).\n"
@@ -658,7 +707,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
         // Names and words are read whatever their case ("Scaling = Fit", as a
         // hand edit may have it); the keyboard keys and the sound device keep theirs.
         const std::string key = lower(trim(line.substr(0, eq))), written = trim(line.substr(eq + 1));
-        const bool text_value = (section == "sound" && key == "device") || (section == "display" && key == "graphics_card") ||
+        const bool text_value = (section == "sound" && (key == "device" || key == "mute_key")) || (section == "display" && key == "graphics_card") ||
                                 (section == "controls" && std::ranges::any_of(std::views::iota(0u, uint32_t(kControlCount)), [&](uint32_t c) {
                                      return key == control_name(Control(c));
                                  }));
@@ -796,6 +845,13 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = number(10, 100, &s.touch_opacity);
             } else if (key == "touch_left_handed") {
                 ok = flag(&s.touch_left_handed);
+            } else if (key == "touch_moved") {
+                ok = read_touch_moves(lv, &s.touch_moved);
+                expect = "the parts moved (face, left_trigger, right_trigger, white, black, pad), each with two numbers";
+            } else if (key == "phone_rumble") {
+                ok = flag(&s.phone_rumble);
+            } else if (key == "touch_feel") {
+                ok = flag(&s.touch_feel);
             } else if (key.starts_with("pad_")) {
                 const auto control_named = [](std::string_view name) {
                     uint32_t c = 0;
@@ -842,6 +898,10 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
             if (key == "volume") ok = number(0, 100, &s.volume);
             else if (key == "mute_unfocused") ok = flag(&s.mute_unfocused);
             else if (key == "mono") ok = flag(&s.mono);
+            else if (key == "muted") ok = flag(&s.muted);
+            else if (key == "mute_key") ok = read_string(v, s.mute_key), expect = "a key's name, any quotes closed";
+            else if (key == "mute_button") s.mute_button = lv, ok = true;
+            else if (key == "night_mode") ok = flag(&s.night_mode);
             else if (key == "balance") ok = read_int(v, -100, 100, &s.balance), expect = "-100 to 100";
             else if (key == "latency") ok = number(20, 200, &s.sound_latency);
             else if (key == "channels") {

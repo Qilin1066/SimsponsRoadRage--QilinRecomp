@@ -116,6 +116,7 @@ struct Overlay {
     void* queue = nullptr;            // VkQueue
     uint32_t format = 0;              // the window images' VkFormat
     uint32_t min_images = 2, images = 2;
+    void* pipeline_cache = nullptr;   // VkPipelineCache: what is drawn over the window keeps its shaders with the game's
 };
 
 struct Rect {
@@ -456,6 +457,7 @@ public:
     struct Costs {
         uint32_t pipelines = 0, textures = 0;
         double pipeline_ms = 0, texture_ms = 0;
+        double card_wait_ms = 0;  // waited for the GPU to finish a frame, or the display to give an image back
     };
     virtual Costs take_costs() = 0;
     // The render resolution (Config's scale_x, scale_y): every frame buffer

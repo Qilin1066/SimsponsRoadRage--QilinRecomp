@@ -651,12 +651,18 @@ PadState Input::state(uint32_t port) const {
         s.buttons |= t.buttons;
         for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], t.analog[i]);
     }
-    if (wait_release_[port].load(std::memory_order_relaxed)) {
+    if (uint32_t wait = wait_release_[port].load(std::memory_order_relaxed)) {
         // (Above 30 of 255: XInput's own trigger threshold, so a trigger
-        // resting a little pressed doesn't hold everything back.)
-        const bool held = s.buttons || std::ranges::any_of(s.analog, [](uint8_t v) { return v > 30; });
-        if (held) s.buttons = 0, std::ranges::fill(s.analog, uint8_t(0));
-        else wait_release_[port].store(false, std::memory_order_relaxed);
+        // resting a little pressed counts as let go. Each control for itself:
+        // one that hangs held every other back for good.)
+        uint32_t held = s.buttons;
+        for (uint32_t i = 0; i < 8; ++i)
+            if (s.analog[i] > 30) held |= 0x10000u << i;
+        wait &= held;
+        wait_release_[port].store(wait, std::memory_order_relaxed);
+        s.buttons = uint16_t(s.buttons & ~wait);
+        for (uint32_t i = 0; i < 8; ++i)
+            if (wait & (0x10000u << i)) s.analog[i] = 0;
     }
     return s;
 }
@@ -667,7 +673,7 @@ void Input::set_touch(const PadState& s) {
 }
 
 void Input::hold_until_released() {
-    for (auto& wait : wait_release_) wait.store(true, std::memory_order_relaxed);
+    for (auto& wait : wait_release_) wait.store(0xFFFFFFu, std::memory_order_relaxed);
     drop_quick();
 }
 
@@ -763,6 +769,7 @@ void Input::keep_rumbling() {
         try_until_ = 0;
         for (uint32_t n = 0; n < kPorts; ++n) apply_rumble(n);
     }
+    motor_.keep(now);
     for (uint32_t n = 0; n < kPorts; ++n)
         if (const Port& p = ports_[n]; p.pad && p.sent_at && now - p.sent_at >= 30000) apply_rumble(n, true);
 }
@@ -797,6 +804,10 @@ void stick_dead_zone(int16_t* x, int16_t* y, uint32_t percent) {
     *x = axis(fx), *y = axis(fy);
 }
 
+void Input::set_phone_rumble(bool on) {
+    if (std::exchange(phone_rumble_, on) != on) apply_rumble(0);
+}
+
 void Input::set_rumble(bool on) {
     if (rumble_on_ == on) return;
     rumble_on_ = on;
@@ -824,6 +835,7 @@ void Input::apply_rumble(uint32_t port, bool again) {
         return;
     }
 #endif
+    if (port == 0) motor_.set(phone_rumble_ && !slot.pad ? std::max(left, right) : uint16_t(0));
     if (!slot.pad || (!again && left == slot.sent_left && right == slot.sent_right)) return;
     // XInputSetState's motors run until the game sets them again (as the
     // XInput path above has them), so the rumble is held as long as SDL

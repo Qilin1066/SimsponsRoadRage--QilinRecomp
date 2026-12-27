@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -56,7 +57,8 @@ struct TouchLayout {
 // edges the system's gestures start from). `unit`: one of a 160th of an
 // inch's in the window's units (Android's dp, iOS's point). `size`: the
 // settings' percentage, as far as the whole still fits.
-inline TouchLayout touch_layout(const TouchArea& safe, float unit, uint32_t size, bool left_handed) {
+// `moved`: the parts the player has put elsewhere, never past the area's edges.
+inline TouchLayout touch_layout(const TouchArea& safe, float unit, uint32_t size, bool left_handed, const TouchMoves& moved = {}) {
     TouchLayout l;
     l.left_handed = left_handed;
     // What the controls take at 1: 564 across, 312 down.
@@ -67,22 +69,29 @@ inline TouchLayout touch_layout(const TouchArea& safe, float unit, uint32_t size
     const float lift = std::clamp((safe.h / u - 420.0f) * 0.25f, 0.0f, 120.0f);
     const float bottom = safe.y + safe.h - lift * u;
     // From the steering's side (the left) or the other, in u; from the bottom.
-    const auto put = [&](bool steering, float in, float up, float w, float h) {
+    const auto put = [&](bool steering, float in, float up, float w, float h, TouchPart part = TouchPart::Count) {
         const bool left = steering != left_handed;
-        return TouchSpot{left ? safe.x + in * u : safe.x + safe.w - in * u, bottom - up * u, w * u, h * u};
+        const TouchMove by = part == TouchPart::Count ? TouchMove{} : moved[size_t(part)];
+        if (by != TouchMove{}) in += float(by.in), up += float(by.up);
+        TouchSpot s{left ? safe.x + in * u : safe.x + safe.w - in * u, bottom - up * u, w * u, h * u};
+        if (by != TouchMove{}) {
+            s.x = std::clamp(s.x, safe.x + s.w, std::max(safe.x + s.w, safe.x + safe.w - s.w));
+            s.y = std::clamp(s.y, safe.y + s.h, std::max(safe.y + s.h, safe.y + safe.h - s.h));
+        }
+        return s;
     };
     const auto set = [&](TouchKey k, const TouchSpot& s) { l.spots[size_t(k)] = s; };
-    l.face = put(false, 104, 104, 96, 96);
+    l.face = put(false, 104, 104, 96, 96, TouchPart::Face);
     const auto face = [&](TouchKey k, float x, float y, float r) { set(k, {l.face.x + x * 60 * u, l.face.y + y * 60 * u, r * u, r * u}); };
     face(TouchKey::A, 0, 1, 34);
     face(TouchKey::B, 1, 0, 34);
     face(TouchKey::X, -1, 0, 31);
     face(TouchKey::Y, 0, -1, 31);
-    set(TouchKey::RightTrigger, put(false, 60, 232, 50, 24));
-    set(TouchKey::LeftTrigger, put(true, 60, 232, 50, 24));
-    set(TouchKey::White, put(false, 224, 82, 22, 22));
-    set(TouchKey::Black, put(false, 224, 136, 22, 22));
-    set(TouchKey::Pad, put(true, 250, 56, 48, 48));
+    set(TouchKey::RightTrigger, put(false, 60, 232, 50, 24, TouchPart::RightTrigger));
+    set(TouchKey::LeftTrigger, put(true, 60, 232, 50, 24, TouchPart::LeftTrigger));
+    set(TouchKey::White, put(false, 224, 82, 22, 22, TouchPart::White));
+    set(TouchKey::Black, put(false, 224, 136, 22, 22, TouchPart::Black));
+    set(TouchKey::Pad, put(true, 250, 56, 48, 48, TouchPart::Pad));
     l.stick = put(true, 104, 104, 54, 54);
     l.look = put(false, 232, 204, 40, 40);
     // At the top, in the middle: the settings, Back and Start.
@@ -91,6 +100,31 @@ inline TouchLayout touch_layout(const TouchArea& safe, float unit, uint32_t size
     set(TouchKey::Back, {l.middle - 26 * u, y, 30 * u, 16 * u});
     set(TouchKey::Start, {l.middle + 44 * u, y, 30 * u, 16 * u});
     return l;
+}
+
+// Where a part that can be moved is.
+inline const TouchSpot& touch_part(const TouchLayout& l, TouchPart part) {
+    constexpr TouchKey kKeys[] = {TouchKey::A, TouchKey::LeftTrigger, TouchKey::RightTrigger, TouchKey::White, TouchKey::Black, TouchKey::Pad};
+    return part == TouchPart::Face ? l.face : l.at(kKeys[size_t(part)]);
+}
+// The part at a place (the nearest of those that reach it), if there is one.
+inline std::optional<TouchPart> touch_part_at(const TouchLayout& l, float x, float y) {
+    std::optional<TouchPart> found;
+    float least = 0;
+    for (size_t k = 0; k < kTouchParts; ++k) {
+        const TouchSpot& s = touch_part(l, TouchPart(k));
+        const float dx = std::fabs(x - s.x), dy = std::fabs(y - s.y), far_off = std::hypot(dx, dy);
+        if (dx > s.w + 8 * l.unit || dy > s.h + 8 * l.unit || (found && far_off >= least)) continue;
+        found = TouchPart(k), least = far_off;
+    }
+    return found;
+}
+// How far a part is moved with its middle at x, y; `usual`: the layout with nothing moved.
+inline TouchMove touch_moved_to(const TouchLayout& usual, TouchPart part, float x, float y) {
+    const TouchSpot& s = touch_part(usual, part);
+    const bool left = (part == TouchPart::LeftTrigger || part == TouchPart::Pad) != usual.left_handed;
+    const auto units = [&](float v) { return int16_t(std::lround(std::clamp(v / usual.unit, -2000.0f, 2000.0f))); };
+    return {units(left ? x - s.x : s.x - x), units(s.y - y)};
 }
 
 class TouchControls {

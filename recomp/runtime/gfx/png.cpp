@@ -1,4 +1,5 @@
-// A small PNG writer: 8-bit RGBA, per-row adaptive filters, and its own
+// A small PNG writer: 8-bit RGB (RGBA where the picture has any
+// transparency), per-row adaptive filters, and its own
 // deflate (LZ77 with hash chains, then dynamic or fixed Huffman codes, or a
 // stored block when neither saves anything), for saving frames in tests and
 // from qilin_run. No dependencies.
@@ -74,33 +75,46 @@ uint8_t paeth(int a, int b, int c) {
 
 // One row through filter type `Type` (0 none, 1 sub, 2 up, 3 average, 4 Paeth);
 // returns the output's size read as signed bytes.
-template <int Type>
+// `Bpp` bytes a pixel. (The first pixel, with none to its left, apart: the
+// loop over the rest then has no test in it, and compiles to vectors.)
+template <int Type, size_t Bpp>
 uint64_t filter_row(const uint8_t* cur, const uint8_t* up, size_t row, uint8_t* out) {
-    uint64_t cost = 0;
-    for (size_t i = 0; i < row; ++i) {
-        const int a = i >= 4 ? cur[i - 4] : 0, b = up[i], c = i >= 4 ? up[i - 4] : 0;
+    const auto byte = [&](size_t i, [[maybe_unused]] int a, [[maybe_unused]] int c) {
+        [[maybe_unused]] const int b = up[i];
         uint8_t pred = 0;
         if constexpr (Type == 1) pred = uint8_t(a);
         if constexpr (Type == 2) pred = uint8_t(b);
         if constexpr (Type == 3) pred = uint8_t((a + b) / 2);
         if constexpr (Type == 4) pred = paeth(a, b, c);
         out[i] = uint8_t(cur[i] - pred);
-        cost += uint64_t(std::abs(int(int8_t(out[i]))));
+        return uint32_t(std::abs(int(int8_t(out[i]))));
+    };
+    uint64_t cost = 0;
+    for (size_t i = 0; i < Bpp; ++i) cost += byte(i, 0, 0);
+    for (size_t i = Bpp; i < row;) {
+        const size_t end = std::min(row, i + (size_t(1) << 20));  // (a sum of 32 bits holds that many)
+        uint32_t part = 0;
+        for (; i < end; ++i) part += byte(i, cur[i - Bpp], up[i - Bpp]);
+        cost += part;
     }
     return cost;
 }
 
 // Each row gets the filter whose output, read as signed bytes, sums smallest
 // (the PNG specification's suggested heuristic).
+template <size_t Bpp>
 std::vector<uint8_t> filter_rows(const Image& image) {
     using Filter = uint64_t (*)(const uint8_t*, const uint8_t*, size_t, uint8_t*);
-    static constexpr Filter kFilters[5] = {filter_row<0>, filter_row<1>, filter_row<2>, filter_row<3>, filter_row<4>};
-    const size_t row = size_t(image.width) * 4;
+    static constexpr Filter kFilters[5] = {filter_row<0, Bpp>, filter_row<1, Bpp>, filter_row<2, Bpp>, filter_row<3, Bpp>, filter_row<4, Bpp>};
+    const size_t row = size_t(image.width) * Bpp;
     std::vector<uint8_t> raw((row + 1) * image.height);
-    std::vector<uint8_t> zero(row, 0), trial(row);
+    std::vector<uint8_t> last(row, 0), line(row), trial(row);
     for (uint32_t y = 0; y < image.height; ++y) {
-        const uint8_t* cur = image.rgba.data() + y * row;
-        const uint8_t* up = y ? cur - row : zero.data();
+        const uint8_t* from = image.rgba.data() + size_t(y) * image.width * 4;
+        if constexpr (Bpp == 4) std::memcpy(line.data(), from, row);
+        else
+            for (size_t x = 0; x < image.width; ++x) line[x * 3] = from[x * 4], line[x * 3 + 1] = from[x * 4 + 1], line[x * 3 + 2] = from[x * 4 + 2];
+        const uint8_t *cur = line.data(), *up = last.data();
         uint8_t* best = raw.data() + y * (row + 1);
         uint64_t best_cost = ~uint64_t(0);
         for (uint8_t type = 0; type < 5; ++type) {
@@ -111,6 +125,7 @@ std::vector<uint8_t> filter_rows(const Image& image) {
                 std::copy(trial.begin(), trial.end(), best + 1);
             }
         }
+        std::swap(line, last);
     }
     return raw;
 }
@@ -461,9 +476,12 @@ bool write_png(const std::string& path, const Image& image) try {
     std::vector<uint8_t> ihdr;
     be32(ihdr, image.width);
     be32(ihdr, image.height);
-    ihdr.insert(ihdr.end(), {8, 6, 0, 0, 0});  // 8 bits, RGBA, deflate, adaptive filters, no interlace
+    // A frame's alpha is 255 throughout: three bytes a pixel hold it.
+    bool opaque = true;
+    for (size_t i = 3; i < image.rgba.size() && opaque; i += 4) opaque = image.rgba[i] == 255;
+    ihdr.insert(ihdr.end(), {8, uint8_t(opaque ? 2 : 6), 0, 0, 0});  // 8 bits, RGB or RGBA, deflate, adaptive filters, no interlace
     chunk(out, "IHDR", ihdr);
-    const auto compressed = zlib(filter_rows(image));
+    const auto compressed = zlib(opaque ? filter_rows<3>(image) : filter_rows<4>(image));
     constexpr size_t kChunkSize = 1u << 20;
     std::span<const uint8_t> remaining(compressed);
     while (!remaining.empty()) {

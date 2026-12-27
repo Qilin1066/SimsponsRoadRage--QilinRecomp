@@ -681,7 +681,8 @@ int main(int argc, char** argv) {
         fullscreen = fullscreen || settings.fullscreen;
         if (!audio_channels) audio_channels = hit_and_run_runner ? settings.channels : 2;
         host::set_console_language(settings.language);
-        host::set_output_volume(float(settings.volume) / 100.0f);
+        host::set_output_volume(settings.muted ? 0.0f : float(settings.volume) / 100.0f);
+        host::set_night_mode(settings.night_mode);
         host::set_output_sides(settings.mono, float(settings.balance) / 100.0f);
         platform::AudioOut::set_cushion(settings.sound_latency);
         d3d.game_title = kRunnerBuild.game;

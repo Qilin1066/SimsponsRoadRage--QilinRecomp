@@ -32,6 +32,7 @@
 #include <utility>
 #include <vector>
 
+#include "phone_motor.hpp"
 #include "quick_presses.hpp"
 #include "settings.hpp"
 
@@ -131,7 +132,7 @@ public:
     static constexpr uint32_t kDirectId = 0xFFFFFFF0u;  // apart from SDL's joystick ids (counted up from 1)
     using ChordFilter = std::function<unsigned(uint32_t id, unsigned physical)>;
     void set_chord_filter(ChordFilter filter) { chord_filter_ = std::move(filter); }
-    // Every port's buttons and triggers read as let go until they are (the
+    // Every port's buttons and triggers read as let go until each is (the
     // settings menu just closed by a press: Start, or A on Close, was the
     // game's too as it resumed, and paused it or chose in its menus). The
     // sticks are read as they are.
@@ -145,6 +146,9 @@ public:
     // are named on it, so the controllers' own mapping isn't applied; the
     // stick sensitivity is.
     void set_touch(const PadState& s);
+    // The phone's own motor plays controller 1's rumble while none is connected (Android).
+    void set_phone_rumble(bool on);
+    void touch_tick() { motor_.tick(); }  // under a button pressed on the screen
 
 private:
     struct Port {
@@ -158,7 +162,7 @@ private:
     bool started_ = false;
     bool rumble_on_ = true;
     uint32_t rumble_paused_ = 0;  // pause_rumble(true)s not yet undone (the menu, and the app away, can overlap)
-    mutable std::array<std::atomic<bool>, kPorts> wait_release_{};  // hold_until_released, until each port's are
+    mutable std::array<std::atomic<uint32_t>, kPorts> wait_release_{};  // hold_until_released: the controls not let go since (PadButton's bits, PadAnalog's above them)
     void apply_rumble(uint32_t port, bool again = false);  // the motors to what's asked (now resting or not)
     bool focused_ = true;  // the window has the keyboard focus (true with no window)
     uint32_t rumble_strength_ = 100, stick_deadzone_ = 0, stick_sensitivity_ = 100;
@@ -179,6 +183,8 @@ private:
     PadMap pad_ = default_pad_map();
     mutable std::mutex touch_mutex_;  // (on iPadOS the events' thread isn't the game's)
     PadState touch_;
+    PhoneMotor motor_;
+    bool phone_rumble_ = false;
     std::vector<uint32_t> unused_;  // controllers past the fourth, already said so in the log
     std::vector<uint32_t> unknown_;  // joysticks without a gamepad mapping, already said so in the log
     mutable std::array<std::atomic<uint16_t>, kPorts> pad_held_{};  // each port's remapped buttons last read (remap_pad's held)

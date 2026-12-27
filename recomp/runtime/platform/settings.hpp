@@ -53,6 +53,17 @@ bool key_reserved(const std::string& sdl_key_name);
 // menu_language's names in the settings file (ui/menu_text.hpp's languages).
 inline constexpr const char* kMenuLanguages[] = {"english", "german", "french", "spanish", "italian"};
 
+// Where the player has put the parts of the controller drawn on the screen
+// (touch_controls.hpp), from their usual places: further in from their side of
+// the screen and further up, in its units at 100% (160 to an inch).
+struct TouchMove {
+    int16_t in = 0, up = 0;
+    bool operator==(const TouchMove&) const = default;
+};
+enum class TouchPart : uint8_t { Face, LeftTrigger, RightTrigger, White, Black, Pad, Count };
+inline constexpr std::size_t kTouchParts = std::size_t(TouchPart::Count);
+using TouchMoves = std::array<TouchMove, kTouchParts>;
+
 struct Settings {
     std::shared_ptr<const Settings> enhanced_display;  // set only during Original comparison
     bool first_start = false;          // this run created roadrage.ini
@@ -159,8 +170,14 @@ struct Settings {
     enum class Touch : uint8_t { Auto, Always, Off } touch = Touch::Auto;
     uint32_t touch_size = 100, touch_opacity = 60;
     bool touch_left_handed = false;
+    TouchMoves touch_moved{};    // the buttons put elsewhere by the player
+    bool phone_rumble = false;   // Android: the phone's own motor plays the rumble while no controller is connected
+    bool touch_feel = false;     // Android: a short tick of it under each button pressed on the screen
     // [sound]
     uint32_t volume = 100;             // 0-100
+    bool muted = false;                // no sound, the volume kept
+    std::string mute_key, mute_button; // what turns it off and on in play: a key by SDL's name, a button by mute_button.hpp's; empty: none
+    bool night_mode = false;           // quiet sounds louder and loud ones quieter (audio/night_mode.hpp)
     bool mute_unfocused = false;       // silent while another window has the focus
     bool mono = false;                 // both sides play the same: for one ear, or one speaker
     int32_t balance = 0;               // -100 (the left alone) to 100 (the right alone)

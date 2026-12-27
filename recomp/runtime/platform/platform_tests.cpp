@@ -557,6 +557,12 @@ int main() {
             pump();
             input.hold_until_released();
             CHECK(input.state(0).connected && input.state(0).analog[kPadA] == 0 && input.state(0).thumbs[0] == 32767);
+            // (A, which hangs, holds back no other.)
+            CHECK(SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_EAST, true));
+            SDL_UpdateJoysticks();
+            pump();
+            CHECK(input.state(0).analog[kPadA] == 0 && input.state(0).analog[kPadB] == 255);
+            CHECK(SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_EAST, false));
             CHECK(SDL_SetJoystickVirtualButton(fifth, SDL_GAMEPAD_BUTTON_SOUTH, false));
             CHECK(SDL_SetJoystickVirtualAxis(fifth, SDL_GAMEPAD_AXIS_LEFTX, 0));
             SDL_UpdateJoysticks();

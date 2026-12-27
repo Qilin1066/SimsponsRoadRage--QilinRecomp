@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "audio.hpp"
+#include "night_mode.hpp"
 #include "resample.hpp"
 #include "audio_math.hpp"
 #include "../path.hpp"
@@ -1207,6 +1208,48 @@ int main() {
         const uint64_t expected = 0x73b4f4e40ed18a73ull;
         if (hash != expected) std::printf("stream battery hash %016llx\n", (unsigned long long)hash);
         CHECK(hash == expected);
+    }
+
+    // Night mode: off, the samples as they are; a quiet tone up by about 12
+    // dB, a full one down by as much; a bang out of the quiet met by its own
+    // gain; and no step as it is switched while a tone goes on.
+    {
+        const auto tone = [](size_t frames, float amplitude) {
+            std::vector<float> t(2 * frames);
+            for (size_t i = 0; i < frames; ++i) t[2 * i] = t[2 * i + 1] = amplitude * float(std::sin(0.1 * double(i)));
+            return t;
+        };
+        const auto run = [](audio::NightMode& night, std::vector<float>& t, size_t from, size_t to, bool on) {
+            for (size_t at = from; at < to; at += 256) night.process(&t[2 * at], uint32_t(std::min<size_t>(256, to - at)), 2, on);
+        };
+        audio::NightMode off;
+        std::vector<float> same = tone(1000, 0.3f);
+        run(off, same, 0, 1000, false);
+        CHECK(same == tone(1000, 0.3f));
+        const auto level = [&](float amplitude) {
+            audio::NightMode night;
+            std::vector<float> t = tone(48000, amplitude);
+            run(night, t, 0, 48000, true);
+            float most = 0;
+            for (size_t i = 2 * 40000; i < t.size(); ++i) most = std::max(most, std::fabs(t[i]));
+            return most / amplitude;
+        };
+        CHECK(std::fabs(level(0.01f) - 3.98f) < 0.1f && std::fabs(level(1.0f) - 0.25f) < 0.02f);
+        audio::NightMode night;
+        std::vector<float> bang(2 * 9600);
+        for (size_t i = 0; i < 9600; ++i) bang[2 * i] = bang[2 * i + 1] = (i < 4811 ? 0.01f : 0.9f) * float(std::cos(0.1 * double(i)));
+        run(night, bang, 0, 9600, true);
+        float most = 0;
+        for (float x : bang) most = std::max(most, std::fabs(x));
+        CHECK(most < 0.6f);
+        audio::NightMode switched;
+        std::vector<float> t = tone(9600, 0.2f);
+        run(switched, t, 0, 2400, false), run(switched, t, 2400, 7200, true), run(switched, t, 7200, 9600, false);
+        float step = 0;
+        for (size_t i = 1; i < 9600; ++i) step = std::max(step, std::fabs(t[2 * i] - t[2 * i - 2]));
+        CHECK(step < 0.03f);
+        const std::vector<float> plain = tone(9600, 0.2f);
+        CHECK(std::equal(t.begin() + 2 * 7800, t.end(), plain.begin() + 2 * 7800));
     }
 
     // OutputGain: at a steady level a plain product (1 leaves the samples as

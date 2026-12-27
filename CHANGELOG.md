@@ -4,6 +4,22 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Mute: a switch on the Game page, and a key or a spare controller button of your choice for it.
+- The full screen takes the refresh rate of the monitor it is on, also after it was moved to another one.
+- The frame rate counter (F3) says what holds the picture rate back when it falls behind: the graphics card or the processor.
+- The game no longer writes the graphics driver's compiled shaders in the middle of play, but while the settings menu is open, or when you quit; the window closes at once.
+- A stick or a button that hangs as the settings menu is closed no longer holds back the other controls.
+- NVIDIA cards: a crash that could follow when the graphics card stopped and was started again is mended.
+- Texture packs: PNG textures load faster. Screenshots and dumped textures are smaller files.
+- Night mode (Game page): quiet sounds louder and loud ones quieter.
+- Try the controllers (Controls page): each controller's sticks, triggers, buttons and battery.
+- Quick choices (Display page): Light, Balanced or Best, and Least delay.
+- Phones and tablets: move the buttons on the screen to where your thumbs are.
+- Android: the phone's own motor can play the game's rumble while no controller is connected, and can be felt at each press. Both are off until you turn them on.
+- Phones and tablets: fewer pictures between the game's own while the device is hot or saves its battery.
+- The settings menu, standing open, takes far fewer pictures from the graphics card while nothing changes.
+- A guide for when something goes wrong: docs/troubleshooting.md.
+
 ## [0.9.0] - 2026-12-27
 
 - Road Rage: above 60 pictures a second the camera follows a fast car as closely as at the original rate. It hung back a little.

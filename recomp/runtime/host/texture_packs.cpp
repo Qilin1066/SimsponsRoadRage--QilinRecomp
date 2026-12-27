@@ -3,6 +3,8 @@
 // host/image.cpp does).
 #include "texture_packs.hpp"
 
+#include "png_read.hpp"
+
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <new>
+#include <span>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -115,6 +118,19 @@ bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& heig
     if (w > static_cast<uint32_t>(std::numeric_limits<int>::max() / 4) ||
         h > static_cast<uint32_t>(std::numeric_limits<int>::max()) || uint64_t{w} * h > rgba.max_size())
         return error = "PNG dimensions exceed the pixel buffer limits", false;
+    // The usual kinds, read whole and unpacked at once, faster than by SDL.
+    try {
+        std::vector<uint8_t> whole(static_cast<size_t>(size) + kPngPadding);
+        if (SDL_SeekIO(stream.get(), 0, SDL_IO_SEEK_SET) == 0 && SDL_ReadIO(stream.get(), whole.data(), static_cast<size_t>(size)) == static_cast<size_t>(size) &&
+            png_pixels(std::span<const uint8_t>(whole).first(static_cast<size_t>(size)), w, h, rgba)) {
+            width = w;
+            height = h;
+            error.clear();
+            return true;
+        }
+    } catch (const std::bad_alloc&) {
+        return error = "Cannot allocate PNG pixels", false;
+    }
     if (SDL_SeekIO(stream.get(), 0, SDL_IO_SEEK_SET) != 0) return error = SDL_GetError(), false;
     using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
     Surface loaded(SDL_LoadPNG_IO(stream.get(), false), SDL_DestroySurface);

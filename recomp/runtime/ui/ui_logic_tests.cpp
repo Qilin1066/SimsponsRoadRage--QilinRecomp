@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "frame_times.hpp"
+#include "held_back.hpp"
 #include "menu_layout.hpp"
 #include "menu_shortcut.hpp"
 #include "menu_touch.hpp"
@@ -217,6 +218,51 @@ void frame_times() {
         CHECK(s.frames >= 120 * 20 - 10 && s.frames <= 120 * 20);
         CHECK(close_to(s.worst_ms, 30));
     }
+}
+
+// The buttons moved by the player: where they were put, on either hand's side,
+// and never past the screen's edges; everything else where it was.
+void touch_moved_parts() {
+    using namespace qilin::platform;
+    const TouchArea safe{40, 0, 900, 420};
+    for (const bool left : {false, true}) {
+        const TouchLayout usual = touch_layout(safe, 1, 100, left);
+        CHECK(touch_layout(safe, 1, 100, left, TouchMoves{}) == usual);
+        for (size_t k = 0; k < kTouchParts; ++k) {
+            const TouchPart part = TouchPart(k);
+            const TouchSpot s = touch_part(usual, part);
+            CHECK(touch_part_at(usual, s.x, s.y) == part && touch_moved_to(usual, part, s.x, s.y) == TouchMove{});
+            TouchMoves moves{};
+            const float x = 490 + 20 * usual.unit, y = 200;
+            moves[k] = touch_moved_to(usual, part, x, y);
+            const TouchLayout moved = touch_layout(safe, 1, 100, left, moves);
+            CHECK(std::fabs(touch_part(moved, part).x - x) <= usual.unit && std::fabs(touch_part(moved, part).y - y) <= usual.unit);
+            CHECK(moved.stick == usual.stick && moved.at(TouchKey::Start) == usual.at(TouchKey::Start));
+            for (size_t other = 0; other < kTouchParts; ++other) CHECK(other == k || touch_part(moved, TouchPart(other)) == touch_part(usual, TouchPart(other)));
+            for (const TouchMove far_off : {TouchMove{2000, 2000}, TouchMove{-2000, -2000}}) {
+                moves[k] = far_off;
+                const TouchSpot at = touch_part(touch_layout(safe, 1, 100, left, moves), part);
+                CHECK(at.x - at.w >= safe.x - 0.01f && at.x + at.w <= safe.x + safe.w + 0.01f && at.y - at.h >= safe.y - 0.01f && at.y + at.h <= safe.y + safe.h + 0.01f);
+            }
+        }
+        CHECK(!touch_part_at(usual, usual.middle, 200));
+    }
+}
+
+// What the frame rate counter says holds the frames back.
+void what_holds_back() {
+    using namespace qilin::ui;
+    const auto second = [](double ms, double card, double idle, double target) {
+        HeldBackWatch w;
+        for (double t = 0; t < 1100; t += ms) w.frame(ms, card, idle, target);
+        return w.answer();
+    };
+    CHECK(second(16.7, 0, 8, 60) == HeldBack::Nothing);
+    CHECK(second(16.7, 10, 0, 60) == HeldBack::Nothing);  // on time all the same
+    CHECK(second(25, 12, 0, 60) == HeldBack::Card);
+    CHECK(second(25, 1, 0, 60) == HeldBack::Processor);
+    CHECK(second(33.4, 0, 20, 60) == HeldBack::Nothing);  // the game's own pace
+    CHECK(second(5, 3, 0, 0) == HeldBack::Card && second(5, 0, 0, 0) == HeldBack::Processor);
 }
 
 // The controls on the screen: all of them inside the safe area and none over
@@ -521,6 +567,8 @@ void menu_touch() {
 
 int main() {
     touch_layouts();
+    touch_moved_parts();
+    what_holds_back();
     touch_fingers();
     menu_touch();
     menu_size();

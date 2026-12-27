@@ -430,11 +430,16 @@ static const SDL_DisplayMode* full_mode(SDL_Window* window, bool even) {
     else qilin::log_out("qilin_run: the screen has no refresh rate at its size that is a multiple of 60 Hz: full screen stays at %.2f Hz\n", double(desktop->refresh_rate));
     return found ? &chosen : nullptr;
 }
+// Whether the system took it.
+bool Window::take_full_mode() {
+    mode_screen_ = SDL_GetDisplayForWindow(window_);
+    return SDL_SetWindowFullscreenMode(window_, full_mode(window_, even_refresh_));
+}
 void Window::apply_fullscreen(bool on) {
 #if defined(__ANDROID__)
     if (!on) return;  // (the whole screen, always: the navigation bar laid over the game windowed)
 #endif
-    if (on && !fullscreen()) SDL_SetWindowFullscreenMode(window_, full_mode(window_, even_refresh_));  // (refused: borderless, as without)
+    if (on && !fullscreen()) take_full_mode();  // (refused: borderless, as without)
     if (on != fullscreen() && !SDL_SetWindowFullscreen(window_, on)) {
         qilin::log_out("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());
         std::fflush(stdout);
@@ -494,7 +499,7 @@ bool Window::move_to_screen(int index) {
     ok = SDL_SetWindowPosition(window_, r.x, r.y) && ok;
     SDL_SyncWindow(window_);
     if (maximized) SDL_MaximizeWindow(window_);
-    if (full) SDL_SetWindowFullscreenMode(window_, full_mode(window_, even_refresh_)), ok = SDL_SetWindowFullscreen(window_, true) && ok;
+    if (full) take_full_mode(), ok = SDL_SetWindowFullscreen(window_, true) && ok;
     return ok;  // (Wayland places windows itself: refused there)
 }
 #endif
@@ -516,17 +521,30 @@ bool Window::fullscreen_keys(const SDL_Event& e) {
            (e.key.key == SDLK_F11 || ((e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT)));
 }
 
+void Window::hide() {
+#if !defined(__ANDROID__) && !defined(QILIN_IOS)
+    if (window_ && !hidden_) SDL_HideWindow(window_);
+#endif
+}
+
 void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hook) {
 #if !defined(QILIN_IOS)
     fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
     if (const auto request = fullscreen_requested_.exchange(FullscreenChange::None); request != FullscreenChange::None)
         apply_fullscreen(request == FullscreenChange::Fullscreen);
 #if !defined(__ANDROID__)
-    if (const bool even = even_requested_; std::exchange(even_refresh_, even) != even && fullscreen() && !hidden_ &&
-                                           !SDL_SetWindowFullscreenMode(window_, full_mode(window_, even)))
+    if (const bool even = even_requested_; std::exchange(even_refresh_, even) != even && fullscreen() && !hidden_ && !take_full_mode())
         qilin::log_out("qilin_run: can't change the screen's refresh rate (SDL: %s)\n", SDL_GetError());
     if (const int to = screen_requested_.exchange(-1); to >= 0 && !move_to_screen(to))
         qilin::log_out("qilin_run: the system didn't move the window to the other screen (SDL: %s)\n", SDL_GetError());
+    // Full screen taken to another screen (the system's own keys do that): the
+    // mode chosen was the first one's, and its refresh rate went along. Looked
+    // at again once the window has stayed there for half a second.
+    if (even_refresh_ && fullscreen() && !hidden_) {
+        if (const SDL_DisplayID on = SDL_GetDisplayForWindow(window_); on != moved_screen_) moved_screen_ = on, moved_at_ = SDL_GetTicks();
+        else if (on && on != mode_screen_ && SDL_GetTicks() - moved_at_ >= 500 && !take_full_mode())
+            qilin::log_out("qilin_run: can't change the screen's refresh rate (SDL: %s)\n", SDL_GetError());
+    }
 #endif
 #endif
     const SDL_WindowID window_id = SDL_GetWindowID(window_);
@@ -584,9 +602,13 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
         }
     }
     tell_left();
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(QILIN_IOS)
     static uint64_t next_look = 0;
-    if (const uint64_t now = SDL_GetTicks(); now >= next_look) next_look = now + 5000, saves_power_ = platform::saves_power();
+    if (const uint64_t now = SDL_GetTicks(); now >= next_look) {
+        next_look = now + 5000;
+        if (const bool was = hot_, hot = hot_after(was, thermal_status()); hot != was) hot_ = hot;
+        saves_power_ = platform::saves_power();
+    }
 #endif
     // (SDL hides it only over this window.)
     // Kept while a button is held, and while another window has the focus.

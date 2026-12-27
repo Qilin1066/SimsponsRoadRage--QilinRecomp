@@ -73,6 +73,9 @@ public:
     // An event from the window, first: true if the menu takes it (the game
     // doesn't see keys and buttons while the menu is up).
     bool handle(const SDL_Event& e);
+    // With the menu open, before tick: whether the picture is worth drawing
+    // again now (nothing going on in the menu: four times a second).
+    bool wants_frame();
     // Builds what's drawn over the next frame shown (the menu, or the hint),
     // or nothing.
     void tick();
@@ -131,6 +134,36 @@ private:
     void draw_frame_times();
     void controls_page();
     void touch_settings();
+    // menu_more.inc:
+    static constexpr int kMuteCapture = 1000;  // capture_ while the mute's key is awaited (past every control)
+    void mute(bool off);
+    bool mute_pressed(const SDL_Event& e) const;
+    void mute_settings();
+    void quick_choices();
+    // A controller as the controls page shows it: its sticks (x, y positive up, left then right), its triggers from 0 to 1.
+    struct PadView {
+        std::string name, pressed;
+        std::array<int16_t, 4> sticks{};
+        std::array<float, 2> triggers{};
+        int battery = -1;  // percent, -1: unknown or on a cable
+        bool charging = false;
+    };
+    void controller_view();
+    void more_pad_views(std::vector<PadView>* to) const;  // those SDL doesn't list
+    void as_the_game_reads(int16_t* x, int16_t* y) const;  // a stick with the settings' dead zone (and sensitivity)
+    bool direct_pads_there() const;
+    bool arrange(const SDL_Event& e);  // the controls on the screen being moved: an event of it
+    void draw_arranging();
+    void touch_more();
+    platform::TouchLayout touch_layout_now(bool moved) const;
+    bool arranging_ = false;        // ... over the game, in place of the menu
+    int arranged_ = -1;             // the part held (platform::TouchPart), or -1
+    float arranged_x_ = 0, arranged_y_ = 0;  // from the finger to its middle
+    uint64_t arranging_finger_ = 0;
+    uint32_t touch_felt_ = 0;       // the buttons on the screen that have had their tick (touch_feel)
+    bool trying_pads_ = false;      // the controls page shows the sticks
+    uint64_t used_at_ = 0, drawn_at_ = 0;  // wants_frame: when the menu was last used, and drawn
+    uint64_t pad_quiet_from_ = 0;   // when pad_quiet_ began (0: it's off)
     void display_page();
     void aspect_combo();
     void game_page();

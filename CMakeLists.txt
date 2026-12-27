@@ -449,6 +449,9 @@ if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")  # window.cpp makes its Vulk
     target_include_directories(qilin_platform PRIVATE third_party/vulkan-headers/include)
 endif()
 target_link_libraries(qilin_platform PUBLIC SDL3::SDL3 qilin_file_store PRIVATE qilin_warnings)
+if(ANDROID)
+    target_link_libraries(qilin_platform PRIVATE android)  # power_saving.hpp's word on the heat
+endif()
 if(QILIN_IOS)
     # The iPad's side (ios.hpp): the data folder in Documents, the log, the
     # messages, the game's stack; the window's surface needs Vulkan's types.
@@ -575,7 +578,7 @@ endif()
 add_library(qilin_host STATIC recomp/runtime/host/host.cpp recomp/runtime/host/kernel.cpp recomp/runtime/host/kernel_crypto.cpp
                               recomp/runtime/host/sched.cpp recomp/runtime/host/kernel_io.cpp recomp/runtime/host/call_guest.cpp
                               recomp/runtime/host/guest_ram.cpp recomp/runtime/host/crash.cpp recomp/runtime/host/tsc.cpp recomp/runtime/host/clock.cpp recomp/runtime/host/game_native.cpp recomp/runtime/host/xinput.cpp recomp/runtime/host/input_script.cpp recomp/runtime/host/dsound.cpp
-                              recomp/runtime/host/d3d.cpp recomp/runtime/host/aspect.cpp recomp/runtime/host/texture_packs.cpp
+                              recomp/runtime/host/d3d.cpp recomp/runtime/host/aspect.cpp recomp/runtime/host/texture_packs.cpp recomp/runtime/host/png_read.cpp
                               recomp/runtime/host/game_hooks.cpp recomp/runtime/host/crash_fibers.cpp
                               recomp/runtime/host/profiler.cpp recomp/runtime/host/precise_wait.cpp recomp/runtime/host/fine_condition.cpp
                               recomp/runtime/host/short_memory.cpp recomp/runtime/host/start_up.cpp)
@@ -585,6 +588,10 @@ target_link_libraries(qilin_host PUBLIC qilin_runtime qilin_gfx qilin_audio qili
 if(WIN32)
     target_link_libraries(qilin_host PRIVATE dbghelp)  # QILIN_PROFILE's names (host/profiler.cpp)
 endif()
+# The fast PNG reader against SDL's.
+add_executable(qilin_png_read_test recomp/runtime/host/png_read_test.cpp recomp/runtime/host/png_read.cpp)
+target_link_libraries(qilin_png_read_test PRIVATE SDL3::SDL3 qilin_warnings)
+add_test(NAME qilin_png_read_test COMMAND qilin_png_read_test)
 add_executable(qilin_host_tests recomp/runtime/host/host_tests.cpp recomp/runtime/dispatch.cpp tools/player-kit/link_check.cpp)
 target_link_libraries(qilin_host_tests PRIVATE qilin_host qilin_warnings)
 target_compile_definitions(qilin_host_tests PRIVATE QILIN_VERSION="${PROJECT_VERSION}")  # the build's line

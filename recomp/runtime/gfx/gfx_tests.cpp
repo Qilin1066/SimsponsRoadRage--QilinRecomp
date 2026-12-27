@@ -26,6 +26,7 @@
 #include "gfx.hpp"
 #include "nv2a_shaders.hpp"
 #include "overlay_layers.hpp"
+#include "save_moment.hpp"
 #include "show_watch.hpp"
 #include "spirv.hpp"
 #include "texture.hpp"
@@ -200,6 +201,7 @@ bool read_png_back(const std::string& file, gfx::Image& out, std::array<uint32_t
     if (file.size() < 8 || file.compare(0, 8, "\x89PNG\r\n\x1A\n") != 0) return false;
     std::vector<uint8_t> zdata;
     uint32_t width = 0, height = 0;
+    size_t bpp = 4;  // bytes a pixel: 3 where the picture has no transparency
     bool ended = false;
     for (size_t at = 8; !ended;) {
         if (file.size() - at < 12) return false;
@@ -209,8 +211,8 @@ bool read_png_back(const std::string& file, gfx::Image& out, std::array<uint32_t
         if (test_crc32(p + at + 4, size_t(length) + 4) != be32(at + 8 + length)) return false;
         const uint8_t* data = p + at + 8;
         if (type == "IHDR") {
-            if (length != 13 || data[8] != 8 || data[9] != 6 || data[10] || data[11] || data[12]) return false;
-            width = be32(at + 8), height = be32(at + 12);
+            if (length != 13 || data[8] != 8 || (data[9] != 6 && data[9] != 2) || data[10] || data[11] || data[12]) return false;
+            width = be32(at + 8), height = be32(at + 12), bpp = data[9] == 6 ? 4 : 3;
         } else if (type == "IDAT") {
             zdata.insert(zdata.end(), data, data + length);
         } else if (type == "IEND") {
@@ -231,17 +233,17 @@ bool read_png_back(const std::string& file, gfx::Image& out, std::array<uint32_t
     for (uint8_t byte : raw) a = (a + byte) % 65521, b = (b + a) % 65521;
     const size_t end = 2 + inflate.at();
     if ((b << 16 | a) != (uint32_t(zdata[end]) << 24 | uint32_t(zdata[end + 1]) << 16 | uint32_t(zdata[end + 2]) << 8 | zdata[end + 3])) return false;
-    const size_t row = size_t(width) * 4;
+    const size_t row = size_t(width) * bpp;
     if (raw.size() != (row + 1) * height) return false;
     out.width = width, out.height = height;
-    out.rgba.assign(row * height, 0);
+    std::vector<uint8_t> plain(row * height, 0);
     for (uint32_t y = 0; y < height; ++y) {
         const uint8_t filter = raw[y * (row + 1)];
         const uint8_t* in = &raw[y * (row + 1) + 1];
-        uint8_t* cur = &out.rgba[y * row];
+        uint8_t* cur = &plain[y * row];
         const uint8_t* up = y ? cur - row : nullptr;
         for (size_t i = 0; i < row; ++i) {
-            const int left = i >= 4 ? cur[i - 4] : 0, above = up ? up[i] : 0, corner = up && i >= 4 ? up[i - 4] : 0;
+            const int left = i >= bpp ? cur[i - bpp] : 0, above = up ? up[i] : 0, corner = up && i >= bpp ? up[i - bpp] : 0;
             int pred = 0;
             switch (filter) {
                 case 0: break;
@@ -258,6 +260,8 @@ bool read_png_back(const std::string& file, gfx::Image& out, std::array<uint32_t
             cur[i] = uint8_t(in[i] + pred);
         }
     }
+    out.rgba.clear();
+    for (size_t i = 0; i < plain.size(); i += bpp) out.rgba.insert(out.rgba.end(), {plain[i], plain[i + 1], plain[i + 2], bpp == 4 ? plain[i + 3] : uint8_t(255)});
     return true;
 }
 
@@ -1540,6 +1544,13 @@ void card_gone_checks(gfx::Renderer& r, const gfx::Config& cfg) {
     CHECK(r.validation_errors() == 0);
     std::puts("a card gone for good, met by a texture, a pipeline, vertices and a new resolution: each time a renderer made anew goes on");
 }
+
+// When the compiled shaders are saved: at rest a second after the last, in play only once they have waited long.
+static_assert(qilin::gfx::shaders_due(true, std::chrono::seconds(2), std::chrono::seconds(3)));
+static_assert(!qilin::gfx::shaders_due(true, std::chrono::milliseconds(500), std::chrono::hours(1)));
+static_assert(!qilin::gfx::shaders_due(false, std::chrono::seconds(6), qilin::gfx::kMostUnsaved));
+static_assert(qilin::gfx::shaders_due(false, std::chrono::seconds(6), qilin::gfx::kMostUnsaved + std::chrono::seconds(1)));
+static_assert(!qilin::gfx::shaders_due(false, std::chrono::seconds(4), std::chrono::hours(1)));
 
 int main(int argc, char** argv) {
     rules();
