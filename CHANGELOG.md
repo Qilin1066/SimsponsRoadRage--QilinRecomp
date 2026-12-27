@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-27
+
 - Road Rage: above 60 pictures a second the camera follows a fast car as closely as at the original rate. It hung back a little.
 - The Controls page names the keys in the menu's language too: Space is Leertaste in German, Espace in French, Espacio in Spanish, Spazio in Italian.
 - The settings menu and the hint at the start call a controller's buttons by the names on your controller: View and Menu, Create and Options, Cross or Circle, instead of an Xbox 360 controller's.
