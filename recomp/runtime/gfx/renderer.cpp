@@ -3714,7 +3714,9 @@ bool VulkanRenderer::make_ramp(const uint8_t ramp[3][256]) {
     const float gain = held(picture_.brightness, 0.0f, 4.0f), contrast = held(picture_.contrast, 0.0f, 4.0f), power = 1.0f / held(picture_.gamma, 0.1f, 10.0f);
     for (uint32_t i = 0; i < 256; ++i) {
         const float lit = std::clamp((float(i) / 255.0f - 0.5f) * contrast + 0.5f, 0.0f, 1.0f) * gain;
-        levels[i] = uint8_t(std::lround(std::pow(std::clamp(lit, 0.0f, 1.0f), power) * 255.0f));
+        const float level = std::clamp(lit, 0.0f, 1.0f);
+        const float corrected = power == 1.0f ? level : std::pow(level, power);
+        levels[i] = uint8_t(std::lround(corrected * 255.0f));
     }
     TextureData t;
     t.width = 256;
