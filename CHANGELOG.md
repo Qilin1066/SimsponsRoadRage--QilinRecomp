@@ -4,6 +4,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+- Load PNG images with short repeating patterns faster.
 - Texture packs can load PNG files from long Windows paths.
 
 - Mute: a switch on the Game page, and a key or a spare controller button of your choice for it.
