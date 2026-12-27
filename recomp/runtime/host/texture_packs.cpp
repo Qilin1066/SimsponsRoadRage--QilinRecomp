@@ -31,6 +31,25 @@ static_assert(std::endian::native == std::endian::little, "pack_bytes_hash reads
 
 namespace {
 
+bool valid_png_path(const std::filesystem::path& file) {
+    return !file.empty() && file.native().find(std::filesystem::path::value_type{}) == std::filesystem::path::string_type::npos;
+}
+
+std::filesystem::path png_path(const std::filesystem::path& file) {
+#if defined(_WIN32)
+    const auto& name = file.native();
+    if (name.starts_with(L"\\\\?\\") || name.starts_with(L"\\\\.\\")) return file;
+    std::error_code ec;
+    auto absolute = std::filesystem::absolute(file, ec).lexically_normal().make_preferred();
+    if (ec || absolute.native().size() < 248) return file;
+    const auto& full = absolute.native();
+    if (full.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + full.substr(2);
+    return L"\\\\?\\" + full;
+#else
+    return file;
+#endif
+}
+
 struct PngOutput {
     std::FILE* file;
     bool complete = true;
@@ -94,8 +113,10 @@ NewPng save_new_png(const std::filesystem::path& file, uint32_t width, uint32_t 
     if (error.empty()) error = "Could not publish PNG: " + qilin::utf8_path(file);
     return NewPng::failed;
 }
-bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& height, std::vector<uint32_t>& rgba,
+bool load_png(const std::filesystem::path& requested, uint32_t& width, uint32_t& height, std::vector<uint32_t>& rgba,
               std::string& error) {
+    if (!valid_png_path(requested)) return error = "Invalid PNG source path", false;
+    const auto file = png_path(requested);
     std::error_code file_error;
     if (!std::filesystem::is_regular_file(file, file_error))
         return error = "Cannot read PNG file: " + qilin::utf8_path(file), false;
@@ -104,6 +125,7 @@ bool load_png(const std::filesystem::path& file, uint32_t& width, uint32_t& heig
     // (What's wrong said so a pack's author can mend it: the file's size, a
     // picture of another kind saved under a .png name, the picture's size.)
     const auto size = SDL_GetIOSize(stream.get());
+    if (size > std::numeric_limits<int32_t>::max()) return error = "PNG file is larger than 2 GB", false;
     if (size < 24) return error = "it's too short to be a PNG (" + std::to_string(std::max<Sint64>(size, 0)) + " bytes)", false;
     uint8_t header[24];
     constexpr uint8_t signature[] = {137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
