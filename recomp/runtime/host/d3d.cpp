@@ -4440,11 +4440,14 @@ std::array<uint32_t, 4> drawn_viewport(rt::Context& c, uint32_t dev) {
     return is_hit_and_run_d3d() && g_device ? hud::filled_view(v, g_device->width, g_device->height) : v;
 }
 
-void viewport_constants(rt::Context& c, float scale[4], float offset[4]) {
+void viewport_constants(rt::Context& c, float scale[4], float offset[4], bool match_full_size_depth) {
     const uint32_t dev = device_storage();
     const auto view = drawn_viewport(c, dev);
     auto f = [&](uint32_t a) { return std::bit_cast<float>(ld(c, a)); };
-    const float sx = f(dev + draw_fields().sample_scale), sy = f(dev + draw_fields().sample_scale + 4), zscale = f(dev + draw_fields().z_scale);
+    const float guest_sx = f(dev + draw_fields().sample_scale), guest_sy = f(dev + draw_fields().sample_scale + 4);
+    const float sx = match_full_size_depth && guest_sx > 0 && guest_sx < 1 ? 1.0f : guest_sx;
+    const float sy = match_full_size_depth && guest_sy > 0 && guest_sy < 1 ? 1.0f : guest_sy;
+    const float zscale = f(dev + draw_fields().z_scale);
     float ox = float(view[0]) * sx + f(dev + draw_fields().screen_offset);
     float oy = float(view[1]) * sy + f(dev + draw_fields().screen_offset + 4);
     if (const float half = half_pixel_offset(c, dev)) ox -= half, oy -= half;
@@ -6638,7 +6641,16 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     }
     std::fill(vsu.begin() + gfx::nv2a::kVsConstants * 4, vsu.end(), 0.0f);
     if (passthrough) passthrough_constants(c, vsu.data());  // c-96, c-95
-    viewport_constants(c, &vsu[58 * 4], &vsu[59 * 4]);  // c-38, c-37
+    // Scarface's water shader projects its reflection separately from its
+    // position. It can run after the XDK has restored a reduced back-buffer
+    // scale, while this pass still tests against the full-size scene depth
+    // in the Vulkan back buffer. Align the water's raster positions with
+    // the scene, keeping its separate reflection lookup transform intact.
+    constexpr uint32_t kScarfaceWaterTextureModes = 1u | (6u << 5) | (6u << 10) | (1u << 15);
+    const bool water_on_scene_depth = g_d3d_addresses == &kScarfaceD3d && frame_buffer &&
+        cmd.depth_test && cmd.depth_write && cs.texture_modes == kScarfaceWaterTextureModes &&
+        cmd.scissor.x == 0 && cmd.scissor.y == 0 && cmd.scissor.w == target_w && cmd.scissor.h == target_h;
+    viewport_constants(c, &vsu[58 * 4], &vsu[59 * 4], water_on_scene_depth);  // c-38, c-37
     if (fixed_function) {
         composite_constants(c, d.composite, vsu.data());  // c0-c3, and the model view in c4-c7
         texture_transform_constants(c, ff, &vsu[10 * 4]);

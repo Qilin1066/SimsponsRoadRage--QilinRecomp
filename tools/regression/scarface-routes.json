@@ -1,0 +1,36 @@
+{
+  "routes": [
+    {
+      "name": "scarface-office-tutorial",
+      "game": "scarface",
+      "runner": "scarface",
+      "frames": 1200,
+      "timeout": 300,
+      "press": "300:start,600:start,850:start,1100:a"
+    },
+    {
+      "name": "scarface-mansion-balcony",
+      "game": "scarface",
+      "runner": "scarface",
+      "frames": 3500,
+      "timeout": 360,
+      "press": "300:start,600:start,850:start,1100:a,1250:y,1300:a,1450:start"
+    },
+    {
+      "name": "scarface-boot-camp",
+      "game": "scarface",
+      "runner": "scarface",
+      "frames": 5400,
+      "timeout": 360,
+      "press": "300:start,600:start,850:start,1100:a,1250:y,1300:a,1450:start,4520:x/15,4650:a/15,4850:a/15,5300:a/15"
+    },
+    {
+      "name": "scarface-boot-camp-movement",
+      "game": "scarface",
+      "runner": "scarface",
+      "frames": 6000,
+      "timeout": 360,
+      "press": "300:start,600:start,850:start,1100:a,1250:y,1300:a,1450:start,4520:x/15,4650:a/15,4850:a/15,5300:a/15,5410:lu+a/85,5510:a/12,5540:rr/50,5610:lu/85,5710:a/12,5750:rl/30"
+    }
+  ]
+}
