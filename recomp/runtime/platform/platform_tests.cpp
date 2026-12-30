@@ -725,13 +725,16 @@ int main() {
 
     // The sound output: refused formats, a device missing at the start and
     // found again a second later; SDL's audio left as it was found.
-    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "not-a-real-driver");
+    // (Never the computer's own sound device: the drivers named here go before
+    // one named in the environment, which an ordinary hint doesn't.)
+    const auto sound_driver = [](const char* name) { CHECK(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, name, SDL_HINT_OVERRIDE)); };
+    sound_driver("not-a-real-driver");
     {
         AudioOut output;
         CHECK(!output.start(0, 2));
         CHECK(!output.start(48000, 4));
         CHECK(!output.start(48000, 2));  // no device to start with
-        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        sound_driver("dummy");
         SDL_Delay(1100);
         float samples[960] = {};
         // (The device is opened on a thread of its own, the frames dropped
@@ -750,17 +753,26 @@ int main() {
             output.push(catch_up.data() + at * 2, std::min(256u, 48000 - at));
         CHECK(output.pushed() - pushed == 2880);
         CHECK(output.dropped() - dropped >= 45120);
-        CHECK(output.queued_frames() >= 0 && output.queued_frames() <= 2880);
+        // (The device plays meanwhile. Where this thread is held up between the
+        // pushes it runs dry, and at the third time the cushion grows: the queue
+        // is then as long as that, by design.)
+        constexpr int kMostQueued = 48 * int(60 + GrownCushion::kMostGrownMs);
+        CHECK(output.queued_frames() >= 0 && output.queued_frames() <= kMostQueued);
         output.prepare_catch_up(480);
         output.push(samples, 480);
         CHECK(output.pushed() - pushed == 3360);
         // Once the queue has played out, prime() puts the cushion back
         // (silence, not counted as pushed); a full queue is left alone.
-        SDL_Delay(200);
+        // (Looked at again where the device played on before the look.)
+        int primed = 0;
+        for (int tries = 0; tries < 100 && primed < 1800; ++tries) {
+            SDL_Delay(tries ? 20 : 200);
+            output.prime();
+            primed = output.queued_frames();
+        }
+        CHECK(primed >= 1800 && primed <= kMostQueued);
         output.prime();
-        CHECK(output.queued_frames() >= 1800 && output.queued_frames() <= 2880);
-        output.prime();
-        CHECK(output.queued_frames() <= 2880 && output.pushed() - pushed == 3360);
+        CHECK(output.queued_frames() <= kMostQueued && output.pushed() - pushed == 3360);
     }
     CHECK(!SDL_WasInit(SDL_INIT_AUDIO));
     if (const std::vector<std::string> devices = AudioOut::playback_devices(); !devices.empty()) {
@@ -858,7 +870,7 @@ int main() {
         const auto heard = [&](double hz, unsigned device_rate) {
             const std::filesystem::path file =
                 std::filesystem::temp_directory_path() / ("qilin-sound-test-" + std::to_string(SDL_GetPerformanceCounter()) + ".raw");
-            SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "disk");
+            sound_driver("disk");
             SDL_SetHint(SDL_HINT_AUDIO_DISK_OUTPUT_FILE, file.string().c_str());
             AudioBandLimit::pretend_device_rate = device_rate;
             {
@@ -880,7 +892,7 @@ int main() {
                     }
             }
             AudioBandLimit::pretend_device_rate = 0;
-            SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+            sound_driver("dummy");
             std::vector<float> played;
             {
                 std::ifstream in(file, std::ios::binary);
