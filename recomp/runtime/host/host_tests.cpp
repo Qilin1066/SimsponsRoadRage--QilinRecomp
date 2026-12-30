@@ -1631,6 +1631,13 @@ int main(int argc, char** argv) {
             std::ifstream in(p, std::ios::binary);
             return std::string(std::istreambuf_iterator<char>(in), {});
         };
+        const auto note_of = [](std::string_view bytes, bool written) {
+            uint64_t h = 14695981039346656037ull;
+            for (const char b : bytes) h = (h ^ uint8_t(b)) * 1099511628211ull;
+            char line[80];
+            std::snprintf(line, sizeof line, "qilin change %s %llu %016llx\n", written ? "written" : "before", (unsigned long long)bytes.size(), (unsigned long long)h);
+            return line + std::string(bytes);
+        };
         const auto write = [&](std::string_view bytes) {  // opened over the old save, and not closed
             CHECK(g.call("NtCreateFile", {handle, 0xC0100000, name, iosb, 0, 0x80, 0, 5, 0x60}) == 0);
             const uint32_t out = g.u32(handle);
@@ -1661,27 +1668,64 @@ int main(int argc, char** argv) {
         start();
         CHECK(bytes_of(save) == "fourth save, whole" && !fs::exists(note));
         std::ofstream(save, std::ios::binary) << "short";
-        std::ofstream(note, std::ios::binary) << "18 0 5\n";
+        std::ofstream(note, std::ios::binary) << "18 0 5\n";  // (as v0.9.0 wrote it)
         start();
         CHECK(bytes_of(save) == "short" && !fs::exists(note));
-        // Cut off, and its copy only in the staging folder of a run stopped
-        // while publishing: put back from there, and published after.
-        {
-            const std::string whole = "fifth save, whole";
-            CHECK(g.call("NtClose", {write(whole)}) == 0);
-            host::finish_file_work();
-            write("six");
-            const fs::path stage = history / ".history-1-0";
-            fs::create_directories(stage);
-            fs::rename(history / "1.bin", stage / "incoming.bin");
+        // Cut off before the history had its copy (a power cut between the two).
+        const std::string whole = "fifth save, whole";
+        CHECK(g.call("NtClose", {write(whole)}) == 0);
+        host::finish_file_work();
+        write("six");
+        for (int n = 1; n <= 5; ++n) fs::remove(history / (std::to_string(n) + ".bin"), ec);
+        start();
+        CHECK(bytes_of(save) == whole && !fs::exists(note));
+        // Closed by the game, the disk without all of it: parts missing at its
+        // end or in its middle, its size kept or not. Another whole save, of
+        // any size, is left alone, and so is one with a note that is damaged.
+        const std::string closed = "a save the game closed";
+        const auto left = [&](const std::string& now, const std::string& noted) {
+            std::ofstream(save, std::ios::binary) << now;
+            std::ofstream(note, std::ios::binary) << noted;
             start();
-            CHECK(bytes_of(save) == whole && !fs::exists(note));
-            CHECK(g.call("NtClose", {write("seventh save, whole")}) == 0);
+            return fs::exists(note) ? std::string("(the note is there)") : bytes_of(save);
+        };
+        std::string holed = closed;
+        for (size_t k = 7; k < 12; ++k) holed[k] = '\0';
+        for (const std::string& now : {closed, holed, closed.substr(0, 9), std::string(), std::string(closed.size(), '\0')})
+            CHECK(left(now, note_of(closed, true)) == closed);
+        for (const std::string now : {"short", "the one that was before the other"}) CHECK(left(now, note_of(closed, true)) == now);
+        CHECK(left("short", note_of(closed, true).substr(0, 40)) == "short");
+        // A note left from before, and the game has made a new, shorter save
+        // since: over the empty rest of the old one, or as that was gone.
+        std::ofstream(save, std::ios::binary | std::ios::trunc).flush();
+        std::ofstream(note, std::ios::binary) << note_of(closed, false);
+        CHECK(g.call("NtClose", {write("new")}) == 0);
+        host::finish_file_work();
+        CHECK(!fs::exists(note) && bytes_of(save) == "new");
+        fs::remove(save, ec);
+        std::ofstream(note, std::ios::binary) << note_of(closed, false);
+        write("n");
+        start();
+        CHECK(bytes_of(save) == "n" && !fs::exists(note));
+        // Replaced by another file of the game's, shorter than it: that stays.
+        {
+            CHECK(g.call("NtClose", {write("a longer save than the next")}) == 0);
+            const uint32_t other = g.attributes("\\Device\\Harddisk0\\Partition1\\cut.new");
+            CHECK(g.call("NtCreateFile", {handle, 0xC0110000, other, iosb, 0, 0x80, 0, 5, 0x60}) == 0);
+            const uint32_t out = g.u32(handle);
+            CHECK(g.call("NtWriteFile", {out, 0, 0, 0, iosb, g.bytes("next", 4), 4, 0}) == 0);
+            const uint32_t to = g.alloc(16), text = g.bytes("\\Device\\Harddisk0\\Partition1\\cut.dat", 36);
+            g.put32(to, 1);
+            g.put32(to + 4, 0);
+            g.put32(to + 8, 36 | 36 << 16);
+            g.put32(to + 12, text);
+            CHECK(g.call("NtSetInformationFile", {out, iosb, to, 16, 10}) == 0);
             host::finish_file_work();
-            CHECK(!fs::exists(stage) && bytes_of(history / "1.bin") == whole);
+            start();
+            CHECK(bytes_of(save) == "next" && !fs::exists(note));
         }
         // Deleted meanwhile: it isn't brought back.
-        std::ofstream(note, std::ios::binary) << "18 0\n";
+        std::ofstream(note, std::ios::binary) << note_of(closed, false);
         fs::remove(save, ec);
         start();
         CHECK(!fs::exists(save) && !fs::exists(note));

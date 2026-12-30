@@ -7,6 +7,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Load PNG images with short repeating patterns faster.
 - Texture packs can load PNG files from long Windows paths.
 - FSR 3 and its frame generation: the first pictures after turning them on show the game alone, nothing left over from what the graphics card's memory held before.
+- A save cut off by a crash or a power cut is put back in more cases: with a part of it missing in the middle, and where the history had no copy yet. An older save is never put over one the game made since.
 - A PC or phone short of memory no longer loses the game when the graphics driver's compiled shaders are saved.
 
 - Mute: a switch on the Game page, and a key or a spare controller button of your choice for it.

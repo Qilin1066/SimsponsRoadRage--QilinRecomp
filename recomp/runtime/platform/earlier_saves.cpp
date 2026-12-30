@@ -121,9 +121,11 @@ bool save_folder(const std::string& folder) {
 
 }  // namespace
 
-std::vector<EarlierSave> earlier_saves(const fs::path& data) {
+std::vector<EarlierSave> earlier_saves(const fs::path& folder_of_data) {
     std::vector<EarlierSave> found;
     std::error_code ec;
+    const fs::path whole = fs::absolute(folder_of_data, ec), data = ec ? folder_of_data : long_folder(whole);  // (the history's names pass 260 characters)
+    ec.clear();
     const fs::path root = history_of(data) / "UDATA";
     for (auto title = fs::directory_iterator(root, ec); !ec && title != fs::directory_iterator(); title.increment(ec)) {
         std::error_code in;
