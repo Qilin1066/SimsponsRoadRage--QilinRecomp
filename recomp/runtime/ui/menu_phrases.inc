@@ -96,4 +96,4 @@
 {"Night mode (quiet sounds louder, loud ones quieter)", {"Nachtmodus (Leises lauter, Lautes leiser)", "Mode nuit (sons faibles plus forts, sons forts plus faibles)", "Modo nocturno (sonidos bajos más altos, altos más bajos)", "Modalità notturna (suoni deboli più forti, forti più deboli)"}},
 {"Pressed: nothing", {"Gedrückt: nichts", "Enfoncé : rien", "Pulsado: nada", "Premuto: niente"}},
 {"Pressed: {0}", {"Gedrückt: {0}", "Enfoncé : {0}", "Pulsado: {0}", "Premuto: {0}"}},
-{"{0} moved here from Mute.", {"{0} ist jetzt hier statt bei Stumm.", "{0} est maintenant ici, et plus sur Muet.", "{0} est? ahora aqu? y ya no en Silencio.", "{0} ora ? qui e non pi? su Muto."}},
+{"{0} moved here from Mute.", {"{0} ist jetzt hier statt bei Stumm.", "{0} est maintenant ici, et plus sur Muet.", "{0} está ahora aquí y ya no en Silencio.", "{0} ora è qui e non più su Muto."}},

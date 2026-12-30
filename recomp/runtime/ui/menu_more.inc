@@ -17,7 +17,8 @@ bool Menu::mute_pressed(const SDL_Event& e) const {
     if (open_ || capture_ >= 0) return false;
     if (e.type == SDL_EVENT_KEY_DOWN)
         return !e.key.repeat && !s_.mute_key.empty() && e.key.scancode == SDL_GetScancodeFromName(s_.mute_key.c_str());
-    if (e.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN) return false;
+    // (A controller's buttons come while another program is played with it too.)
+    if (e.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN || (input_ && !input_->focused())) return false;
     const MuteButton* const b = mute_button(std::string_view(s_.mute_button));
     return b && int(b->button) == int(e.gbutton.button);
 }

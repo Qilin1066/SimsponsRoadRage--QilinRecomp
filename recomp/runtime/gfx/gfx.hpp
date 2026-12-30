@@ -501,6 +501,7 @@ public:
         bool cut = false;  // the camera cut away: no history
         // The camera's vertical field of view (radians) and planes.
         float fov_y = 1.0f, near_plane = 0.1f, far_plane = 1000.0f;
+        float elapsed_ms = 0.0f;  // Zero lets the renderer measure the scene interval.
     };
     virtual void end_scene(const SceneEnd& s) { (void)s; }
 
