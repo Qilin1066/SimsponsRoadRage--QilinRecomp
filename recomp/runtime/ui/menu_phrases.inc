@@ -97,4 +97,4 @@
 {"(the menu doesn't follow a controller while this is open. Hold Pad B for a second to close it)", {"(das Menü folgt keinem Controller, solange dies offen ist. Pad B eine Sekunde halten schließt es)", "(le menu ne suit pas les manettes tant que ceci est ouvert. Maintenez Pad B une seconde pour le fermer)", "(el menú no sigue al mando mientras esto está abierto. Mantén Pad B un segundo para cerrarlo)", "(il menu non segue i controller finché questo è aperto. Tieni premuto Pad B per un secondo per chiuderlo)"}},
 {"Pressed: nothing", {"Gedrückt: nichts", "Enfoncé : rien", "Pulsado: nada", "Premuto: niente"}},
 {"Pressed: {0}", {"Gedrückt: {0}", "Enfoncé : {0}", "Pulsado: {0}", "Premuto: {0}"}},
-{"{0} moved here from Mute.", {"{0} ist jetzt hier statt bei Stumm.", "{0} est maintenant ici, et plus sur Muet.", "{0} está ahora aquí y ya no en Silencio.", "{0} ora è qui e non più su Muto."}},
+{"{0} moved here from Mute.", {"{0} ist jetzt hier statt bei Stumm.", "{0} est maintenant ici, et plus sur Son coupé.", "{0} está ahora aquí y ya no en Silencio.", "{0} ora è qui e non più su Muto."}},
