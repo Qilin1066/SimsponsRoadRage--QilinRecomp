@@ -88,6 +88,7 @@ void Menu::controller_view() {
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
             if (SDL_GetGamepadButton(g, SDL_GamepadButton(b)))
                 if (const int control = pad_control(b); control >= 0) v.pressed += (v.pressed.empty() ? "" : ", ") + qilin::text::say(pad_label(platform::Control(control)));
+        v.b = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_EAST);
         const SDL_PowerState power = SDL_GetGamepadPowerInfo(g, &v.battery);
         v.charging = power == SDL_POWERSTATE_CHARGING;
         if (power != SDL_POWERSTATE_ON_BATTERY && power != SDL_POWERSTATE_CHARGING && power != SDL_POWERSTATE_CHARGED) v.battery = -1;
@@ -96,8 +97,16 @@ void Menu::controller_view() {
     SDL_free(ids);
     more_pad_views(&pads);
     trying_pads_ = false;
-    if (pads.empty() || !ImGui::CollapsingHeader("Try the controllers")) return;
+    if (std::exchange(end_trying_, false)) ImGui::SetNextItemOpen(false);
+    if (pads.empty() || !ImGui::CollapsingHeader("Try the controllers")) {
+        try_b_from_ = 0;
+        return;
+    }
     trying_pads_ = true;
+    // Every button can be tried, the menu's own too: B held for a second is the way out.
+    if (const uint64_t now = SDL_GetTicks(); std::ranges::none_of(pads, &PadView::b)) try_b_from_ = 0;
+    else if (!try_b_from_) try_b_from_ = now;
+    else if (now - try_b_from_ >= 1000) end_trying_ = true, pad_quiet_ = true, try_b_from_ = 0;  // (still held: not the menu's too)
     const float line = ImGui::GetFontSize(), radius = line * 2.4f, gap = line;
     const ImU32 edge = IM_COL32(200, 200, 200, 255), grey = IM_COL32(150, 150, 150, 255), yellow = IM_COL32(255, 217, 102, 255);
     for (const PadView& v : pads) {
@@ -129,6 +138,7 @@ void Menu::controller_view() {
         if (v.pressed.empty()) dim("Pressed: nothing");
         else ImGui::TextWrapped("Pressed: %s", v.pressed.c_str());
     }
+    dim("(the menu doesn't follow a controller while this is open. Hold Pad B for a second to close it)");
     dim("(sticks: the ring as they are, the dot as the game gets them; the bars are the triggers)");
 }
 

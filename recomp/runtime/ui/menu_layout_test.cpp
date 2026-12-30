@@ -213,6 +213,9 @@ struct MenuLayoutTest {
         page("Controls, a controller there", {});
         page("Controls, a controller tried", press_on(0, "Try the controllers"));
         if (!menu.trying_pads_) std::printf("FAIL the controllers' page didn't open\n"), ++failures;
+        // However the menu is closed, the controllers are its own again.
+        menu.stop_trying();
+        if (menu.trying_pads_ || !menu.end_trying_) std::printf("FAIL the controllers' test outlived the menu\n"), ++failures;
         // Nothing going on: drawn four times a second only; an event draws at once. (A pushed stick is something going on.)
         SDL_CloseGamepad(tried);
         SDL_DetachVirtualJoystick(virtual_pad);

@@ -420,7 +420,7 @@ bool Menu::handle(const SDL_Event& e) {
     if ((e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
         (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK || e.gbutton.button == SDL_GAMEPAD_BUTTON_START)) {
         pad_shortcut = shortcut(e.gbutton.which, e.gbutton.button == SDL_GAMEPAD_BUTTON_START, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN,
-                                !peek_ && !preview_input_.waiting() && capture_ < 0);
+                                !peek_ && !preview_input_.waiting() && capture_ < 0 && !trying_pads_);
     }
     if (capture_ >= 0 && lost_focus) {
         capture_ = -1;
@@ -628,6 +628,7 @@ void Menu::close() {
     preview_input_.clear();
     menu_touch_.cancel();
     arranging_ = false;
+    stop_trying();
     touch_try_until_ = 0;
     capture_ = -1;
     note_.clear();
@@ -757,7 +758,7 @@ void Menu::direct_pads() {
             menu_shortcut_.remove(id);
             continue;
         }
-        const bool allowed = !peek_ && !preview_input_.waiting() && capture_ < 0;
+        const bool allowed = !peek_ && !preview_input_.waiting() && capture_ < 0 && !trying_pads_;
         for (const bool start : {false, true}) {  // Back first: both in one look are the pair
             const uint16_t bit = start ? kPadStart : kPadBack;
             const bool down = (now.buttons & bit) != 0;
@@ -906,6 +907,7 @@ void Menu::tick() {
     const bool pad_quiet = pad_quiet_ || (capture_ >= 0 && capture_pad_);
     if (!((SDL_GetWindowFlags(window_.sdl()) & SDL_WINDOW_INPUT_FOCUS)) || peek_ || preview_input_.waiting() || pad_quiet)
         ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+    if (std::exchange(trying_pads_, false)) ImGui::GetIO().BackendFlags &= ~ImGuiBackendFlags_HasGamepad;  // (its page sets it again)
     ImGui::NewFrame();
     menu_finger_scroll();
 #if defined(QILIN_MENU_HANDHELD)
@@ -1820,6 +1822,7 @@ void Menu::more_pad_views(std::vector<PadView>* to) const {
         std::ranges::copy(s.thumbs, v.sticks.begin());
         v.triggers = {float(s.analog[kPadLeftTrigger]) / 255.0f, float(s.analog[kPadRightTrigger]) / 255.0f};
         const uint32_t pressed = pressed_controls(s);
+        v.b = ((pressed >> kCtlB) & 1u) != 0;
         for (uint32_t c = 0; c < kControlCount; ++c)
             if (((pressed >> c) & 1u) && (c < kCtlLeftStickUp || c > kCtlRightStickRight)) v.pressed += (v.pressed.empty() ? "" : ", ") + qilin::text::say(pad_label(Control(c)));
         to->push_back(std::move(v));

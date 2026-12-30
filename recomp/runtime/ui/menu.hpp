@@ -146,9 +146,13 @@ private:
         std::array<int16_t, 4> sticks{};
         std::array<float, 2> triggers{};
         int battery = -1;  // percent, -1: unknown or on a cable
-        bool charging = false;
+        bool charging = false, b = false;  // b: held
     };
     void controller_view();
+    void stop_trying() {  // however the menu is closed: the controllers are its own again
+        if (trying_pads_) end_trying_ = true;
+        trying_pads_ = false, try_b_from_ = 0;
+    }
     void more_pad_views(std::vector<PadView>* to) const;  // those SDL doesn't list
     void as_the_game_reads(int16_t* x, int16_t* y) const;  // a stick with the settings' dead zone (and sensitivity)
     bool direct_pads_there() const;
@@ -161,7 +165,9 @@ private:
     float arranged_x_ = 0, arranged_y_ = 0;  // from the finger to its middle
     uint64_t arranging_finger_ = 0;
     uint32_t touch_felt_ = 0;       // the buttons on the screen that have had their tick (touch_feel)
-    bool trying_pads_ = false;      // the controls page shows the sticks
+    bool trying_pads_ = false;      // the controls page shows the sticks: the menu leaves the controllers alone meanwhile
+    bool end_trying_ = false;       // ... to be closed as the page is drawn next
+    uint64_t try_b_from_ = 0;       // since when B is held in it (0: it isn't)
     uint64_t used_at_ = 0, drawn_at_ = 0;  // wants_frame: when the menu was last used, and drawn
     uint64_t pad_quiet_from_ = 0;   // when pad_quiet_ began (0: it's off)
     void display_page();
