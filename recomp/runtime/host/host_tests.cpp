@@ -65,6 +65,7 @@
 #include "frame_share.hpp"
 #include "hud_placement.hpp"
 #include "scene_motion.hpp"
+#include "scarface_water.hpp"
 #include "texture_packs.hpp"
 #include "xapi_startup.hpp"
 
@@ -3871,6 +3872,20 @@ int main(int argc, char** argv) {
         CHECK(host::with_script(3, {}).analog[1] == 0);
         CHECK(host::set_input_script("", &why, 3));
         CHECK(!(host::scripted_ports() & 8));
+    }
+
+    // Scarface's sea (scarface_water.hpp): placed at the scene's full size
+    // while the reflection's half scale still stands; the reflection's own
+    // draws keep the scale.
+    {
+        namespace water = host::scarface_water;
+        struct Area { int32_t x, y; uint32_t w, h; };
+        const Area whole{0, 0, 640, 480}, half{0, 0, 320, 240};
+        CHECK(water::over_scene(0x98C1, true, true, whole, 640, 480));
+        CHECK(!water::over_scene(0x98C1, true, true, half, 640, 480));
+        CHECK(!water::over_scene(0x98C1, true, false, whole, 640, 480));
+        CHECK(!water::over_scene(0x21, true, true, whole, 640, 480));
+        CHECK(water::scene_scale(0.5f) == 1.0f && water::scene_scale(1.0f) == 1.0f && water::scene_scale(2.0f) == 2.0f);
     }
 
     // FSR 3's camera motion (scene_motion.hpp): a D3D perspective camera
