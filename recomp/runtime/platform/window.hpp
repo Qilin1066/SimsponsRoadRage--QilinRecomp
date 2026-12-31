@@ -122,6 +122,7 @@ public:
     // desktop sends these events.
     void set_away(void (*away)(bool));
 #endif
+    int switched_for_test() const { return switches_for_test_; }  // how often QILIN_SWITCH_WINDOW has
 
 private:
     enum class FullscreenChange { None, Windowed, Fullscreen };
@@ -129,6 +130,7 @@ private:
     void apply_fullscreen(bool on);  // window thread only
     bool move_to_screen(int index);  // the same
     void switch_for_test();
+    int switches_for_test_ = 0;
     std::atomic<int> screen_requested_{-1};
     std::atomic<bool> even_requested_{false};
     bool take_full_mode();           // full screen's mode, chosen for the screen the window is on now

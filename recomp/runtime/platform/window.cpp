@@ -539,11 +539,11 @@ void Window::switch_for_test() {
         const char* const e = std::getenv("QILIN_SWITCH_WINDOW");
         return e ? std::atoi(e) : 0;
     }();
-    static int looks = 0, switches = 0;
+    static int looks = 0;
     static SDL_Rect own{};
     if (every <= 0 || ++looks % every != 0) return;
-    const bool full = ++switches % 2 == 1;
-    if (switches % 10 == 0) qilin::log_out("qilin_run: full screen switched %d times\n", switches);
+    const bool full = ++switches_for_test_ % 2 == 1;
+    if (switches_for_test_ % 10 == 0) qilin::log_out("qilin_run: full screen switched %d times\n", switches_for_test_);
     if (!hidden_) return apply_fullscreen(full);
     if (full) SDL_GetWindowPosition(window_, &own.x, &own.y), SDL_GetWindowSize(window_, &own.w, &own.h);
     SDL_Rect to = own;
