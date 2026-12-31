@@ -370,7 +370,7 @@ add_test(NAME qilin_gfx_tests_unprecise COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests_unprecise PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_NO_PRECISE_QUERIES=1)
 # As on AMD's cards and Apple's, which have the 32-bit float depth buffer alone.
 add_test(NAME qilin_gfx_tests_float_depth COMMAND qilin_gfx_tests)
-set_tests_properties(qilin_gfx_tests_float_depth PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_NO_D24=1)
+set_tests_properties(qilin_gfx_tests_float_depth PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_NO_D24=1 FAIL_REGULAR_EXPRESSION "the depth buffer is 24 bits")
 add_test(NAME qilin_gfx_tests_threaded COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests_threaded PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_TEST_THREADED=1)
 add_executable(qilin_shader_cache_tests recomp/runtime/gfx/shader_cache_tests.cpp)
@@ -501,8 +501,7 @@ add_test(NAME qilin_menu_preview_switch COMMAND qilin_menu_preview --data-dir ${
 set_tests_properties(qilin_menu_preview_switch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "QILIN_SWITCH_WINDOW=3;QILIN_VK_VALIDATION=1;VK_LAYER_VALIDATE_SYNC=1")
 # The window gone to a screen another graphics card drives: all is made again, as after a lost device.
 add_test(NAME qilin_menu_preview_elsewhere COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-elsewhere --frames 40 --open-menu --hidden --threaded)
-set_tests_properties(qilin_menu_preview_elsewhere PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT QILIN_SURFACE_ELSEWHERE=1
-                     PASS_REGULAR_EXPRESSION "drawing goes on with")
+set_tests_properties(qilin_menu_preview_elsewhere PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT QILIN_SURFACE_ELSEWHERE=1)
 # A list opened with the keyboard: the menu's drawing grows while frames are on
 # their way, which once lost the device.
 add_test(NAME qilin_menu_preview_list COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-list --frames 60 --open-menu --hidden

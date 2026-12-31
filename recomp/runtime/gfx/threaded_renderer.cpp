@@ -582,6 +582,10 @@ public:
         std::lock_guard<std::mutex> hold(m_);
         return lost_why_;
     }
+    bool lost_elsewhere() const override {
+        std::lock_guard<std::mutex> hold(m_);
+        return elsewhere_;
+    }
     bool renew(bool any_card, std::string* error) override {
         wait_idle("renew");  // (what was queued since is passed over)
         if (!lost_) return true;
@@ -743,7 +747,7 @@ private:
     void lose(const DeviceLost& l) {
         std::lock_guard<std::mutex> hold(m_);
         if (lost_) return;
-        lost_why_ = l.text;
+        lost_why_ = l.text, elsewhere_ = l.elsewhere;
         lost_ = true;
     }
     // What this side mirrors, as the renderer has it (on this thread, the render thread idle).
@@ -991,6 +995,7 @@ private:
     bool busy_ = false, stop_ = false, ended_ = false;
     std::atomic<bool> lost_{false};
     std::string lost_why_;
+    bool elsewhere_ = false;
     Costs costs_;
     std::thread worker_;
 };

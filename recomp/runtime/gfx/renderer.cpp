@@ -750,7 +750,7 @@ private:
     std::string swap_why_ = "none";      // the display's last answer other than success
     std::optional<std::chrono::steady_clock::time_point> submit_refused_;  // when queue_submit last said so
     FailingFor swapchain_refused_;       // for how long the driver has made none (device_rules.hpp)
-    std::chrono::steady_clock::time_point surface_gone_since_, surface_asked_;  // recreate_surface, while the window has none
+    FailingFor surface_gone_;            // for how long the window has had none to give (recreate_surface)
     VkColorSpaceKHR swap_space_ = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     // Memory for `req` of a type with `wanted`. Out of it: the spare targets
     // go and it's asked for again, then of any other type that will do.
@@ -1696,7 +1696,7 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
     portability_subset_ = has(extensions, "VK_KHR_portability_subset");  // must be enabled where it's offered (MoltenVK)
 
     // 24-bit depth with stencil, as the Xbox's D24S8; Apple GPUs only have the 32-bit float one.
-    // Nor have AMD's: Mesa's driver (Steam Deck) offers only the float one.
+    // On AMD's, Mesa's driver (Steam Deck) offers only the float one too.
     // (QILIN_NO_D24=1: as on those, for the tests.)
     const char* const no_d24 = std::getenv("QILIN_NO_D24");
     depth_format_ = VK_FORMAT_UNDEFINED;
@@ -3023,7 +3023,7 @@ void VulkanRenderer::suboptimal() {
 // False while the window has none to give: on Android the app going to the
 // background takes it away, often before this side has heard of it (SDL
 // waits for that with OpenGL only), and gives another on the way back. The
-// frames meanwhile aren't shown, and each asks again; ten seconds of asking
+// frames meanwhile aren't shown, and each asks again; half a minute of asking
 // ends the run.
 bool VulkanRenderer::recreate_surface() {
     if (surface_) {
@@ -3053,11 +3053,6 @@ bool VulkanRenderer::recreate_surface() {
     std::string error;
     g_surface_replaced.store(false);  // (one that comes from here on is another)
     surface_ = VkSurfaceKHR(config_.surface.create(instance_, &error));
-    // (Asked again after a second's break, the time starts anew: the game
-    // stood still in the background.)
-    const auto now = std::chrono::steady_clock::now();
-    if (now - surface_asked_ > std::chrono::seconds(1)) surface_gone_since_ = now;
-    surface_asked_ = now;
     VkBool32 presents = VK_FALSE;
     if (surface_ && (surfaces_to_lose() > 0 ? (--surfaces_to_lose(), VK_ERROR_SURFACE_LOST_KHR)
                                             : vkGetPhysicalDeviceSurfaceSupportKHR(gpu_, queue_family_, surface_, &presents)) == VK_ERROR_SURFACE_LOST_KHR) {
@@ -3067,18 +3062,22 @@ bool VulkanRenderer::recreate_surface() {
         surface_ = VK_NULL_HANDLE;
     }
     if (surface_ && std::exchange(surface_elsewhere(), false)) presents = VK_FALSE;
-    if (!surface_ && now - surface_gone_since_ < std::chrono::seconds(30)) {
-        // (A driver being updated, a remote session taking the desktop over.)
-        if (now == surface_gone_since_)
+    // (A driver being updated, a remote session taking the desktop over.
+    // After a break, the game still in the background, the time starts anew.)
+    if (const auto gone = surface_ ? std::chrono::steady_clock::duration::max() : surface_gone_.failed(std::chrono::steady_clock::now());
+        gone < std::chrono::seconds(30)) {
+        if (gone.count() == 0)
             qilin::log_error("qilin: Vulkan: the window has no surface to give yet%s%s: trying for half a minute\n", error.empty() ? "" : ": ", error.c_str());
         return false;
     }
     if (surface_ && !presents) {
         // The window went to a screen another graphics card drives (a laptop's
         // own chip and its big card, a monitor on each): that card may show it.
-        // All is made again, as after a lost device, on a card that can.
-        qilin::log_error("qilin: Vulkan: %s can't show the window where it is now\n", device_name_.c_str());
-        check(VK_ERROR_DEVICE_LOST, "the window's surface");
+        // All is made again, as after a lost device, on a card that can. (This
+        // one is well: it isn't asked for a fault, and its pipelines are saved.)
+        const std::string text = "Vulkan: " + device_name_ + " can't show the window on the screen it is on now";
+        if (t_catches != Catches::None) throw DeviceLost{text, true};
+        stop_run(text);
     }
     if (!surface_) {
         std::fflush(stdout);
@@ -3087,6 +3086,7 @@ bool VulkanRenderer::recreate_surface() {
         give_up();
     }
     surface_lost_ = false;
+    surface_gone_.worked();
     swap_stale_ = true;
     surface_made_ = std::chrono::steady_clock::now();
     return true;

@@ -512,6 +512,9 @@ public:
     virtual bool lost() const { return false; }
     // What the run would have ended with.
     virtual std::string lost_why() const { return {}; }
+    // Whether it is only the window that went, to a screen another card shows
+    // (that card may be there at once, and no driver has failed).
+    virtual bool lost_elsewhere() const { return false; }
     // One try at it, on the card there was or on `any_card`: false, with the
     // reason, where it isn't there (yet). The ids of targets stay, black
     // (depth 0); those of textures and what lay in the arena have to be given

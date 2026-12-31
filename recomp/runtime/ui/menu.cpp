@@ -325,6 +325,7 @@ void Menu::card_back(bool another) {
 #endif
     banner(said);
 }
+void Menu::card_changed() { banner("This screen is on another graphics card: that one draws the game now."); }
 
 Menu::~Menu() {
     if (input_) input_->set_chord_filter({});

@@ -100,6 +100,7 @@ public:
     bool take_up();
     bool let_go_of() const { return gone_; }
     void card_back(bool another);
+    void card_changed();  // (nothing failed: the window went to a screen another card shows)
     // A line shown bottom left for a few seconds (where the hint goes).
     void banner(std::string text);
     // For the preview's pictures of the pages: the page to open at, how far

@@ -98,3 +98,4 @@
 {"Pressed: nothing", {"Gedrückt: nichts", "Enfoncé : rien", "Pulsado: nada", "Premuto: niente"}},
 {"Pressed: {0}", {"Gedrückt: {0}", "Enfoncé : {0}", "Pulsado: {0}", "Premuto: {0}"}},
 {"{0} moved here from Mute.", {"{0} ist jetzt hier statt bei Stumm.", "{0} est maintenant ici, et plus sur Son coupé.", "{0} está ahora aquí y ya no en Silencio.", "{0} ora è qui e non più su Muto."}},
+{"This screen is on another graphics card: that one draws the game now.", {"Dieser Bildschirm hängt an einer anderen Grafikkarte: Jetzt zeichnet sie das Spiel.", "Cet écran dépend d'une autre carte graphique : c'est elle qui dessine le jeu maintenant.", "Esta pantalla está en otra tarjeta gráfica: ahora es ella la que dibuja el juego.", "Questo schermo è su un'altra scheda grafica: ora è lei a disegnare il gioco."}},

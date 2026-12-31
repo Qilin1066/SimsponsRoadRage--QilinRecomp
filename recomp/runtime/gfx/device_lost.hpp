@@ -15,6 +15,7 @@ namespace qilin::gfx {
 // (Not a std::exception: what catches those means something smaller.)
 struct DeviceLost {
     std::string text;  // what the run would have ended with
+    bool elsewhere = false;  // nothing is wrong with the card: the window went to a screen it can't show it on
 };
 
 enum class Catches : unsigned char {

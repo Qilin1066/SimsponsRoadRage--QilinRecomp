@@ -34,6 +34,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "command_line.hpp"
@@ -269,6 +270,9 @@ int main(int argc, char** argv) {
     platform::PadState read{};
     read.connected = true;
     auto last = std::chrono::steady_clock::now();
+    bool went_elsewhere = false;
+    uint32_t wide = 0;
+    int size_changes = 0;  // (the first look is one)
     for (uint64_t frame = 0; frames < 0 || frame < uint64_t(frames); ++frame) {
         if (menu) window->pump(&input, [&](const SDL_Event& e) {
             // (--touch's leave as pushed, which no system does: only what the window makes of it, untimed, counts.)
@@ -294,11 +298,16 @@ int main(int argc, char** argv) {
                 qilin::log_out(" sticks %d %d %d %d\n", now.thumbs[0], now.thumbs[1], now.thumbs[2], now.thumbs[3]);
             }
         }
+        uint32_t now_wide = 0, now_high = 0;
+        window->pixel_size(&now_wide, &now_high);
+        if (std::exchange(wide, now_wide) != now_wide) ++size_changes;
         // As the game (d3d.cpp, graphics_anew), but at once.
         if (renderer->lost()) {
             qilin::log_out("qilin_menu_preview: lost: %s\n", renderer->lost_why().c_str());
             if (menu) menu->let_go();
-            for (int tries = 1; !renderer->renew(tries > 3, &why); ++tries) {
+            const bool elsewhere = renderer->lost_elsewhere();
+            went_elsewhere |= elsewhere;
+            for (int tries = 1; !renderer->renew(elsewhere || tries > 3, &why); ++tries) {
                 if (tries == 20) {
                     qilin::log_error("qilin_menu_preview: no graphics device again: %s\n", why.c_str());
                     return 6;
@@ -306,7 +315,8 @@ int main(int argc, char** argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             apply(*renderer, input, settings, shape());
-            qilin::log_out("qilin_menu_preview: drawing goes on with %s\n", renderer->device_name().c_str());
+            qilin::log_out("qilin_menu_preview: drawing goes on with %s%s\n", renderer->device_name().c_str(),
+                           elsewhere ? " (the window's new screen)" : "");
         }
         if (menu && menu->let_go_of()) (void)menu->take_up();
         draw_card(*renderer, frame);
@@ -341,6 +351,10 @@ int main(int argc, char** argv) {
         if (!settings.vsync) std::this_thread::sleep_for(std::chrono::milliseconds(4));  // unpaced otherwise: this is a preview
     }
     renderer->flush();
+    // What the tests ask for in the environment has happened, or they would pass without it.
+    const auto asked = [](const char* name) { const char* const e = std::getenv(name); return e && std::atoi(e) > 0; };
+    if (asked("QILIN_SURFACE_ELSEWHERE") && !went_elsewhere) return qilin::log_error("qilin_menu_preview: the window never went to another card's screen\n"), 8;
+    if (asked("QILIN_SWITCH_WINDOW") && size_changes < 10) return qilin::log_error("qilin_menu_preview: full screen switched %d times\n", size_changes), 8;
     if (const uint32_t wrong = renderer->validation_errors()) {
         qilin::log_error("qilin_menu_preview: %u errors the validation layer told\n", wrong);
         return 7;
