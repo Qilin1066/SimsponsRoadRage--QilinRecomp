@@ -3039,8 +3039,8 @@ int main(int argc, char** argv) {
     // the odd ones too, which ended the game.
     {
         using Form = host::FlatShape::Form;
-        const auto projection = [](auto... v) { const float p[16] = {float(v)...}; return host::projection_shape(p); };
-        const auto program = [](auto... v) { const float p[16] = {float(v)...}; return host::program_shape(p); };
+        const auto projection = [](auto... cells) { const float p[16] = {float(cells)...}; return host::projection_shape(p); };
+        const auto program = [](auto... cells) { const float p[16] = {float(cells)...}; return host::program_shape(p); };
         constexpr float nan = std::numeric_limits<float>::quiet_NaN();
         CHECK(projection(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1).form == Form::Flat);
         const auto view = projection(1.5, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0);
