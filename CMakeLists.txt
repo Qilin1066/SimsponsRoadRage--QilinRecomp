@@ -463,6 +463,7 @@ if(QILIN_IOS)
     # The iPad's side (ios.hpp): the data folder in Documents, the log, the
     # messages, the game's stack; the window's surface needs Vulkan's types.
     target_sources(qilin_platform PRIVATE recomp/runtime/platform/ios.cpp)
+    target_include_directories(qilin_platform PRIVATE recomp/src)  # game_file.hpp: the names of a disc's program
     target_link_libraries(qilin_platform PRIVATE qilin_volk)
 endif()
 
