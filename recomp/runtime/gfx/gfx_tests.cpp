@@ -1980,6 +1980,15 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
         CHECK(picks({hdr, srgb}, none, srgb));
         CHECK(picks({hdr}, none, hdr));
         CHECK(!gfx::choose_surface_format(std::vector<VkSurfaceFormatKHR>{bgra}, none, [](VkFormat) { return false; }));
+        // AMD's memory types for finding faults have the properties asked for too, and may not be used without a feature.
+        VkPhysicalDeviceMemoryProperties types{};
+        types.memoryTypeCount = 3;
+        types.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD;
+        types.memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        types.memoryTypes[2].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_PROTECTED_BIT;
+        gfx::leave_out_memory(types);
+        CHECK(!(types.memoryTypes[0].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && !(types.memoryTypes[2].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
+        CHECK(types.memoryTypes[1].propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         // The device to draw with: the discrete GPU, and with its driver
         // refusing to start the next best, down to a software renderer.
         std::vector<gfx::DeviceChoice> gpus{{VK_PHYSICAL_DEVICE_TYPE_CPU, true},

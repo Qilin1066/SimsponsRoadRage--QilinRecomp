@@ -36,6 +36,16 @@ std::optional<VkSurfaceFormatKHR> choose_surface_format(std::span<const VkSurfac
     return std::nullopt;
 }
 
+// The memory types nothing may be allocated in without a feature of their own
+// turned on (AMD's coherent and uncached ones, for finding faults; protected
+// ones), marked so that no search by a type's properties finds them.
+inline void leave_out_memory(VkPhysicalDeviceMemoryProperties& memory) {
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+        if (memory.memoryTypes[i].propertyFlags &
+            (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD | VK_MEMORY_PROPERTY_PROTECTED_BIT))
+            memory.memoryTypes[i].propertyFlags = VK_MEMORY_PROPERTY_PROTECTED_BIT;
+}
+
 // A device, as the choice of one sees it.
 struct DeviceChoice {
     VkPhysicalDeviceType type = VK_PHYSICAL_DEVICE_TYPE_OTHER;

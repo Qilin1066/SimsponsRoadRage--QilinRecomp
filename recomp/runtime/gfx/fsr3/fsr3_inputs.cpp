@@ -1,6 +1,8 @@
 // FSR 3's inputs (fsr3_inputs.hpp).
 #include "fsr3_inputs.hpp"
 
+#include "../device_rules.hpp"
+
 #include <cstring>
 #include <utility>
 
@@ -32,6 +34,7 @@ struct Push {
 bool Inputs::init(VkPhysicalDevice gpu, VkDevice device, VkPipelineCache cache, uint32_t slots, std::string* why) {
     device_ = device;
     vkGetPhysicalDeviceMemoryProperties(gpu, &memory_);
+    leave_out_memory(memory_);
     VkPhysicalDeviceFeatures have{};
     vkGetPhysicalDeviceFeatures(gpu, &have);
     if (!have.shaderStorageImageExtendedFormats) return *why = "no RG16F storage images", false;

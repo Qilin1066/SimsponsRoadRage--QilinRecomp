@@ -754,6 +754,7 @@ void fsr3_upscale_init(const Fsr3UpscaleDevice& device) {
     g.dev = device;
     g.available = -1;
     vkGetPhysicalDeviceMemoryProperties(device.gpu, &g.memory);
+    leave_out_memory(g.memory);
 }
 
 bool fsr3_upscale_available(std::string* why) {

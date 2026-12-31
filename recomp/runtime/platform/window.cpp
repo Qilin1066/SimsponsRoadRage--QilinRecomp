@@ -228,6 +228,8 @@ std::unique_ptr<Window> Window::create(const std::string& title, uint32_t width,
     SDL_AddEventWatch(on_app_event, nullptr);
     return w;
 #else
+    // QILIN_HIDDEN_WINDOW=1 (the tests): the game itself, its window never shown.
+    if (const char* const e = std::getenv("QILIN_HIDDEN_WINDOW"); e && *e == '1') hidden = true;
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless, at the desktop's mode
     if (hidden) flags = (flags & ~SDL_WINDOW_FULLSCREEN) | SDL_WINDOW_HIDDEN;
@@ -527,6 +529,31 @@ bool Window::fullscreen_keys(const SDL_Event& e) {
            (e.key.key == SDLK_F11 || ((e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT)));
 }
 
+#if !defined(__ANDROID__) && !defined(QILIN_IOS)
+// QILIN_SWITCH_WINDOW=N (the tests): full screen there and back, at every Nth
+// look at the window's events. SDL only notes full screen for a hidden window,
+// so that one takes what full screen comes to for its surface: the screen's
+// whole size and no border, then its own again.
+void Window::switch_for_test() {
+    static const int every = [] {
+        const char* const e = std::getenv("QILIN_SWITCH_WINDOW");
+        return e ? std::atoi(e) : 0;
+    }();
+    static int looks = 0, switches = 0;
+    static SDL_Rect own{};
+    if (every <= 0 || ++looks % every != 0) return;
+    const bool full = ++switches % 2 == 1;
+    if (switches % 10 == 0) qilin::log_out("qilin_run: full screen switched %d times\n", switches);
+    if (!hidden_) return apply_fullscreen(full);
+    if (full) SDL_GetWindowPosition(window_, &own.x, &own.y), SDL_GetWindowSize(window_, &own.w, &own.h);
+    SDL_Rect to = own;
+    if (full && !SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &to)) return;
+    SDL_SetWindowBordered(window_, !full);
+    SDL_SetWindowPosition(window_, to.x, to.y);
+    SDL_SetWindowSize(window_, to.w, to.h);
+}
+#endif
+
 void Window::hide() {
 #if !defined(__ANDROID__) && !defined(QILIN_IOS)
     if (window_ && !hidden_) SDL_HideWindow(window_);
@@ -539,6 +566,7 @@ void Window::pump(Input* input, const std::function<bool(const SDL_Event&)>& hoo
     if (const auto request = fullscreen_requested_.exchange(FullscreenChange::None); request != FullscreenChange::None)
         apply_fullscreen(request == FullscreenChange::Fullscreen);
 #if !defined(__ANDROID__)
+    switch_for_test();
     if (const bool even = even_requested_; std::exchange(even_refresh_, even) != even && fullscreen() && !hidden_ && !take_full_mode())
         qilin::log_out("qilin_run: can't change the screen's refresh rate (SDL: %s)\n", SDL_GetError());
     if (const int to = screen_requested_.exchange(-1); to >= 0 && !move_to_screen(to))

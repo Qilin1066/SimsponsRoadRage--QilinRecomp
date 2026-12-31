@@ -6,7 +6,7 @@
 //
 //   qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]
 //                      [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S]
-//                      [--press KEY,KEY,...] [--shot FILE.png] [--phone] [--touch FRAME:FINGER:X:Y,...]
+//                      [--press KEY,KEY,...] [--shot FILE.png] [--phone] [--touch FRAME:FINGER:X:Y,...] [--threaded]
 //
 // --frames N stops after N frames (for checks without a person);
 // --open-menu opens the menu at start, as F1 would; --hidden never shows the
@@ -21,6 +21,8 @@
 // window), or FRAME:FINGER:up, or :cancel (the system took it), or FRAME:0:leave
 // (the app goes to the background). What player 1's controller reads is then
 // printed whenever it changes.
+// --threaded: drawn on a thread of its own, as the game is, and gone on with
+// after a lost graphics device.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -109,7 +111,7 @@ int main(int argc, char** argv) {
     argv = command_line.values();
     std::filesystem::path folder = platform::default_data_folder();
     long frames = -1;
-    bool open_menu = false, hidden = false, phone = false;
+    bool open_menu = false, hidden = false, phone = false, threaded = false;
     struct Touch {
         uint64_t frame = 0;
         int finger = 0;
@@ -163,10 +165,11 @@ int main(int argc, char** argv) {
         } else if (a == "--phone") phone = true;
         else if (a == "--open-menu") open_menu = true;
         else if (a == "--hidden") hidden = true;
+        else if (a == "--threaded") threaded = true;
         else {
             qilin::log_error("usage: qilin_menu_preview [--data-dir DIR] [--frames N] [--open-menu] [--hidden] [--gpu N]\n"
                                  "  [--size WxH] [--page 0-2] [--scroll 0-1] [--screen-scale S] [--press KEY,KEY,...] [--shot FILE.png]\n"
-                                 "  [--phone] [--touch FRAME:FINGER:X:Y,...]\n");
+                                 "  [--phone] [--touch FRAME:FINGER:X:Y,...] [--threaded]\n");
             return 2;
         }
     }
@@ -206,6 +209,7 @@ int main(int argc, char** argv) {
         qilin::log_error("qilin_menu_preview: can't start the renderer: %s\n", why.c_str());
         return frames >= 0 ? 77 : 3;  // a check on a machine without Vulkan: skipped, not failed
     }
+    if (threaded) renderer = gfx::make_threaded(std::move(renderer));
     qilin::log_out("qilin_menu_preview: %s\n", renderer->device_name().c_str());
     auto shape = [&] {
         const float a = platform::aspect_ratio(settings, window->screen_aspect());
@@ -290,6 +294,21 @@ int main(int argc, char** argv) {
                 qilin::log_out(" sticks %d %d %d %d\n", now.thumbs[0], now.thumbs[1], now.thumbs[2], now.thumbs[3]);
             }
         }
+        // As the game (d3d.cpp, graphics_anew), but at once.
+        if (renderer->lost()) {
+            qilin::log_out("qilin_menu_preview: lost: %s\n", renderer->lost_why().c_str());
+            if (menu) menu->let_go();
+            for (int tries = 1; !renderer->renew(tries > 3, &why); ++tries) {
+                if (tries == 20) {
+                    qilin::log_error("qilin_menu_preview: no graphics device again: %s\n", why.c_str());
+                    return 6;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            apply(*renderer, input, settings, shape());
+            qilin::log_out("qilin_menu_preview: drawing goes on with %s\n", renderer->device_name().c_str());
+        }
+        if (menu && menu->let_go_of()) (void)menu->take_up();
         draw_card(*renderer, frame);
         if (menu) menu->tick();
         renderer->present();
@@ -322,6 +341,10 @@ int main(int argc, char** argv) {
         if (!settings.vsync) std::this_thread::sleep_for(std::chrono::milliseconds(4));  // unpaced otherwise: this is a preview
     }
     renderer->flush();
+    if (const uint32_t wrong = renderer->validation_errors()) {
+        qilin::log_error("qilin_menu_preview: %u errors the validation layer told\n", wrong);
+        return 7;
+    }
     if (menu && !touches.empty()) {
         platform::file_writes().wait();  // (the menu saves on a thread of its own: read before it had, this failed now and then)
         static const char* const kShown[] = {"auto", "always", "off"};

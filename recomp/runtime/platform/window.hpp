@@ -128,6 +128,7 @@ private:
     Window() = default;
     void apply_fullscreen(bool on);  // window thread only
     bool move_to_screen(int index);  // the same
+    void switch_for_test();
     std::atomic<int> screen_requested_{-1};
     std::atomic<bool> even_requested_{false};
     bool take_full_mode();           // full screen's mode, chosen for the screen the window is on now

@@ -858,6 +858,7 @@ bool fsr3_fg_init(VkPhysicalDevice gpu, VkDevice device, VkPipelineCache cache, 
     if (g.ready) return true;
     g.gpu = gpu, g.device = device, g.cache = cache;
     vkGetPhysicalDeviceMemoryProperties(gpu, &g.memory);
+    leave_out_memory(g.memory);
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(gpu, &props);
     g.ubo_align = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);

@@ -1428,6 +1428,14 @@ int& surfaces_to_lose() {
     }();
     return left;
 }
+// QILIN_SURFACE_ELSEWHERE=1 (the tests): after a picture was shown the window's new surface is on another device's screen, once.
+bool& surface_elsewhere() {
+    static bool left = [] {
+        const char* const e = std::getenv("QILIN_SURFACE_ELSEWHERE");
+        return e && *e == '1';
+    }();
+    return left;
+}
 // QILIN_LOSE_DEVICE=N[,N...]: a lost device pretended at the game's Nth present
 // (its Swap), counted over the whole run. The open menu's pictures aren't
 // (present_again).
@@ -1491,6 +1499,7 @@ bool VulkanRenderer::create_instance(std::string* error) {
     static constexpr char kValidation[] = "VK_LAYER_KHRONOS_validation";
     validate = validate && has(available, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) &&
                std::ranges::any_of(layers, [](const VkLayerProperties& l) { return std::strcmp(l.layerName, kValidation) == 0; });
+    if (!validate && env && *env && *env != '0') qilin::log_error("qilin: Vulkan: no validation layer here (VK_LAYER_PATH names its folder)\n");
     if (validate) {
         enabled_layers.push_back(kValidation);
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -1678,6 +1687,7 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
                          "is missing: install it from the card's maker\n",
                          device_name_.c_str());
     vkGetPhysicalDeviceMemoryProperties(gpu_, &memory_);
+    leave_out_memory(memory_);
     uint32_t e = 0;
     vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &e, nullptr);
     std::vector<VkExtensionProperties> extensions(e);
@@ -1686,8 +1696,12 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
     portability_subset_ = has(extensions, "VK_KHR_portability_subset");  // must be enabled where it's offered (MoltenVK)
 
     // 24-bit depth with stencil, as the Xbox's D24S8; Apple GPUs only have the 32-bit float one.
+    // Nor have AMD's: Mesa's driver (Steam Deck) offers only the float one.
+    // (QILIN_NO_D24=1: as on those, for the tests.)
+    const char* const no_d24 = std::getenv("QILIN_NO_D24");
     depth_format_ = VK_FORMAT_UNDEFINED;
     for (const VkFormat f : {VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT}) {
+        if (f == VK_FORMAT_D24_UNORM_S8_UINT && no_d24 && *no_d24 == '1') continue;
         VkFormatProperties fp{};
         vkGetPhysicalDeviceFormatProperties(gpu_, f, &fp);
         if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) {
@@ -1700,6 +1714,7 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
         *error = device_name_ + " has no depth-stencil format the renderer can use";
         return false;
     }
+    qilin::log_error("qilin: Vulkan: the depth buffer is %s\n", depth_format_ == VK_FORMAT_D24_UNORM_S8_UINT ? "24 bits" : "32-bit float");
     return true;
 }
 
@@ -3051,8 +3066,21 @@ bool VulkanRenderer::recreate_surface() {
         vkDestroySurfaceKHR(instance_, surface_, nullptr);
         surface_ = VK_NULL_HANDLE;
     }
-    if (!surface_ && now - surface_gone_since_ < std::chrono::seconds(10)) return false;
-    if (!surface_ || !presents) {
+    if (surface_ && std::exchange(surface_elsewhere(), false)) presents = VK_FALSE;
+    if (!surface_ && now - surface_gone_since_ < std::chrono::seconds(30)) {
+        // (A driver being updated, a remote session taking the desktop over.)
+        if (now == surface_gone_since_)
+            qilin::log_error("qilin: Vulkan: the window has no surface to give yet%s%s: trying for half a minute\n", error.empty() ? "" : ": ", error.c_str());
+        return false;
+    }
+    if (surface_ && !presents) {
+        // The window went to a screen another graphics card drives (a laptop's
+        // own chip and its big card, a monitor on each): that card may show it.
+        // All is made again, as after a lost device, on a card that can.
+        qilin::log_error("qilin: Vulkan: %s can't show the window where it is now\n", device_name_.c_str());
+        check(VK_ERROR_DEVICE_LOST, "the window's surface");
+    }
+    if (!surface_) {
         std::fflush(stdout);
         qilin::log_error("qilin: Vulkan: the window's surface was lost and can't be made again on %s%s%s\n", device_name_.c_str(),
                      error.empty() ? "" : ": ", error.c_str());
@@ -3499,7 +3527,7 @@ void VulkanRenderer::show(Target& frame) {
     uint32_t w = 0, h = 0;
     if (config_.surface.size) config_.surface.size(&w, &h);
     if (w == 0 || h == 0) return show_watch_.idle(), submit();  // minimised: nothing to show
-    if (static bool told = false; surfaces_to_lose() > 0 && swapchain_ && !std::exchange(told, true)) surface_replaced();
+    if (static bool told = false; (surfaces_to_lose() > 0 || surface_elsewhere()) && swapchain_ && !std::exchange(told, true)) surface_replaced();
     if (g_surface_replaced.exchange(false) && surface_) surface_lost_ = swap_stale_ = true;
     const bool resized = w != swap_asked_.width || h != swap_asked_.height;
     if (resized) suboptimal_remakes_ = 0;  // a new size: a new count

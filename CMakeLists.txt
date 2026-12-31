@@ -368,6 +368,9 @@ set_tests_properties(qilin_gfx_tests PROPERTIES SKIP_RETURN_CODE 77)
 # As on a graphics chip whose occlusion queries only say whether anything was seen.
 add_test(NAME qilin_gfx_tests_unprecise COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests_unprecise PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_NO_PRECISE_QUERIES=1)
+# As on AMD's cards and Apple's, which have the 32-bit float depth buffer alone.
+add_test(NAME qilin_gfx_tests_float_depth COMMAND qilin_gfx_tests)
+set_tests_properties(qilin_gfx_tests_float_depth PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_NO_D24=1)
 add_test(NAME qilin_gfx_tests_threaded COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests_threaded PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_TEST_THREADED=1)
 add_executable(qilin_shader_cache_tests recomp/runtime/gfx/shader_cache_tests.cpp)
@@ -491,6 +494,15 @@ add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_B
 # The window's surface replaced, and the new one lost again at once, twice: the next is asked for, and the run goes on.
 add_test(NAME qilin_menu_preview_surfaces COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-surfaces --frames 30 --open-menu --hidden)
 set_tests_properties(qilin_menu_preview_surfaces PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_LOSE_SURFACES=2)
+# Full screen there and back at every third frame, with the menu open and shut, on a thread of its own as in the game;
+# the validation layer listens where it is installed.
+add_test(NAME qilin_menu_preview_switch COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-switch --frames 240 --open-menu --hidden --threaded
+         --press Escape,F1,Escape,F1)
+set_tests_properties(qilin_menu_preview_switch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "QILIN_SWITCH_WINDOW=3;QILIN_VK_VALIDATION=1;VK_LAYER_VALIDATE_SYNC=1")
+# The window gone to a screen another graphics card drives: all is made again, as after a lost device.
+add_test(NAME qilin_menu_preview_elsewhere COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-elsewhere --frames 40 --open-menu --hidden --threaded)
+set_tests_properties(qilin_menu_preview_elsewhere PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT QILIN_SURFACE_ELSEWHERE=1
+                     PASS_REGULAR_EXPRESSION "drawing goes on with")
 # A list opened with the keyboard: the menu's drawing grows while frames are on
 # their way, which once lost the device.
 add_test(NAME qilin_menu_preview_list COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-list --frames 60 --open-menu --hidden
