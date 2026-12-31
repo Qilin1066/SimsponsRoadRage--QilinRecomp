@@ -354,6 +354,17 @@ void test_crash_report(Kit kit) {
         std::string previous = environment("USERPROFILE");
         ~RestoreProfile() { set_env("USERPROFILE", previous.empty() ? nullptr : previous.c_str()); }
     } restore_profile;
+    {
+        // The folder's short name says who the player is too (TEMP has it, and what the compiler writes there).
+        const fs::path long_name = kit.top / "a player's long name";
+        fs::create_directories(long_name);
+        std::wstring spelt(1024, L'\0');
+        spelt.resize(GetShortPathNameW(long_name.c_str(), spelt.data(), 1024));
+        set_env("USERPROFILE", show(long_name).c_str());
+        std::string text = "in " + show(fs::path(spelt)) + "\\AppData, " + show(long_name) + "\\AppData";
+        qilin::ProfileRedaction().redact(text);
+        CHECK(text == "in %USERPROFILE%\\AppData, %USERPROFILE%\\AppData");
+    }
     set_env("USERPROFILE", "C:\\Users\\Report Fixture");
     const std::string profile_path = "c:/USERS/report fixture";
     const std::string display_profile = "%USERPROFILE%";
@@ -371,6 +382,23 @@ void test_crash_report(Kit kit) {
         std::string text = "a /home/report fixture/x b=/home/report fixture c /data/home/report fixture/y /home/report fixtures";
         privacy.redact(text);
         CHECK(text == "a ~/x b=~ c /data/home/report fixture/y /home/report fixtures");
+    }
+    {
+        // A home reached by a link: the folder's real place names the player too.
+        const fs::path real = fs::canonical(kit.top) / "real home", link = kit.top / "linked home";
+        std::error_code linked;
+        fs::create_directories(real);
+        fs::create_directory_symlink(real, link, linked);
+        CHECK(!linked);
+        set_env("HOME", link.c_str());
+        std::string text = "at " + real.string() + "/.local and " + link.string() + "/.local";
+        qilin::ProfileRedaction().redact(text);
+        CHECK(text == "at ~/.local and ~/.local");
+        set_env("HOME", "/var/home/alice");
+        text = "at /home/alice/x and /var/home/alice/x";
+        qilin::ProfileRedaction().redact(text);
+        CHECK(text == "at ~/x and ~/x");
+        set_env("HOME", "/home/report fixture");
     }
 #endif
     kit.work = kit.top / "report-work";
@@ -529,6 +557,7 @@ void test_system() {
     CHECK(system.starts_with("Windows ") && system.find('.') != std::string::npos);
     // A crash's status is named, not only its number.
     CHECK(describe_exit(0xC000007Bul).find("another processor") != std::string::npos);
+    CHECK(describe_exit(0xCFFFFFFFul).find("stopped responding") != std::string::npos);  // frozen, not crashed
     CHECK(describe_exit(0xE0000001ul) == "exit code 0xE0000001");
 #elif defined(__APPLE__)
     CHECK(system.starts_with("macOS "));

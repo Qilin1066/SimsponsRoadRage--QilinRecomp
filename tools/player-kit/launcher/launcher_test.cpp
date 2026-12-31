@@ -1129,6 +1129,7 @@ void test_words() {
     // Sentences by themselves, a value in the middle translated too, and what isn't known left as it is.
     CHECK(german("The game stopped with exit code 3. Windows couldn't start it: restart the computer and play again.") ==
           "Das Spiel endete mit Code 3. Windows konnte es nicht starten: den Computer neu starten und noch einmal spielen.");
+    CHECK(german(exit_advice(0xCFFFFFFFul)).starts_with("Es war eingefroren."));
     for (const unsigned long error : {4551ul, 225ul}) {  // refused by Windows: no sentence of it left in English
         const std::string why = "can't start Game.exe: " + std::string(start_refusal(error));
         const std::string said = german("The game didn't start: " + why + "." + start_advice(why));

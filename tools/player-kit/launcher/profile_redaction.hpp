@@ -5,7 +5,9 @@
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -23,7 +25,10 @@ namespace qilin {
 // text that leaves the computer (crash reports, F9 captures): it holds their
 // account name. Windows paths compare without case or separator kind; Linux
 // and macOS paths exactly, and only where a path can start (not "/data/home/x"
-// for a HOME of /home/x).
+// for a HOME of /home/x). Its other spellings too: Windows' short one
+// (C:\Users\ALICES~1, as TEMP and the tools started from it have it) and,
+// where the home folder is reached by a link, the folder itself (/home/x is
+// /var/home/x on Bazzite, SteamOS's relatives and Fedora's image systems).
 class ProfileRedaction {
 public:
     ProfileRedaction() {
@@ -36,29 +41,44 @@ public:
         value.resize(length);
         const std::filesystem::path path(value);
         if (!path.is_absolute()) return;
-        const auto utf8 = path.lexically_normal().u8string();
-        profile_.assign(utf8.begin(), utf8.end());
-        std::ranges::transform(profile_, profile_.begin(), normalized);
-        while (profile_.ends_with('/')) profile_.pop_back();
-        if (profile_.size() <= 2) profile_.clear();
+        const std::wstring normal = path.lexically_normal().wstring();
+        add(normal);
+        for (const auto other : {&GetShortPathNameW, &GetLongPathNameW}) {
+            const DWORD room = other(normal.c_str(), nullptr, 0);  // (0: there is no such folder)
+            std::wstring spelt(room, L'\0');
+            const DWORD written = room ? other(normal.c_str(), spelt.data(), room) : 0;
+            if (!written || written >= room) continue;
+            spelt.resize(written);
+            add(spelt);
+        }
 #else
         const char* home = std::getenv("HOME");
         if (!home || home[0] != '/') return;
-        profile_ = std::filesystem::path(home).lexically_normal().string();
-        while (profile_.ends_with('/')) profile_.pop_back();
-        // A home of "/" (or one letter) would match nearly every path.
-        if (profile_.size() < 3) profile_.clear();
+        const std::filesystem::path path = std::filesystem::path(home).lexically_normal();
+        add(path);
+        std::error_code ec;
+        if (const auto real = std::filesystem::canonical(path, ec); !ec) add(real);
+        // (And back: a home named by its real place, a path by the link's.)
+        if (const std::string text = path.string(); text.starts_with("/var/home/")) add(std::filesystem::path(text.substr(4)));
 #endif
     }
 
-    bool active() const { return !profile_.empty(); }
+    bool active() const { return !profiles_.empty(); }
 
     // Include enough bytes before a truncated log tail to catch a path that
     // starts just before the cutoff, including a Windows long-path prefix.
-    std::size_t lookbehind() const { return active() ? profile_.size() + 4 : 0; }
+    std::size_t lookbehind() const {
+        std::size_t longest = 0;
+        for (const std::string& profile : profiles_) longest = std::max(longest, profile.size() + 4);
+        return longest;
+    }
 
     void redact(std::string& text) const {
-        if (!active()) return;
+        for (const std::string& profile : profiles_) redact(text, profile);
+    }
+
+private:
+    static void redact(std::string& text, const std::string& profile) {
 #ifdef _WIN32
         constexpr std::string_view marker = "%USERPROFILE%";
 #else
@@ -66,11 +86,11 @@ public:
 #endif
         std::string redacted;
         std::size_t copied = 0;
-        for (std::size_t at = 0; at + profile_.size() <= text.size();) {
-            const std::size_t end = at + profile_.size();
-            if (normalized(text[at]) == profile_.front() && starts_path(text, at) &&
+        for (std::size_t at = 0; at + profile.size() <= text.size();) {
+            const std::size_t end = at + profile.size();
+            if (normalized(text[at]) == profile.front() && starts_path(text, at) &&
                 (end == text.size() || std::string_view("/\\\"' \t\r\n:;,)]}>").contains(text[end])) &&
-                std::ranges::equal(std::string_view(text).substr(at, profile_.size()), profile_, {}, normalized)) {
+                std::ranges::equal(std::string_view(text).substr(at, profile.size()), profile, {}, normalized)) {
                 const std::size_t start = at - copied >= 4 && text.compare(at - 4, 4, "\\\\?\\") == 0 ? at - 4 : at;
                 if (copied == 0) redacted.reserve(text.size());
                 redacted.append(text, copied, start - copied);
@@ -86,7 +106,17 @@ public:
         }
     }
 
-private:
+    // One spelling of the folder (each once).
+    void add(const std::filesystem::path& folder) {
+        const auto utf8 = folder.u8string();
+        std::string profile(utf8.begin(), utf8.end());
+        std::ranges::transform(profile, profile.begin(), normalized);
+        while (profile.ends_with('/')) profile.pop_back();
+        // A home of "/" or "C:" (or one letter) would match nearly every path.
+        if (profile.size() < 3 || std::ranges::find(profiles_, profile) != profiles_.end()) return;
+        profiles_.push_back(std::move(profile));
+    }
+
     static char normalized(char c) {
 #ifdef _WIN32
         if (c == '\\') return '/';
@@ -106,7 +136,7 @@ private:
 #endif
     }
 
-    std::string profile_;
+    std::vector<std::string> profiles_;
 };
 
 }  // namespace qilin
