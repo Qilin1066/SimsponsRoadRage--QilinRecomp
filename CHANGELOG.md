@@ -30,9 +30,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Started from Recomp Launcher for the first time, the game shows how to open its settings menu, as it does everywhere else.
 - Hit & Run (USA, Japan): the launcher's saves backup, "Take in saves" and "Open the saves folder", and Recomp Launcher's copy of the saves, are the game's own saves. They looked in a folder the game didn't use. Saves made before are copied to the new folder at the next start, and stay where they were too. Where both folders have a save, the later one is used, and one it replaces is kept in `saves-before`.
 - Hit & Run (USA, Japan): Fullscreen and Volume can be set in Recomp Launcher.
-- Android: the game's controls work again as soon as it is touched or played, where another app's floating panel keeps the focus. They stayed dead until the panel was closed.
+- Android: the game's controls work again as soon as it is touched, where another app's floating panel keeps the focus. They stayed dead until the panel was closed.
 - Android: a change of the phone's text weight, language form or mobile network no longer ends the game.
-- Android: back from another app, also after a quick switch, the picture goes to the window's new surface at once.
+- Android: back from another app, also after a quick switch, the picture goes to the window's new surface at once. One that was gone again already ended the game.
 - Android and iPad: when the system runs short of memory, the game gives some back.
 - When the graphics device is lost, the log says what the driver knows of the reason.
 - Graphics chips that can't count the visible pixels of a glare draw it whole or not at all. The game ended at the first one.
