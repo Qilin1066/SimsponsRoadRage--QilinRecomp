@@ -80,6 +80,31 @@ An extracted disc holds `default.xbe`, Radical's `.rcf` archives beside it, and 
 
 `qilin identify` asks for `art`, `movies` and `sound` beside `default.xbe`. Models are Pure3D files (`.p3d`), named in the executable's strings (`homer.p3d`, `hud.p3d`, `gui\frontend.p3d`, the levels' `*rr.p3d` and `*h2h.p3d`).
 
+## The E3 2001 demo
+The build shown at E3 in May 2001, read from the owner's extracted disc: `simpsons.xbe`, SHA-256 `875fdd3a918263bec480ed9cf8d6a677377b2acfce9b927077f0834767f9ac6b`, built 12 May 2001 with the alpha development kit's XDK 3521. It is a build of its own here (`roadrage-e3`, `recomp/src/road_rage_e3.hpp` and `road_rage_e3_build.hpp`): none of the release's addresses hold in it.
+
+**The file.** Not an `XBEH` but the alpha kits' format, magic `XE` and two zero bytes (`Xbe::parse_alpha`). One page of headers at `0x3F0000`, then the image from `0x400000` exactly as it lies in memory: an address in it is at the same distance past the headers in the file, and there is no BSS. Nothing is encrypted, neither the entry point (`0x44F6CA`) nor the kernel thunks (`0x53B8E0`). The fixed header holds the lengths of the tables behind it, one after another: 14 sections of 0x20 bytes, a SHA-1 digest for each (computed as a retail XBE's; all match), 87 kernel imports, the names, the certificate (`XC`: a title and no title ID) and its signature. The sections have no permissions; the reader tells code by their names.
+
+| Section | Address | Size | Plan |
+|---|---|---:|---|
+| `.text` | `0x400000` | 1,038,816 | Lift, whole: the game, Pure3D, Radical's libraries, XAPI, the C runtime |
+| `DSOUND` | `0x4FD9E0` | 61,824 | Replace over the mixer |
+| `XNET` | `0x50CB60` | 37,760 | Replace: no network (below); `htonl`, `htons`, `WSAGetLastError` lifted |
+| `D3D` | `0x515EE0` | 123,168 | Replace over the Vulkan renderer; pure computation lifted function by function |
+| `XGRPH` | `0x534000` | 4,000 | Lift what the game reaches |
+| `XPP` | `0x534FA0` | 26,944 | Replace over SDL input |
+| `.rdata`, `.data`, `.XBLD`, `.tls`, `.XPP`, `D3D_RW`, `data`, `INIT` | from `0x53B8E0` | | Data |
+
+**The kernel's ordinals** are the alpha kernel's own. Both kernels number their exports in the order of the names, so the numbers drift apart as names came and went (`NtCreateFile` is 186 there and 190 on a retail console). `recomp/src/alpha_kernel.hpp` has the pairs: the imports of XAPI's and the libraries' functions that a retail game's have too, and the arguments pushed at each call. They are translated as the file is read. Four more are the alpha kernel's alone (`kernel_exports_alpha.inc`): one function for the performance counter and its frequency, `NtBuildNumber`, `NtGetTickCount` (the game's frame clock), and 327, whose result nothing reads.
+
+**The start.** The alpha kernel gives the entry point one argument, an object describing the image, of which XAPI reads the addresses of the headers, their tables and the sections (`run.cpp` makes one).
+
+**The libraries.** The Direct3D device's fields, render states, vertex shader objects and the frame buffers' surfaces (inside the device) are laid out otherwise than in XDK 4034 (`road_rage_e3_build.hpp` has the offsets, `d3d.cpp` reads both), and `Present` stands where `Swap` does later. DirectSound's objects are called through method tables and calculate 3D sound per buffer (`dsound.cpp`).
+
+**The debugger's link.** As it starts, the demo opens a network socket for Radical's own tools and looks for one connecting. The runtime's network never lets a socket open, which the game takes as nobody being there.
+
+**Pure3D's cameras** are the release's to the field, so the wider picture shapes and the draw distance work in the same way (`aspect.cpp`).
+
 ## Other releases
 A PAL release of Road Rage exists; only the USA disc has been read. `recomp/src/build.hpp` describes Road Rage's releases (`kBuilds`): the USA build is pinned (its SHA-256, and every address in `game.hpp` is its own), PAL is unchecked, known by the certificate's title ID and game region (4, the rest of the world) and, once recorded, the header's timestamp. Its title ID is assumed to be the USA's, `45410013`. A build is picked by its SHA-256 first, then by its certificate (`select_build`). The other games `game_builds.hpp` lists keep their own pinned facts.
 

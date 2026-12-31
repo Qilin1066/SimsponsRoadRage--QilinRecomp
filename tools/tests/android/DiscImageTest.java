@@ -27,7 +27,9 @@ final class DiscImageTest {
     }
 
     // The game partition: `xbe` as Default.xbe, art/a.bin (3000 bytes of 7), an empty folder and an empty file.
-    static byte[] disc(byte[] xbe) {
+    static byte[] disc(byte[] xbe) { return disc("Default.xbe", xbe); }
+
+    private static byte[] disc(String program, byte[] xbe) {
         int xbeSectors = (xbe.length + SECTOR - 1) / SECTOR;
         ByteBuffer disc = ByteBuffer.allocate((38 + xbeSectors) * SECTOR).order(ByteOrder.LITTLE_ENDIAN);
         byte[] magic = "MICROSOFT*XBOX*MEDIA".getBytes();
@@ -36,7 +38,7 @@ final class DiscImageTest {
         disc.position(33 * SECTOR - magic.length);
         disc.put(magic);
         ByteBuffer root = ByteBuffer.allocate(SECTOR).order(ByteOrder.LITTLE_ENDIAN);
-        entry(root, "Default.xbe", 28, 38, xbe.length, false);
+        entry(root, program, 28, 38, xbe.length, false);
         entry(root, "art", 48, 34, SECTOR, true);
         entry(root, "empty", 68, 0, 0, true);
         entry(root, "none.txt", 0, 0x7FFFFFF, 0, false);
@@ -104,6 +106,10 @@ final class DiscImageTest {
         byte[] xbe = Arrays.copyOf("xbe".getBytes(), 2003);
         byte[] disc = disc(xbe);
         check("a plain image", folder.resolve("plain"), Files.write(folder.resolve("disc.iso"), disc));
+        // Road Rage's E3 2001 demo: its program by its own name.
+        List<FileChannel> demo = open(Files.write(folder.resolve("demo.iso"), disc("Simpsons.xbe", xbe)));
+        SaveBackupTest.same("another program's name", new DiscImage(demo).executable().path, "Simpsons.xbe");
+        close(demo);
         // Split in the middle of a.bin and of the folder's table.
         int first = 33 * SECTOR + 10, second = 35 * SECTOR + 100;
         check("a split image", folder.resolve("split"), Files.write(folder.resolve("disc.1.iso"), Arrays.copyOfRange(disc, 0, first)),

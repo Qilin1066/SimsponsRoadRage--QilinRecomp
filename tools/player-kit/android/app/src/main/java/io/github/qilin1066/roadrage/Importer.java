@@ -30,10 +30,10 @@ final class Importer {
             say.accept("Looking at the chosen folder…");
             String disc = DocumentTree.discFolder(resolver, tree, DocumentsContract.getTreeDocumentId(tree));
             Files.createDirectories(probe.toPath());
-            for (DocumentTree.Entry entry : DocumentTree.children(resolver, tree, disc, true))
-                if (!entry.folder && entry.name.equalsIgnoreCase("default.xbe"))
-                    DocumentTree.copyFile(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, entry.id),
-                        new File(probe, "default.xbe"), STEP, stop, total -> {});
+            DocumentTree.Entry program = DocumentTree.executable(DocumentTree.children(resolver, tree, disc, true));
+            if (program != null)
+                DocumentTree.copyFile(resolver, DocumentsContract.buildDocumentUriUsingTree(tree, program.id),
+                    new File(probe, "default.xbe"), STEP, stop, total -> {});
             Game game = DeviceBuild.checkGame(device, probe);
             DeviceBuild.needSpace(device, device.shared, DocumentTree.size(resolver, tree, disc), "The disc's files need");
             DocumentTree.copy(resolver, tree, disc, staged, 0, true, STEP, stop,

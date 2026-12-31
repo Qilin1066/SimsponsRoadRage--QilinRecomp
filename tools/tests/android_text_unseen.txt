@@ -14,6 +14,7 @@ Self-test link:
 The self-test linked an empty library for 
 Could not make the game runtime read-only.
 The Simpsons: Road Rage (USA)
+The Simpsons: Road Rage (E3 2001 demo)
 The Simpsons: Hit & Run (PAL)
 The Simpsons: Hit & Run (USA, Japan)
 Crash Tag Team Racing (USA)

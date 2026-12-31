@@ -21,13 +21,14 @@ def check(ok, what):
 
 
 inputs = {i["id"]: i for i in manifest["inputs"] if i["role"] == "disc"}  # not the folder for the big files
-keys = {m[1]: m[0] for m in re.findall(r'"([A-Z]{2}-\d{3})", 0x\w+, \d+u,\s*"([a-z-]+)"', builds)}
-check(len(keys) == 6 and set(inputs) == set(keys), f"the discs asked for {sorted(inputs)} aren't the builds' {sorted(keys)}")
+keys = {m[1]: m[0] for m in re.findall(r'"([A-Z]{2}-\d{3}|E3 2001)", 0x\w+, \d+u,\s*"([a-z0-9-]+)"', builds)}
+check(len(keys) == 7 and set(inputs) == set(keys), f"the discs asked for {sorted(inputs)} aren't the builds' {sorted(keys)}")
 seen = set()
 for key, disc in inputs.items():
     check(keys.get(key, "?") in disc["label"], f"{key}: its label hasn't the disc's serial")
     check(f"--disc={key}:{{input:{key}}}" in manifest["prepare"]["args"], f"{key}: not passed to the setup")
-    check(len(disc.get("dumps", [])) > 0, f"{key}: no known dump")
+    # (No dump of the E3 demo is recorded.)
+    check((len(disc.get("dumps", [])) > 0) == (key != "roadrage-e3"), f"{key}: no known dump")
     for dump in disc.get("dumps", []):
         # A whole Xbox disc, both layers and the video partition: what Redump hashes.
         check(dump.get("size") == 7825162240 and re.fullmatch(r"[0-9a-f]{8}", dump["crc32"]), f"{key}: a dump's size or CRC-32")

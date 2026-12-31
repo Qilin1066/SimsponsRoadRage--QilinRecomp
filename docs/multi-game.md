@@ -63,11 +63,24 @@ The picture's edges, which a TV's overscan hid, are the game's own. Its 3D view 
 
 The film before a new game can't be skipped: the game's own flag for it (bit 0 at +0x298 of the film player's input handler) is clear there.
 
+## Road Rage's E3 2001 demo
+
+`roadrage-e3` is the build shown at E3 in May 2001, half a year older than the release and not the same program: an alpha development kit's executable, `simpsons.xbe`, with loose files where the release has archives. What is particular to it is in [xbe-analysis.md](xbe-analysis.md#the-e3-2001-demo). The disc is recognised from its folder under either name, `simpsons.xbe` or `default.xbe` (`game_file.hpp`, `kProgramNames`), from an image, or from the program itself. Its certificate has no title ID, so its build date and SHA-256 tell it, and its saves would lie under eight zeros in a data folder of its own, `qilin/roadrage-e3`.
+
+```text
+qilin lift "<the demo's folder>" --any-build --out "$PWD/analysis-out/roadrage-e3/gen"
+cmake -S . -B build -DQILIN_ROADRAGE_E3_GEN_DIR="$PWD/analysis-out/roadrage-e3/gen"
+cmake --build build --config Release --target roadrage_e3
+roadrage_e3 "<the demo's folder>"
+```
+
+It has Road Rage's settings menu without what does nothing in it: the holiday costumes, the game's language and frame rates above 60.
+
 ## Desktop player kits
 
 The Windows, Linux and macOS packaging scripts use the shared CMake player kit. The desktop build produces a runner archive for each of the extra profiles. The launcher links the selected runner with the shared Road Rage kit when it builds the game from your disc. Selecting a game changes its disc validation, lift, runner archive and build directory. The launcher remembers the last selection and each title’s disc independently. Each runner uses its own save location. Windows has local smoke coverage. Native Linux and macOS multi-game verification and the five extra iOS profiles remain pending.
 
-All six Windows profiles accept an extracted disc or Xbox ISO/XISO. Use **Scan a folder for discs** to find exact build matches under a ROMs folder, including extracted folders with `.xiso` in the name. Scanning only reads disc data. Select a matched disc to prepare that game. The launcher extracts actual ISO/XISO files into the data folders' shared `discs/` directory on first use and runs from the extracted copy. Generated C++, executables and logs for the additional titles go under `work/<game-key>`.
+All seven Windows profiles accept an extracted disc or Xbox ISO/XISO. Use **Scan a folder for discs** to find exact build matches under a ROMs folder, including extracted folders with `.xiso` in the name. Scanning only reads disc data. Select a matched disc to prepare that game. The launcher extracts actual ISO/XISO files into the data folders' shared `discs/` directory on first use and runs from the extracted copy. Generated C++, executables and logs for the additional titles go under `work/<game-key>`.
 
 After a build, the launcher gives the verified disc build's shader warm-up route up to 18 seconds with a temporary Xbox hard disk. Each route has a frame limit and can use scripted controller input to advance past the intro. The runner normally stops drawing at the next frame after 14 seconds and saves the pipelines it found to the title's local cache. It records the route for reuse on later builds, while ordinary Play loads the cache and compiles additional shaders as needed.
 

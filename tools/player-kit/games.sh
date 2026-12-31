@@ -4,7 +4,7 @@
 # templates' @NAME@ places (fill) and kit/game.txt (write_game_txt), which
 # is all the launcher knows about the game (tools/player-kit/launcher/ADOPTING.md).
 game=roadrage   # the data folder (qilin/roadrage, the runtime's own)
-extra_games="crash-tag-team-racing dark-summit hit-and-run hit-and-run-usa scarface"
+extra_games="roadrage-e3 crash-tag-team-racing dark-summit hit-and-run hit-and-run-usa scarface"
 REPO="Qilin1066/SimsponsRoadRage--QilinRecomp"
 # TITLE names files (Play <TITLE>.exe, <TITLE>.app), so it has no colon;
 # FULL_TITLE is the game's whole name, for the READMEs' prose.
@@ -52,8 +52,10 @@ write_game_txt() {
     } | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$1"
 }
 
+# (simpsons.xbe: the E3 2001 demo's program. Every game takes both names, as a
+# disc dropped on the window is looked at before it is known whose it is.)
 write_xbox_disc_input() {
-    printf 'input=either\ninput_extensions=iso,xiso,001\ninput_inside=default.xbe\ninput_noun=disc\nextract_disc_images=1\n'
+    printf 'input=either\ninput_extensions=iso,xiso,001\ninput_inside=default.xbe;simpsons.xbe\ninput_noun=disc\nextract_disc_images=1\n'
     printf 'input_hint=Choose your Xbox ISO or XISO, the extracted default.xbe, or the folder containing default.xbe and the disc files. Disc images are extracted locally on first use.\n'
     printf 'identify={qilin} identify {input} --json --build {game:build} --allow-disc-image\n'
 }
@@ -86,6 +88,8 @@ write_windows_game_profiles() (
     printf 'games=%s\n' "$game; $(printf '%s' "$extra_games" | sed 's/ /; /g')" \
         | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi >> "$1/game.txt"
     printf 'title=%s\n' "$TITLE" | if [ "${GAME_TXT_CRLF:-0}" = 1 ]; then sed 's/$/\r/'; else cat; fi > "$profiles_dir/$game.txt"
+    write_windows_game_profile "$profiles_dir" roadrage-e3 'Road Rage (E3 2001 demo)' \
+        'The Simpsons: Road Rage (E3 2001 demo)' 'E3 2001' RoadRageE3.exe libroadrage_e3_runner.a
     write_windows_game_profile "$profiles_dir" crash-tag-team-racing 'Crash Tag Team Racing' \
         'Crash Tag Team Racing (USA)' VU-065 CrashTagTeamRacing.exe libcrash_tag_team_racing_runner.a
     write_windows_game_profile "$profiles_dir" dark-summit 'Dark Summit' \

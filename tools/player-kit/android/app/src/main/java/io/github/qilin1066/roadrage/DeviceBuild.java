@@ -70,12 +70,13 @@ final class DeviceBuild {
         return id + ":" + xbe.length() + ":" + xbe.lastModified();
     }
 
-    // The disc's default.xbe, whatever its case.
+    // The disc's program (default.xbe), whatever its case.
     private static File executable(File folder) {
         String[] names = folder.list();
         if (names != null)
-            for (String name : names)
-                if (name.equalsIgnoreCase("default.xbe")) return new File(folder, name);
+            for (String program : DiscImage.PROGRAMS)
+                for (String name : names)
+                    if (name.equalsIgnoreCase(program)) return new File(folder, name);
         return new File(folder, "default.xbe");
     }
 

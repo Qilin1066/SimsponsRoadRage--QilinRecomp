@@ -147,10 +147,15 @@ final class DiscImage {
         open.remove(at);
     }
 
-    // default.xbe, whatever its case; null: this disc has none.
+    // A disc's program at its root, whatever its case: default.xbe, and Road Rage's E3 2001 demo's (the recompiler's
+    // game_file.hpp, kProgramNames). The earlier name where a disc has both.
+    static final List<String> PROGRAMS = List.of("default.xbe", "simpsons.xbe");
+
+    // null: this disc has none.
     Entry executable() {
-        for (Entry entry : entries)
-            if (!entry.folder && entry.path.equalsIgnoreCase("default.xbe")) return entry;
+        for (String program : PROGRAMS)
+            for (Entry entry : entries)
+                if (!entry.folder && entry.path.equalsIgnoreCase(program)) return entry;
         return null;
     }
 

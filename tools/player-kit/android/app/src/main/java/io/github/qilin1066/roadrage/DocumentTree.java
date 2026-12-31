@@ -88,11 +88,15 @@ final class DocumentTree {
         return entries;
     }
 
-    private static boolean hasExecutable(List<Entry> entries) {
-        for (Entry entry : entries)
-            if (!entry.folder && entry.name.equalsIgnoreCase("default.xbe")) return true;
-        return false;
+    // The disc's program among its files (DiscImage.PROGRAMS); null: none.
+    static Entry executable(List<Entry> entries) {
+        for (String program : DiscImage.PROGRAMS)
+            for (Entry entry : entries)
+                if (!entry.folder && entry.name.equalsIgnoreCase(program)) return entry;
+        return null;
     }
+
+    private static boolean hasExecutable(List<Entry> entries) { return executable(entries) != null; }
 
     // The extracted disc in the chosen folder, before anything is copied: the folder itself or the one folder in it
     // that holds default.xbe. (Any folder, all the downloads say, was copied whole and only then refused.)

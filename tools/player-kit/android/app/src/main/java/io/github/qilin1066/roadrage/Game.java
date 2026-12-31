@@ -34,6 +34,8 @@ final class Game {
     static final Game ROAD_RAGE = new Game("roadrage", "The Simpsons: Road Rage (USA)", "45410013", "roadrage", 400, 250);
     static final List<Game> ALL = List.of(
         ROAD_RAGE,
+        // (Its certificate has no title ID, so its saves are under eight zeros.)
+        new Game("roadrage-e3", "The Simpsons: Road Rage (E3 2001 demo)", "00000000", "roadrage-e3", 400, 250),
         new Game("hit-and-run", "The Simpsons: Hit & Run (PAL)", "56550015", "hit-and-run", 400, 300),
         new Game("hit-and-run-usa", "The Simpsons: Hit & Run (USA, Japan)", "56550015", "hit-and-run", 400, 300),
         new Game("crash-tag-team-racing", "Crash Tag Team Racing (USA)", "56550041", "crash-tag-team-racing", 400, 400),

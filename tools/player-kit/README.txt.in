@@ -5,10 +5,11 @@
 (@STUDIO@), recompiled to run natively: the
 game's own program translated into C++ and compiled for your PC, drawn with Vulkan.
 
-You supply your own copy of each game. Road Rage uses @RELEASE@. All six
+You supply your own copy of each game. Road Rage uses @RELEASE@. All seven
 Windows profiles accept an Xbox ISO/XISO or the extracted folder containing
 default.xbe and the rest of the disc files.
 
+  The Simpsons: Road Rage         E3 2001 demo (its folder holds simpsons.xbe)
   Crash Tag Team Racing           USA, VU-065
   Dark Summit                     USA, TQ-004
   The Simpsons: Hit & Run         PAL, VU-021 (version 2)
@@ -103,7 +104,7 @@ keyboard is" to Player 2.
 Saves and settings are kept in %LOCALAPPDATA%\qilin\@GAME@ (the settings
 in roadrage.ini, which can be edited by hand too), with the disc folder you
 chose and the build's cache of compiled files (build-cache). Each other
-game has its own folder beside that one: crash-tag-team-racing,
+game has its own folder beside that one: roadrage-e3, crash-tag-team-racing,
 dark-summit, scarface, hit-and-run, and hit-and-run-usa for the USA/Japan
 release (saves it once kept in hit-and-run are copied there).
 

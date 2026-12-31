@@ -32,6 +32,26 @@
       ]
     },
     {
+      "id": "roadrage-e3",
+      "label": "The Simpsons: Road Rage — E3 2001 demo",
+      "help": "Select the demo's extracted folder, the one that holds simpsons.xbe, art, config and sound, or its simpsons.xbe with those beside it. An Xbox ISO/XISO of it works too.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "xiso",
+            "001",
+            "xbe"
+          ]
+        }
+      ]
+    },
+    {
       "id": "crash-tag-team-racing",
       "label": "Crash Tag Team Racing (VU-065) — USA",
       "help": "Select an Xbox ISO/XISO (the first part, if it is split), an extracted disc folder, or its default.xbe with the game files beside it.",
@@ -198,6 +218,7 @@
     "args": [
       "--recomplauncher-prepare",
       "--disc=roadrage:{input:roadrage}",
+      "--disc=roadrage-e3:{input:roadrage-e3}",
       "--disc=crash-tag-team-racing:{input:crash-tag-team-racing}",
       "--disc=dark-summit:{input:dark-summit}",
       "--disc=hit-and-run:{input:hit-and-run}",
@@ -214,6 +235,15 @@
       "file": [
         {
           "path": "{data}/roadrage/roadrage.ini"
+        }
+      ]
+    },
+    {
+      "id": "roadragee3",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/roadrage-e3/roadrage.ini"
         }
       ]
     },
@@ -292,6 +322,41 @@
       "label": "Volume",
       "in": "roadrage",
       "group": "The Simpsons: Road Rage",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    },
+    {
+      "id": "roadragee3_fullscreen",
+      "label": "Fullscreen",
+      "in": "roadragee3",
+      "group": "The Simpsons: Road Rage (E3 2001 demo)",
+      "defaults": {
+        "display/fullscreen": "off"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "off"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "on"
+          }
+        }
+      ]
+    },
+    {
+      "id": "roadragee3_volume",
+      "label": "Volume",
+      "in": "roadragee3",
+      "group": "The Simpsons: Road Rage (E3 2001 demo)",
       "slider": {
         "key": "sound/volume",
         "min": 0,
@@ -477,6 +542,7 @@
   ],
   "saves": [
     "{data}/roadrage/partition1",
+    "{data}/roadrage-e3/partition1",
     "{data}/crash-tag-team-racing/partition1",
     "{data}/dark-summit/partition1",
     "{data}/hit-and-run/partition1",
@@ -495,6 +561,19 @@
       ],
       "saves": [
         "{data}/roadrage/partition1"
+      ]
+    },
+    {
+      "id": "roadragee3",
+      "name": "The Simpsons: Road Rage (E3 2001 demo)",
+      "args": [
+        "--game=roadrage-e3"
+      ],
+      "inputs": [
+        "roadrage-e3"
+      ],
+      "saves": [
+        "{data}/roadrage-e3/partition1"
       ]
     },
     {
@@ -567,6 +646,9 @@
     "logs": [
       {
         "path": "{data}/roadrage"
+      },
+      {
+        "path": "{data}/roadrage-e3"
       },
       {
         "path": "{data}/crash-tag-team-racing"

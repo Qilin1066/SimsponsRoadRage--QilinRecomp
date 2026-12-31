@@ -21,6 +21,7 @@ locally on first use. For an image split in parts (.1.iso and .2.iso, or .001,
 The launcher also builds these games, each from your own disc (an image or
 an extracted folder with default.xbe and the rest of the disc's files):
 
+  The Simpsons: Road Rage         E3 2001 demo (its folder holds simpsons.xbe)
   Crash Tag Team Racing           USA, VU-065
   Dark Summit                     USA, TQ-004
   The Simpsons: Hit & Run         PAL, VU-021 (version 2)
@@ -137,7 +138,8 @@ keyboard is" to Player 2.
 Saves and settings are kept in ~/.local/share/qilin/@GAME@ (or
 $XDG_DATA_HOME/qilin/@GAME@; the settings in roadrage.ini), with the disc
 folder you chose and the build's cache of compiled files (build-cache). Each
-other game has its own folder beside that one: crash-tag-team-racing,
+other game has its own folder beside that one: roadrage-e3 (the E3 2001
+demo), crash-tag-team-racing,
 dark-summit, scarface, hit-and-run, and hit-and-run-usa for the USA/Japan
 release (saves it once kept in hit-and-run are copied there).
 

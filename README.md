@@ -2,7 +2,7 @@
 
 **Road Rage plays on Windows, macOS, Linux and iPad / iPhone (iOS).** The Mac launcher's **Play on iPad** action can build and install each game on an iPhone or iPad from your own copy. See [the iOS setup](docs/platforms.md#the-ipad-and-iphone).
 
-One original Xbox static recompilation project for five games, one of them in two releases. The downloads can each build and launch **The Simpsons: Road Rage** and the experimental titles from a list of games. The project targets portable C++23 with a Vulkan 1.3 renderer for x86-64 and ARM64. Macs run Road Rage through MoltenVK. The reference for low-end hardware is a Raspberry Pi 4–class board.
+One original Xbox static recompilation project for five games, one of them in two releases and Road Rage also as its E3 2001 demo. The downloads can each build and launch **The Simpsons: Road Rage** and the experimental titles from a list of games. The project targets portable C++23 with a Vulkan 1.3 renderer for x86-64 and ARM64. Macs run Road Rage through MoltenVK. The reference for low-end hardware is a Raspberry Pi 4–class board.
 
 It has the same requirements and scope as its sister projects, down to the same settings menu: [GBTGhoulies--QilinRecomp](https://github.com/Qilin1066/GBTGhoulies--QilinRecomp) and [BarbieWildHorseRescue--QilinRecomp](https://github.com/Qilin1066/BarbieWildHorseRescue--QilinRecomp) (the same console, and the models: this repository was seeded from Barbie's), [ToyCommander--QilinRecomp](https://github.com/Qilin1066/ToyCommander--QilinRecomp) (whose launcher the downloads share) and the other QilinRecomp projects. ("Simspons" is the repository's spelling; the game is The Simpsons.)
 
@@ -17,6 +17,7 @@ It has the same requirements and scope as its sister projects, down to the same 
 | Game | Release | Product (title ID) | `default.xbe` built |
 |---|---|---|---|
 | The Simpsons: Road Rage | USA | `EA-019` (`45410013`) | 27 October 2001 |
+| The Simpsons: Road Rage, E3 2001 demo | alpha development kit's build, `simpsons.xbe` | none (its certificate has no title ID) | 12 May 2001 |
 | Crash Tag Team Racing (experimental) | USA | `VU-065` (`56550041`) | 18 August 2005 |
 | Dark Summit (experimental) | USA | `TQ-004` (`54510004`) | 26 October 2001 |
 | Scarface: The World Is Yours (experimental) | USA, Europe | `VU-063` (`5655003F`) | 4 August 2006 |
