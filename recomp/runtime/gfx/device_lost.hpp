@@ -31,7 +31,7 @@ inline thread_local Catches t_catches = Catches::None;
 void overlay_failed(int result);
 
 // Android gave the window another surface to draw on (the app came back to
-// the front): the old one isn't asked again. Any thread; taken up at the next
+// the front; GameActivity.surfaceCreated says so): the old one isn't asked again. Any thread; taken up at the next
 // picture shown.
 void surface_replaced();
 

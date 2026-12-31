@@ -36,6 +36,9 @@
 #include <thread>
 #include <span>
 #include <unordered_map>
+#if defined(__ANDROID__)
+#include <jni.h>
+#endif
 
 #include "device_lost.hpp"
 #include "fsr/fsr_constants.hpp"
@@ -207,6 +210,13 @@ namespace {
 std::atomic<bool> g_surface_replaced{false};
 }
 void surface_replaced() { g_surface_replaced.store(true); }
+}  // namespace qilin::gfx
+#if defined(__ANDROID__)
+// GameActivity's surfaceCreated, SDL's window on the new surface already. (SDL's coming to the front doesn't say it for
+// sure: a pause and its end between two looks at its events cancel each other out, and neither is told.)
+extern "C" JNIEXPORT void JNICALL Java_io_github_qilin1066_roadrage_GameActivity_nativeNewSurface(JNIEnv*, jclass) { qilin::gfx::surface_replaced(); }
+#endif
+namespace qilin::gfx {
 void overlay_failed(int result) {
     if (t_catches == Catches::Loss && (result == VK_ERROR_DEVICE_LOST || on_lost_device())) fatal("a call of the settings menu's", VkResult(result));
 }
@@ -1510,6 +1520,7 @@ bool VulkanRenderer::create_instance(std::string* error) {
         check(vkCreateDebugUtilsMessengerEXT(instance_, &m, nullptr, &messenger_), "vkCreateDebugUtilsMessengerEXT");
     }
     if (config_.surface.create) {
+        g_surface_replaced.store(false);  // (the one it is made on)
         surface_ = VkSurfaceKHR(config_.surface.create(instance_, error));
         if (!surface_) return false;
     }
@@ -3017,6 +3028,7 @@ bool VulkanRenderer::recreate_surface() {
     swap_extent_ = swap_asked_ = {};
     if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
     std::string error;
+    g_surface_replaced.store(false);  // (one that comes from here on is another)
     surface_ = VkSurfaceKHR(config_.surface.create(instance_, &error));
     // (Asked again after a second's break, the time starts anew: the game
     // stood still in the background.)

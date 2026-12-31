@@ -68,6 +68,16 @@ def main():
                 if not all(any(s in k for k in known) for s in sentences):
                     failures.append(f"{path.name}: no phrase for: {text!r}")
     failures += [f"android_text_unseen.txt: no longer in the app: {t!r}" for t in unseen if t not in used]
+    # What the game's window tells the game: each native method is there under its name, and every new surface is told (a
+    # quick switch away and back isn't an event of SDL's).
+    window = (APP / "java/io/github/qilin1066/roadrage/GameActivity.java").read_text(encoding="utf-8")
+    runtime = "".join(p.read_text(encoding="utf-8") for p in (pathlib.Path(__file__).resolve().parents[2] / "recomp/runtime").rglob("*.cpp"))
+    for name in re.findall(r"\bnative \w+ (\w+)\(", window):
+        if f"JNICALL Java_io_github_qilin1066_roadrage_GameActivity_{name}(" not in runtime:
+            failures.append(f"GameActivity.{name}: not in the runtime")
+    created = re.search(r"void surfaceCreated\(SurfaceHolder \w+\) \{(.*?)\}", window, re.S)
+    if not created or "nativeNewSurface();" not in created[1]:
+        failures.append("GameActivity: a new surface isn't told to the game")
     for failure in failures:
         print("FAIL", failure)
     print(f"{len(phrases)} phrases, {len(failures)} failures")

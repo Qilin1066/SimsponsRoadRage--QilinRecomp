@@ -125,10 +125,17 @@ public final class GameActivity extends SDLActivity {
         }
     };
 
+    private static native void nativeNewSurface();  // renderer.cpp
+
     private void followPictureRate() {
         if (mSurface == null) return;
         mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) { askPictureRate(); }  // (a new one after each time away)
+            // A new one after each time away. (SDL's own callback, there first, has put its window on it; its events
+            // don't tell the game of a quick switch away and back.)
+            @Override public void surfaceCreated(SurfaceHolder holder) {
+                askPictureRate();
+                nativeNewSurface();
+            }
             @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
             @Override public void surfaceDestroyed(SurfaceHolder holder) {}
         });
