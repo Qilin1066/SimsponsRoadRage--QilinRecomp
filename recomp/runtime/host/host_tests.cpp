@@ -64,8 +64,8 @@
 #include "input.hpp"
 #include "frame_share.hpp"
 #include "hud_placement.hpp"
+#include "multisample_scale.hpp"
 #include "scene_motion.hpp"
-#include "scarface_water.hpp"
 #include "texture_packs.hpp"
 #include "xapi_startup.hpp"
 
@@ -3874,18 +3874,16 @@ int main(int argc, char** argv) {
         CHECK(!(host::scripted_ports() & 8));
     }
 
-    // Scarface's sea (scarface_water.hpp): placed at the scene's full size
-    // while the reflection's half scale still stands; the reflection's own
-    // draws keep the scale.
+    // Positions while a multisample mode is on (multisample_scale.hpp): as
+    // Scarface's Direct3D leaves its scale, and in the surface's own pixels.
     {
-        namespace water = host::scarface_water;
-        struct Area { int32_t x, y; uint32_t w, h; };
-        const Area whole{0, 0, 640, 480}, half{0, 0, 320, 240};
-        CHECK(water::over_scene(0x98C1, true, true, whole, 640, 480));
-        CHECK(!water::over_scene(0x98C1, true, true, half, 640, 480));
-        CHECK(!water::over_scene(0x98C1, true, false, whole, 640, 480));
-        CHECK(!water::over_scene(0x21, true, true, whole, 640, 480));
-        CHECK(water::scene_scale(0.5f) == 1.0f && water::scene_scale(1.0f) == 1.0f && water::scene_scale(2.0f) == 2.0f);
+        using Scale = std::array<float, 2>;
+        namespace ms = host::multisample;
+        CHECK(ms::surface_scale(0.5f, 0.5f, ms::kHalved, 2) == Scale({1.0f, 1.0f}));  // its water
+        CHECK(ms::surface_scale(0.5f, 1.0f, ms::kHalved, 1) == Scale({1.0f, 1.0f}));
+        CHECK(ms::surface_scale(0.4f, 0.4f, ms::kHalved, 2) == Scale({0.8f, 0.8f}));  // the back buffer's own scale stays
+        CHECK(ms::surface_scale(0.8f, 0.8f, 0, 0) == Scale({0.8f, 0.8f}));
+        CHECK(ms::surface_scale(2.0f, 2.0f, 0, 2) == Scale({2.0f, 2.0f}));  // a surface with samples of its own isn't halved
     }
 
     // FSR 3's camera motion (scene_motion.hpp): a D3D perspective camera

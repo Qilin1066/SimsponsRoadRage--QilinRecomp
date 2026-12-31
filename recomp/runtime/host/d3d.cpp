@@ -54,7 +54,7 @@
 #include "audio_out.hpp"
 #include "capture.hpp"
 #include "hud_placement.hpp"
-#include "scarface_water.hpp"
+#include "multisample_scale.hpp"
 #include "scene_motion.hpp"
 #include "file_store.hpp"
 #include "build.hpp"
@@ -687,7 +687,7 @@ struct Device {
     std::unordered_map<uint64_t, uint32_t, KeyHash> run_candidates;
     uint64_t runs_admitted = 0, runs_turned_away = 0;
     gfx::LossWatch losses;  // of the graphics device (graphics_anew)
-    enum class CardBack : uint8_t { No, Same, Another } card_back = CardBack::No;  // to be said by the menu, once it can
+    enum class CardBack : uint8_t { No, Same, Another, Moved } card_back = CardBack::No;  // to be said by the menu, once it can
     uint64_t card_back_from = 0;  // frames_shown then
     bool muted = false;  // the sound off while the window lacks the focus (apply_volume)
     uint32_t arena_full = 0;  // runs converted for their draw only, for want of room in the arena
@@ -2814,12 +2814,16 @@ void forget_graphics(Device& d) {
 void graphics_anew(Device& d) {
     if (!d.renderer->lost()) return;
     const std::string why = d.renderer->lost_why(), card = d.renderer->device_name();
+    // The window went to another card's screen: that card is there already, and
+    // no fault of a card's is counted, however often the window is moved.
+    const bool moved = d.renderer->lost_elsewhere();
     qilin::log_error("qilin: %s\n", why.c_str());
-    if (!d.losses.goes_on(std::chrono::steady_clock::now())) {
+    if (!moved && !d.losses.goes_on(std::chrono::steady_clock::now())) {
         qilin::log_error("qilin: the third time in two minutes: the run ends\n");
         gfx::stop_run(why);
     }
-    qilin::log_error("qilin: the graphics device was lost: the game stands still until there is one again\n");
+    qilin::log_error(moved ? "qilin: the game stands still until another graphics card draws it\n"
+                           : "qilin: the graphics device was lost: the game stands still until there is one again\n");
     // As under the settings menu: the time is taken off the game's clock and the sound's.
     const bool under_menu = d.menu && d.menu->open();  // (they stand still already)
     const auto paused = host::clock::now();
@@ -2836,7 +2840,7 @@ void graphics_anew(Device& d) {
     constexpr int kSameCard = 10, kTries = 90;
     std::string error;
     int tries = 1;
-    while (!d.renderer->renew(tries > kSameCard, &error)) {
+    while (!d.renderer->renew(moved || tries > kSameCard, &error)) {
         if (tries == 1 || tries == kSameCard) qilin::log_error("qilin: not yet: %s\n", error.c_str());
         if (++tries > kTries) {
             qilin::log_error("qilin: no graphics device for %d tries: %s\n", kTries, error.c_str());
@@ -2853,7 +2857,7 @@ void graphics_anew(Device& d) {
     // What another card takes may differ, and what was set meanwhile.
     if (d.config.settings) apply_settings(d, *d.config.settings);
     // Told once a whole frame is there again to show it over.
-    d.card_back = another ? Device::CardBack::Another : Device::CardBack::Same, d.card_back_from = d.frames_shown + 2;
+    d.card_back = !another ? Device::CardBack::Same : moved ? Device::CardBack::Moved : Device::CardBack::Another, d.card_back_from = d.frames_shown + 2;
     if (!under_menu) {
         pause_audio(false);
         vblanks_held(d, paused);  // (in virtual time, the pauses' time)
@@ -2866,7 +2870,9 @@ void graphics_anew(Device& d) {
 void menu_anew(Device& d) {
     if (d.menu && d.menu->let_go_of()) (void)d.menu->take_up();
     if (d.card_back == Device::CardBack::No || !d.menu || d.menu->let_go_of() || (d.frames_shown < d.card_back_from && !d.menu->open())) return;
-    d.menu->card_back(std::exchange(d.card_back, Device::CardBack::No) == Device::CardBack::Another);
+    const auto back = std::exchange(d.card_back, Device::CardBack::No);
+    if (back == Device::CardBack::Moved) d.menu->card_changed();
+    else d.menu->card_back(back == Device::CardBack::Another);
 }
 
 // DWORD D3DDevice_Swap(DWORD Flags): shows the frame at the vblank the
@@ -4273,7 +4279,7 @@ enum Rs : uint32_t {
     // The complex states (117-145), each kept by its setter.
     kRsPsTextureModes = 117, kRsVertexBlend = 118, kRsFogColor = 119, kRsTwoSidedLighting = 122, kRsNormalizeNormals = 123,
     kRsZEnable = 124, kRsStencilEnable = 125, kRsStencilFail = 126, kRsFrontFace = 127, kRsCullMode = 128, kRsTextureFactor = 129,
-    kRsZBias = 130, kRsLineWidth = 138,
+    kRsZBias = 130, kRsMultiSampleMode = 135, kRsMultiSampleTargetMode = 136, kRsLineWidth = 138,
     // Read only to say so when they aren't at their defaults (the draw's notices).
     kRsFillMode = 120, kRsBackFillMode = 121, kRsLogicOp = 131,
 };
@@ -4645,13 +4651,21 @@ std::array<uint32_t, 4> drawn_viewport(rt::Context& c, uint32_t dev) {
     return is_hit_and_run_d3d() && g_device ? hud::filled_view(v, g_device->width, g_device->height) : v;
 }
 
-void viewport_constants(rt::Context& c, float scale[4], float offset[4], bool match_full_size_depth) {
+// The scale of the positions (the multisample one's part apart: multisample_scale.hpp).
+std::array<float, 2> sample_scale(const rt::Context& c, uint32_t dev) {
+    const std::array<float, 2> scale = {std::bit_cast<float>(ld(c, dev + draw_fields().sample_scale)),
+                                        std::bit_cast<float>(ld(c, dev + draw_fields().sample_scale + 4))};
+    if (g_d3d_addresses != &kScarfaceD3d) return scale;
+    const bool back_buffer = ld(c, dev + scarface::kD3dRenderTargetOffset) == ld(c, dev + scarface::kD3dFrameBuffersOffset);
+    return multisample::surface_scale(scale[0], scale[1], ld(c, dev + kDevFlags),
+                                      ld(c, rs_slot(back_buffer ? kRsMultiSampleMode : kRsMultiSampleTargetMode)));
+}
+
+void viewport_constants(rt::Context& c, float scale[4], float offset[4]) {
     const uint32_t dev = device_storage();
     const auto view = drawn_viewport(c, dev);
     auto f = [&](uint32_t a) { return std::bit_cast<float>(ld(c, a)); };
-    const float guest_sx = f(dev + draw_fields().sample_scale), guest_sy = f(dev + draw_fields().sample_scale + 4);
-    const float sx = match_full_size_depth ? scarface_water::scene_scale(guest_sx) : guest_sx;
-    const float sy = match_full_size_depth ? scarface_water::scene_scale(guest_sy) : guest_sy;
+    const auto [sx, sy] = sample_scale(c, dev);
     const float zscale = f(dev + draw_fields().z_scale);
     float ox = float(view[0]) * sx + screen_offset(c, 0);
     float oy = float(view[1]) * sy + screen_offset(c, 1);
@@ -5805,7 +5819,8 @@ void passthrough_constants(const rt::Context& c, float* vsu) {
     auto f = [&](uint32_t a) { return std::bit_cast<float>(ld(c, a)); };
     const float wscale = ld(c, rs_slot(kRsZEnable)) == 2 ? f(dev + draw_fields().z_scale) * f(dev + draw_fields().w_scale) : 1.0f;
     const float half = half_pixel_offset(c, dev);
-    const float c96[4] = {f(dev + draw_fields().sample_scale), f(dev + draw_fields().sample_scale + 4), f(dev + draw_fields().z_scale), wscale};
+    const auto [sx, sy] = sample_scale(c, dev);
+    const float c96[4] = {sx, sy, f(dev + draw_fields().z_scale), wscale};
     const float c95[4] = {screen_offset(c, 0) - half, screen_offset(c, 1) - half, 0.0f, 0.0f};
     std::copy_n(c96, 4, vsu), std::copy_n(c95, 4, vsu + 4);
 }
@@ -6842,9 +6857,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     }
     std::fill(vsu.begin() + gfx::nv2a::kVsConstants * 4, vsu.end(), 0.0f);
     if (passthrough) passthrough_constants(c, vsu.data());  // c-96, c-95
-    const bool water_on_scene_depth = g_d3d_addresses == &kScarfaceD3d && frame_buffer &&
-        scarface_water::over_scene(cs.texture_modes, cmd.depth_test, cmd.depth_write, cmd.scissor, target_w, target_h);
-    viewport_constants(c, &vsu[58 * 4], &vsu[59 * 4], water_on_scene_depth);  // c-38, c-37
+    viewport_constants(c, &vsu[58 * 4], &vsu[59 * 4]);  // c-38, c-37
     if (fixed_function) {
         composite_constants(c, d.composite, vsu.data());  // c0-c3, and the model view in c4-c7
         texture_transform_constants(c, ff, &vsu[10 * 4]);
