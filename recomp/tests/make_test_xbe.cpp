@@ -12,7 +12,7 @@
 // x87:     keeps a value on the x87 stack over a call to a function that
 //          returns one in ST0, and joins a call on one path with a push on
 //          another (the stack in locals across calls), returning 87.
-// missing: calls a kernel function the runtime doesn't provide (DbgPrint):
+// missing: calls a kernel function the runtime doesn't provide (DbgPrompt):
 //          the runtime must stop and name it.
 // files:   opens a file on the disc (\Device\CdRom0\HELLO.TXT) with
 //          NtOpenFile, reads it with NtReadFile, closes it, and returns the
@@ -147,10 +147,10 @@ int main(int argc, char** argv) {
         helpers = {0xD9, 0x05, 0x50, 0x20, 0x01, 0x00,  // f: fld dword [0x12050]
                    0xC3};                               // ret
     } else if (what == "missing") {
-        headers({8});  // DbgPrint
+        headers({10});  // DbgPrompt
         rdata(0x40, "hello\n");
         push_imm(kRdata + 0x40);
-        call_import(0);                            // DbgPrint("hello\n"): cdecl
+        call_import(0);                            // DbgPrompt: never comes back
         b({0x83, 0xC4, 0x04});                     // add esp, 4
         b({0x31, 0xC0, 0xC3});                     // xor eax, eax; ret
     } else if (what == "files") {

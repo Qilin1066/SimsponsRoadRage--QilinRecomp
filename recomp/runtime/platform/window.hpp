@@ -9,10 +9,12 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "cursor_timer.hpp"
@@ -68,6 +70,17 @@ public:
     void pump(Input* input = nullptr, const std::function<bool(const SDL_Event&)>& hook = {});
     // The system said it is short of memory since the last call (Android, iPadOS; seen by pump).
     bool take_low_memory();
+    // Steam's game mode (gamescope) shows every window over the whole screen, a smaller one enlarged and blurred, and only
+    // pretends to change the screen's mode: there the settings' full screen is the desktop's alone, and left as it is.
+    static bool in_game_mode() {
+#if defined(__linux__) && !defined(__ANDROID__)
+        const char* const desktop = std::getenv("XDG_CURRENT_DESKTOP");
+        const char* const gamescope = std::getenv("GAMESCOPE_WAYLAND_DISPLAY");
+        return (desktop && std::string_view(desktop) == "gamescope") || (gamescope && *gamescope);
+#else
+        return false;
+#endif
+    }
     bool fullscreen() const;
     void request_fullscreen(bool on);  // applied by pump() on the window's thread
     // The screens by name, the one the window is on in *current (-1: not

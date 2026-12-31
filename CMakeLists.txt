@@ -952,7 +952,7 @@ qilin_add_program(x87 "the entry point returned 87")
 # "Hello from the disc.": 20 bytes, which add up to 1818.
 qilin_add_program(files "the entry point returned 1818")
 # A kernel function the runtime doesn't provide stops it, named, with its caller.
-qilin_add_program(missing "no replacement for kernel DbgPrint \\(ordinal 8\\), called from 0001100B")
+qilin_add_program(missing "no replacement for kernel DbgPrompt \\(ordinal 10\\), called from 0001100B")
 if(Python3_Interpreter_FOUND)
     # Options that would be ignored or replaced, unsaid, are refused (any runner: here a test program's).
     add_test(NAME qilin_run_option_refusals COMMAND ${Python3_EXECUTABLE}

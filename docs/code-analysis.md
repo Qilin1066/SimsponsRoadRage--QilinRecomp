@@ -107,7 +107,7 @@ This table documents the 69 targets identified in the original audit, with curre
 | `IoInvalidDeviceRequest` | XPP's initializer `0x1B142B` (lifted) reads the thunk's value into the memory-unit driver's dispatch table | read, never called: no memory unit is ever made |
 | `HalInitiateShutdown` | the auto power-down DPC `0x9C150` | unreachable: armed only when the misc-flags setting (`0x11`) asks; the runtime answers 0 |
 | `RtlUnwind` | the import stub `0x137E26`, from the C runtime's unwinder | after a C++ `throw` only, which stops first at `RtlRaiseException` (below) |
-| `DbgPrint` | the import stub `0x9C1EC` | unreachable: nothing lifted calls it |
+| `DbgPrint` | the import stub `0x9C1EC` | native (logged); nothing lifted calls it here |
 | `NtQueryInformationFile` classes 14, 34 | XAPI's file functions (`0x97505`, `0x97589`, `0x97782`, `CopyFileEx` `0x98725`, `0x98F8F`, `XapiMapLetterToDirectory`) | native |
 | `NtQueryInformationFile` class 6, `FileInternalInformation` | `GetFileInformationByHandle` (`0x97683`), from the file thread's cached open (`0x11B6BA`, `0x11B707`): a file kept in the cache on the utility drive (`Z:\radcache0R1G`, the open at vtable slot 8 of `0x1CC774` and `0x1CC7FC`) | **implemented now** (the runtime stopped here: "information class 6 isn't modelled yet") |
 | `NtSetInformationFile` classes 4, 13, 14, 20 | XAPI's file functions (`0x96979`, `0x97589`, `CopyFileEx`, `0x98A92`, `0x98B20`, `XapiMapLetterToDirectory`, the C runtime's `0x137C84`) | native |

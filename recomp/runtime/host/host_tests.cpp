@@ -351,6 +351,32 @@ int real_time_tests() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--real-time") return real_time_tests();
     if (argc > 1 && std::string_view(argv[1]) == "--end-on-a-thread") end_on_a_thread();
+    if (argc > 1 && std::string_view(argv[1]) == "--failed-check") {  // (this program again: see below)
+        host::use_test_build_tables();
+        host::register_kernel();
+        Guest g;
+        host::note_guest_message("a check failed");
+        g.call("DbgBreakPoint", {});
+        std::_Exit(0);
+    }
+    // The game's own failed check (DbgBreakPoint) stops the run with its caller and its last message.
+    {
+#if defined(_WIN32)
+        std::FILE* const f = _popen((std::string("\"\"") + argv[0] + "\" --failed-check 2>&1\"").c_str(), "r");
+#else
+        std::FILE* const f = popen((std::string("\"") + argv[0] + "\" --failed-check 2>&1").c_str(), "r");
+#endif
+        CHECK(f != nullptr);
+        std::string text;
+        char buf[256];
+        while (f && std::fgets(buf, sizeof buf, f)) text += buf;
+#if defined(_WIN32)
+        if (f) _pclose(f);
+#else
+        if (f) pclose(f);
+#endif
+        CHECK(text.find("called from 00005555); its last message: a check failed") != std::string::npos);
+    }
     // No memory on a thread that isn't the program's first ends it with a
     // reason (on Windows the terminate handler belongs to one thread alone).
     {
@@ -1900,6 +1926,32 @@ int main(int argc, char** argv) {
     {
         host::register_kernel();
         Guest g;
+        // DbgPrint: the message put together, the arguments left for the caller to take off (cdecl), and success; a
+        // string that isn't there is no fault.
+        {
+            const auto print = [&](std::initializer_list<uint32_t> args) {
+                const uint32_t at = 0xF0000 - 4 * uint32_t(args.size() + 1);
+                g.c.esp = at;
+                g.put32(at, 0x5555);
+                uint32_t k = 4;
+                for (const uint32_t a : args) g.put32(at + (k += 4) - 4, a);
+                const std::string text = host::debug_print_text(g.c);
+                g.c.eax = 0x1234;
+                rt::call_unlifted(g.c, host::kernel_addr(8));
+                CHECK(g.c.eax == 0 && g.c.ret_to == 0x5555 && g.c.esp == at + 4);
+                return text;
+            };
+            const auto text = [&](const std::string& s) { return g.bytes(s.c_str(), uint32_t(s.size() + 1)); };
+            CHECK(print({text("hello\n")}) == "hello\n");
+            CHECK(print({text("%s: %d of %u, %04x %c 100%%\n"), text("pool"), uint32_t(-3), 7, 0xAB, 'z'}) == "pool: -3 of 7, ab z 100%\n");
+            CHECK(print({text("a %f b %d"), 1, 2, 3}) == "a %f b %d");
+            CHECK(print({0}).empty() && print({0x7FFE1230}).empty() && print({0xFFFFFFFC}).empty());
+            CHECK(print({text("[%s] [%s]"), 0x7FFE1230, 0}) == "[] [(null)]");
+            CHECK(print({text("%")}) == "%");
+            print({text("a check failed\n")});
+            CHECK(host::failed_check_text(0x14FF9F).ends_with("; its last message: a check failed"));
+            for (int k = 0; k < 40; ++k) print({text("again")});
+        }
         const uint32_t time = g.alloc(8), fields = g.alloc(16), back = g.alloc(8);
         auto put64 = [&](uint32_t a, uint64_t value) { std::memcpy(g.ram.get() + a, &value, 8); };
         auto get64 = [&](uint32_t a) { uint64_t value; std::memcpy(&value, g.ram.get() + a, 8); return value; };

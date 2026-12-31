@@ -29,6 +29,7 @@ void output_debug_string_a(rt::Context& c) {
     }
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
     qilin::log_error("[guest] %s\n", text.c_str());
+    note_guest_message(text);
     ret(c, c.eax, 4);
 }
 

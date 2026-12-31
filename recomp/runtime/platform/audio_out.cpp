@@ -98,14 +98,13 @@ void AudioOut::set_target() { target_frames_ = std::max(uint32_t(uint64_t(rate_)
 // SDL carries the stream over to a new default device by itself; that one may
 // take its sound in longer turns than the cushion was made for.
 void AudioOut::follow_device() {
-    SDL_AudioSpec dev{};
-    int frames = 0;
-    if (!SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream_), &dev, &frames) || frames <= 0 || dev.freq <= 0) return;
-    const uint32_t ms = cushion_for(uint32_t(frames), uint32_t(dev.freq));
+    const PlayingDevice::Format dev = card_.get();
+    if (!dev.known()) return;
+    const uint32_t ms = cushion_for(uint32_t(dev.frames), uint32_t(dev.rate));
     if (ms == base_ms_) return;
     base_ms_ = ms;
     set_target();
-    qilin::log_out("qilin_run: sound: the device takes %d frames at a time at %d Hz; %u ms of sound are kept queued for it\n", frames, dev.freq,
+    qilin::log_out("qilin_run: sound: the device takes %d frames at a time at %d Hz; %u ms of sound are kept queued for it\n", dev.frames, dev.rate,
                 base_ms_ + grown_.ms());
 }
 
@@ -273,6 +272,13 @@ bool AudioOut::adopt(SDL_AudioStream* stream, uint32_t id, uint32_t channels) {
     // Keep the existing stream until its replacement has opened and started.
     close_device();
     stream_ = stream;
+    // (On the device's own thread, which has the device: playing_device.hpp.)
+    (void)SDL_SetAudioStreamGetCallback(stream, [](void* card, SDL_AudioStream* playing, int, int) {
+        SDL_AudioSpec dev{};
+        int frames = 0;
+        if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(playing), &dev, &frames))
+            static_cast<PlayingDevice*>(card)->set({dev.freq, frames, dev.channels});
+    }, &card_);
     retrying_quietly_ = false;
     channels_ = channels;
     ratio_ = 1.0f;
@@ -477,7 +483,7 @@ void AudioOut::push(const float* frames, uint32_t count) {
     const uint32_t limit = target_frames_ * 4, room = queued_frames < limit ? limit - queued_frames : 0;
     if (!room) {
         if (!full_since_) full_since_ = now;
-        else if (now - full_since_ >= 1000) {
+        else if (now - full_since_ >= (selected_device_id_ ? kStoppedMs : kStoppedOnDefaultMs)) {
             dropped_ += count;
             SDL_SetError("playback device stopped consuming samples"); failed(); return;
         }

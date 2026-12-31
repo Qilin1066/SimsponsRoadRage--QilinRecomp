@@ -10,6 +10,7 @@
 #pragma once
 
 #include "../audio_band_limit.hpp"
+#include "../playing_device.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -156,6 +157,7 @@ private:
     bool fallback_on_retry_ = false;
     bool retrying_quietly_ = false;  // a retry has failed: the next ones aren't logged until one succeeds
     std::string device_;
+    PlayingDevice card_;  // the device's format, as its own thread last had it
     ::SDL_AudioStream* stream_ = nullptr;
     uint32_t rate_ = 0, channels_ = 0;
     uint32_t asked_channels_ = 0;  // 0: the device's own

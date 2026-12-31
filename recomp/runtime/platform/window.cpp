@@ -436,12 +436,13 @@ static const SDL_DisplayMode* full_mode(SDL_Window* window, bool even) {
 // Whether the system took it.
 bool Window::take_full_mode() {
     mode_screen_ = SDL_GetDisplayForWindow(window_);
-    return SDL_SetWindowFullscreenMode(window_, full_mode(window_, even_refresh_));
+    return SDL_SetWindowFullscreenMode(window_, full_mode(window_, even_refresh_ && !in_game_mode()));
 }
 void Window::apply_fullscreen(bool on) {
 #if defined(__ANDROID__)
     if (!on) return;  // (the whole screen, always: the navigation bar laid over the game windowed)
 #endif
+    if (in_game_mode()) return;
     if (on && !fullscreen()) take_full_mode();  // (refused: borderless, as without)
     if (on != fullscreen() && !SDL_SetWindowFullscreen(window_, on)) {
         qilin::log_out("qilin_run: can't switch full screen %s (SDL: %s)\n", on ? "on" : "off", SDL_GetError());

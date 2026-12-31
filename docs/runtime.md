@@ -129,7 +129,7 @@ With a window, the disc's files are read through once in the background as the g
 | `hello` | calls the kernel through its thunk table, loops, writes its BSS | the entry point returns 42 |
 | `x87` | keeps a value on the x87 stack over a call to a function that returns one in ST0, and joins a call on one path with a push on another | the entry point returns 87 |
 | `files` | opens `\Device\CdRom0\HELLO.TXT`, reads it, closes it | it returns the sum of the file's bytes |
-| `missing` | calls a kernel function the runtime lacks | the runtime stops naming `DbgPrint`, its ordinal and the caller |
+| `missing` | calls a kernel function the runtime lacks | the runtime stops naming `DbgPrompt`, its ordinal and the caller |
 
 ## Bring-up
 **First run on the game:** the entry point creates the main thread (`0x98300`) and returns 1. XAPI's start-up runs through: the auto power-down timer, the title's `TDATA` and `UDATA` folders (`45410013`), its title and save images written there, the cache partition chosen and the utility drive (`Partition5`) mounted; then the C runtime's initializers, among them two of the replaced libraries' (Direct3D's `0x15C980` and XPP's `0x1B142B`, plain copies into their own data, lifted: `game.hpp`'s `kLiftedLibraryFunctions`). The game's `main` (`0x146C0`, then `0x14640`) then makes its first Direct3D call, `D3D_SetPushBufferSize` from `0x68585`, where the run stops until the Direct3D port registers it.
