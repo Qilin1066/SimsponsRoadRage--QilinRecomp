@@ -735,6 +735,11 @@ int main(int argc, char** argv) {
     e = host::kernel_export(160);
     CHECK(e && std::string(e->name) == "KfRaiseIrql" && e->fastcall);
     CHECK(host::kernel_export(0) == nullptr && host::kernel_export(4000) == nullptr);
+    // The alpha kernel's own, after them, and its counter, whose one function gives the frequency too.
+    e = host::kernel_export(1180);
+    CHECK(e && e->data);
+    e = host::kernel_export(1122);
+    CHECK(e && e->arg_bytes == 4 && !e->data);
     CHECK(host::describe(host::kernel_addr(190)) == "kernel NtCreateFile (ordinal 190)");
     // qilin_run --press: scripted controller presses.
     {

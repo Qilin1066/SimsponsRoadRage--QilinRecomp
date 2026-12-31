@@ -27,6 +27,7 @@ namespace {
 
 constexpr KernelExport kExports[] = {
 #include "kernel_exports.inc"
+#include "kernel_exports_alpha.inc"
 };
 
 struct Hle {

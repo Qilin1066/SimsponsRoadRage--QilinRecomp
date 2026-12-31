@@ -59,6 +59,7 @@
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
 #include "host.hpp"
+#include "road_rage_e3_build.hpp"
 #include "scarface_audio.hpp"
 #include "short_memory.hpp"
 #include "strf.hpp"
@@ -119,7 +120,12 @@ constexpr DsLayout kHitAndRunUsaLayout{hit_and_run_usa::kAudioDefaultMixBins, 0,
 constexpr DsLayout kCrashLayout{crash_tag_team_racing::kAudioDefaultMixBins, 0, 0,
                                 crash_tag_team_racing::kAudioCalculatePitch, nullptr, true, false, 5};
 constexpr DsLayout kScarfaceLayout{scarface::kAudioDefaultMixBins, 0, 0, scarface::kAudioCalculatePitch, nullptr, true, false, 5};
+// Road Rage's E3 2001 demo (XDK 3521): its objects are COM objects the game
+// calls through their method tables, and its 3D sound is a pan between the
+// front speakers without a head-related filter, worked out here (early_3d).
+constexpr DsLayout kRoadRageE3Layout{0, 0, 0, 0, nullptr, false, true, 1};
 const DsLayout* g_layout = &kRoadRageLayout;
+bool early_layout() { return g_layout == &kRoadRageE3Layout; }
 constexpr uint32_t kMixBins3d = 0x7C0;
 
 // Hit & Run's 3D voices: DirectSound's templates and calculators at each
@@ -159,6 +165,8 @@ struct Buffer {
     uint32_t data = 0, bytes = 0;      // SetBufferData's (the settings' +0x48, +0x4C)
     uint32_t own = 0, own_bytes = 0;   // memory DirectSound gave a buffer created with dwBufferBytes (0: the game's own)
     uint32_t block3d = 0;              // a 3D (DSBCAPS_CTRL3D) voice's block in guest memory (see 3D)
+    int32_t early_volume = 0;          // the alpha kit's settings: the volume and the rate,
+    uint32_t early_rate = 0;           // from which a 3D voice's are worked out
 };
 
 struct DirectSound {
@@ -315,7 +323,10 @@ uint32_t call_library(rt::Context& c, uint32_t fn, uint32_t self, std::initializ
 
 // XAudioCalculatePitch, the library's own: 4096 × log2(rate / 48000)
 // through the x87, rounded as the console rounds it.
-int32_t calculate_pitch(rt::Context& c, uint32_t rate) { return int32_t(call_library(c, g_layout->calculate_pitch, 0, {rate})); }
+int32_t calculate_pitch(rt::Context& c, uint32_t rate) {
+    if (early_layout()) return audio::pitch_for_rate(std::max(rate, 1u));
+    return int32_t(call_library(c, g_layout->calculate_pitch, 0, {rate}));
+}
 
 // The audio clock: 48 kHz frames since DirectSoundCreate, on the host's clock.
 uint64_t audio_now() {
@@ -469,6 +480,7 @@ audio::Format read_format(rt::Context& c, uint32_t wfx, const char* fn) {
 // The voice's mask as 0x17B60A makes it: a 3D voice's is always 0x7C0;
 // otherwise the one given, or for 0 the default for its channel count.
 uint32_t effective_mask(rt::Context& c, const Buffer& b, uint32_t mask) {
+    if (early_layout()) return 0x3F;  // the six speakers (0x506470)
     if (b.flags & 0x10) return kMixBins3d;
     return mask ? mask : ld(c, g_layout->default_mix_bins + 4 * b.voice.format().channels);
 }
@@ -620,14 +632,15 @@ bool make_3d(rt::Context& c, Buffer& b) {
         st(c, blk + 0x58, (audio_surround() ? 1u : 0u) | ((b.flags & 0x20000) ? 4u : 0u));
         return true;
     }
-    const SpatialLayout& layout = *g_layout->spatial;
-    st(c, blk + layout.apu_pointer_offset, ds().apu);
+    if (!early_layout()) st(c, blk + g_layout->spatial->apu_pointer_offset, ds().apu);
     st(c, blk + 0x38, 360), st(c, blk + 0x3C, 360);
     st(c, blk + 0x48, fbits(1.0f));
     st(c, blk + 0x50, fbits(1.0f));
     st(c, blk + 0x54, 0x4E6E6B28);  // 1e9
     st(c, blk + 0x7C, fbits(0.25f));
     st(c, blk + kVoiceFlags, 0xFF);
+    if (early_layout()) return true;
+    const SpatialLayout& layout = *g_layout->spatial;
     for (uint32_t k = 0; k < 16; ++k) st(c, blk + 0xE8 + 4 * k, ld(c, layout.result_template + 4 * k));
     for (uint32_t k = 0; k < 6; ++k) st(c, blk + 0x128 + 4 * k, ld(c, layout.i3dl2_result_template + 4 * k));
     return true;
@@ -702,12 +715,87 @@ void hit_and_run_commit_voice(rt::Context& c, uint32_t a, uint32_t source) {
     apply_pitch(b);
 }
 
+// The alpha kit's voice volumes: the settings' volume on each speaker's own,
+// held to -100..0 dB before the voice processor gets them (0x506470).
+void early_speakers(Buffer& b) {
+    b.voice.volume = 0;
+    b.voice.mix_bins.clear();
+    for (uint32_t bin = 0; bin < 6; ++bin) b.voice.mix_bins.push_back({bin, std::clamp(b.early_volume + b.slot[bin], -10000, 0)});
+}
+
+struct Vec3 {
+    double x, y, z;
+    Vec3 operator-(const Vec3& o) const { return {x - o.x, y - o.y, z - o.z}; }
+    double dot(const Vec3& o) const { return x * o.x + y * o.y + z * o.z; }
+    double length() const { return std::sqrt(dot(*this)); }
+};
+
+// A 3D voice of the alpha kit's: its level from the distance (0x504080) and
+// the cone (0x503C80) with 5 dB of headroom (0x504E30), the pan from how far
+// to the side of the listener it is (0x504CF0, 0x504F30, 0x5031F0), its rate
+// from the Doppler shift (0x5047A0, 0x5049E0). The blocks are those above.
+void early_3d(rt::Context& c, uint32_t a, uint32_t blk) {
+    const auto f = [&](uint32_t at) { return double(fval(ld(c, at))); };
+    const auto vec = [&](uint32_t at) { return Vec3{f(at), f(at + 4), f(at + 8)}; };
+    const uint32_t apu = ds().apu, mode = ld(c, blk + 0x58);
+    st(c, blk + kVoiceFlags, 0);
+    const bool relative = mode == 1;  // DS3DMODE_HEADRELATIVE: already in the listener's space
+    const Vec3 position = vec(blk + 0x20), offset = relative ? position : position - vec(apu + 0x148);
+    const double side = relative ? offset.x : offset.dot(vec(apu + 0x1B8)), minimum = f(blk + 0x50), maximum = f(blk + 0x54);
+    const double length = offset.length(), distance = std::min(length, maximum), rolloff = f(apu + 0x17C);
+
+    double level = 1;
+    if (distance > minimum && rolloff > 0) level = minimum / ((distance - minimum) * rolloff + minimum);
+    // The cone. (The kit works out 2^x - 1 where it means 2^x, 0x503EE0:
+    // outside the cone a sound isn't attenuated at all, by distance either.)
+    const uint32_t inside = ld(c, blk + 0x38), outside = ld(c, blk + 0x3C);
+    if (inside < 360 && length > 0) {
+        const double facing = -offset.dot(vec(blk + 0x40)) / length;
+        const double in = std::cos(inside * (3.14159265358979 / 360)), out = std::cos(outside * (3.14159265358979 / 360));
+        const double quiet = int32_t(ld(c, blk + 0x4C)) / 600.0;
+        if (!(facing > in)) level *= std::exp2(facing > out ? quiet * ((in - facing) / (in - out)) : quiet) - 1;
+    }
+    int32_t millibels = level > 0 ? int32_t(2000 * std::log10(level)) - 500 : 0;
+
+    int32_t pan = 0;  // to the right positive
+    if (length > 0) {
+        const double at = side / (2 * length) + 0.5;
+        if (at >= 0.5) pan = at < 1 ? -int32_t(3000 * std::log10(2 - 2 * at)) : 10000;
+        else pan = at > 0 ? int32_t(3000 * std::log10(2 * at)) : -10000;
+    }
+
+    double shift = 0;  // how fast it goes away
+    if (const double doppler = f(apu + 0x180); doppler > 0 && length > 0) {
+        const Vec3 velocity = vec(blk + 0x2C);
+        shift = offset.dot(relative ? velocity : velocity - vec(apu + 0x154)) / length * f(apu + 0x178) * 1000 * doppler;
+        shift = std::clamp(shift, -179830.0, 179830.0);
+        if (!std::isfinite(shift)) shift = 0;
+    }
+
+    Lock lock_(ds().m);
+    catch_up();
+    Buffer* const found = committed_buffer(a, blk);
+    if (!found) return;
+    Buffer& b = *found;
+    const uint32_t rate = b.early_rate;
+    const int32_t set = std::clamp(b.early_volume + b.slot[2], -10000, 0);
+    if (mode == 2) millibels = pan = 0, shift = 0;                                  // DS3DMODE_DISABLE
+    else if ((b.flags & 0x20000) && length >= maximum) millibels = -10000;       // DSBCAPS_MUTE3DATMAXDISTANCE
+    millibels = std::clamp(millibels + set, -10000, 0);
+    b.voice.volume = 0;
+    b.voice.mix_bins = {{0, millibels - std::max(pan, 0)}, {1, millibels + std::min(pan, 0)}};
+    b.pitch = audio::pitch_for_rate(std::max(uint32_t(359660.0 / (359660.0 + shift) * rate), 1u));
+    b.doppler = 0;
+    apply_pitch(b);
+}
+
 // Commits a 3D voice (CMcpxVoiceClient_Commit3dSettings_4 without the
 // hardware): its dirty flags and the listener's, the calculator over them,
 // then the voice programmed from the results. Guest code runs: not under
 // the mixer's lock.
 void commit_voice(rt::Context& c, uint32_t a, uint32_t blk, uint32_t listener_flags) {
     if (is_hit_and_run_layout()) return hit_and_run_commit_voice(c, a, blk);
+    if (early_layout()) return early_3d(c, a, blk);
     const SpatialLayout& layout = *g_layout->spatial;
     const uint32_t flags = (ld(c, blk + kVoiceFlags) | listener_flags) & 0xFF;
     st(c, blk + kVoiceFlags, 0);
@@ -868,6 +956,7 @@ void direct_sound_create(rt::Context& c) {
                     d.out && d.out->channels() == 6 ? "5.1" : "stereo", d.wav ? ", written to " : "", d.wav ? d.dump_path.c_str() : "");
     }
     ++d.refs;
+    if (early_layout()) st(c, d.object, road_rage_e3::kDirectSoundMethods);
     st(c, arg(c, 1), d.object);
     ret(c, kDsOk, 12);
 }
@@ -1055,14 +1144,15 @@ void commit_deferred_settings(rt::Context& c) {
 void create_sound_buffer(rt::Context& c) {
     const char* fn = "IDirectSound_CreateSoundBuffer";
     const uint32_t desc = arg(c, 1), out = arg(c, 2);
-    const uint32_t flags = ld(c, desc + 4), bytes = ld(c, desc + 8), wfx = ld(c, desc + 12), mask = ld(c, desc + 16);
+    const uint32_t flags = ld(c, desc + 4), bytes = ld(c, desc + 8), wfx = ld(c, desc + 12);
+    const uint32_t mask = early_layout() ? 0 : ld(c, desc + 16);  // (the alpha kit's never reads one)
     const bool pal = is_hit_and_run_layout();
     if (flags & (g_layout->ordered_mix_bins ? 0x382000 : 0x82000))
         unmodelled(fn, strf("a submix or effects-input buffer (flags %#x)", flags));
-    if ((flags & 0x10) && !pal && !g_layout->spatial) unmodelled(fn, "a title-specific 3D buffer");
+    if ((flags & 0x10) && !pal && !early_layout() && !g_layout->spatial) unmodelled(fn, "a title-specific 3D buffer");
     if (!wfx) unmodelled(fn, "a buffer without a format");
     const audio::Format format = read_format(c, wfx, fn);
-    if ((pal || g_layout == &kDarkSummitLayout) && (flags & 0x10) && format.channels != 1)
+    if ((pal || early_layout() || g_layout == &kDarkSummitLayout) && (flags & 0x10) && format.channels != 1)
         unmodelled(fn, "a 3D buffer with more than one channel");
     const int32_t pitch = calculate_pitch(c, ld(c, wfx + 4));  // guest code: before the lock
     Lock lock_(ds().m);
@@ -1072,7 +1162,8 @@ void create_sound_buffer(rt::Context& c) {
     b->voice.set_format(format);
     b->pitch = pitch;
     apply_pitch(*b);
-    b->voice.headroom = (flags & 0x10) ? 0 : 600;
+    b->voice.headroom = (flags & 0x10) || early_layout() ? 0 : 600;
+    b->early_rate = format.rate;
     if (g_layout->ordered_mix_bins) set_buffer_mix_bin_list(c, *b, mask, fn);
     else {
         b->mask = effective_mask(c, *b, mask);
@@ -1107,6 +1198,7 @@ void create_sound_buffer(rt::Context& c) {
         st(c, out, 0);
         return ret(c, kDsOutOfMemory, 16);
     }
+    if (early_layout()) st(c, obj, road_rage_e3::kSoundBufferMethods);
     ds().buffers[obj] = std::move(b);
     st(c, out, obj);
     ret(c, kDsOk, 16);
@@ -1232,7 +1324,7 @@ void set_frequency(rt::Context& c) {
 void play(rt::Context& c) {
     const uint32_t a = arg(c, 0);
     const bool pal = is_hit_and_run_layout();
-    if (pal || g_layout == &kDarkSummitLayout) {
+    if (pal || early_layout() || g_layout == &kDarkSummitLayout) {
         uint32_t block;
         {
             Lock lock_(ds().m);
@@ -1424,6 +1516,66 @@ void hit_and_run_set_i3dl2_source(rt::Context& c) {
            0x007F0000, arg(c, 2), 12, kPalSourceI3dl2);
 }
 
+// The alpha kit's own (XDK 3521).
+void early_commit(rt::Context& c, uint32_t a) {
+    uint32_t block;
+    {
+        Lock lock_(ds().m);
+        catch_up();
+        Buffer& b = buffer(a, "IDirectSoundBuffer");
+        block = b.block3d;
+        if (!block) {
+            b.pitch = audio::pitch_for_rate(std::max(b.early_rate, 1u));
+            apply_pitch(b);
+            early_speakers(b);
+        }
+    }
+    if (block) early_3d(c, a, block);
+}
+// (LPDIRECTSOUNDBUFFER, DWORD): 0 the format's own
+void early_set_frequency(rt::Context& c) {
+    const uint32_t a = arg(c, 0);
+    {
+        Lock lock_(ds().m);
+        Buffer& b = buffer(a, "IDirectSoundBuffer_SetFrequency");
+        b.early_rate = arg(c, 1) ? arg(c, 1) : b.voice.format().rate;
+    }
+    early_commit(c, a);
+    ret(c, kDsOk, 8);
+}
+void early_set_volume(rt::Context& c) {
+    const uint32_t a = arg(c, 0);
+    {
+        Lock lock_(ds().m);
+        buffer(a, "IDirectSoundBuffer_SetVolume").early_volume = int32_t(arg(c, 1));
+    }
+    early_commit(c, a);
+    ret(c, kDsOk, 8);
+}
+// (LPDIRECTSOUNDBUFFER, {DWORD dwMixBinMask; LONG a volume for each of the
+// six speakers}): a speaker the mask leaves out is silent (0x506470).
+void early_set_mix_bin_volumes(rt::Context& c) {
+    const uint32_t a = arg(c, 0), volumes = arg(c, 1);
+    {
+        Lock lock_(ds().m);
+        Buffer& b = buffer(a, "IDirectSoundBuffer_SetMixBinVolumes");
+        for (uint32_t bin = 0; bin < 6; ++bin)
+            b.slot[bin] = ld(c, volumes) >> bin & 1 ? std::clamp(int32_t(ld(c, volumes + 4 + 4 * bin)), -10000, 10000) : -10000;
+    }
+    early_commit(c, a);
+    ret(c, kDsOk, 8);
+}
+// One function for two methods, which the linker found alike: the listener's
+// SetRolloffFactor and a buffer's SetMinDistance.
+void early_rolloff_or_min_distance(rt::Context& c) {
+    bool listener;
+    {
+        Lock lock_(ds().m);
+        listener = ds().object && arg(c, 0) == ds().object;
+    }
+    listener ? set_rolloff_factor(c) : set_min_distance(c);
+}
+
 struct DsFn {
     const char* name;
     uint32_t arg_bytes;
@@ -1593,6 +1745,41 @@ static void init_dsound(const std::string& dump_wav, platform::AudioOut* out) {
     ds().dump_path = dump_wav;
     ds().out = out;
     add_idle_hook(pump_audio);
+}
+
+void register_road_rage_e3_dsound(const std::string& dump_wav, platform::AudioOut* out) {
+    g_layout = &kRoadRageE3Layout;
+    init_dsound(dump_wav, out);
+    register_hle(road_rage_e3::kDirectSoundCreate, "DirectSoundCreate", direct_sound_create);
+    // The methods, where the two tables have them (kDirectSoundMethods, kSoundBufferMethods).
+    register_hle(0x4FDDF0, "IDirectSound_AddRef", ds_add_ref);
+    register_hle(0x4FDE30, "IDirectSound_Release", ds_release);
+    register_hle(0x4FE0F0, "IDirectSound_CreateSoundBuffer", create_sound_buffer);
+    register_hle(0x4FDC70, "IDirectSound_SetDistanceFactor", set_distance_factor);
+    register_hle(0x4FDC90, "IDirectSound_SetDopplerFactor", set_doppler_factor);
+    register_hle(0x4FDCB0, "IDirectSound_SetOrientation", set_orientation);
+    register_hle(0x4FDCE0, "IDirectSound_SetPosition", set_listener_position);
+    register_hle(0x4FF650, "IDirectSound_SetRolloffFactor or IDirectSoundBuffer_SetMinDistance", early_rolloff_or_min_distance);
+    register_hle(0x4FDD10, "IDirectSound_SetVelocity", set_listener_velocity);
+    register_hle(0x4FDD40, "IDirectSound_CommitDeferredSettings", commit_deferred_settings);
+    register_hle(0x500390, "IDirectSoundBuffer_AddRef", buffer_add_ref);
+    register_hle(0x4FF740, "IDirectSoundBuffer_Release", buffer_release);
+    register_hle(0x4FFAD0, "IDirectSoundBuffer_Play", play);
+    register_hle(0x4FFBD0, "IDirectSoundBuffer_Stop", stop);
+    register_hle(0x4FF5C0, "IDirectSoundBuffer_GetStatus", get_status);
+    register_hle(0x4FFD90, "IDirectSoundBuffer_GetCurrentPosition", get_current_position);
+    register_hle(0x4FFEC0, "IDirectSoundBuffer_SetCurrentPosition", set_current_position);
+    register_hle(0x4FF9B0, "IDirectSoundBuffer_SetBufferData", set_buffer_data);
+    register_hle(0x4FFDE0, "IDirectSoundBuffer_Lock", lock_buffer);
+    register_hle(0x500230, "IDirectSoundBuffer_SetFrequency", early_set_frequency);
+    register_hle(0x4FF5E0, "IDirectSoundBuffer_SetVolume", early_set_volume);
+    register_hle(0x500250, "IDirectSoundBuffer_SetMixBinVolumes", early_set_mix_bin_volumes);
+    register_hle(0x4FF600, "IDirectSoundBuffer_SetConeAngles", set_cone_angles);
+    register_hle(0x4FF620, "IDirectSoundBuffer_SetConeOrientation", set_cone_orientation);
+    register_hle(0x500270, "IDirectSoundBuffer_SetConeOutsideVolume", set_cone_outside_volume);
+    register_hle(0x500290, "IDirectSoundBuffer_SetMaxDistance", set_max_distance);
+    register_hle(0x5002D0, "IDirectSoundBuffer_SetPosition", set_position_3d);
+    register_hle(0x4FF670, "IDirectSoundBuffer_SetVelocity", set_velocity_3d);
 }
 
 void register_dark_summit_dsound(const std::string& dump_wav, platform::AudioOut* out) {

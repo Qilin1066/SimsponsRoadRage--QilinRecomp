@@ -107,6 +107,8 @@ struct RunnerProfile {
 };
 
 constexpr RunnerProfile kRunnerProfiles[] = {
+    {kRoadRageE3, host::register_road_rage_e3_natives, host::register_road_rage_e3_d3d,
+     host::register_road_rage_e3_xinput, host::register_road_rage_e3_dsound},
     {kDarkSummit, host::register_dark_summit_natives, host::register_dark_summit_d3d,
      host::register_dark_summit_xinput, host::register_dark_summit_dsound},
     {kCrashTagTeamRacing, host::register_crash_tag_team_racing_natives, host::register_crash_tag_team_racing_d3d,
@@ -494,8 +496,11 @@ int main(int argc, char** argv) {
     }
     // A folder that isn't the extracted disc (its parent, or another game's)
     // shows only as the game's disc-error screen: every extracted disc has
-    // its default.xbe at the top.
-    if (std::error_code ec; game_dir && !std::filesystem::exists(qilin::existing_any_case(native_path(game_dir) / "default.xbe"), ec))
+    // its default.xbe (the E3 demo's: simpsons.xbe) at the top.
+    if (game_dir && std::ranges::none_of(kProgramNames, [&](std::string_view name) {
+            std::error_code ec;
+            return std::filesystem::exists(qilin::existing_any_case(native_path(game_dir) / native_path(name)), ec);
+        }))
         qilin::log_error("qilin_run: the disc folder %s has no default.xbe: is it the extracted disc's own folder?\n", game_dir);
     namespace fs = std::filesystem;
     const fs::path player_data = data_dir ? native_path(data_dir) : shader_disk ? runner_data_folder() : folder_with_saves(runner_data_folder());
@@ -629,7 +634,9 @@ int main(int argc, char** argv) {
     const rt::Mem m{c.mem, c.mem_size};
     // Sections not marked preload stay unloaded until XeLoadSection, as the
     // kernel's loader leaves them: keep their file data and clear their memory.
-    {
+    // (An alpha kit's executable has none of those.)
+    const bool alpha = xbe.kind == "alpha";
+    if (!alpha) {
         std::vector<host::DemandSection> demand;
         const uint32_t headers = xbe.u32(xbe.base + 0x120);
         for (size_t i = 0; i < xbe.sections.size(); ++i) {
@@ -662,6 +669,20 @@ int main(int argc, char** argv) {
         } else {
             rt::st32(m, slot, host::kernel_addr(ordinal), 0);
         }
+    }
+    // The alpha kernel's loader gives the entry point the program's image: an
+    // object of which XAPI reads the header's address (+8), the tables' after
+    // the fixed header (+0xC, whose lengths it adds up) and the sections'
+    // (+0x20). And KeTickCount, which NtGetTickCount counts by there.
+    uint32_t image_object = 0;
+    if (alpha) {
+        image_object = data_slot;
+        rt::st32(m, image_object + 8, xbe.base, 0);
+        rt::st32(m, image_object + 0xC, xbe.base + 0x60, 0);
+        rt::st32(m, image_object + 0x20, xbe.base + 0x98, 0);
+        data_slot += 256;
+        host::init_kernel_data(c, 156, data_slot);
+        data_slot += 256;
     }
     // Read-only data (.rdata with the thunks just filled, DOLBY): read-only
     // from now on. `qilin lift` folds the x87 constants it reads there
@@ -706,18 +727,28 @@ int main(int argc, char** argv) {
     if (!headless) gfx::load_driver_ahead();  // (while the game is read and the window made)
     host::log_computer();
     if (const auto* profile = runner_profile()) {
-        constexpr bool hit_and_run_runner = is_hit_and_run(kRunnerBuild);
-        static platform::Settings settings = hit_and_run_runner && !shader_disk ? platform::load_settings(player_data)
+        constexpr bool hit_and_run_runner = is_hit_and_run(kRunnerBuild), e3_runner = kRunnerBuild.key == kRoadRageE3.key;
+        constexpr bool settings_menu = hit_and_run_runner || e3_runner;
+        static platform::Settings settings = settings_menu && !shader_disk ? platform::load_settings(player_data)
                                                                                  : platform::default_settings();
         fullscreen = fullscreen || settings.fullscreen;
-        if (!audio_channels) audio_channels = hit_and_run_runner ? settings.channels : 2;
+        if (!audio_channels) audio_channels = settings_menu ? settings.channels : 2;
         host::set_console_language(settings.language);
         host::set_output_volume(settings.muted ? 0.0f : float(settings.volume) / 100.0f);
         host::set_night_mode(settings.night_mode);
         host::set_output_sides(settings.mono, float(settings.balance) / 100.0f);
         platform::AudioOut::set_cushion(settings.sound_latency);
-        d3d.game_title = kRunnerBuild.game;
+        d3d.game_title = e3_runner ? kRunnerBuild.title : kRunnerBuild.game;
         float aspect = 4.0f / 3.0f;
+        if (e3_runner) {
+            // As the release: its cameras widen while the game runs.
+            d3d.settings = &settings;
+            d3d.settings_folder = utf8_path(player_data);
+            host::log_settings(settings);
+            aspect = host::game_aspect_ratio(platform::aspect_ratio(settings, headless ? 0.0f : platform::Window::main_screen_aspect()));
+            host::road_rage_select_e3();
+            host::set_game_aspect(m, aspect, false);
+        }
         if (hit_and_run_runner) {
             d3d.settings = &settings;
             d3d.settings_folder = utf8_path(player_data);
@@ -737,7 +768,7 @@ int main(int argc, char** argv) {
         static std::unique_ptr<platform::Input> runner_input;
         if (!headless) {
             std::string why;
-            runner_window = platform::Window::create(std::string(kRunnerBuild.game), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why,
+            runner_window = platform::Window::create(std::string(d3d.game_title), uint32_t(std::lround(480.0f * aspect)), 480, fullscreen, &why,
                                                      false, player_data / "window.txt");
             // As Road Rage below: without a window there's no input and no
             // way to close it, so only a run that stops by itself goes on.
@@ -871,6 +902,7 @@ int main(int argc, char** argv) {
     c.fpcw = 0x027F;
     host::sched::init_main(c, mm.kthread(), host::call_guest);
     c.esp = (mm.stack_top() - tls) & ~15u;
+    if (alpha) push(c, image_object);
     push(c, host::kReturnSentinel);
     host::set_current(&c);
 

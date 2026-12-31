@@ -10,6 +10,7 @@
 #include "dark_summit_build.hpp"
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
+#include "road_rage_e3_build.hpp"
 #include "scarface_build.hpp"
 #include "xapi_startup.hpp"
 #include "log.hpp"
@@ -65,10 +66,40 @@ void crash_change_descriptor(rt::Context&) {
 // printed. On a retail console there is no debugger to catch it: stop.
 // (core: registered with the kNative entry.)
 void debug_break(rt::Context&) { rt::trap(0x0D3F10, "Pure3D's debug break (int3) after a failed check: see the message before"); }
+void debug_break_e3(rt::Context&) { rt::trap(road_rage_e3::kDebugBreak, "Pure3D's debug break (int3) after a failed check: see the message before"); }
+
+// The alpha kit's network library (XNET), which only Radical's debugger link
+// calls: as it starts, the demo opens a socket its programmers' tools would
+// connect to, and looks for one connecting ten times a second. There is no
+// network here: the library starts, no socket opens and nobody connects.
+template <uint32_t ArgBytes>
+void no_network(rt::Context& c) { ret(c, 0xFFFFFFFFu, ArgBytes); }  // SOCKET_ERROR, INVALID_SOCKET
+template <uint32_t ArgBytes>
+void network_started(rt::Context& c) { ret(c, 0, ArgBytes); }
 
 }  // namespace
 
 void register_debug_output(uint32_t address) { register_hle(address, "OutputDebugStringA", output_debug_string_a); }
+
+void register_road_rage_e3_natives() {
+    using namespace road_rage_e3;
+    register_debug_output(kOutputDebugString);
+    register_hle(kDebugBreak, "Pure3D's debug break", debug_break_e3);
+    register_hle(0x50CE21, "XNetStartup", network_started<8>);
+    register_hle(0x50CBFF, "WSAStartup", network_started<8>);
+    register_hle(0x50CCFE, "WSACleanup", network_started<0>);
+    register_hle(0x50CDE6, "XNetCleanup", network_started<0>);
+    register_hle(0x50D007, "socket", no_network<12>);
+    register_hle(0x50D0B2, "closesocket", no_network<4>);
+    register_hle(0x50D213, "setsockopt", no_network<20>);
+    register_hle(0x50D53F, "ioctlsocket", no_network<12>);
+    register_hle(0x50D623, "bind", no_network<12>);
+    register_hle(0x50D6C8, "connect", no_network<12>);
+    register_hle(0x50D7B6, "listen", no_network<8>);
+    register_hle(0x50D85D, "accept", no_network<12>);
+    register_hle(0x50DB49, "recv", no_network<16>);
+    register_hle(0x50DCF2, "send", no_network<16>);
+}
 
 void register_dark_summit_natives() {
     register_debug_output(dark_summit::kOutputDebugString);

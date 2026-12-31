@@ -1044,6 +1044,22 @@ void ke_query_performance_frequency(rt::Context& c) {
     ret(c, uint32_t(kPerformanceHz), 0);
 }
 
+// The alpha kernel's, which an executable of its kit imports (kernel_exports_alpha.inc):
+// - LARGE_INTEGER KeQueryPerformanceCounter(PLARGE_INTEGER PerformanceFrequency), one function for both as NT's,
+//   the frequency stored where a pointer is given;
+// - ULONG NtGetTickCount(VOID): the milliseconds KeTickCount counts, which XAPI's GetTickCount (0x44F539) is;
+// - 327: XAPI's start-up keeps what it returns (0x45376A) and nothing reads it.
+void ke_query_performance_counter_alpha(rt::Context& c) {
+    if (const uint32_t frequency = arg(c, 0)) st(c, frequency, uint32_t(kPerformanceHz)), st(c, frequency + 4, 0);
+    ke_query_performance_counter(c);
+    c.esp += 4;
+}
+void nt_get_tick_count_alpha(rt::Context& c) {
+    sched::refresh_tick_count();
+    ret(c, sched::tick_count(), 0);
+}
+void alpha_ordinal_327(rt::Context& c) { ret(c, 0, 0); }
+
 // PVOID MmAllocateSystemMemory(SIZE_T NumberOfBytes, ULONG Protect) (167) and
 // ULONG MmFreeSystemMemory(PVOID BaseAddress, SIZE_T NumberOfBytes) (172):
 // pages from the kernel's own pool. XAPI's CopyFileEx (0x98725, the game's
@@ -1207,6 +1223,9 @@ constexpr KernelFn kKernel[] = {
     {"AvSendTVEncoderOption", 16, av_send_tv_encoder_option},
     {"KeQueryPerformanceCounter", 0, ke_query_performance_counter},
     {"KeQueryPerformanceFrequency", 0, ke_query_performance_frequency},
+    {"KeQueryPerformanceCounter (alpha)", 4, ke_query_performance_counter_alpha},
+    {"NtGetTickCount (alpha)", 0, nt_get_tick_count_alpha},
+    {"ordinal 327 (alpha)", 0, alpha_ordinal_327},
     {"MmAllocateSystemMemory", 8, mm_allocate_system_memory},
     {"MmCreateKernelStack", 8, mm_create_kernel_stack},
     {"MmDeleteKernelStack", 8, mm_delete_kernel_stack},
@@ -1290,6 +1309,10 @@ void init_kernel_data(rt::Context& c, uint32_t ordinal, uint32_t addr) {
         }
         case 40:  // HalDiskCachePartitionCount: the retail drive's three cache partitions
             st(c, addr, 3);
+            break;
+        case 1180:  // NtBuildNumber, the alpha kernel's: its kit's build from bit 8 on. XAPI's start-up (0x4506CF) sends a
+                    // console with one older than 3500 back to the dashboard.
+            st(c, addr, 3521u << 8);
             break;
         case 357:  // IdexChannelObject: its queue of waiting requests (DeviceQueue.DeviceListHead) empty, a head that points
                    // at itself. XAPI's CancelIo walks it until it is back at the head: from zeros it never was.

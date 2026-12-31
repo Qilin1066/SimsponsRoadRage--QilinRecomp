@@ -21,6 +21,7 @@
 #include <system_error>
 
 #include "build_line.hpp"
+#include "game_file.hpp"
 #include "path.hpp"
 #include "log.hpp"
 
@@ -110,7 +111,7 @@ std::vector<std::filesystem::path> disc_folders() {
         if (name.empty() || name[0] == '.' || name == "qilin" || !it->is_directory(ec)) continue;
         std::error_code inner;
         for (std::filesystem::directory_iterator f(it->path(), inner), fend; !inner && f != fend; f.increment(inner))
-            if (lower(qilin::utf8_path(f->path().filename())) == "default.xbe" && f->is_regular_file(inner)) {
+            if (std::ranges::contains(qilin::kProgramNames, lower(qilin::utf8_path(f->path().filename()))) && f->is_regular_file(inner)) {
                 found.push_back(it->path());
                 leave_out_of_backup(it->path());
                 break;

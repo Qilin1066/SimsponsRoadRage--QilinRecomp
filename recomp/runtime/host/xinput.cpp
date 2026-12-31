@@ -311,6 +311,19 @@ void register_dark_summit_xinput(platform::Input* input) {
     register_hle(0x1B4385, "XUnmountMU", x_unmount_mu);
 }
 
+void register_road_rage_e3_xinput(platform::Input* input) {
+    g_input = input;
+    g_gamepad = 0x57BC40;
+    g_set_last_error = 0x44F8A2;
+    register_hle(0x535F1A, "XInitDevices", x_init_devices);  // jump to the public entry
+    register_hle(0x5350C8, "XInitDevices", x_init_devices);
+    register_hle(0x535F1F, "XGetDevices", x_get_devices);
+    register_hle(0x535DD1, "XInputOpen", x_input_open);
+    register_hle(0x535E45, "XInputClose", x_input_close);
+    register_hle(0x535E51, "XInputGetState", x_input_get_state);
+    register_hle(0x535EC1, "XInputSetState", x_input_set_state);
+}
+
 void register_scarface_xinput(platform::Input* input) {
     g_input = input;
     g_gamepad = 0x3955B4;

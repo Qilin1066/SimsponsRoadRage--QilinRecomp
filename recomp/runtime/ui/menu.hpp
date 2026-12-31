@@ -236,6 +236,7 @@ private:
     std::string game_title_;
     bool fixed_game_aspect_ = false;  // aspect changes require a game restart; no Road Rage HUD controls
     bool custom_hud_ = false;
+    bool e3_demo_ = false;            // Road Rage's E3 2001 demo: without what does nothing in it
     bool ok_ = false, sdl_backend_ = false, vulkan_backend_ = false;
     bool open_ = false, quit_ = false, close_asked_ = false, peek_ = false, drawing_ = false;
     // The window's full screen as last seen: what the player changes (F11,

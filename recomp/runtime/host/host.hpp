@@ -173,6 +173,7 @@ struct D3dConfig {
     float native_aspect = 0;  // the guest console mode beneath a wider host view
 };
 void register_d3d(const D3dConfig& config);
+void register_road_rage_e3_d3d(const D3dConfig& config);
 void register_dark_summit_d3d(const D3dConfig& config);
 void register_crash_tag_team_racing_d3d(const D3dConfig& config);
 void register_hit_and_run_d3d(const D3dConfig& config);
@@ -225,6 +226,7 @@ void set_console_widescreen(bool widescreen);
 constexpr float kMaxGameAspect = 4.0f;
 float game_aspect_ratio(float requested);  // what set_game_aspect makes of it: 0 → 16:9, clamped to 4:3–4
 void set_game_aspect(const rt::Mem& m, float aspect, bool running);
+void road_rage_select_e3();  // the E3 2001 demo's cameras instead of the release's
 // Before the cameras' SetFOV (game_hooks.cpp): widens its field of view.
 void projection_built(rt::Context& c);
 // H&R's Pure3D camera setter computes projection and culling together.
@@ -268,6 +270,7 @@ void set_audio_channels(uint32_t channels);
 // writes everything mixed there (--dump-audio).
 void shutdown_dsound();
 void register_dsound(const std::string& dump_wav, platform::AudioOut* out);
+void register_road_rage_e3_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_dark_summit_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_hit_and_run_dsound(const std::string& dump_wav, platform::AudioOut* out);
 void register_hit_and_run_usa_dsound(const std::string& dump_wav, platform::AudioOut* out);
@@ -304,6 +307,7 @@ void add_idle_hook(void (*hook)(rt::Context&));
 // This game's natively replaced functions (game_native.cpp), for the supported build only.
 void register_game_natives();
 void register_debug_output(uint32_t address);
+void register_road_rage_e3_natives();
 void register_dark_summit_natives();
 void register_hit_and_run_bink();
 void register_hit_and_run_usa_bink();
@@ -316,6 +320,7 @@ void add_disc_fallback(const std::string& missing, const std::string& stand_in);
 // XInput (xinput.cpp): the controller ports, over `input` (null: nothing plugged in).
 void register_xinput(platform::Input* input);
 void register_crash_tag_team_racing_xinput(platform::Input* input);
+void register_road_rage_e3_xinput(platform::Input* input);
 void register_dark_summit_xinput(platform::Input* input);
 void register_hit_and_run_xinput(platform::Input* input);
 void register_hit_and_run_usa_xinput(platform::Input* input);

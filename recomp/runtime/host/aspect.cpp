@@ -54,16 +54,24 @@
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
 #include "host.hpp"
+#include "road_rage_e3_build.hpp"
 #include "settings.hpp"
 
 namespace qilin::host {
 namespace {
 
-constexpr uint32_t kSetFov = 0xD39D0;
 constexpr uint32_t kCameraFov = 0x50, kCameraAspect = 0x54;
 // The camera classes' vtables, every one with SetFOV as slot 1: tCamera,
-// tPointCamera, tVectorCamera.
-constexpr uint32_t kCameraVtables[] = {0x1C456C, 0x1C2534, 0x1C51E4};
+// tPointCamera, tVectorCamera. The game's state object holds the cheats in
+// force (kCheatNight below).
+struct Cameras {
+    uint32_t set_fov;
+    uint32_t vtables[3];
+    uint32_t cheats;
+};
+constexpr Cameras kReleaseCameras{0xD39D0, {0x1C456C, 0x1C2534, 0x1C51E4}, 0x207B8C};
+constexpr Cameras kE3Cameras{road_rage_e3::kCameraSetFov, {0x54494C, 0x546884, 0x5471B4}, 0};  // (the demo has no cheats)
+const Cameras* g_release = &kReleaseCameras;
 constexpr float k43 = 4.0f / 3.0f;
 // The aspects the game's own code gives (the list above). One of them is the
 // game's even where another camera's widened aspect is the same number, as on
@@ -162,7 +170,8 @@ bool is_road_rage_distance_hook(uint32_t address) {
 // is night. It gives the race's camera a far plane of 400 instead of 20,000
 // (0x45E02), past which its fog is black: further only brings back the
 // clouds, which have no fog, white in a black sky.
-constexpr uint32_t kCheats = 0x207B8C, kCheatNight = 8;
+constexpr uint32_t kCheatNight = 8;
+bool night(const rt::Mem& m) { return g_release->cheats && (rt::ld32(m, g_release->cheats, 0) & kCheatNight); }
 
 // Whether a point is in view (0xD3D10, which decides if a waiting passenger
 // is drawn and animated) is told by two factors SetFOV keeps in the camera,
@@ -186,7 +195,7 @@ void widen_point_test(const rt::Mem& m, uint32_t camera) {
 void road_rage_distance_begin(rt::Context& c) {
     widen_point_test({c.mem, c.mem_size}, c.ecx);
     const auto* settings = d3d_config().settings;
-    if (!settings || settings->draw_distance == 1 || (rt::ld32(rt::Mem{c.mem, c.mem_size}, kCheats, 0) & kCheatNight)) {
+    if (!settings || settings->draw_distance == 1 || night(rt::Mem{c.mem, c.mem_size})) {
         if (!g_road_rage_distances.empty()) g_road_rage_distances.push_back({0, 0, 0});
         return;
     }
@@ -212,6 +221,8 @@ float game_aspect_ratio(float requested) {
     if (!(requested > 0)) return 16.0f / 9.0f;
     return std::clamp(requested, k43, kMaxGameAspect);
 }
+
+void road_rage_select_e3() { g_release = &kE3Cameras; }
 
 void set_game_aspect(const rt::Mem&, float aspect, bool) {
     set_console_widescreen(false);
@@ -383,7 +394,7 @@ void rewiden_cameras(rt::Context& c) {
     for (auto it = g_cameras.begin(); it != g_cameras.end();) {
         const uint32_t camera = it->first;
         Camera& cam = it->second;
-        if (!std::ranges::contains(kCameraVtables, rt::ld32(m, camera, 0)) || rt::ld32(m, camera + kCameraFov, 0) != cam.set_fov ||
+        if (!std::ranges::contains(g_release->vtables, rt::ld32(m, camera, 0)) || rt::ld32(m, camera + kCameraFov, 0) != cam.set_fov ||
             rt::ld32(m, camera + kCameraAspect, 0) != cam.set_aspect) {
             it = g_cameras.erase(it);
             continue;
@@ -394,7 +405,7 @@ void rewiden_cameras(rt::Context& c) {
             const uint32_t ecx = c.ecx;
             g_setting = true;
             c.ecx = camera;
-            call_guest(c, kSetFov, {f, a});
+            call_guest(c, g_release->set_fov, {f, a});
             c.ecx = ecx;
             g_setting = false;
             cam.set_fov = f, cam.set_aspect = a;

@@ -248,7 +248,8 @@ Menu::Menu(platform::Window& window, gfx::Renderer& renderer, platform::Settings
            std::function<void(const platform::Settings&)> apply, std::string game_title, bool fixed_game_aspect, bool custom_hud,
            platform::Input* input)
     : input_(input), window_(window), renderer_(renderer), s_(settings), folder_(std::move(folder)), apply_(std::move(apply)),
-      game_title_(std::move(game_title)), fixed_game_aspect_(fixed_game_aspect), custom_hud_(custom_hud) {
+      game_title_(std::move(game_title)), fixed_game_aspect_(fixed_game_aspect), custom_hud_(custom_hud),
+      e3_demo_(game_title_.ends_with("(E3 2001 demo)")) {
     qilin::text::choose_language(s_.menu_language);
     window_full_ = window_.fullscreen();
     menu_size_ = s_.menu_size;
@@ -1377,11 +1378,13 @@ void Menu::display_page() {
     if (ImGui::Checkbox("Vsync (off: the lowest latency, may tear)", &s_.vsync)) changed();
     {
         static const char* const kRates[] = {"Original (the console's)", "60", "The display's refresh rate", "Unlimited", "A number of my own"};
-        int rate = int(s_.frame_rate);
-        if (list("Frame rate", &rate, kRates, 5)) s_.frame_rate = platform::Settings::FrameRate(rate), changed();
+        // (The E3 demo has no more than 60: d3d.cpp, apply_settings.)
+        const int rates = e3_demo_ ? 2 : 5;
+        int rate = std::min(int(s_.frame_rate), rates - 1);
+        if (list("Frame rate", &rate, kRates, rates)) s_.frame_rate = platform::Settings::FrameRate(rate), changed();
         if (window_.saves_power()) dim("(60 at most while this device saves its battery)");
         else if (window_.hot()) dim("(60 at most until this device has cooled down)");
-        if (s_.frame_rate == platform::Settings::FrameRate::Limit) {
+        if (s_.frame_rate == platform::Settings::FrameRate::Limit && !e3_demo_) {
             int limit = int(s_.frame_rate_limit);
             if (ImGui::SliderInt("Frames a second", &limit, int(platform::Settings::kLeastFrameRate), int(platform::Settings::kMostFrameRate), "%d",
                                  ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic))
@@ -1389,7 +1392,7 @@ void Menu::display_page() {
             if (s_.vsync) dim("(with vsync, no more than the display's refresh rate)");
         }
 #if !defined(QILIN_MENU_HANDHELD)
-        if (s_.vsync && s_.frame_rate <= platform::Settings::FrameRate::Sixty &&
+        if (s_.vsync && rate <= int(platform::Settings::FrameRate::Sixty) &&
             ImGui::Checkbox("Full screen at a multiple of 60 Hz", &s_.match_refresh)) changed();
 #endif
     }
@@ -1679,7 +1682,7 @@ void Menu::touch_settings() {
 }
 
 void Menu::game_page() {
-    if (game_title_ == "The Simpsons: Hit & Run" || game_title_ == "The Simpsons: Road Rage") {
+    if (game_title_ == "The Simpsons: Hit & Run" || game_title_ == "The Simpsons: Road Rage" || e3_demo_) {
         ImGui::SeparatorText("World detail");
         int distance = int(s_.draw_distance);
         const bool comparing = bool(s_.enhanced_display);  // the console's, until the comparison is over
@@ -1740,7 +1743,7 @@ void Menu::game_page() {
     const char* current = "English";
     for (const Language& l : kLanguages)
         if (l.value == s_.language) current = l.name;
-    if (begin_list("The game's language (from the next start)", current)) {
+    if (!e3_demo_ && begin_list("The game's language (from the next start)", current)) {
         for (const Language& l : kLanguages)
             if (::ImGui::Selectable(l.name, l.value == s_.language)) s_.language = l.value;
         end_list();

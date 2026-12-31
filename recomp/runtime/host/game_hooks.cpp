@@ -10,6 +10,7 @@
 #include "settings.hpp"
 #include "crash_tag_team_racing_build.hpp"
 #include "dark_summit_build.hpp"
+#include "road_rage_e3_build.hpp"
 #include "scarface_build.hpp"
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
@@ -861,6 +862,9 @@ void after_return(Context& c, uint32_t fn) {
         case hit_and_run_usa::kCarFrame: return host::rest.take_back({c.mem, c.mem_size});
         case crash_tag_team_racing::kSwitchToFiber:
         case scarface::kSwitchToFiber: return host::guest_fibers::after_switch(c, fn);
+        case road_rage_e3::kCameraBoundsVisibility:
+        case road_rage_e3::kCameraPointVisibility:
+        case road_rage_e3::kCameraApply: return host::road_rage_distance_end(c);
         default: break;
     }
     // Road Rage's, at this build's addresses as the lift found them
@@ -954,6 +958,10 @@ void before_entry(Context& c, uint32_t fn) {
         case hit_and_run::kCarFrame:
         case hit_and_run_usa::kCarFrame: return host::hit_and_run_rest(c);
         case dark_summit::kOpeningScreenUpdate: return host::yield_for_dark_summit_opening(c);
+        case road_rage_e3::kCameraSetFov: return host::projection_built(c);
+        case road_rage_e3::kCameraBoundsVisibility:
+        case road_rage_e3::kCameraPointVisibility:
+        case road_rage_e3::kCameraApply: return host::road_rage_distance_begin(c);
         default: break;
     }
     // Road Rage's (0xD39D0 and 0x960B2 in the USA build).
