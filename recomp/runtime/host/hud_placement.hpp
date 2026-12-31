@@ -414,6 +414,12 @@ inline float row_low(const Rect& r, float width, float height) {
     return covers_frame(r, width) && r[2] > 0.5f && r[2] <= 0.005f * height && r[3] >= height ? r[2] : 0.0f;
 }
 
+// The upper of the two black bars of the E3 2001 demo's opening scene, across
+// the frame but a row low: how far. A line of the scene showed above it.
+inline float upper_scene_bar_low(const Rect& r, float width, float height) {
+    return covers_frame(r, width) && r[2] > 0.5f && r[2] <= 0.005f * height && r[3] < 0.4f * height ? r[2] : 0.0f;
+}
+
 // The lorry the options are listed on, one picture of 415x375 that ends past
 // the 4:3 frame's right side: a wider picture showed it cut off there. Its
 // ribs repeat every 27, and right of its wheel and clamps every stretch of 135

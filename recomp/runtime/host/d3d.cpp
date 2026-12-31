@@ -241,6 +241,7 @@ uint32_t device_storage() { return g_d3d_addresses->device; }
 bool is_hit_and_run_d3d() { return g_d3d_addresses == &kHitAndRunD3d || g_d3d_addresses == &kHitAndRunUsaD3d; }
 // The alpha kit's Direct3D (XDK 3521).
 bool early_device() { return g_d3d_addresses == &kRoadRageE3D3d; }
+bool is_road_rage_d3d() { return g_d3d_addresses == &kRoadRageD3d || early_device(); }
 
 
 // Fields of the device object (CDevice), as this build's code uses them.
@@ -2315,10 +2316,31 @@ bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& p
 // into and out of a race, 0x20 the race, 0x40 paused, 0x1000 Mission Over. Its
 // code tests 0x13F0 for "in the game" (0x69AB9). The race's map alone doesn't
 // tell: the game has a code that hides it, and the HUD went to the middle.
+// The E3 2001 demo has the same bits, up to 0x400.
 constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageFrontEnd = 0xC, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210;
+uint32_t road_rage_context(rt::Context& c) { return ld(c, early_device() ? road_rage_e3::kContext : kRoadRageContext); }
 bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
     if (d.race_now || d.race_before) return false;
-    return g_d3d_addresses != &kRoadRageD3d || !(ld(c, kRoadRageContext) & in_game);
+    return !is_road_rage_d3d() || !(road_rage_context(c) & in_game);
+}
+
+// The E3 2001 demo's front end, its title and its first pages are one
+// composition with a soft blue frame painted around the 4:3 screen: a wider
+// picture showed bits of scenery and bare sky past that frame. There the
+// sides are black, and the pages keep the shape they were drawn for. So does
+// the opening scene: its first view is a painted card, and the wipe at its end
+// a hole in a black sheet, both as wide as a 4:3 screen and no wider.
+void frame_demo_pages(rt::Context& c, Device& d) {
+    const platform::Settings* s = d.config.settings;
+    if (!early_device() || !s || s->hud == platform::Settings::Hud::Stretched || d.aspect <= 4.0f / 3.0f + 1e-3f) return;
+    if (!d.frame_drew || !road_rage_front_end(c, d, kRoadRageInGame)) return;
+    const uint32_t target = ld(c, device_storage() + boot_fields().render_target);
+    if (target != d.frame_buffers[d.renderer->back_index()]) return;
+    const uint32_t side = uint32_t(std::lround(0.5f * float(d.width) * (1 - (4.0f / 3.0f) / d.aspect)));
+    if (!side || 2 * side >= d.width) return;
+    const gfx::Rect beside[2] = {{0, 0, side, d.height}, {int32_t(d.width - side), 0, side, d.height}};
+    constexpr float black[4] = {0, 0, 0, 1};
+    d.renderer->clear(beside, 2, gfx::kClearColor, black, 1.0f, 0);
 }
 
 bool inset_squeeze(rt::Context& c, const Device& d, uint32_t target_w, uint32_t target_h, Squeeze* out) {
@@ -2911,6 +2933,7 @@ uint32_t swap_display(rt::Context& c, uint32_t flags) {
     if (d.menu) d.menu->tick();  // what's drawn over this frame (the hint, the frame rate counter)
     const auto present_from = std::chrono::steady_clock::now();
     next_fsr3_frame(d);
+    frame_demo_pages(c, d);
     show_movie_shape(d);
     // A loading screen's steps come faster than a display shows them: the
     // picture is shown sixty times a second at most, never waited for.
@@ -6703,7 +6726,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     const bool frame_buffer = frame_buffer_index(c, d, drawn_into) >= 0;
     note_hit_and_run_minimap(c, d, target_w, target_h);
     hud::Rect viewport{};
-    if (frame_buffer && g_d3d_addresses == &kRoadRageD3d) {
+    if (frame_buffer && is_road_rage_d3d()) {
         const uint32_t vp = dev + boot_fields().viewport;
         const float vx = float(ld(c, vp)), vy = float(ld(c, vp + 4));
         viewport = {vx, vx + float(ld(c, vp + 8)), vy, vy + float(ld(c, vp + 12))};
@@ -6712,7 +6735,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         // and with it its "Loading..." was placed at the side, as the HUD is,
         // for one frame.
         if (d.split_now == hud::Split::None && d.split_before != hud::Split::None &&
-            (ld(c, kRoadRageContext) & kRoadRageFrontEnd) && !(ld(c, kRoadRageContext) & kRoadRageInGame))
+            (road_rage_context(c) & kRoadRageFrontEnd) && !(road_rage_context(c) & kRoadRageInGame))
             d.split_before = hud::Split::None, d.race_before = false;
     }
 
@@ -7084,6 +7107,10 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     }
     if (flat && !native_flat && (squeeze_hud || custom_hud)) {
         if (frame_buffer) flat_extent(c, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
+        if (frame_buffer && early_device()) {
+            const hud::Rect bounds = {flat_x0, flat_x1, flat_y0, flat_y1};
+            hud_offset.y -= hud::upper_scene_bar_low(bounds, float(target_w), float(target_h));
+        }
         const uint32_t view_x = ld(c, dev + boot_fields().viewport), view_w = ld(c, dev + boot_fields().viewport + 8);
         const hud::Split split = d.split();
         if (frame_buffer && (view_x != 0 || view_w != target_w || split != hud::Split::None)) d.race_now = true;
@@ -7093,12 +7120,14 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         // The view the piece is placed in: the frame, or with two players the half it lies in.
         hud::Rect view = hud::player_view(split, {flat_x0, flat_x1, flat_y0, flat_y1}, float(target_w), float(target_h));
         const float w = view[1] - view[0];
-        bool front_end = road_rage_front_end(c, d, kRoadRageInGame & ~kRoadRageLoading);
+        // (The demo writes nothing as it loads: its clock and money are there
+        // from the first picture of the street, before the race's own bit.)
+        bool front_end = road_rage_front_end(c, d, early_device() ? kRoadRageInGame : kRoadRageInGame & ~kRoadRageLoading);
         // GAME OVER: the game is loading its way out and the map is gone, but
         // the clock and the money stand where they stood (they went to the
         // middle), until the loading page takes their place.
         if (g_d3d_addresses == &kRoadRageD3d && !d.race_now &&
-            (ld(c, kRoadRageContext) & kRoadRageInGame & ~kRoadRageLoading) == 0 && (ld(c, kRoadRageContext) & kRoadRageLoading))
+            (road_rage_context(c) & kRoadRageInGame & ~kRoadRageLoading) == 0 && (road_rage_context(c) & kRoadRageLoading))
             front_end = !d.race_hud_before || !hud::stands({flat_x0, flat_x1, flat_y0, flat_y1}, d.flat_before, float(target_h));
         if (!front_end && whole_width) d.race_hud_now = true;
         // The starting light, as it grows out of the frame: neither a bar the

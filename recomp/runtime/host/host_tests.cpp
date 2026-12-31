@@ -3778,6 +3778,9 @@ int main(int argc, char** argv) {
               host::hud::short_sky({-4, 458, 2, 382}, 640, 480)[0] == 0);
         CHECK(host::hud::row_low({0, 640, 1, 481}, 640, 480) == 1 && host::hud::row_low({0, 640, 0, 480}, 640, 480) == 0 &&
               host::hud::row_low({-1, 638, 2, 381}, 640, 480) == 0 && host::hud::row_low({0, 640, 40, 480}, 640, 480) == 0);
+        // The E3 2001 demo's opening scene: its upper bar, not the lower one nor a page.
+        CHECK(host::hud::upper_scene_bar_low({1, 641, 1, 90}, 640, 480) == 1 && host::hud::upper_scene_bar_low({1, 641, 391, 480}, 640, 480) == 0 &&
+              host::hud::upper_scene_bar_low({0, 640, 1, 481}, 640, 480) == 0);
         // The options' lorry, at rest and sliding in; none at 4:3 or for another piece.
         CHECK(host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 1.0f) == 0 && host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.75f) == 1 &&
               host::hud::lorry_copies({265, 680, 105, 480}, 640, 480, 0.375f) == 4 && host::hud::lorry_copies({500, 915, 105, 480}, 640, 480, 0.75f) == 0 &&

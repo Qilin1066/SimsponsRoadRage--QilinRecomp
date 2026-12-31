@@ -104,11 +104,15 @@ struct RunnerProfile {
     host::HleFn startup_handler = nullptr;
     uint32_t debug_output = 0;
     uint32_t verify_media = 0;
+    uint32_t ram_mb = host::kRetailRamMb;
 };
 
 constexpr RunnerProfile kRunnerProfiles[] = {
     {kRoadRageE3, host::register_road_rage_e3_natives, host::register_road_rage_e3_d3d,
-     host::register_road_rage_e3_xinput, host::register_road_rage_e3_dsound},
+     host::register_road_rage_e3_xinput, host::register_road_rage_e3_dsound,
+     // The development kit's memory, which its program doesn't decline (the
+     // limit's bit isn't in its flags): 64 MB is full as a race loads.
+     0, nullptr, 0, 0, 128},
     {kDarkSummit, host::register_dark_summit_natives, host::register_dark_summit_d3d,
      host::register_dark_summit_xinput, host::register_dark_summit_dsound},
     {kCrashTagTeamRacing, host::register_crash_tag_team_racing_natives, host::register_crash_tag_team_racing_d3d,
@@ -131,6 +135,12 @@ constexpr const RunnerProfile* runner_profile() {
         if (profile.build.key == kRunnerBuild.key) return &profile;
     return nullptr;
 }
+constexpr uint32_t kRunnerRamMb = runner_profile() ? runner_profile()->ram_mb : host::kRetailRamMb;
+// The retail games have the retail console's memory: only the demo of an
+// alpha development kit has more.
+static_assert(std::ranges::all_of(kRunnerProfiles, [](const RunnerProfile& p) {
+    return p.ram_mb == (p.build.key == kRoadRageE3.key ? 128u : host::kRetailRamMb);
+}));
 
 struct ShaderWarmup {
     const SupportedBuild& build;
@@ -147,6 +157,11 @@ constexpr std::string_view kShaderWarmupRevision = "2";
 constexpr ShaderWarmup kShaderWarmups[] = {
     {kRoadRage, 4200, "300:start,600:start,900:start,1200:start,1500:start,1800:start,2100:start,"
                      "2400:a,2700:a,3000:a,3300:a,3400:a/700", true},
+    // Into a race, to the first passenger.
+    {kRoadRageE3, 5100, "640:start,780:a,960:a,1200:a,1400:a,1600:a,1800:start,2000:a,2200:start,2400:a,2600:start,"
+                   "2700:a,2800:start,3300:a/80,3384:b/42,3470:a/80,3500:a+lr/18,3554:b/42,3640:a/80,3724:b/42,"
+                   "3810:a/80,3840:a+ll/18,3894:b/42,3980:a/80,4064:b/42,4150:a/80,4180:a+lr/18,4234:b/42,4320:a/70,"
+                   "4402:a/80,4486:b/42,4536:a/52,4590:b/28,4960:a/120", true},
     {kDarkSummit, 900, "45:a+start,85:a+start,125:a+start,170:a+start,225:a+start,270:a+start,315:a+start,"
                        "360:a+start,405:a+start,460:a/20,510:a/20,560:a/20,610:a/20,650:start/30,710:start/15,"
                        "760:a/20,810:a/20", false},
@@ -314,7 +329,7 @@ int main(int argc, char** argv) {
     host::D3dConfig d3d;
     std::string dump_audio;
     uint32_t audio_channels = 0;  // the device's own
-    uint32_t ram_mb = host::kRetailRamMb;
+    uint32_t ram_mb = kRunnerRamMb;
     bool options = true;
     std::vector<std::string_view> given;  // the options seen, each allowed once
     std::array<bool, 4> pressed{};        // the ports a --press script was given for
@@ -437,7 +452,7 @@ int main(int argc, char** argv) {
                      "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT]\n"
                      "                 [--press-port N SCRIPT] [--prepare-shaders DIR] [--virtual-time] [--gpu N] [--any-build] [--] <game>\n"
                      "  <game>           an extracted disc's folder, or its default.xbe\n"
-                     "  --ram-mb N       guest RAM in MB (%u by default, as the retail Xbox)\n"
+                     "  --ram-mb N       guest RAM in MB (%u by default, as the console the game was made for)\n"
                      "  --game-dir DIR   the extracted disc (default: default.xbe's directory)\n"
                      "  --data-dir DIR   the hard disk: saves and caches (default: %s)\n"
                      "  --dump-audio FILE.wav  write everything the mixer plays there\n"
@@ -455,7 +470,7 @@ int main(int argc, char** argv) {
                      "                   every time, however fast the host (for --press scripts; no sound device)\n"
                      "  --gpu N          the Vulkan device to draw with, by index (default: the best)\n"
                      "  --any-build      allow other XBEs in the Road Rage developer runner\n",
-                     host::kRetailRamMb, qilin::utf8_path(runner_data_folder()).c_str());
+                     kRunnerRamMb, qilin::utf8_path(runner_data_folder()).c_str());
         return 2;
     }
     // The executable, and that it is the one the lifted code was made from.
