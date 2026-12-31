@@ -364,6 +364,19 @@ void test_crash_report(Kit kit) {
         std::string text = "in " + show(fs::path(spelt)) + "\\AppData, " + show(long_name) + "\\AppData";
         qilin::ProfileRedaction().redact(text);
         CHECK(text == "in %USERPROFILE%\\AppData, %USERPROFILE%\\AppData");
+        // At a sentence's end, in quotes with each separator twice, and by a program that prints in Windows' own code
+        // page; a longer name that begins the same is another's.
+        set_env("USERPROFILE", "C:\\Users\\Jos\xC3\xA9");
+        text = "at C:\\Users\\Jos\xC3\xA9. \"C:\\\\Users\\\\Jos\xC3\xA9\\\\x\" C:\\Users\\Jos\xC3\xA9.old C:\\Users\\Jos\xC3\xA9phine\\x";
+        qilin::ProfileRedaction().redact(text);
+        CHECK(text == "at %USERPROFILE%. \"%USERPROFILE%\\\\x\" C:\\Users\\Jos\xC3\xA9.old C:\\Users\\Jos\xC3\xA9phine\\x");
+        DWORD page = 0;
+        GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER, reinterpret_cast<LPWSTR>(&page), 2);
+        if (page == 1252) {
+            text = "error: C:\\Users\\Jos\xE9\\a.cpp";
+            qilin::ProfileRedaction().redact(text);
+            CHECK(text == "error: %USERPROFILE%\\a.cpp");
+        }
     }
     set_env("USERPROFILE", "C:\\Users\\Report Fixture");
     const std::string profile_path = "c:/USERS/report fixture";

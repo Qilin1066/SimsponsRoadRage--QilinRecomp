@@ -43,6 +43,15 @@ public:
         if (!path.is_absolute()) return;
         const std::wstring normal = path.lexically_normal().wstring();
         add(normal);
+        // (As a program that prints in Windows' own code page writes it: Jos\xE9, no UTF-8.)
+        for (const LCTYPE page : {LOCALE_IDEFAULTANSICODEPAGE, LOCALE_IDEFAULTCODEPAGE}) {
+            DWORD code = 0;
+            if (!GetLocaleInfoEx(LOCALE_NAME_SYSTEM_DEFAULT, page | LOCALE_RETURN_NUMBER, reinterpret_cast<LPWSTR>(&code), sizeof code / sizeof(wchar_t)) || !code)
+                continue;
+            const int room = WideCharToMultiByte(code, 0, normal.c_str(), int(normal.size()), nullptr, 0, nullptr, nullptr);
+            std::string spelt(std::size_t(std::max(room, 0)), '\0');
+            if (room > 0 && WideCharToMultiByte(code, 0, normal.c_str(), int(normal.size()), spelt.data(), room, nullptr, nullptr) == room) add(std::move(spelt));
+        }
         for (const auto other : {&GetShortPathNameW, &GetLongPathNameW}) {
             const DWORD room = other(normal.c_str(), nullptr, 0);  // (0: there is no such folder)
             std::wstring spelt(room, L'\0');
@@ -89,7 +98,7 @@ private:
         for (std::size_t at = 0; at + profile.size() <= text.size();) {
             const std::size_t end = at + profile.size();
             if (normalized(text[at]) == profile.front() && starts_path(text, at) &&
-                (end == text.size() || std::string_view("/\\\"' \t\r\n:;,)]}>").contains(text[end])) &&
+                ends_name(text, end) &&
                 std::ranges::equal(std::string_view(text).substr(at, profile.size()), profile, {}, normalized)) {
                 const std::size_t start = at - copied >= 4 && text.compare(at - 4, 4, "\\\\?\\") == 0 ? at - 4 : at;
                 if (copied == 0) redacted.reserve(text.size());
@@ -109,11 +118,19 @@ private:
     // One spelling of the folder (each once).
     void add(const std::filesystem::path& folder) {
         const auto utf8 = folder.u8string();
-        std::string profile(utf8.begin(), utf8.end());
+        add(std::string(utf8.begin(), utf8.end()));
+    }
+    void add(std::string profile) {
         std::ranges::transform(profile, profile.begin(), normalized);
         while (profile.ends_with('/')) profile.pop_back();
         // A home of "/" or "C:" (or one letter) would match nearly every path.
         if (profile.size() < 3 || std::ranges::find(profiles_, profile) != profiles_.end()) return;
+#ifdef _WIN32
+        // (And as a string in quotes has it, each separator twice.)
+        std::string twice;
+        for (const char c : profile) twice.append(c == '/' ? 2 : 1, c);
+        profiles_.push_back(std::move(twice));
+#endif
         profiles_.push_back(std::move(profile));
     }
 
@@ -123,6 +140,13 @@ private:
         if (c >= 'A' && c <= 'Z') return static_cast<char>(c + ('a' - 'A'));
 #endif
         return c;
+    }
+
+    // Whether the folder's name is over at `end`, not the start of a longer one (a full stop may be the sentence's).
+    static bool ends_name(const std::string& text, std::size_t end) {
+        constexpr std::string_view after = "/\\\"' \t\r\n:;,)]}>|<*?";
+        if (end < text.size() && text[end] == '.') ++end;
+        return end >= text.size() || after.contains(text[end]);
     }
 
     // Whether a path can begin at `at` (Windows: a drive letter anywhere, as before).
