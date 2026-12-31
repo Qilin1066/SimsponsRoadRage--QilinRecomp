@@ -5956,7 +5956,7 @@ bool flat_layer(const rt::Context& c, const Device& d, bool passthrough, bool fi
         if (hud::gui_projection(horizontal_cotangent, aspect, ld(c, rs_slot(kRsZEnable)) != 0,
                                 ld(c, rs_slot(kRsAlphaBlendEnable)) != 0)) return true;
         if (hit_and_run_camera_projection(horizontal_cotangent, aspect)) return false;
-        const auto near = [aspect](float shape) { return std::fabs(aspect - shape) <= 1e-3f * shape; };
+        const auto near = [aspect](float wanted) { return std::fabs(aspect - wanted) <= 1e-3f * wanted; };
         // Known native GUI projections only. An unrecognized world matrix
         // (skinning, shear or nonuniform scale) must retain its geometry.
         return std::fabs(horizontal_cotangent - 1.0f) <= 1e-3f &&
