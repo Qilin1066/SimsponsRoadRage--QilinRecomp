@@ -556,7 +556,10 @@ bool Menu::handle(const SDL_Event& e) {
     // its Enter also pressed the item the keyboard was on (Close, a list).
     if (platform::Window::fullscreen_keys(e)) return false;
     if (e.type == SDL_EVENT_KEY_DOWN && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT)) return open_;  // held: its repeats
-    if (!sync_backend && (open_ || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED))
+    // (A key held since before the menu or a question came up only repeats: ImGui would take that for a new press, and
+    // answer. It makes its own repeats of the keys it has seen pressed.)
+    const bool repeated = e.type == SDL_EVENT_KEY_DOWN && e.key.repeat;
+    if (!repeated && !sync_backend && (open_ || e.type == SDL_EVENT_GAMEPAD_ADDED || e.type == SDL_EVENT_GAMEPAD_REMOVED))
         ImGui_ImplSDL3_ProcessEvent(&e);
     if (!open_) return false;
     switch (e.type) {  // the game doesn't see input while the menu is up
@@ -1137,6 +1140,7 @@ bool Menu::confirmed_button(const char* label, const char* what, const char* yes
     if (ImGui::Button(label)) ImGui::OpenPopup(label);
     bool confirmed = false;
     if (ImGui::BeginPopup(label)) {
+        ImGui::SetNavCursorVisible(true);  // (Cancel is highlighted whatever opened it: a hidden highlight takes no key and no button)
         ImGui::PushTextWrapPos(ImGui::GetMainViewport()->WorkSize.x * 0.7f);
         ImGui::TextUnformatted(what);
         ImGui::PopTextWrapPos();
@@ -1157,7 +1161,10 @@ void Menu::draw_menu() {
     // close() clears ImGui's focus, and ImGui focuses a window by itself only when it is new or missed a frame:
     // with no frames between visits the window would open unfocused, and a controller or the keyboard can't move in it
     // (ToyCommander issue 11). So it is focused at the first frame of every visit.
-    if (std::exchange(focus_next_, false)) ImGui::SetNextWindowFocus();
+    if (std::exchange(focus_next_, false)) {
+        ImGui::SetNextWindowFocus();
+        ImGui::SetNavCursorVisible(true);  // (the first press of a controller's A or Enter counts: a hidden highlight takes none)
+    }
     ImGui::Begin("Settings", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
     ImGui::Text("%s - settings (the game is paused)", game_title_.c_str());
     // Close and Quit, top right on every page, as in the other recomps.
