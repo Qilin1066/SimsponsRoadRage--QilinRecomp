@@ -160,7 +160,7 @@ The one other dependency is **SDL3**. CMake uses an installed SDL3 (3.4 or later
 ```sh
 sudo apt install libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
     libwayland-dev libxkbcommon-dev wayland-protocols libdecor-0-dev libegl-dev \
-    libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev
+    libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libusb-1.0-0-dev
 ```
 
 Windows and macOS need nothing more.
