@@ -185,6 +185,8 @@ CfgConfig cfg_config(const Xbe& xbe) {
         configure_bink_callbacks(config, scarface::kBinkCode, scarface::kBinkDataSection);
         config.secondary_entries = scarface::kSecondaryEntries;
     }
+    if (g_build == &kRoadRageE3)
+        for (const Range& r : road_rage_e3::kRuntimeTables) config.library_tables.emplace_back(r.lo, r.hi);
     return config;
 }
 

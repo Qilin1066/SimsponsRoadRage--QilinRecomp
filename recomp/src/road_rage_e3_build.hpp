@@ -14,6 +14,11 @@ inline constexpr uint32_t kDebugBreak = 0x4886A0;  // Pure3D's: int3
 inline constexpr uint32_t kCameraSetFov = 0x486870;
 inline constexpr uint32_t kCameraBoundsVisibility = 0x486AB0, kCameraPointVisibility = 0x486BB0, kCameraApply = 0x486C70;
 
+// Where the game is, a bit of its main loop's object (0x5769F8, +0x24, set at
+// 0x402780): 1 starting, 4 the front end, 8 its results, 0x3F0 a race, as in
+// the release (runtime/host/d3d.cpp, kRoadRageContext).
+inline constexpr uint32_t kContext = 0x576A1C;
+
 // DirectSound: the one function, and the method tables of its two objects.
 inline constexpr uint32_t kDirectSoundCreate = 0x4FD9E0;
 inline constexpr uint32_t kDirectSoundMethods = 0x550908, kSoundBufferMethods = 0x550A20;

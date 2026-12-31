@@ -11,6 +11,11 @@ namespace qilin::road_rage_e3 {
 // DSOUND, XNET, XPP) and XGRPH have what is named here lifted.
 inline const std::vector<game::Range> kLibraries = {};
 
+// The C runtime inside .text: its functions aren't aligned, and some are
+// known only by a table in the data (the start-up and exit lists at
+// 0x586120-0x5878A0, the x87 maths' dispatch tables at 0x5725C0 and 0x575BD0).
+inline const std::vector<game::Range> kRuntimeTables = {{0x4D2580, 0x4E8000}, {0x4EE000, 0x4EE600}};
+
 inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
     // Direct3D: what the native device calls (runtime/host/d3d.cpp): the
     // initial state, the frame buffers' surfaces, the default state,
@@ -37,6 +42,11 @@ inline const std::vector<uint32_t> kLiftedLibraryFunctions = {
     // XGRPH: XGSwizzleRect and its loops, one for each shape and pixel size.
     0x534844, 0x534000, 0x53401F, 0x534080, 0x5340A9, 0x5340D2, 0x5340DE, 0x534152, 0x534252, 0x534350, 0x534449, 0x5344CA,
     0x53459E, 0x534621, 0x5346ED, 0x534768,
+    // Methods behind a function's switch tables, known only by a virtual
+    // table or by their address in code.
+    0x424710, 0x475AC0, 0x48B770, 0x4D2624, 0x4E9150, 0x4E9570, 0x4EB410, 0x4EC170,
+    // The C runtime's two exit functions, alone in the exit lists.
+    0x4D54DF, 0x4D5B2B,
     // XNET: htonl, htons and WSAGetLastError.
     0x50DDAA, 0x50DDD4, 0x50DDE8,
 };
@@ -83,7 +93,7 @@ inline Conventions conventions() {
         0x4D8FB2, 0x4D8FBF, 0x4D8FFD, 0x4D8BFC,  // x87 maths' epilogues, the last dropping its return address
         0x4EE4A8,                                // the square root's error path: the same
         // Tail blocks reached in the enclosing function's frame.
-        0x424D3C, 0x42E388, 0x48B7BB,
+        0x42E388,
         // std::vector's growth: its function's epilogue, which the code
         // behind its catch block (one that throws again) ends in too.
         0x4135EA, 0x419CAA, 0x41AAFA, 0x41FFCA, 0x4255BA, 0x42685A,
