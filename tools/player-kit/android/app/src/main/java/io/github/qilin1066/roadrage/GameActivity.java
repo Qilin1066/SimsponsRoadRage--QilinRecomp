@@ -14,6 +14,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import android.hardware.display.DisplayManager;
 import android.view.Display;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.app.GameManager;
@@ -143,6 +146,52 @@ public final class GameActivity extends SDLActivity {
         PowerManager power = getSystemService(PowerManager.class);
         GameManager games = getSystemService(GameManager.class);
         powerSaved = power != null && power.isPowerSaveMode() || games != null && games.getGameMode() == GameManager.GAME_MODE_BATTERY;
+    }
+
+    // Played while another window has the focus: the game is told that it is in front again (PlayFocus).
+    private final PlayFocus focus = new PlayFocus();
+    private boolean resumed;
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        focus.system(hasFocus);
+    }
+
+    private void playedHere() {
+        if (!stale && resumed && mSDLThread != null && focus.input()) nativeFocusChanged(true);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) playedHere();
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) playedHere();
+        return super.dispatchKeyEvent(event);
+    }
+
+    // (A stick or cross pad pushed well over: one at rest drifts.)
+    private static final int[] STICK_AXES = {MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y};
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_MOVE && event.isFromSource(InputDevice.SOURCE_JOYSTICK))
+            for (int axis : STICK_AXES)
+                if (Math.abs(event.getAxisValue(axis)) > 0.5f) {
+                    playedHere();
+                    break;
+                }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override protected void onDestroy() {

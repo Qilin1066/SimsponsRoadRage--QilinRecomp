@@ -20,7 +20,7 @@
         </activity>
         <activity android:name=".GameActivity" android:exported="false" android:screenOrientation="sensorLandscape" android:process=":game"
             android:launchMode="singleTop"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|navigation|density|locale|layoutDirection|fontScale|colorMode|touchscreen"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|navigation|density|locale|layoutDirection|fontScale|fontWeightAdjustment|colorMode|touchscreen|mcc|mnc|grammaticalGender"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
         <service android:name=".WorkService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
