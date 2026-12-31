@@ -38,8 +38,12 @@ for game in manifest["games"]:
     check(all(i in inputs for i in game["inputs"]), f"{game['id']}: a disc there isn't")
     check(f"--game={game['inputs'][0]}" in game["args"], f"{game['id']}: starts another game than its disc's")
     check(len(game.get("saves", [])) > 0, f"{game['id']}: no save folder")
+    # Where the game started so keeps them: QILIN_SAVE_DIR is {data}/<its key>.
+    check(game.get("saves") == [f"{{data}}/{game['inputs'][0]}/partition1"], f"{game['id']}: another game's save folder")
     saves += [s for s in game.get("saves", []) if s not in saves]
 check(sorted(i for g in manifest["games"] for i in g["inputs"]) == sorted(inputs), "a disc no game or two games ask for")
+configs = [c["file"][0]["path"] for c in manifest["config"]]
+check(sorted(configs) == sorted(f"{{data}}/{g['inputs'][0]}/roadrage.ini" for g in manifest["games"]), f"the games' settings files aren't theirs: {configs}")
 check(manifest.get("saves") == saves, "the release's saves aren't its games', in their order")
 for line in failed:
     print("recomplauncher.json:", line)

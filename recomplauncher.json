@@ -245,6 +245,15 @@
       ]
     },
     {
+      "id": "hitandrunusa",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/hit-and-run-usa/roadrage.ini"
+        }
+      ]
+    },
+    {
       "id": "scarface",
       "format": "ini",
       "file": [
@@ -396,6 +405,41 @@
       }
     },
     {
+      "id": "hitandrunusa_fullscreen",
+      "label": "Fullscreen",
+      "in": "hitandrunusa",
+      "group": "The Simpsons: Hit & Run (USA, Japan)",
+      "defaults": {
+        "display/fullscreen": "off"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display/fullscreen": "off"
+          }
+        },
+        {
+          "label": "Fullscreen",
+          "set": {
+            "display/fullscreen": "on"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hitandrunusa_volume",
+      "label": "Volume",
+      "in": "hitandrunusa",
+      "group": "The Simpsons: Hit & Run (USA, Japan)",
+      "slider": {
+        "key": "sound/volume",
+        "min": 0,
+        "max": 100,
+        "step": 1
+      }
+    },
+    {
       "id": "scarface_fullscreen",
       "label": "Fullscreen",
       "in": "scarface",
@@ -436,6 +480,7 @@
     "{data}/crash-tag-team-racing/partition1",
     "{data}/dark-summit/partition1",
     "{data}/hit-and-run/partition1",
+    "{data}/hit-and-run-usa/partition1",
     "{data}/scarface/partition1"
   ],
   "games": [
@@ -501,7 +546,7 @@
         "hit-and-run-usa"
       ],
       "saves": [
-        "{data}/hit-and-run/partition1"
+        "{data}/hit-and-run-usa/partition1"
       ]
     },
     {

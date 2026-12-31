@@ -138,8 +138,8 @@ Saves and settings are kept in ~/.local/share/qilin/@GAME@ (or
 $XDG_DATA_HOME/qilin/@GAME@; the settings in roadrage.ini), with the disc
 folder you chose and the build's cache of compiled files (build-cache). Each
 other game has its own folder beside that one: crash-tag-team-racing,
-dark-summit, scarface, and hit-and-run for both releases of Hit & Run, which
-share their saves.
+dark-summit, scarface, hit-and-run, and hit-and-run-usa for the USA/Japan
+release (saves it once kept in hit-and-run are copied there).
 
 The big files can go to another folder or drive: More, Room on the disk,
 "Keep them in another folder..." (another drive's, say).

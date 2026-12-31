@@ -1061,6 +1061,16 @@ Settings load_settings(const std::filesystem::path& folder) {
     } else if (std::string last; !damaged && (!read_file(good, last) || last != text)) {
         atomic_write(good, text);  // (a good start's, for the next damaged one)
     }
+    // A frontend that offers settings of its own (Recomp Launcher) wrote the
+    // file before the game ever ran: a few lines, no comments, not all the
+    // sections. The first start all the same: its players were never told how
+    // to open the settings menu. Written in full, so the next one isn't.
+    if (!damaged && !s.dropped_lines && text.find('#') == std::string::npos && normalized_text(text).find("[controls]") == std::string::npos) {
+        if (const std::string whole = settings_text(s); atomic_write(path, whole)) {
+            seen(path, whole);
+            s.first_start = true;
+        }
+    }
     return s;
 }
 

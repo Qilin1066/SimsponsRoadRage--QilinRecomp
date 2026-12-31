@@ -447,7 +447,7 @@ endif()
 find_package(Threads REQUIRED)
 add_library(qilin_platform STATIC host/src/thread_priority_desktop.cpp recomp/runtime/platform/window.cpp recomp/runtime/platform/input.cpp recomp/runtime/platform/settings.cpp
     recomp/runtime/platform/audio_out.cpp recomp/runtime/platform/earlier_saves.cpp
-)
+    recomp/runtime/platform/moved_saves.cpp)
 target_include_directories(qilin_platform PUBLIC recomp/runtime/platform PRIVATE recomp/runtime)
 if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")  # window.cpp makes its Vulkan surface itself there
     target_include_directories(qilin_platform PRIVATE third_party/vulkan-headers/include)

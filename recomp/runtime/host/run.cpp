@@ -43,6 +43,7 @@
 #include "hit_and_run_usa_build.hpp"
 #include "xapi_startup.hpp"
 #include "input.hpp"
+#include "moved_saves.hpp"
 #include "sched.hpp"
 #include "settings.hpp"
 #include "sha256.hpp"
@@ -167,13 +168,18 @@ constexpr ShaderWarmup shader_warmup(std::string_view sha256) {
 // The data folder: QILIN_SAVE_DIR as it is (the launcher passes the game's
 // own folder there, its name already added; a player's D:\Saves\RR was
 // made D:\Saves\roadrage, the launcher's crash report and the game then
-// looking in different folders), else qilin/<the build's key>. The two
-// releases of Hit & Run are one game with one title ID, whose saves a
-// console keeps together: both use the PAL release's folder.
+// looking in different folders), else qilin/<the build's key>. On phones and
+// tablets the two releases of Hit & Run use the PAL one's together, as their
+// app looks for them there; elsewhere each has its own, where the launcher's
+// saves backup looks (folder_with_saves brings those kept in the PAL one's).
 std::filesystem::path runner_data_folder() {
     const char* save_dir = std::getenv("QILIN_SAVE_DIR");
     if (save_dir && *save_dir) return platform::default_data_folder();
+#if defined(__ANDROID__) || defined(QILIN_IOS)
     constexpr std::string_view folder = is_hit_and_run(kRunnerBuild) ? kHitAndRun.key : kRunnerBuild.key;
+#else
+    constexpr std::string_view folder = kRunnerBuild.key;
+#endif
     return platform::default_data_folder().parent_path() / native_path(folder);
 }
 
@@ -209,6 +215,33 @@ uint32_t tls_size(const rt::Mem& m, uint32_t dir) {
 void tell_player(const std::string& text, bool headless) {
     qilin::log_error("qilin_run: %s\n", text.c_str());
     if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(kRunnerBuild.game).c_str(), text.c_str(), nullptr);
+}
+
+// The data folder this run uses, with the saves in it: Hit & Run's USA release
+// kept them in the PAL one's until it had its own (platform/moved_saves.hpp).
+// Where they can't be brought over the game goes on with them there, so that
+// none is ever missing.
+std::filesystem::path folder_with_saves(const std::filesystem::path& own) {
+#if !defined(__ANDROID__) && !defined(QILIN_IOS)
+    if constexpr (kRunnerBuild.key == kHitAndRunUsa.key) {
+        const char* save_dir = std::getenv("QILIN_SAVE_DIR");
+        if ((save_dir && *save_dir) || platform::saves_brought(own)) return own;
+        const std::filesystem::path shared = own.parent_path() / native_path(kHitAndRun.key);
+        std::error_code ec;
+        std::string said;
+        if (!std::filesystem::is_directory(shared / "partition1", ec)) {
+            platform::bring_saves(shared, own, &said);  // (noted: the PAL game's own, made later, aren't this one's)
+            return own;
+        }
+        // (Never copied while a game writes them: claim_data_folder says so then.)
+        if (!platform::lock_folder(shared, "qilin_run.lock", 3000)) return shared;
+        const bool brought = platform::bring_saves(shared, own, &said);
+        platform::unlock_folder();
+        qilin::log_out("qilin_run: %s\n", said.c_str());
+        if (!brought) return shared;
+    }
+#endif
+    return own;
 }
 
 // The data folder for this run alone, every game's. One copy of a game at a
@@ -465,7 +498,7 @@ int main(int argc, char** argv) {
     if (std::error_code ec; game_dir && !std::filesystem::exists(qilin::existing_any_case(native_path(game_dir) / "default.xbe"), ec))
         qilin::log_error("qilin_run: the disc folder %s has no default.xbe: is it the extracted disc's own folder?\n", game_dir);
     namespace fs = std::filesystem;
-    const fs::path player_data = data_dir ? native_path(data_dir) : runner_data_folder();
+    const fs::path player_data = data_dir ? native_path(data_dir) : shader_disk ? runner_data_folder() : folder_with_saves(runner_data_folder());
     // The data folder holds the saves, the settings and the game's caches.
     // One that can't be made (a file by that name, no permission) only showed
     // as the game failing to save: said here. A --data-dir given stops the

@@ -25,6 +25,7 @@
 #endif
 
 #include "file_store.hpp"
+#include "moved_saves.hpp"
 #include "path.hpp"
 #include "quick_choice.hpp"
 #include "settings.hpp"
@@ -526,6 +527,16 @@ int main() {
         CHECK(first.first_start && first.volume == default_settings().volume && fs::is_regular_file(settings_file(fresh), ec));
         const Settings next = load_settings(fresh);
         CHECK(!next.first_start && !next.unread);
+        // Made by a frontend before the game ever ran: its settings, and still the first start, once.
+        const fs::path offered = base / "offered";
+        fs::create_directories(offered, ec);
+        for (const char* few : {"[display]\nfullscreen = on\n[sound]\nvolume = 40\n", "[display]\r\nfullscreen=on\r\n\r\n[sound]\r\nvolume=40\r\n"}) {
+            CHECK(atomic_write(settings_file(offered), few));
+            const Settings asked = load_settings(offered);
+            CHECK(asked.first_start && asked.fullscreen && asked.volume == 40);
+            const Settings after = load_settings(offered);
+            CHECK(!after.first_start && after.fullscreen && after.volume == 40);
+        }
         const fs::path blocked = base / "blocked";
         fs::create_directories(settings_file(blocked), ec);
         Settings unread = load_settings(blocked);
@@ -707,6 +718,56 @@ int main() {
         const Settings reserved = parse_settings("[controls]\nstart = Return, escape\n", notes);
         CHECK(notes.size() == 1 && notes[0].find("escape") != std::string::npos && notes[0].find("Start") != std::string::npos);
         CHECK(reserved.dropped_lines && reserved.keys[kCtlStart] == std::vector<std::string>{"Return"});
+    }
+    // Saves kept in another game's folder, brought to the game's own: none is
+    // lost, the newer of two is used, and it happens once.
+    {
+        namespace fs = std::filesystem;
+        const fs::path base = fs::temp_directory_path() / ("qilin-roadrage-moved-" + std::to_string(std::random_device{}()));
+        const fs::path from = base / "hit-and-run", to = base / "hit-and-run-usa", title = fs::path("partition1") / "UDATA" / "56550015";
+        const auto now = fs::file_time_type::clock::now();
+        const auto write = [](const fs::path& at, const std::string& text, fs::file_time_type when) {
+            fs::create_directories(at.parent_path());
+            std::ofstream(at, std::ios::binary) << text;
+            fs::last_write_time(at, when);
+        };
+        const auto text = [](const fs::path& at) {
+            std::string s;
+            return read_file(at, s) ? s : std::string("(none)");
+        };
+        const auto hours = [&](int n) { return now - std::chrono::hours(n); };
+        std::string said;
+        CHECK(bring_saves(from, base / "first", &said) && saves_brought(base / "first"));  // nothing there: the other game's, made later, aren't this one's
+        write(from / title / "TitleMeta.xbx", "title", hours(50));
+        write(from / title / "A" / "save", "A shared", hours(9));
+        write(from / "save-history" / title / "A" / "save" / "1.bin", "A before", hours(10));
+        write(from / title / "B" / "save", "B shared, newer", hours(1));
+        write(from / title / "B" / "meta", "B meta", hours(30));
+        write(from / title / "C" / "save", "C shared, older", hours(20));
+        write(from / "roadrage.ini", "[display]\nfullscreen = on\n", hours(3));
+        write(from / "textures" / "load" / "x.png", "picture", hours(3));
+        write(to / title / "B" / "save", "B own, older", hours(5));
+        write(to / title / "C" / "save", "C own, newer", hours(2));
+        write(to / title / "D" / "save", "D own", hours(2));
+        // One that can't be copied: all as it was, and the game goes on with the other folder.
+        write(to / "save-history" / "partition1", "a file in the way", now);
+        CHECK(!bring_saves(from, to, &said) && !said.empty() && !saves_brought(to));
+        CHECK(text(to / title / "A" / "save") == "(none)" && text(to / title / "B" / "save") == "B own, older");
+        fs::remove(to / "save-history" / "partition1");
+        CHECK(bring_saves(from, to, &said) && saves_brought(to));
+        CHECK(text(to / title / "TitleMeta.xbx") == "title" && text(to / title / "A" / "save") == "A shared");
+        CHECK(text(to / "save-history" / title / "A" / "save" / "1.bin") == "A before");
+        CHECK(std::chrono::abs(fs::last_write_time(to / "save-history" / title / "A" / "save" / "1.bin") - hours(10)) < std::chrono::seconds(3));
+        CHECK(text(to / title / "B" / "save") == "B shared, newer" && text(to / title / "B" / "meta") == "B meta");
+        CHECK(text(to / "saves-before" / title / "B" / "save") == "B own, older");
+        CHECK(text(to / title / "C" / "save") == "C own, newer" && text(to / title / "D" / "save") == "D own");
+        CHECK(text(to / "roadrage.ini").starts_with("[display]") && text(to / "textures" / "load" / "x.png") == "picture");
+        for (const char* save : {"A", "B", "C"}) CHECK(text(from / title / save / "save").find("shared") != std::string::npos);  // left there
+        write(from / title / "E" / "save", "the other game's, later", now);
+        write(from / title / "A" / "save", "the other game's, later", now);
+        CHECK(bring_saves(from, to, &said) && text(to / title / "E" / "save") == "(none)" && text(to / title / "A" / "save") == "A shared");
+        std::error_code ec;
+        fs::remove_all(base, ec);
     }
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
