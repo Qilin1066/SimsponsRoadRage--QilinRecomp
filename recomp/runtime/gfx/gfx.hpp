@@ -33,8 +33,10 @@ struct Config {
     int gpu = -1;                        // index among the Vulkan devices; -1 picks the best one
     std::string card;                    // with gpu -1: the one of this name (card_choice.hpp), where it can draw; empty: the best one
     // For a renderer made in a lost one's place (Renderer::renew): the device
-    // of this name or none, and none that draws on the processor.
+    // of this name or none, and none that draws on the processor (but the one
+    // there was, `card_before`, if it did).
     std::string only_card;
+    std::string card_before;
     bool no_software = false;
     bool validation = false;             // Vulkan validation layers, if installed (also QILIN_VK_VALIDATION=1)
     // Where compiled pipelines are kept between runs (Vulkan's pipeline

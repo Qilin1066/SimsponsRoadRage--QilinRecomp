@@ -1600,7 +1600,7 @@ bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std:
             why = "its driver didn't start";
         } else if (!config_.only_card.empty() && config_.only_card != props.deviceName) {
             why = "not the one there was";
-        } else if (config_.no_software && cards[i].software) {
+        } else if (config_.no_software && cards[i].software && config_.card_before != props.deviceName) {
             why = "it draws on the processor";
         } else if (props.apiVersion < VK_API_VERSION_1_3) {
             old_driver = true;

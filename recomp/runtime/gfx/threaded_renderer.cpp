@@ -592,7 +592,7 @@ public:
         r_.reset();  // first: a window has one surface at a time
         Config want = config_;
         want.only_card = any_card ? std::string() : device_name_;
-        want.no_software = any_card;
+        want.no_software = any_card, want.card_before = device_name_;
         if (any_card) want.gpu = -1, want.card.clear();
         const Catching with(Catches::AnyFailure);
         try {
