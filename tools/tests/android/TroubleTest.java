@@ -26,6 +26,17 @@ final class TroubleTest {
         has(kept, "Importing a game\n");
         has(kept, "Could not add the game: There's no default.xbe in this folder.");
         has(kept, "TroubleTest.main");
+        // Not where the player keeps the disc, which the log is no place for; the app's own folder stays.
+        String own = "/storage/emulated/0/Android/data/io.github.qilin1066.roadrage/files/disc.importing";
+        Trouble.note(log, "Could not add the game", new IOException("Missing file for primary:Download/Ann Other/My disc.iso at /storage/emulated/0/Download/Ann Other/My disc.iso",
+            new SecurityException("No access to content://com.android.externalstorage.documents/tree/1A2B-3C4D%3AAnn%20Other")));
+        Trouble.note(log, "Could not add the game", new IOException("open failed: /storage/1A2B-3C4D/Ann Other/x.iso"));
+        Trouble.note(log, "Could not add the game", new AccessDeniedException(own));
+        kept = Files.readString(Path.of(args[0]));
+        if (kept.contains("Ann") || kept.contains("My disc")) throw new AssertionError("the player's own folder is in the log: " + kept);
+        has(kept, "Missing file for primary:…");
+        has(kept, "content://com.android.externalstorage.documents/…");
+        has(kept, own);
         Trouble.note(new File(log, "no such folder/log"), "Could not add the game", new IOException("Full"));  // no worse than the failure itself
         System.out.println("TroubleTest: passed");
     }

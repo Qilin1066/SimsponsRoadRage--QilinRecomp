@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
+import java.util.regex.Pattern;
 
 // What a failed copy or build is told as.
 final class Trouble {
@@ -27,13 +28,19 @@ final class Trouble {
         return text == null || text.isEmpty() ? e.toString() : text;
     }
 
+    // Where the player keeps the disc, in Android's words for a chosen file (its folders and name, often their own): the
+    // log goes to others. The app's own folders say nothing of them.
+    private static final Pattern PLACE = Pattern.compile("(content://[^/\\s]+/|file://"
+        + "|/(?:storage|sdcard|mnt)/(?!\\S*/Android/data/)|\\b(?:primary|home|raw|[0-9A-F]{4}-[0-9A-F]{4})(?::|%3A)(?=\\S))[^\\r\\n]*");
+    static String withoutPlaces(String text) { return PLACE.matcher(text).replaceAll("$1…"); }
+
     // Into the log a report brings along: a disc that couldn't be added left only its first line there, and the reason
     // was gone with the message.
     static void note(File log, String what, Throwable e) {
         StringWriter all = new StringWriter();
         e.printStackTrace(new PrintWriter(all, true));
         try {
-            Files.write(log.toPath(), ("\n" + what + ": " + reason(e) + "\n" + all).getBytes(StandardCharsets.UTF_8),
+            Files.write(log.toPath(), ("\n" + withoutPlaces(what + ": " + reason(e) + "\n" + all)).getBytes(StandardCharsets.UTF_8),
                 StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException | RuntimeException full) {
             // (No room for that either: the message is on the screen.)
