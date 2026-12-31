@@ -269,6 +269,10 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, 
                                         : " This download is for " + describe(build) + ".";
     auto xbe = Xbe::parse(bytes);
     if (!xbe) {
+        if (is_alpha_xbe(bytes))  // (another of those discs, or this one damaged: the reader says which part it can't follow)
+            return answer(2, std::format("{} a program of an early Xbox development kit that this port can't read ({}): it is damaged, or a "
+                                         "build this port doesn't know.{}",
+                                         this_is(kind), xbe.error(), wanted));
         // (An image read whole: the disc wasn't extracted, so saying so would mislead.)
         if (kind == "Xbox disc image")
             return answer(2, "This Xbox disc image's default.xbe isn't a readable Xbox program: the image is damaged or incomplete. Make a "
@@ -290,6 +294,14 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, 
         if (any_game) {
             i.message = std::format("{} {} ({}, version {}), not a game that can be built here. Those are {}.", this_is(kind), name,
                                     region.empty() ? i.id : region + ", " + i.id, i.version, buildable(0));
+            return i;
+        }
+        // Another build of the same game, which its name alone wouldn't tell apart (Road Rage and its E3 2001 demo).
+        for (const SupportedBuild* other : kGameBuilds) {
+            if (other->game != build.game || other->title_id != cert.title_id || (!cert.title_id && other->timestamp != xbe->timestamp)) continue;
+            const bool same_time = other->timestamp == xbe->timestamp;
+            i.message = std::format("{} {}{}, not {}.{}", this_is(kind), same_time ? other->title : other->game,
+                                    same_time || region.empty() ? std::string() : " (" + region + ")", build.title, wanted);
             return i;
         }
         i.message = std::format("{} {} ({}, version {}), not {}.{}", this_is(kind), name, region.empty() ? i.id : region + ", " + i.id, i.version,

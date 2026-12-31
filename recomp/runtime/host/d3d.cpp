@@ -3636,7 +3636,7 @@ uint32_t attribute_slot(uint32_t vs, uint32_t n) { return vs + (early_device() ?
 using VertexAttributes = std::array<uint32_t, 64>;
 VertexAttributes vertex_attributes(const rt::Context& c, uint32_t vs) {
     VertexAttributes out;
-    rt::check(mem(c), attribute_slot(vs, 0), sizeof out, 0);
+    rt::check(mem(c), attribute_slot(vs, 0), attribute_slot(0, early_device() ? road_rage_e3::kD3dShaderSets + 4 : 16) - attribute_slot(0, 0), 0);
     std::memcpy(out.data(), mem(c).base + attribute_slot(vs, 0), sizeof out);
     if (!early_device()) return out;
     const uint32_t flags = ld(c, vs + 4), sets = std::min(ld(c, vs + road_rage_e3::kD3dShaderSetCount), 4u);

@@ -489,6 +489,17 @@ void test_alpha_xbe() {
     CHECK(refused(kAlphaImports + 4, 0xFFFFFFFCu) && refused(kAlphaImports + 4, 0x1002) && refused(kAlphaImports + 20, 0x1008));
     CHECK(refused(kAlphaImports + 8, 0) && refused(kAlphaImports + 8, 187) && refused(0x2000, 0));  // an import and its thunk
     for (size_t n = 0; n < good.size(); n += 0x3F1) CHECK(!Xbe::parse(std::span(good).first(n)));
+    // Any one word of the header changed: refused, or read with everything inside the image.
+    for (size_t at = 4; at < kAlphaCert; at += 2)
+        for (const uint32_t value : {0u, 1u, 0xFFFu, 0x1000u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFF000u, 0xFFFFFFFFu}) {
+            auto d = good;
+            put32(d, at, value);
+            const auto read = Xbe::parse(d);
+            if (!read) continue;
+            const uint64_t end = uint64_t(read->base) + read->size_image;
+            CHECK(end < 0x100000000ull && read->entry >= read->base && read->entry < end && read->section_at(read->kthunk));
+            for (const XbeSection& s : read->sections) CHECK(s.va >= read->base && uint64_t(s.va) + s.vsize <= end && s.raw + uint64_t(s.rsize) <= d.size());
+        }
 }
 
 // What Road Rage's disc holds beside default.xbe, as game_builds.hpp has it.
@@ -635,7 +646,13 @@ void test_identify() {
         i = id_xbe(make_alpha_xbe(1), "", profile);
         CHECK(i.code == 3 && !i.ok && i.id == "no title ID");
         i = id_xbe(demo, "");
-        CHECK(i.code == 3 && !i.ok && !i.message.empty());
+        CHECK(i.code == 3 && !i.ok && i.message.contains("The Simpsons: Road Rage (E3 2001 demo), not The Simpsons: Road Rage (USA)."));
+        i = id_xbe(right, "", profile);  // and the release where the demo is wanted
+        CHECK(i.code == 3 && !i.ok && i.message.contains("The Simpsons: Road Rage (USA), not The Simpsons: Road Rage (E3 2001 demo)."));
+        auto unread = demo;  // another disc of that format, whose tables this can't follow
+        put32(unread, 0x54, 0x00020003u);
+        i = id_xbe(unread, "", profile);
+        CHECK(i.code == 2 && !i.ok && i.message.contains("early Xbox development kit"));
 
         // Its program goes by another name, in a folder and in an image.
         const fs::path folder = (fs::temp_directory_path() / "roadrage-e3-").concat(std::to_string(std::random_device{}()));

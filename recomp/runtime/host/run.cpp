@@ -135,6 +135,8 @@ constexpr const RunnerProfile* runner_profile() {
         if (profile.build.key == kRunnerBuild.key) return &profile;
     return nullptr;
 }
+// What the window, its messages and the log's first line call the game: the E3 demo not by the release's name alone.
+constexpr std::string_view kRunnerName = kRunnerBuild.key == kRoadRageE3.key ? kRunnerBuild.title : kRunnerBuild.game;
 constexpr uint32_t kRunnerRamMb = runner_profile() ? runner_profile()->ram_mb : host::kRetailRamMb;
 // The retail games have the retail console's memory: only the demo of an
 // alpha development kit has more.
@@ -231,7 +233,7 @@ uint32_t tls_size(const rt::Mem& m, uint32_t dir) {
 // the game from an icon and sees no log.
 void tell_player(const std::string& text, bool headless) {
     qilin::log_error("qilin_run: %s\n", text.c_str());
-    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(kRunnerBuild.game).c_str(), text.c_str(), nullptr);
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(kRunnerName).c_str(), text.c_str(), nullptr);
 }
 
 // The data folder this run uses, with the saves in it: Hit & Run's USA release
@@ -271,7 +273,7 @@ bool claim_data_folder(const std::filesystem::path& folder, bool headless) {
     const std::string shown = utf8_path(ec ? folder : whole);
     std::string note;
     if (!platform::lock_folder(folder, "qilin_run.lock", 3000, &note)) {
-        tell_player(std::string(kRunnerBuild.game) + " is already running with the data folder " + shown +
+        tell_player(std::string(kRunnerName) + " is already running with the data folder " + shown +
                         ". Close it first: two copies would write over each other's saves and settings.",
                     headless);
         return false;
@@ -310,7 +312,7 @@ int qilin_run_main(int argc, char** argv) {
 int main(int argc, char** argv) {
     qilin::start_began();
 #endif
-    host::announce_build(std::string(kRunnerBuild.game).c_str());  // the log's first line (iPadOS: made already)
+    host::announce_build(std::string(kRunnerName).c_str());  // the log's first line (iPadOS: made already)
 #if !defined(QILIN_IOS)
     host::report_crashes();  // (the iPad has its own: platform/ios.cpp)
 #endif
@@ -753,7 +755,7 @@ int main(int argc, char** argv) {
         host::set_night_mode(settings.night_mode);
         host::set_output_sides(settings.mono, float(settings.balance) / 100.0f);
         platform::AudioOut::set_cushion(settings.sound_latency);
-        d3d.game_title = e3_runner ? kRunnerBuild.title : kRunnerBuild.game;
+        d3d.game_title = kRunnerName;
         float aspect = 4.0f / 3.0f;
         if (e3_runner) {
             // As the release: its cameras widen while the game runs.
@@ -1062,10 +1064,10 @@ char* g_args[3];
 }  // namespace
 
 int main(int argc, char** argv) {
-    host::announce_build(std::string(kRunnerBuild.game).c_str());  // log.txt's first line once start has made it the output
+    host::announce_build(std::string(kRunnerName).c_str());  // log.txt's first line once start has made it the output
     const auto data = runner_data_folder();
-    platform::ios::start(kRunnerBuild.game, data);
-    qilin::log_out("qilin_run: %s for iOS and iPadOS; data folder %s\n", std::string(kRunnerBuild.game).c_str(),
+    platform::ios::start(kRunnerName, data);
+    qilin::log_out("qilin_run: %s for iOS and iPadOS; data folder %s\n", std::string(kRunnerName).c_str(),
                 qilin::utf8_path(data).c_str());
     g_folder = disc_folder_in_documents();
     if (platform::ios::self_test()) {

@@ -1547,7 +1547,7 @@ void early_set_volume(rt::Context& c) {
     const uint32_t a = arg(c, 0);
     {
         Lock lock_(ds().m);
-        buffer(a, "IDirectSoundBuffer_SetVolume").early_volume = int32_t(arg(c, 1));
+        buffer(a, "IDirectSoundBuffer_SetVolume").early_volume = std::clamp(int32_t(arg(c, 1)), -20000, 20000);
     }
     early_commit(c, a);
     ret(c, kDsOk, 8);
