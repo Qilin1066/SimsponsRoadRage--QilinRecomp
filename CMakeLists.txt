@@ -340,7 +340,7 @@ target_link_libraries(qilin_volk PUBLIC ${CMAKE_DL_LIBS})
 add_library(qilin_file_store STATIC host/src/thread_priority.cpp recomp/runtime/platform/file_store.cpp)
 target_include_directories(qilin_file_store PUBLIC host/include recomp/runtime/platform)
 target_link_libraries(qilin_file_store PRIVATE qilin_warnings ${CMAKE_DL_LIBS})
-add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/threaded_renderer.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/fsr3/fsr3_inputs.cpp recomp/runtime/gfx/fsr3/fsr3_upscale.cpp recomp/runtime/gfx/fsr3/fsr3_fg.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/capture.cpp recomp/runtime/gfx/vsh.cpp
+add_library(qilin_gfx STATIC recomp/runtime/gfx/renderer.cpp recomp/runtime/gfx/threaded_renderer.cpp recomp/runtime/sent_messages.cpp recomp/runtime/gfx/fsr/fsr_constants.cpp recomp/runtime/gfx/fsr3/fsr3_inputs.cpp recomp/runtime/gfx/fsr3/fsr3_upscale.cpp recomp/runtime/gfx/fsr3/fsr3_fg.cpp recomp/runtime/gfx/png.cpp recomp/runtime/gfx/capture.cpp recomp/runtime/gfx/vsh.cpp
     recomp/runtime/gfx/spirv.cpp recomp/runtime/gfx/nv2a_vs.cpp recomp/runtime/gfx/nv2a_ps.cpp recomp/runtime/gfx/shader_cache.cpp recomp/runtime/gfx/texture.cpp)
 target_include_directories(qilin_gfx PUBLIC recomp/runtime/gfx PRIVATE recomp/runtime tools/player-kit/launcher)
 target_link_libraries(qilin_gfx PUBLIC qilin_volk qilin_file_store PRIVATE qilin_warnings)
@@ -365,6 +365,9 @@ add_executable(qilin_gfx_tests recomp/runtime/gfx/gfx_tests.cpp)
 target_link_libraries(qilin_gfx_tests PRIVATE qilin_gfx qilin_warnings)
 add_test(NAME qilin_gfx_tests COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests PROPERTIES SKIP_RETURN_CODE 77)
+# As on a graphics chip whose occlusion queries only say whether anything was seen.
+add_test(NAME qilin_gfx_tests_unprecise COMMAND qilin_gfx_tests)
+set_tests_properties(qilin_gfx_tests_unprecise PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_NO_PRECISE_QUERIES=1)
 add_test(NAME qilin_gfx_tests_threaded COMMAND qilin_gfx_tests)
 set_tests_properties(qilin_gfx_tests_threaded PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_TEST_THREADED=1)
 add_executable(qilin_shader_cache_tests recomp/runtime/gfx/shader_cache_tests.cpp)
@@ -443,7 +446,8 @@ if(NOT TARGET SDL3::SDL3)
 endif()
 find_package(Threads REQUIRED)
 add_library(qilin_platform STATIC host/src/thread_priority_desktop.cpp recomp/runtime/platform/window.cpp recomp/runtime/platform/input.cpp recomp/runtime/platform/settings.cpp
-    recomp/runtime/platform/audio_out.cpp recomp/runtime/platform/earlier_saves.cpp)
+    recomp/runtime/platform/audio_out.cpp recomp/runtime/platform/earlier_saves.cpp
+)
 target_include_directories(qilin_platform PUBLIC recomp/runtime/platform PRIVATE recomp/runtime)
 if (APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")  # window.cpp makes its Vulkan surface itself there
     target_include_directories(qilin_platform PRIVATE third_party/vulkan-headers/include)

@@ -30,6 +30,11 @@ inline thread_local Catches t_catches = Catches::None;
 // (renderer.cpp).
 void overlay_failed(int result);
 
+// Android gave the window another surface to draw on (the app came back to
+// the front): the old one isn't asked again. Any thread; taken up at the next
+// picture shown.
+void surface_replaced();
+
 // The run's end with a message, as the renderer ends it for a failed driver
 // (thrown where a renderer is being made: Catches::AnyFailure).
 [[noreturn]] void stop_run(const std::string& text);

@@ -47,7 +47,6 @@
 #include <bit>
 #include <cmath>
 #include <map>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -56,7 +55,6 @@
 #include "hit_and_run_usa_build.hpp"
 #include "host.hpp"
 #include "settings.hpp"
-#include "strf.hpp"
 
 namespace qilin::host {
 namespace {
@@ -74,7 +72,10 @@ constexpr uint32_t kGameAspects[] = {0x3FAAAAAB, 0x3FAAAA8F, 0x402AAAAB, 0x3F785
 
 float g_aspect = k43;     // the shape being drawn for
 bool g_setting = false;   // rewiden_cameras is calling SetFOV
-std::set<uint32_t> g_given;  // the aspects this file has given a camera (widened ones)
+// The aspects this file has given a camera (widened ones), each with the
+// game's own it was made from: kept over a change of shape, as the game may
+// hold one it read before.
+std::map<uint32_t, uint32_t> g_given;
 // The cameras widened: the game's own fov and aspect, and what they were
 // given (to tell a camera still in use from memory reused).
 struct Camera {
@@ -146,13 +147,6 @@ std::pair<uint32_t, uint32_t> widened(uint32_t fov, uint32_t aspect) {
     const double k = double(g_aspect) / double(k43);
     const double f = 2.0 * std::atan(std::tan(0.5 * double(std::bit_cast<float>(fov))) * k);
     return {std::bit_cast<uint32_t>(float(f)), std::bit_cast<uint32_t>(float(double(std::bit_cast<float>(aspect)) * k))};
-}
-
-[[noreturn]] void stop(const rt::Context& c, uint32_t camera, uint32_t fov, uint32_t aspect, const char* what) {
-    static std::string why;
-    why = strf("SetFOV (from %08X): the camera %08X is given fov %g and aspect %g (%08X), %s", rt::ld32(rt::Mem{c.mem, c.mem_size}, c.esp, 0),
-               camera, double(std::bit_cast<float>(fov)), double(std::bit_cast<float>(aspect)), aspect, what);
-    rt::trap(kSetFov, why.c_str());
 }
 
 }  // namespace
@@ -349,16 +343,25 @@ float hit_and_run_shape_widened(float aspect) {
 void projection_built(rt::Context& c) {
     if (g_setting) return;
     const rt::Mem m{c.mem, c.mem_size};
-    const uint32_t camera = c.ecx, fov = rt::ld32(m, c.esp + 4, 0), aspect = rt::ld32(m, c.esp + 8, 0);
+    const uint32_t camera = c.ecx, aspect = rt::ld32(m, c.esp + 8, 0);
+    uint32_t fov = rt::ld32(m, c.esp + 4, 0);
     uint32_t own = aspect;  // the game's aspect for this camera
     if (const auto it = g_cameras.find(camera); it != g_cameras.end() && aspect == it->second.set_aspect && aspect != it->second.aspect) {
         if (fov == it->second.set_fov) return;  // set again from its own widened values
         own = it->second.aspect;  // a new fov with the aspect read back (a camera animation's, 0xC8B5C)
-    } else if (g_given.contains(aspect) && !std::ranges::contains(kGameAspects, aspect)) {
-        stop(c, camera, fov, aspect, "an aspect widened here for another camera");
+    } else if (const auto given = g_given.find(aspect); given != g_given.end() && !std::ranges::contains(kGameAspects, aspect)) {
+        // Another camera's, read back and given to this one: the aspect that
+        // one was made from, and its fov too if both are copied. (Widened
+        // twice otherwise; it ended the game.)
+        own = given->second;
+        for (const auto& [other, cam] : g_cameras)
+            if (cam.set_aspect == aspect && cam.set_fov == fov) {
+                fov = cam.fov;
+                break;
+            }
     }
     const auto [f, a] = widened(fov, own);
-    if (a != aspect) g_given.insert(a);
+    if (a != own) g_given[a] = own;
     rt::st32(m, c.esp + 4, f, 0);
     rt::st32(m, c.esp + 8, a, 0);
     g_cameras[camera] = {fov, own, f, a};
@@ -387,7 +390,7 @@ void rewiden_cameras(rt::Context& c) {
         }
         const auto [f, a] = widened(cam.fov, cam.aspect);
         if (f != cam.set_fov || a != cam.set_aspect) {
-            if (a != cam.aspect) g_given.insert(a);
+            if (a != cam.aspect) g_given[a] = cam.aspect;
             const uint32_t ecx = c.ecx;
             g_setting = true;
             c.ecx = camera;

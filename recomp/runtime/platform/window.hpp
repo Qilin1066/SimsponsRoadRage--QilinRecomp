@@ -66,6 +66,8 @@ public:
     // this window or quitting the process always requests runtime shutdown.
     // On desktop, F11 and Alt+Enter toggle fullscreen.
     void pump(Input* input = nullptr, const std::function<bool(const SDL_Event&)>& hook = {});
+    // The system said it is short of memory since the last call (Android, iPadOS; seen by pump).
+    bool take_low_memory();
     bool fullscreen() const;
     void request_fullscreen(bool on);  // applied by pump() on the window's thread
     // The screens by name, the one the window is on in *current (-1: not

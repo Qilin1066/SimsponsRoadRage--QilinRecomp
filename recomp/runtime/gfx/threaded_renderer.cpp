@@ -26,6 +26,7 @@
 #include "texture.hpp"
 #include "vsh.hpp"
 #include "log.hpp"
+#include "sent_messages.hpp"
 #include "qilin/host/thread_priority.hpp"
 
 #include <algorithm>
@@ -183,12 +184,13 @@ public:
         if (!worker_.joinable()) return;
         submit();
         {
-            std::lock_guard<std::mutex> hold(m_);
+            std::unique_lock<std::mutex> hold(m_);
             stop_ = true;
+            to_worker_.notify_one();
+            wait_answering(to_producer_, hold, [&] { return ended_; });  // after the queue's last batch
         }
-        to_worker_.notify_one();
         g_render_thread = nullptr;
-        worker_.join();  // after the queue's last batch
+        worker_.join();
         if (stats_) print_stats();
     }
 
@@ -248,7 +250,7 @@ public:
     void finish_overlay() override {
         submit();
         std::unique_lock<std::mutex> hold(m_);
-        to_producer_.wait(hold, [&] { return presents_done_ == presents_queued_; });
+        wait_answering(to_producer_, hold, [&] { return presents_done_ == presents_queued_; });
     }
 
     uint32_t back_index() const override { return back_; }
@@ -301,7 +303,6 @@ public:
     // read). Until then the result is pending, or, the render thread being
     // idle, the renderer's own answer.
     bool begin_visibility_test() override {
-        if (!counts_visibility_ || visibility_open_) return false;
         visibility_open_ = true;
         cur_->cmds.push_back({Op::BeginVisibilityTest});
         return true;
@@ -674,7 +675,7 @@ private:
         std::unique_ptr<Batch> next;
         {
             std::unique_lock<std::mutex> hold(m_);
-            to_producer_.wait(hold, [&] { return queue_.size() < kMostQueued && (!texels_waiting_ || texels_waiting_ + texels <= kMostTexels); });
+            wait_answering(to_producer_, hold, [&] { return queue_.size() < kMostQueued && (!texels_waiting_ || texels_waiting_ + texels <= kMostTexels); });
             texels_waiting_ += texels;
             queue_.push_back(std::move(cur_));
             if (!spare_.empty()) next = std::move(spare_.back()), spare_.pop_back();
@@ -692,7 +693,7 @@ private:
         // One present ahead of the render thread, or two with
         // QILIN_FRAMES_AHEAD=2 (more lag, for measuring).
         static const uint64_t ahead = [] { const char* e = std::getenv("QILIN_FRAMES_AHEAD"); return e && *e == '2' ? 2ull : 1ull; }();
-        to_producer_.wait(hold, [&] { return presents_queued_ - presents_done_ <= ahead; });
+        wait_answering(to_producer_, hold, [&] { return presents_queued_ - presents_done_ <= ahead; });
         take_posted();
         if (stats_ && presents_queued_ % 600 == 0) print_stats_locked();
     }
@@ -701,7 +702,7 @@ private:
     void wait_idle(const char* why) {
         submit();
         std::unique_lock<std::mutex> hold(m_);
-        to_producer_.wait(hold, [&] { return queue_.empty() && !busy_; });
+        wait_answering(to_producer_, hold, [&] { return queue_.empty() && !busy_; });
         ++waits_[why];
     }
     // The same without waiting: what's recorded handed over, and whether
@@ -789,7 +790,11 @@ private:
             {
                 std::unique_lock<std::mutex> hold(m_);
                 to_worker_.wait(hold, [&] { return !queue_.empty() || stop_; });
-                if (queue_.empty()) return;  // stopping, and nothing left
+                if (queue_.empty()) {  // stopping, and nothing left
+                    ended_ = true;
+                    to_producer_.notify_all();
+                    return;
+                }
                 b = std::move(queue_.front());
                 queue_.pop_front();
                 busy_ = true;
@@ -983,7 +988,7 @@ private:
     Posted posted_;
     size_t texels_waiting_ = 0;  // bytes of texels in the batches queued and the one being done
     std::unordered_map<uint32_t, VisibilityDone> visibility_done_;  // by index
-    bool busy_ = false, stop_ = false;
+    bool busy_ = false, stop_ = false, ended_ = false;
     std::atomic<bool> lost_{false};
     std::string lost_why_;
     Costs costs_;

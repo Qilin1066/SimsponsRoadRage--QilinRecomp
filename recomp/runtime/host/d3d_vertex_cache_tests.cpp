@@ -66,6 +66,11 @@ int main() {
             packs.wait_idle();
             REQUIRE(!packs.update() && packs.ready(name_good));
             REQUIRE(!packs.update() && packs.replacement(name_good, false) != nullptr);
+            // The system short of memory: let go at once whatever the budget, and read again when wanted.
+            packs.keep_at_most(size_t{1} << 30), packs.low_memory();
+            REQUIRE(!packs.ready(name_good) && packs.replacement(name_good, false) == nullptr);
+            packs.wait_idle();
+            REQUIRE(!packs.update() && packs.ready(name_good));
         }
         std::error_code ec;
         fs::remove_all(dir, ec);

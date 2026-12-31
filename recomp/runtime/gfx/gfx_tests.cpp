@@ -1508,7 +1508,7 @@ void lost_device(gfx::Renderer& r, const gfx::Config& cfg) {
         r.draw(triangle.d);
         CHECK(r.end_visibility_test(77));
         r.finish();
-        CHECK(r.visibility_test_result(77, samples) == Status::Ready && samples > 5);
+        CHECK(r.visibility_test_result(77, samples) == Status::Ready && samples > (r.counts_visibility() ? 5u : 0u));
     }
     CHECK(!r.lost() && r.back_index() == back && r.front_index() == front && r.frames_presented() == frames && r.device_name() == card);
     CHECK(r.picture() == picture && r.config().scale_x == cfg.scale_x);
@@ -2623,8 +2623,11 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
             query_draw.write_mask = 0;
             query_draw.scissor = {3, 3, 8, 8};  // wholly inside the triangle
             r->draw(query_draw);  // exclude draws before Begin
-            if (r->begin_visibility_test()) {
-                CHECK(!r->begin_visibility_test());
+            {
+                const auto seen = [&](uint64_t all) { return r->counts_visibility() ? samples == all : samples > 0 && samples <= all; };
+                CHECK(r->begin_visibility_test());
+                r->draw(query_draw);
+                CHECK(r->begin_visibility_test());  // begun again before its end: the count starts anew
                 r->draw(query_draw);
                 r->flush();  // one report can span multiple rendering passes and submissions
                 r->draw(query_draw);
@@ -2635,7 +2638,7 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
                 r->draw(d);  // exclude draws after End
                 CHECK(r->visibility_test_result(index, samples) != Status::Missing);
                 r->read_back_buffer();
-                CHECK(r->visibility_test_result(index, samples) == Status::Ready && samples == 128);
+                CHECK(r->visibility_test_result(index, samples) == Status::Ready && seen(128));
                 CHECK(r->begin_visibility_test());
                 CHECK(r->end_visibility_test(index));
                 Status empty = r->visibility_test_result(index, samples);
@@ -2646,8 +2649,6 @@ mad oPos.xyz, oPos.xyzz, r1.x, c-37.xyzz
                     std::this_thread::yield(), empty = r->visibility_test_result(index, samples);
                 CHECK(empty == Status::Ready && samples == 0);
                 CHECK(r->validation_errors() == 0);
-            } else {
-                std::puts("precise visibility queries unsupported on this device");
             }
         }
         // The vertex unit's 0 × rsq(0) is 0, not NaN: oD0 = v3.x × rsq(v3.x)

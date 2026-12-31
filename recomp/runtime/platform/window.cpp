@@ -111,6 +111,7 @@ bool from_touch(const SDL_Event& e) {
 // The app went to the background since pump last looked. Only watchers are
 // told; what a finger or key held must be let go all the same.
 std::atomic<bool> g_left{false};
+std::atomic<bool> g_low_memory{false};  // (take_low_memory: SDL gives this one to watchers alone, too)
 
 bool g_sdl_video = false;
 
@@ -147,6 +148,7 @@ std::atomic<void (*)(bool)> g_away{nullptr};
 // The app's coming and going, which SDL gives to watchers alone (they are
 // never queued), from inside SDL_PollEvent.
 bool SDLCALL on_away_event(void*, SDL_Event* e) {
+    if (e->type == SDL_EVENT_LOW_MEMORY) g_low_memory.store(true);
     if (e->type != SDL_EVENT_DID_ENTER_BACKGROUND && e->type != SDL_EVENT_DID_ENTER_FOREGROUND) return true;
     const bool away = e->type == SDL_EVENT_DID_ENTER_BACKGROUND;
     if (away) g_left.store(true);
@@ -164,6 +166,7 @@ std::atomic<void (*)()> g_park_pause{nullptr};
 // UIKit's app delegate), before the events are queued.
 bool SDLCALL on_app_event(void*, SDL_Event* e) {
     switch (e->type) {
+    case SDL_EVENT_LOW_MEMORY: g_low_memory.store(true); break;
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
         g_left.store(true);
         if (!g_background.exchange(true)) {
@@ -508,6 +511,8 @@ void Window::request_screen(int index) { screen_requested_ = index; }
 void Window::request_fullscreen(bool on) {
     fullscreen_requested_ = on ? FullscreenChange::Fullscreen : FullscreenChange::Windowed;
 }
+
+bool Window::take_low_memory() { return g_low_memory.exchange(false); }
 
 bool Window::take_fullscreen_switch(bool* on) {
     const auto accepted = fullscreen_accepted_.exchange(FullscreenChange::None);

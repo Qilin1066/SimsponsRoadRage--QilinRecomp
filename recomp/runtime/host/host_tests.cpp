@@ -58,6 +58,7 @@
 #include "strf.hpp"
 #include "time.hpp"
 #include "build_line.hpp"
+#include "flat_shape.hpp"
 #include "host.hpp"
 #include "held_save.hpp"
 #include "input.hpp"
@@ -300,6 +301,36 @@ int real_time_tests() {
         if (away[away.size() / 2] >= 8000) std::printf("polling: a ready thread waited %lld us\n", static_cast<long long>(away[away.size() / 2]));
         CHECK(away[away.size() / 2] < 8000);
     }
+#if defined(_WIN32)
+    // A graphics driver sends the window a message from the render thread and
+    // waits for its answer, the game's thread keeps the processor waiting for
+    // that thread, and the window's thread waits for the processor: it answers
+    // from there. (The game stood still for good: the full screen, issue 8.)
+    {
+        static HWND window = nullptr;
+        static std::atomic<int> answered{-1};
+        window = CreateWindowExW(0, L"STATIC", L"window", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
+        CHECK(window != nullptr);
+        host::sched::init_main_call_for_tests([](rt::Context&, uint32_t, std::initializer_list<uint32_t>) {
+            std::thread([] {
+                int length = 0;
+                for (int k = 0; k < 3; ++k) {
+                    DWORD_PTR said = 0;
+                    if (SendMessageTimeoutW(window, WM_GETTEXTLENGTH, 0, 0, SMTO_NORMAL, 3000, &said)) length += int(said);
+                }
+                answered = length;
+            }).join();
+        });
+        CHECK(g.call("PsCreateSystemThreadEx", {out, 0, 0, 0, 0, 0x12340000, 0, 0, 0, 0}) == 0);
+        const auto from = std::chrono::steady_clock::now();
+        while (answered < 0 && std::chrono::steady_clock::now() - from < std::chrono::seconds(20))
+            host::sched::sleep_until(std::chrono::steady_clock::now() + std::chrono::milliseconds(10));
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+        if (answered != 18 || took >= 2000) std::printf("the window's messages: %d answered in %lld ms\n", answered / 6, static_cast<long long>(took));
+        CHECK(answered == 18 && took < 2000);
+        DestroyWindow(window);
+    }
+#endif
     if (!failures) std::printf("real-time scheduler tests passed\n");
     std::fflush(stdout);
     std::_Exit(failures != 0);  // (the clock's thread is still running)
@@ -1110,6 +1141,10 @@ int main(int argc, char** argv) {
         CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 4, 16}) == 0 && g.u32(buf) == 0x20);
         CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 4, 17}) == 0 && g.u32(buf) == 0);
         CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 3, 16}) == 0xC0000004 && g.u32(iosb + 4) == 0);
+        // Classes and requests not known here are refused, as the kernel does. (They ended the game.)
+        CHECK(g.call("NtQueryInformationFile", {h, iosb, buf, 64, 99}) == 0xC0000003 && g.u32(iosb) == 0xC0000003);
+        CHECK(g.call("NtSetInformationFile", {h, iosb, buf, 64, 99}) == 0xC0000003);
+        CHECK(g.call("NtFsControlFile", {h, 0, 0, 0, iosb, 0x90999, 0, 0, 0, 0}) == 0xC0000010);
         g.put32(off, 0);
         g.put32(off + 4, 0);
         CHECK(g.call("NtReadFile", {h, 0, 0, 0, iosb, buf, 5, off}) == 0 && g.u32(iosb + 4) == 5);
@@ -1555,6 +1590,7 @@ int main(int argc, char** argv) {
         CHECK(g.call("NtOpenFile", {handle, 0x80100001, g.attributes("\\Device\\Harddisk0\\Partition3\\"), iosb, 3, 0x21}) == 0);
         CHECK(g.call("NtQueryVolumeInformationFile", {g.u32(handle), iosb, buf, 24, 3}) == 0);
         CHECK(g.u32(buf) == 0x2EE00000 / 0x10000 && g.u32(buf + 16) == 128 && g.u32(buf + 20) == 512);
+        CHECK(g.call("NtQueryVolumeInformationFile", {g.u32(handle), iosb, buf, 64, 99}) == 0xC0000003);
 
         // The disc's size: its files in whole sectors and a sector for each folder, the same each time.
         {
@@ -2113,6 +2149,10 @@ int main(int argc, char** argv) {
         CHECK(performance_count() > first);
         const uint32_t interrupt_low = g.call("KeQueryInterruptTime", {});
         CHECK(((uint64_t(g.c.edx) << 32) | interrupt_low) == host::sched::interrupt_time());
+        // The drive's queue of requests, as CancelIo walks it: empty, so its head points at itself.
+        const uint32_t channel = g.alloc(256), queue = channel + 0x28;
+        host::init_kernel_data(g.c, 357, channel);
+        CHECK(g.u32(queue) == queue && g.u32(queue + 4) == queue);
     }
 
 #if !defined(_WIN32)
@@ -2923,7 +2963,46 @@ int main(int argc, char** argv) {
         CHECK(given(0x8000, 0.8378f, 0x3F888889) == 0x3FAAAAAB);
         CHECK(std::fabs(std::bit_cast<float>(given(0x8100, 1.2217f, 0x3FAAAAAB)) - 5.0f / 3.0f) < 1e-5f);
         CHECK(host::camera_aspect(4.0f / 3.0f) && host::camera_aspect(5.0f / 3.0f));
+        // A camera's widened values copied to another are widened once, the
+        // aspect alone or both; so too after the picture's shape changed. (It
+        // ended the game.)
+        for (const float shape : {16.0f / 9.0f, 21.0f / 9.0f}) {
+            const auto pair = [&](uint32_t camera, uint32_t fov, uint32_t aspect) {
+                const uint32_t a = given(camera, std::bit_cast<float>(fov), aspect);
+                return std::pair{g.u32(g.c.esp + 4), a};
+            };
+            host::set_game_aspect(m, shape, false);
+            const auto first = pair(0x8300, std::bit_cast<uint32_t>(1.2217f), 0x3FAAAA8F);
+            CHECK(pair(0x8400, first.first, first.second) == first);
+            CHECK(pair(0x8500, std::bit_cast<uint32_t>(1.0f), first.second).second == first.second);
+            CHECK(pair(0x8300, first.first, first.second) == first);  // (its own, set again)
+            host::set_game_aspect(m, shape + 0.5f, false);
+            const auto wider = pair(0x8600, std::bit_cast<uint32_t>(1.2217f), 0x3FAAAA8F);
+            CHECK(wider.second != first.second && pair(0x8700, std::bit_cast<uint32_t>(1.2217f), first.second) == wider);
+        }
         host::set_game_aspect(m, 4.0f / 3.0f, false);
+    }
+
+    // What tells 2D from a view on a wide picture answers for every matrix,
+    // the odd ones too, which ended the game.
+    {
+        using Form = host::FlatShape::Form;
+        const auto projection = [](auto... v) { const float p[16] = {float(v)...}; return host::projection_shape(p); };
+        const auto program = [](auto... v) { const float p[16] = {float(v)...}; return host::program_shape(p); };
+        constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+        CHECK(projection(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1).form == Form::Flat);
+        const auto view = projection(1.5, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0);
+        CHECK(view.form == Form::Perspective && std::fabs(view.aspect - 4.0f / 3.0f) < 1e-6f && view.horizontal_cotangent == 1.5f);
+        CHECK(projection(0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0).form == Form::Other);     // nothing across
+        CHECK(projection(1, .5, 0, 0, 0, 2, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0).form == Form::Other);    // sheared
+        CHECK(projection(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0).form == Form::Other);
+        CHECK(projection(nan, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 1, 0, 0, -1, 0).form == Form::Other);
+        CHECK(program(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1).form == Form::Flat);
+        const auto seen = program(1.5, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, -1, 0, 0, 1, 0);
+        CHECK(seen.form == Form::Perspective && std::fabs(seen.aspect - 4.0f / 3.0f) < 1e-6f && std::fabs(seen.horizontal_cotangent - 1.5f) < 1e-6f);
+        CHECK(program(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0).form == Form::Other);
+        CHECK(program(0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, -1, 0, 0, 1, 0).form == Form::Other);        // a row along w alone
+        CHECK(program(nan, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, -1, 0, 0, 1, 0).form == Form::Other);
     }
 
     // Road Rage's test of a point in view keeps the game's own margin on a

@@ -189,12 +189,13 @@ void stop_run(const std::string& text) {
 namespace {
 void note_lost();       // the renderer last made is on a lost device (below the class)
 bool on_lost_device();  // whether it is one, asked of the device (below the class)
+std::string lost_reason();  // what the driver says of the loss, if it says anything (below the class)
 // (Most calls have no way to say that the device is lost: vkAllocateMemory,
 // vkMapMemory, vkCreate... fail on one with another word. So it is asked.)
 [[noreturn]] void fatal(const char* what, VkResult r) {
     const bool lost = r == VK_ERROR_DEVICE_LOST || on_lost_device();
     const std::string text = std::string("Vulkan: ") + what + " failed: " + vk_result_text(r) +
-                             (lost && r != VK_ERROR_DEVICE_LOST ? ", as the device is lost" : "");
+                             (lost && r != VK_ERROR_DEVICE_LOST ? ", as the device is lost" : "") + (lost ? lost_reason() : "");
     if (lost && t_catches != Catches::None) {
         note_lost();
         throw DeviceLost{text};
@@ -202,6 +203,10 @@ bool on_lost_device();  // whether it is one, asked of the device (below the cla
     stop_run(text);
 }
 }  // namespace
+namespace {
+std::atomic<bool> g_surface_replaced{false};
+}
+void surface_replaced() { g_surface_replaced.store(true); }
 void overlay_failed(int result) {
     if (t_catches == Catches::Loss && (result == VK_ERROR_DEVICE_LOST || on_lost_device())) fatal("a call of the settings menu's", VkResult(result));
 }
@@ -338,6 +343,7 @@ public:
     const std::vector<std::string>& cards() const override { return cards_; }
     const std::string& card_refused() const override { return card_refused_; }
     const Config& config() const override { return config_; }
+    std::string lost_reason() const;
     bool device_lost() const { return ask_fence_ && vkGetFenceStatus(device_, ask_fence_) == VK_ERROR_DEVICE_LOST; }  // (from any thread)
     std::vector<uint32_t> vertex_shader(const vsh::Program& program, uint32_t inputs) override;
     std::vector<uint32_t> fragment_shader(const nv2a::CombinerSetup& setup) override;
@@ -723,6 +729,7 @@ private:
     // waits for the device to idle, a stall every frame on a compositor
     // that always says so.
     bool surface_lost_ = false;
+    bool device_fault_ = false;          // the driver can say why a device was lost (VK_EXT_device_fault)
     uint32_t surface_losses_ = 0;        // in a row
     // When the surface was last made, and when the losses in a row began: a
     // display switched off, a driver restarting or a remote session taking
@@ -1399,6 +1406,10 @@ bool on_lost_device() {
     const VulkanRenderer* now = g_running.load();
     return now && now->device_lost();
 }
+std::string lost_reason() {
+    const VulkanRenderer* now = g_running.load();
+    return now ? now->lost_reason() : std::string();
+}
 // QILIN_LOSE_DEVICE=N[,N...]: a lost device pretended at the game's Nth present
 // (its Swap), counted over the whole run. The open menu's pictures aren't
 // (present_again).
@@ -1700,7 +1711,10 @@ VkResult VulkanRenderer::create_device() {
     // Lines wider than a pixel (D3D's LineWidth), where the device has them.
     f2.features.wideLines = have.wideLines;
     f2.features.occlusionQueryPrecise = have.occlusionQueryPrecise;
-    precise_visibility_ = have.occlusionQueryPrecise;
+    // (QILIN_NO_PRECISE_QUERIES=1: as on a GPU without it, for the tests.)
+    if (const char* off = std::getenv("QILIN_NO_PRECISE_QUERIES"); off && *off == '1') f2.features.occlusionQueryPrecise = VK_FALSE;
+    precise_visibility_ = f2.features.occlusionQueryPrecise;
+    if (!precise_visibility_) qilin::log_error("qilin: Vulkan: this GPU tells whether something is seen, not how much of it: glares are shown whole or not at all\n");
     // Anisotropic filtering (a setting), where the device has it.
     f2.features.samplerAnisotropy = have.samplerAnisotropy;
     if (have.samplerAnisotropy) {
@@ -1747,6 +1761,27 @@ VkResult VulkanRenderer::create_device() {
         f13.pNext = &subset;
         swizzles_views_ = subset.imageViewFormatSwizzle;
         if (!subset.samplerMipLodBias) lod_bias_max_ = 0;
+    }
+    // Why a device was lost, where the driver can say (lost_reason).
+    VkPhysicalDeviceFaultFeaturesEXT f_fault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    device_fault_ = false;
+    {
+        uint32_t e = 0;
+        vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &e, nullptr);
+        std::vector<VkExtensionProperties> there(e);
+        vkEnumerateDeviceExtensionProperties(gpu_, nullptr, &e, there.data());
+        there.resize(e);
+        if (has(there, VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+            VkPhysicalDeviceFeatures2 asked{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            asked.pNext = &f_fault;
+            vkGetPhysicalDeviceFeatures2(gpu_, &asked);
+            device_fault_ = f_fault.deviceFault;
+        }
+        if (device_fault_) {
+            f_fault.deviceFaultVendorBinary = VK_FALSE;  // (not read)
+            f_fault.pNext = f13.pNext, f13.pNext = &f_fault;
+            extensions.push_back(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        }
     }
     // When a frame was shown, where the device can say (last_shown).
     VkPhysicalDevicePresentIdFeaturesKHR f_id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
@@ -2371,7 +2406,7 @@ void VulkanRenderer::open_pass(Target& back, Target* dt, const PendingClear& cle
         ++active_visibility_->pending;
     }
     vkCmdBeginRendering(cmd_, &info);
-    if (visibility_pool) vkCmdBeginQuery(cmd_, visibility_pool, visibility_query, VK_QUERY_CONTROL_PRECISE_BIT);
+    if (visibility_pool) vkCmdBeginQuery(cmd_, visibility_pool, visibility_query, precise_visibility_ ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
     pass_open_ = true;
     if (stats_.on) {
         GpuStats& s = stats_;
@@ -2518,7 +2553,7 @@ void VulkanRenderer::restore_depth() {
 }
 
 bool VulkanRenderer::begin_visibility_test() {
-    if (!precise_visibility_ || active_visibility_) return false;
+    // (Begun again before its end, the count starts anew: what the console's does, 0x15C640 clearing its counter.)
     end_pass();  // preceding deferred draws belong outside the test
     active_visibility_ = std::make_shared<VisibilityTest>();
     return true;
@@ -2832,6 +2867,34 @@ void VulkanRenderer::stop_saver() {
     }
     saver_.wake.notify_all();
     saver_.worker.join();
+}
+
+// What the driver knows of the fault that lost the device: an address the GPU
+// couldn't read, say. (Every report of one ended at "vkQueueSubmit2 failed".)
+std::string VulkanRenderer::lost_reason() const {
+    std::string text = " [" + device_name_ + ", " + std::to_string(config_.width * config_.scale_x) + "x" + std::to_string(config_.height * config_.scale_y);
+    VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+    // (Only of a device lost in truth, says the validation; the tests pretend.)
+    const bool ask = device_fault_ && device_ && (!config_.validation || device_lost());
+    if (!ask || vkGetDeviceFaultInfoEXT(device_, &counts, nullptr) != VK_SUCCESS) return text + "]";
+    counts.addressInfoCount = std::min(counts.addressInfoCount, 4u), counts.vendorInfoCount = std::min(counts.vendorInfoCount, 4u);
+    counts.vendorBinarySize = 0;
+    std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+    std::vector<VkDeviceFaultVendorInfoEXT> vendor(counts.vendorInfoCount);
+    VkDeviceFaultInfoEXT info{VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT};
+    info.pAddressInfos = addresses.empty() ? nullptr : addresses.data();
+    info.pVendorInfos = vendor.empty() ? nullptr : vendor.data();
+    const VkResult got = vkGetDeviceFaultInfoEXT(device_, &counts, &info);
+    if (got != VK_SUCCESS && got != VK_INCOMPLETE) return text + "]";
+    text += std::string(", the driver's fault report: ") + (info.description[0] ? info.description : "(nothing)");
+    for (uint32_t i = 0; i < counts.addressInfoCount; ++i) {
+        char at[64];
+        std::snprintf(at, sizeof at, "; address %#llx, kind %d", static_cast<unsigned long long>(addresses[i].reportedAddress), int(addresses[i].addressType));
+        text += at;
+    }
+    for (uint32_t i = 0; i < counts.vendorInfoCount; ++i)
+        text += std::string("; ") + vendor[i].description + " (" + std::to_string(vendor[i].vendorFaultCode) + ")";
+    return text + "]";
 }
 
 void VulkanRenderer::present_again() {
@@ -3206,8 +3269,20 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
     if (const VkResult asked = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu_, surface_, &caps); asked == VK_ERROR_SURFACE_LOST_KHR) {
         surface_lost_ = true;  // made again at the next frame; this one isn't shown
         return false;
-    } else {
+    } else if (asked == VK_ERROR_DEVICE_LOST) {
         check(asked, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    } else if (asked != VK_SUCCESS) {
+        // While the screen changes mode (full screen, HDR, a monitor unplugged)
+        // a driver may have no answer: asked again at the next frame, for ten
+        // seconds, as for a swapchain it refuses below.
+        if (swapchain_refused_.failed(std::chrono::steady_clock::now()) > std::chrono::seconds(10)) fatal("vkGetPhysicalDeviceSurfaceCapabilitiesKHR", asked);
+        swap_why_ = vk_result_text(asked);
+        swap_stale_ = true;
+        not_shown("asked for its size, the driver answered " + swap_why_);
+#if defined(__ANDROID__)
+        surface_lost_ = true;  // (as for a refused swapchain, below)
+#endif
+        return false;
     }
     VkExtent2D extent = caps.currentExtent;
     if (extent.width == UINT32_MAX) {  // the window takes its size from the swapchain (Wayland)
@@ -3321,6 +3396,11 @@ bool VulkanRenderer::make_swapchain(uint32_t width, uint32_t height) {
         swap_images_.clear();
         if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
         swapchain_ = VK_NULL_HANDLE;
+#if defined(__ANDROID__)
+        // Some makers' loaders answer so for a window that is gone, not with a
+        // lost surface: another is asked for.
+        if (!no_memory(created)) surface_lost_ = true;
+#endif
         return false;
     } else {
         check(created, "vkCreateSwapchainKHR");
@@ -3393,6 +3473,7 @@ void VulkanRenderer::show(Target& frame) {
     uint32_t w = 0, h = 0;
     if (config_.surface.size) config_.surface.size(&w, &h);
     if (w == 0 || h == 0) return show_watch_.idle(), submit();  // minimised: nothing to show
+    if (g_surface_replaced.exchange(false) && surface_) surface_lost_ = swap_stale_ = true;
     const bool resized = w != swap_asked_.width || h != swap_asked_.height;
     if (resized) suboptimal_remakes_ = 0;  // a new size: a new count
     if (!swapchain_ || swap_stale_ || surface_lost_ || resized)

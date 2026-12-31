@@ -402,9 +402,14 @@ bool TexturePacks::update() {
             kept = {std::move(done[i].second), 0};
             ready_bytes_ += kept.bytes();
         }
-    // A pack of large pictures decoded whole is gigabytes: those already
-    // drawn go, the longest unused first (one never drawn is still wanted).
-    while (ready_bytes_ > kept_budget_) {
+    let_go(kept_budget_);
+    return false;
+}
+
+// A pack of large pictures decoded whole is gigabytes: those already
+// drawn go, the longest unused first (one never drawn is still wanted).
+void TexturePacks::let_go(size_t budget) {
+    while (ready_bytes_ > budget) {
         auto oldest = ready_.end();
         for (auto it = ready_.begin(); it != ready_.end(); ++it)
             if (it->second.drawn && (oldest == ready_.end() || it->second.drawn < oldest->second.drawn)) oldest = it;
@@ -413,7 +418,6 @@ bool TexturePacks::update() {
         requested_.erase(oldest->first);
         ready_.erase(oldest);
     }
-    return false;
 }
 
 const PackImage* TexturePacks::replacement(const std::string& name, bool mipmapped) {

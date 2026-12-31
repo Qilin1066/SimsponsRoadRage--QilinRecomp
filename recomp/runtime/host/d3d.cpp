@@ -89,6 +89,7 @@
 #include "path.hpp"
 #include "settings.hpp"
 #include "strf.hpp"
+#include "flat_shape.hpp"
 #include "texture_packs.hpp"
 #include "log.hpp"
 #if defined(QILIN_IOS)
@@ -697,6 +698,11 @@ struct Device {
         uint32_t draw_thread = 0;           // the guest thread (its TIB) that made the device and draws
         bool exact = true;                  // false once another thread draws: every resource compared each frame
     } track;
+    // The visibility test under way, and the pixels its draws cover at most:
+    // for a GPU that can't count those seen (Renderer::counts_visibility).
+    bool visibility_open = false;
+    double visibility_area = 0;
+    std::unordered_map<uint32_t, double> visibility_areas;  // by the tests' indices
     TexturePacks packs;  // replacements and dumps (texture_packs.hpp; the settings' texture_packs and dump_textures)
     // The sound's layout and device as the settings last had them (apply_settings).
     struct Sound {
@@ -1787,6 +1793,7 @@ void measure_swap_rate(Device& d) {
     d.rate_from = now, d.rate_from_swap = d.swaps;
 }
 void sweep_textures(Device& d);
+void give_memory_back(Device& d);
 void flush_cpu_frames(rt::Context& c, Device& d);
 void hand_back_target(rt::Context& c, Device& d, uint32_t data);
 Device::TargetTexture& texture_target(rt::Context& c, Device& d, uint32_t data, uint32_t w, uint32_t h, uint32_t fmt, uint32_t pitch);
@@ -1848,15 +1855,18 @@ void is_busy(rt::Context& c) {
 
 void begin_visibility_test(rt::Context& c) {
     constexpr const char* fn = "D3DDevice_BeginVisibilityTest";
-    if (!device(fn).renderer->begin_visibility_test())
-        unmodelled(fn, "a nested visibility test or a Vulkan device without precise occlusion queries");
+    Device& d = device(fn);
+    d.renderer->begin_visibility_test();
+    d.visibility_open = true, d.visibility_area = 0;
     ret(c, c.eax, 0);
 }
 
 void end_visibility_test(rt::Context& c) {
     constexpr uint32_t invalid_call = 0x8876086C;
-    auto& renderer = *device("D3DDevice_EndVisibilityTest").renderer;
+    Device& d = device("D3DDevice_EndVisibilityTest");
+    auto& renderer = *d.renderer;
     if (!renderer.end_visibility_test(arg(c, 0))) return ret(c, invalid_call, 4);
+    if (std::exchange(d.visibility_open, false) && !renderer.counts_visibility()) d.visibility_areas[arg(c, 0)] = d.visibility_area;
     // The older XDK used by Road Rage and Dark Summit submits the report at End.
     if (!g_d3d_addresses->newer_device) renderer.flush();
     ret(c, 0, 4);
@@ -1882,6 +1892,8 @@ void get_visibility_test_result(rt::Context& c) {
         case Status::Missing: return ret(c, invalid_call, 12);
         case Status::Pending: return ret(c, incomplete, 12);
         case Status::Ready:
+            // (A GPU that only says whether any was seen: then all that was drawn was.)
+            if (samples && !renderer.counts_visibility()) samples = uint64_t(std::clamp(device(fn).visibility_areas[index], 1.0, 4e9));
             st(c, count, uint32_t(std::min<uint64_t>(samples, UINT32_MAX)));
             return ret(c, 0, 12);
     }
@@ -2605,6 +2617,7 @@ void app_away(bool away) {
     static bool gone = false, clocks = false;
     static host::clock::Clock::time_point since;
     if (away == std::exchange(gone, away)) return;
+    if (!away) gfx::surface_replaced();
     if (d.config.input) d.config.input->pause_rumble(away);
     if (away) {
         if (d.menu) d.menu->keep();
@@ -2957,6 +2970,7 @@ void swap(rt::Context& c) {
     measure_swap_rate(d);
     if (d.swaps % 64 == 0) sweep_vertex_runs(d, swaps_for(d, 120));  // runs not drawn for 2 seconds (at 60 a second) leave the vertex arena
     if (d.swaps % 128 == 0) sweep_textures(d);
+    if (d.config.window && d.config.window->take_low_memory()) give_memory_back(d);
     if (d.swaps % 16 == 0)  // a run not drawn again within 16 frames starts over as new
         std::erase_if(d.run_candidates, [&](const auto& kv) { return d.swaps - kv.second > 16; });
     // (The render target stays: the back buffer's object is still the back buffer.)
@@ -3072,13 +3086,13 @@ constexpr uint32_t rgb565_to_argb(uint16_t pixel) {
 void copy_rects(rt::Context& c) {
     static constexpr const char* fn = "D3DDevice_CopyRects";
     Device& d = device(fn);
-    const uint32_t src = arg(c, 0), rects = arg(c, 1), count = arg(c, 2), dst = arg(c, 3), points = arg(c, 4);
+    // (No rectangles said is one, list or none: the original, 0x15BD01.)
+    const uint32_t src = arg(c, 0), rects = arg(c, 1), count = std::max(arg(c, 2), 1u), dst = arg(c, 3), points = arg(c, 4);
     const SurfacePixels from = surface_pixels(c, d, fn, src), to = surface_pixels(c, d, fn, dst);
     if (from.rgb565 != to.rgb565) return ret(c, 0x8876086C, 20);
     if (trace_draws(d))
         trace_line(strf("copy %u from=%08X %ux%u fb=%d to=%08X %ux%u count=%u\n", d.swaps, from.data, from.width, from.height, from.frame_buffer, to.data,
                         to.width, to.height, count));
-    if (count == 0 && rects) unmodelled(fn, "a rectangle list with no rectangles");
     // (Before the list is sized by it: more rectangles than guest memory
     // holds were a bad_alloc, not a guest fault naming the call.)
     if (rects && uint64_t(count) * 16 > c.mem_size) unmodelled(fn, strf("%u rectangles", count));
@@ -4361,6 +4375,21 @@ QILIN_APART const Device::CachedTexture* stage_texture(rt::Context& c, Device& d
 // drawn, which are mostly gone for good, after two minutes any. One drawn
 // again is decoded again.
 constexpr uint32_t kStaleTextureSwaps = 600, kIdleTextureSwaps = 7200;
+// The system is short of memory: the pictures kept only to be at hand go, and
+// the textures nothing has drawn for a second (they are decoded again when
+// something does). On a phone the game was ended instead.
+void give_memory_back(Device& d) {
+    d.packs.low_memory();
+    const uint32_t recent = swaps_for(d, 60);
+    const size_t gone = std::erase_if(d.textures, [&](const auto& entry) {
+        const Device::CachedTexture& t = entry.second;
+        if (d.swaps - t.used <= recent) return false;
+        if (t.id) d.renderer->destroy_texture(t.id);
+        return true;
+    });
+    if (gone) d.textures_front.clear(), d.kept_textures.fill({});
+    qilin::log_out("qilin_run: the system is short of memory: %zu textures let go\n", gone);
+}
 void sweep_textures(Device& d) {
     const size_t erased = std::erase_if(d.textures, [&](const auto& entry) {
         const Device::CachedTexture& t = entry.second;
@@ -5894,44 +5923,34 @@ void absent_colour_registers(const rt::Context& c, Device& d, uint32_t vs) {
 // the aspect being its y row's length over its x row's, each without its
 // part along the w row (an off-centre projection's), for a model placed
 // without shear or uneven scaling. A program that doesn't place by one
-// matrix (skinned models) is 3D. Anything else stops the runtime, named: a
-// projection of another form, a perspective of both kinds or neither.
-bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool passthrough, bool fixed_function, bool frame_buffer, const float* vsu) {
+// matrix (skinned models) is 3D. So is anything else, a projection of another
+// form or a perspective of neither kind: drawn as the game gave it, and said
+// once in the log. (It ended the game, at a matrix the console draws with.)
+bool flat_layer(const rt::Context& c, const Device& d, bool passthrough, bool fixed_function, bool frame_buffer, const float* vsu) {
     if (passthrough) return true;
-    bool ortho = false;
-    float aspect = 0, horizontal_cotangent = 0;
+    FlatShape shape;
+    float p[16] = {};
     if (fixed_function) {
-        float p[16];  // D3DTS_PROJECTION, rows: w = x·_14 + y·_24 + z·_34 + _44
         for (uint32_t k = 0; k < 16; ++k) p[k] = std::bit_cast<float>(ld(c, device_storage() + draw_fields().transforms + 64 * kTsProjection + 4 * k));
-        ortho = p[3] == 0 && p[7] == 0 && p[11] == 0 && p[15] != 0;
-        const bool perspective = p[3] == 0 && p[7] == 0 && p[11] != 0 && p[15] == 0;
-        if ((!ortho && !perspective) || p[1] != 0 || p[4] != 0 || p[0] == 0 || p[5] == 0)
-            unmodelled(fn, strf("a projection that is neither orthographic nor a perspective along z (rows %g %g %g %g, %g %g %g %g, %g %g %g %g, %g %g %g %g)",
-                                double(p[0]), double(p[1]), double(p[2]), double(p[3]), double(p[4]), double(p[5]), double(p[6]), double(p[7]),
-                                double(p[8]), double(p[9]), double(p[10]), double(p[11]), double(p[12]), double(p[13]), double(p[14]), double(p[15])));
-        aspect = std::fabs(p[5] / p[0]);
-        horizontal_cotangent = std::fabs(p[0]);
+        shape = projection_shape(p);
     } else {
         const int* at = d.last_vs.position;  // (this draw's program's)
         if (!at || *at < 0) return false;
-        const float* m = &vsu[size_t(*at) * 4];  // the x row at m[0], the w row at m[12]
-        const float* w = m + 12;
-        const float ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
-        ortho = ww == 0;
-        if (ortho && w[3] == 0) unmodelled(fn, "a vertex program's position matrix with no w");
-        if (!ortho) {
-            auto length_off_w = [&](const float* r) {
-                const float k = (r[0] * w[0] + r[1] * w[1] + r[2] * w[2]) / ww;
-                const float x = r[0] - k * w[0], y = r[1] - k * w[1], z = r[2] - k * w[2];
-                return std::sqrt(x * x + y * y + z * z);
-            };
-            const float across = length_off_w(m), down = length_off_w(m + 4);
-            if (!(across > 0) || !(down > 0)) unmodelled(fn, "a vertex program's perspective with a row along w alone");
-            aspect = down / across;
-            horizontal_cotangent = across / std::sqrt(ww);
-        }
+        std::copy_n(&vsu[size_t(*at) * 4], 16, p);
+        shape = program_shape(p);
     }
-    if (ortho) return true;
+    const float aspect = shape.aspect, horizontal_cotangent = shape.horizontal_cotangent;
+    if (shape.form == FlatShape::Form::Other) {
+        static bool said[2] = {};
+        if (!std::exchange(said[fixed_function], true))
+            qilin::log_error("qilin: a %s neither orthographic nor a perspective: such draws stay as the game gave them (swap %u; rows %g %g %g %g, %g %g %g %g, "
+                             "%g %g %g %g, %g %g %g %g)\n",
+                             fixed_function ? "projection" : "vertex program's matrix", d.swaps, double(p[0]), double(p[1]), double(p[2]), double(p[3]),
+                             double(p[4]), double(p[5]), double(p[6]), double(p[7]), double(p[8]), double(p[9]), double(p[10]), double(p[11]),
+                             double(p[12]), double(p[13]), double(p[14]), double(p[15]));
+        return false;
+    }
+    if (shape.form == FlatShape::Form::Flat) return true;
     if (!frame_buffer) return false;
     if (is_hit_and_run_d3d()) {
         if (hud::gui_projection(horizontal_cotangent, aspect, ld(c, rs_slot(kRsZEnable)) != 0,
@@ -5949,9 +5968,9 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
     // A camera can be widened to the screen's own 4:3 (two players side by
     // side, 16/15, on a 5:3 picture): the screen's is the one 90 degrees across.
     if (camera && screen) return std::fabs(horizontal_cotangent - 1.0f) <= 1e-3f;
-    if (!camera && !screen)
-        unmodelled(fn, strf("a %s perspective of aspect %g that is neither a camera's nor the game's screen's (swap %u)",
-                            fixed_function ? "fixed-function" : "vertex program's", double(aspect), d.swaps));
+    if (static bool said = false; !camera && !screen && !std::exchange(said, true))
+        qilin::log_error("qilin: a %s perspective of aspect %g is neither a camera's nor the game's screen's: such draws stay as the game gave them (swap %u)\n",
+                         fixed_function ? "fixed-function" : "vertex program's", double(aspect), d.swaps);
     return screen;
 }
 
@@ -5962,19 +5981,21 @@ bool flat_layer(const rt::Context& c, const Device& d, const char* fn, bool pass
 // out in 3D (the GUI's perspective) that reaches behind the eye goes past
 // the screen's edges every way: it is across the whole frame (the front
 // end's overhead wire), which stays as it is.
-void flat_extent(const rt::Context& c, const char* fn, const Device& d, bool passthrough, const float* vsu, const Vertices& v,
+void flat_extent(const rt::Context& c, const Device& d, bool passthrough, const float* vsu, const Vertices& v,
                  uint32_t first, float* x0, float* x1, float* y0, float* y1, std::array<hud::Vertex, 4>* quad = nullptr) {
+    // (Where it can't be told, too: placed by no one matrix, or no positions.)
+    *x0 = *y0 = -INFINITY, *x1 = *y1 = INFINITY;
     const float* m = nullptr;
     if (!passthrough) {
         const int* at = d.last_vs.position;  // (this draw's program's)
-        if (!at || *at < 0) unmodelled(fn, "a 2D draw by a vertex program that doesn't place its vertices by one matrix");
+        if (!at || *at < 0) return;
         m = &vsu[size_t(*at) * 4];  // the x row at m[0], the w row at m[12]
     }
     // (Told by the arena, not by v.attr[0], which keeps whatever the last
     // draw converted there: the draws' buffers are kept from draw to draw.)
     const bool in_arena = v.arena[0] != gfx::DrawCmd::kNoArena;
     if (!in_arena && (!(v.mask & 1) || v.attr[0].size() < ((v.constant & 1) ? 4 : size_t(v.count) * 4)))
-        unmodelled(fn, "a 2D draw without positions");
+        return;
     uint32_t stride = 0, at = 0, format = 0;
     if (in_arena) {  // as vertex_arrays reads attribute 0
         const uint32_t vs = ld(c, device_storage() + draw_fields().vertex_shader), stream = ld(c, vs + 0x14), entry = g_d3d_addresses->streams + 12 * stream;
@@ -6719,9 +6740,9 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         return t.id && t.id == cmd.textures[0] && t.width == d.width && t.height == d.height;
     });
     const bool native_flat = hit_and_run_hud && !scene_copy &&
-                             flat_layer(c, d, fn, passthrough, fixed_function, display_target, vsu.data());
+                             flat_layer(c, d, passthrough, fixed_function, display_target, vsu.data());
     const bool flat = native_flat || (!g_d3d_addresses->newer_device &&
-                         flat_layer(c, d, fn, passthrough, fixed_function, frame_buffer, vsu.data()));
+                         flat_layer(c, d, passthrough, fixed_function, frame_buffer, vsu.data()));
     if (hud::Rect map; !flat && display_target && hit_and_run_hud_viewport(c, d, target_w, target_h, &map) && !hud::dial_shown(d.flat_before, map))
         return;
     // Preserve H&R's native HUD/menu/movie proportions in the middle of the
@@ -6746,6 +6767,15 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         vsu[59 * 4 + 1] -= 1.0f;
     if (flat)
         for (gfx::SamplerDesc& s : cmd.samplers) s.anisotropy = 0;
+    if (d.visibility_open && !d.renderer->counts_visibility()) {
+        float x0, x1, y0, y1;
+        flat_extent(c, d, passthrough, vsu.data(), v, first, &x0, &x1, &y0, &y1);
+        const double left = ld(c, dev + kDevViewport), top = ld(c, dev + kDevViewport + 4);
+        const double across = std::min<double>(x1, left + ld(c, dev + kDevViewport + 8)) - std::max<double>(x0, left);
+        const double down = std::min<double>(y1, top + ld(c, dev + kDevViewport + 12)) - std::max<double>(y0, top);
+        const auto& cfg = d.renderer->config();
+        if (across > 0 && down > 0) d.visibility_area += across * down * cfg.scale_x * cfg.scale_y;
+    }
     float flat_x0 = 0, flat_x1 = 0, flat_y0 = 0, flat_y1 = 0;
     // The HUD at its own shape on pictures wider than 4:3. The game lays its
     // 2D out in 640×480 and, for 16:9, lets the TV stretch it with the 3D;
@@ -6779,7 +6809,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     if (native_flat && display_target && !in_inset) {
         std::array<hud::Vertex, 4> quad{};
         const bool sprite = hud_texture && v.count == 4 && (v.mask & (1u << 9)) && v.arena[9] == gfx::DrawCmd::kNoArena && v.attr[9].size() >= 16;
-        flat_extent(c, fn, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1, sprite ? &quad : nullptr);
+        flat_extent(c, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1, sprite ? &quad : nullptr);
         if (sprite && d.race_before && std::isfinite(flat_x0) && std::isfinite(flat_x1) &&
             std::isfinite(flat_y0) && std::isfinite(flat_y1) && !hud_texture->texels.empty()) {
             const auto& shape = d.texture_shapes[0].shape;
@@ -6872,7 +6902,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     if (flat && !native_flat && frame_buffer && d.aspect > 4.0f / 3.0f + 1e-3f && !cs.texture_modes && prim == 5 && v.count == 6 &&
         fixed_function && (v.mask & (1u << 3)) && v.arena[0] == gfx::DrawCmd::kNoArena && v.arena[3] == gfx::DrawCmd::kNoArena &&
         !((v.constant >> 3) & 1) && v.attr[3].size() >= 24 && g_d3d_addresses == &kRoadRageD3d) {
-        flat_extent(c, fn, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
+        flat_extent(c, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         const hud::Rect bounds = {flat_x0, flat_x1, flat_y0, flat_y1};
         const auto [scale, about] = hud::short_sky(bounds, float(target_w), float(target_h));
         hud_offset.y -= hud::row_low(bounds, float(target_w), float(target_h));
@@ -6896,7 +6926,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
         }
     }
     if (flat && !native_flat && (squeeze_hud || custom_hud)) {
-        if (frame_buffer) flat_extent(c, fn, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
+        if (frame_buffer) flat_extent(c, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
         const uint32_t view_x = ld(c, dev + boot_fields().viewport), view_w = ld(c, dev + boot_fields().viewport + 8);
         const hud::Split split = d.split();
         if (frame_buffer && (view_x != 0 || view_w != target_w || split != hud::Split::None)) d.race_now = true;

@@ -80,11 +80,14 @@ public:
     // longest unused are let go at update() (the GPU has them), and read
     // again if a texture needs one afresh.
     void keep_at_most(size_t bytes) { kept_budget_ = bytes; }
+    // Those drawn let go now, whatever the budget: the system is short of memory.
+    void low_memory() { let_go(0); }
     // Until the worker has nothing left to do (tests).
     void wait_idle();
 
 private:
     void run();
+    void let_go(size_t budget);
 
     // Asked from any thread (configure, reload).
     std::mutex asked_m_;
