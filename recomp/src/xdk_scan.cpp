@@ -1,4 +1,5 @@
 #include "xdk_scan.hpp"
+#include "xbe.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -41,6 +42,8 @@ void on_message(xb_output_message, const char*) {}
 }  // namespace
 
 std::vector<XdkSymbolRow> scan_xdk_symbols(std::span<const uint8_t> xbe_file) {
+    // The database knows neither the alpha kits' format nor their libraries.
+    if (is_alpha_xbe(xbe_file)) return {};
     if (xbe_file.size() < 0x200 || !std::equal(xbe_file.begin(), xbe_file.begin() + 4, "XBEH")) throw std::runtime_error("not an XBE");
     std::vector<XdkSymbolRow> rows;
     g_rows = &rows;

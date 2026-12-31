@@ -34,6 +34,16 @@ inline constexpr SupportedBuild kRoadRage{
     {"always.rcf", "fe1.rcf", "fe2.rcf", "fe3.rcf", "ingame.rcf", "loading.rcf", "nis.rcf", "stechng.rcf"},
 };
 
+// The demo shown at E3 2001, half a year before the release: an alpha
+// development kit's executable (xbe.cpp, parse_alpha), called simpsons.xbe,
+// with loose files where the release has archives. Its certificate has no
+// title ID, so only the timestamp and the hash tell it.
+inline constexpr SupportedBuild kRoadRageE3{
+    "The Simpsons: Road Rage (E3 2001 demo)", "The Simpsons: Road Rage", "E3 2001", 0x00000000u, 989661404u,
+    "roadrage-e3", "875fdd3a918263bec480ed9cf8d6a677377b2acfce9b927077f0834767f9ac6b", false, {"art", "config", "sound"}, {},
+    {"ctrlxbox.ini", "traffic.cfg", "trip.cfg"},
+};
+
 inline constexpr SupportedBuild kCrashTagTeamRacing{
     "Crash Tag Team Racing (USA)", "Crash Tag Team Racing", "VU-065", 0x56550041u, 1124407854u,
     "crash-tag-team-racing", "5d3959120fbe079e12e0fdcb9afbaddcc9284af2a9102dd474bf6d6fa46c8578", false, {"art", "common", "sound"},
@@ -69,6 +79,7 @@ inline constexpr bool is_hit_and_run(const SupportedBuild& build) { return build
 
 inline constexpr std::array kGameBuilds{
     &kRoadRage,
+    &kRoadRageE3,
     // The title and region labels describe the copies used to establish the profiles.
     &kCrashTagTeamRacing,
     &kDarkSummit,

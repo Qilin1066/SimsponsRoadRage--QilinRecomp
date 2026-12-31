@@ -202,7 +202,7 @@ std::string format_of(const Xiso::ReadFn& read, uint64_t size) {
     if (starts("CISO")) return "a compressed disc image (CSO)" + std::string(convert);
     if (starts("CCIM")) return "a compressed disc image (CCI)" + std::string(convert);
     if (starts("MComprHD")) return "a compressed disc image (CHD)" + std::string(convert);
-    if (starts("XBEH")) return "an Xbox program, not a disc: choose the extracted disc's folder, the one that holds default.xbe";
+    if (starts("XBEH") || starts(std::string_view("XE\0\0", 4))) return "an Xbox program, not a disc: choose the extracted disc's folder, the one that holds default.xbe";
     if (starts("\xC2\x33\x9F\x3D", 0x1C)) return "a GameCube disc image: this needs the Xbox release's disc";
     if (starts("\x5D\x1C\x9E\xA3", 0x18)) return "a Wii disc image: this needs the Xbox release's disc";
     // An ISO 9660 volume: another console's or a PC's disc, or the video part
@@ -554,8 +554,10 @@ std::expected<XisoExtraction, std::string> extract_xiso(const Xiso& disc, const 
         output_root = output_root.native().starts_with(L"\\\\") ? fs::path(L"\\\\?\\UNC\\" + output_root.native().substr(2))
                                                               : fs::path(L"\\\\?\\" + output_root.native());
 #endif
-    // The root's default.xbe last (xiso.hpp).
-    std::ranges::stable_partition(entries, [](const Entry& e) { return !same_name(e.file->path, "default.xbe"); });
+    // The root's program last (xiso.hpp): default.xbe, or the E3 2001 demo's.
+    std::ranges::stable_partition(entries, [](const Entry& e) {
+        return !same_name(e.file->path, "default.xbe") && !same_name(e.file->path, "simpsons.xbe");
+    });
     // Before anything is written: names Windows can't make in that folder,
     // and the room the files need beyond what they replace.
     uint64_t needed = 0;

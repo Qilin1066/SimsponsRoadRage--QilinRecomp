@@ -1696,6 +1696,17 @@ inline double fprem(double a, double b, uint32_t& sw) {
     return sw |= ((q & 4u) ? 0x0100u : 0u) | ((q & 2u) ? 0x4000u : 0u) | ((q & 1u) ? 0x0200u : 0u), r;
 }
 
+// fprem1: the same with q rounded to the nearest, to the even one of two as near (IEEE 754's remainder).
+inline double fprem1(double a, double b, uint32_t& sw) {
+    const double r = fprem(a, b, sw);
+    const double left = hm::fabs(r), size = hm::fabs(b);
+    // (The difference is exact wherever it decides: `left` is half of `size` or more there.)
+    if (r != r || !(left > size - left || (left == size - left && (sw & 0x0200u)))) return r;
+    uint32_t q = (((sw & 0x0100u) ? 4u : 0u) | ((sw & 0x4000u) ? 2u : 0u) | ((sw & 0x0200u) ? 1u : 0u)) + 1;
+    sw = (sw & ~0x4300u) | ((q & 4u) ? 0x0100u : 0u) | ((q & 2u) ? 0x4000u : 0u) | ((q & 1u) ? 0x0200u : 0u);
+    return a < 0 ? r + size : r - size;
+}
+
 // SSE comparison masks use ordered relations for predicates 0-2 and
 // include unordered inputs in their negations, predicates 4-6.
 template <unsigned Predicate>

@@ -38,6 +38,11 @@ Identity answer(int code, std::string message) {
     return i;
 }
 
+// The E3 2001 demo is older than title IDs: its certificate has none, and the
+// one build of that kind known here is named by its product.
+std::string product_id(uint32_t title_id);
+std::string product_id(const SupportedBuild& build) { return build.title_id ? product_id(build.title_id) : std::string(build.product); }
+
 // "EA-019": the title ID as the box and the certificate show it.
 std::string product_id(uint32_t title_id) {
     const char a = char(title_id >> 24), b = char((title_id >> 16) & 0xFF);
@@ -161,7 +166,7 @@ Identity no_xbe(const fs::path& folder, const SupportedBuild* build, std::span<c
         size_t best = 0;
         int best_rank = 4;
         std::optional<Identity> best_found;
-        const std::string this_game = build ? product_id(build->title_id) : std::string();
+        const std::string this_game = build ? product_id(*build) : std::string();
         for (size_t k = 0; k < images.size() && best_rank > 0; ++k) {
             auto found = identify_image(images[k].second, build, releases);
             const int rank = !found ? 3 : found->code == 0 ? 0 : !this_game.empty() && found->id == this_game ? 1 : 2;
@@ -220,7 +225,7 @@ std::string buildable(uint32_t title_id) {
 std::string supported_releases(const SupportedBuild& build) {
     std::vector<std::string> names;
     for (const SupportedBuild* b : kGameBuilds) {
-        if (b->title_id != build.title_id) continue;
+        if (b->title_id != build.title_id || b->game != build.game) continue;
         std::string_view name = b->title;
         if (const size_t at = name.rfind('('); at != std::string_view::npos && name.ends_with(')')) name = name.substr(at + 1, name.size() - at - 2);
         names.emplace_back(name);
@@ -272,12 +277,14 @@ Identity identify_xbe(std::span<const uint8_t> bytes, std::string_view missing, 
     }
     const XbeCertificate& cert = xbe->cert;
     Identity i = answer(0, "");
-    i.id = product_id(cert.title_id);
+    // (A program with no title ID is the build of its date, or no game known here.)
+    const bool this_title = cert.title_id == build.title_id && (cert.title_id || xbe->timestamp == build.timestamp);
+    i.id = cert.title_id ? product_id(cert.title_id) : this_title ? product_id(build) : std::string("no title ID");
     i.version = std::to_string(cert.version);
     const std::string region = region_text(cert.region);
     const std::string name = cert.title_name.empty() ? "an Xbox game" : cert.title_name;
     i.title = cert.title_name.empty() ? std::string() : region.empty() ? cert.title_name : cert.title_name + " (" + region + ")";
-    if (cert.title_id != build.title_id) {
+    if (!this_title) {
         i.code = 3;
         i.ok = false;
         if (any_game) {
@@ -393,7 +400,7 @@ const SupportedBuild& detect_build(const std::vector<uint8_t>& bytes) {
         for (const SupportedBuild* candidate : kGameBuilds)
             if (candidate->title_id == xbe->cert.title_id && candidate->timestamp == xbe->timestamp) return *candidate;
         for (const SupportedBuild* candidate : kGameBuilds)
-            if (candidate->title_id == xbe->cert.title_id) return *candidate;
+            if (candidate->title_id && candidate->title_id == xbe->cert.title_id) return *candidate;
     }
     return kRoadRage;
 }
@@ -445,11 +452,11 @@ Identity identify(const fs::path& chosen, std::string_view want, bool allow_disc
     } else {
         // A file: default.xbe itself (its folder is the disc's), else the
         // disc image, or something that isn't an Xbox disc at all.
-        if (lower(utf8_path(input.filename())) != "default.xbe") {
+        if (!is_program_name(utf8_path(input.filename()))) {
             if (allow_disc_image) {
                 const auto disc = Xiso::open(utf8_path(input));
                 if (!disc) return answer(2, "Can't open this Xbox disc image: " + disc.error());
-                const auto* executable = disc->find("default.xbe");
+                const auto* executable = find_disc_program(*disc);
                 if (!executable || executable->directory) return answer(2, "This Xbox disc image has no default.xbe at its root.");
                 if (executable->size > kMaxExecutableBytes) return answer(2, "This disc's default.xbe exceeds 64 MB.");
                 const auto bytes = disc->read(*executable);
@@ -530,7 +537,7 @@ const SupportedBuild* match_extracted_disc(const fs::path& executable, KnownBuil
 const SupportedBuild* match_disc_image(const fs::path& path, KnownBuild known) {
     const auto disc = Xiso::open(utf8_path(path));
     if (!disc) return nullptr;
-    const auto* executable = disc->find("default.xbe");
+    const auto* executable = find_disc_program(*disc);
     if (!executable || executable->directory || !executable->size || executable->size > kMaxScannedXbe) return nullptr;
     const auto bytes = disc->read(*executable);
     if (!bytes) return nullptr;
@@ -568,7 +575,7 @@ std::expected<std::vector<DiscMatch>, std::string> scan_disc_library(const fs::p
             if (fs::is_directory(type)) {
                 subdirs.push_back(path);
             } else if (fs::is_regular_file(type)) {
-                if (lower(utf8_path(path.filename())) == "default.xbe") {
+                if (is_program_name(utf8_path(path.filename()))) {
                     has_executable = true;
                 } else {
                     const std::string ext = lower(utf8_path(path.extension()));

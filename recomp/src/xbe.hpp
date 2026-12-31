@@ -55,6 +55,10 @@ struct XbeCertificate {
     uint32_t version = 0;
 };
 
+// Whether a file begins as an alpha development kit's executable does ("XE",
+// where a retail or debug one has "XBEH").
+bool is_alpha_xbe(std::span<const uint8_t> file);
+
 class Xbe {
 public:
     // Errors (unreadable file, malformed header, ...) come back as a message.
@@ -62,7 +66,7 @@ public:
     static std::expected<Xbe, std::string> parse(std::span<const uint8_t> file);
 
     // Header fields
-    std::string kind;  // "retail" or "debug" (which XOR keys decoded the entry point)
+    std::string kind;  // "retail" or "debug" (which XOR keys decoded the entry point), or "alpha" (not encrypted)
     uint32_t base = 0, size_headers = 0, size_image = 0, timestamp = 0;
     uint32_t init_flags = 0, tls_addr = 0;
     uint32_t stack_commit = 0, heap_reserve = 0, heap_commit = 0;
@@ -92,6 +96,7 @@ public:
     std::string to_json() const;
 
 private:
+    static Xbe parse_alpha(std::span<const uint8_t> file);  // (throws what parse() catches)
     void index_code_sections();
 
     std::vector<uint8_t> image_;

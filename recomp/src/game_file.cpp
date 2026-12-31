@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <string_view>
 
 #include "path.hpp"
+#include "xbe.hpp"
 #include "xiso.hpp"
 
 namespace qilin {
@@ -32,25 +34,65 @@ bool is_disc_image(const std::string& path) {
     return Xiso::has_volume_descriptor(Xiso::first_part(existing_any_case(native_path(path))));
 }
 
-std::expected<fs::path, std::string> find_extracted_xbe(const fs::path& folder) {
+namespace {
+
+std::string lower_name(std::string_view text) {
+    std::string name(text);
+    std::ranges::transform(name, name.begin(), [](char ch) { return ch >= 'A' && ch <= 'Z' ? char(ch - 'A' + 'a') : ch; });
+    return name;
+}
+
+// The program of that name in `folder` (kProgramNames' spelling).
+std::expected<fs::path, std::string> find_program(const fs::path& folder, std::string_view wanted) {
     std::error_code ec;
     fs::path executable;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-        std::string name = utf8_path(it->path().filename());
-        std::ranges::transform(name, name.begin(), [](char ch) {
-            return ch >= 'A' && ch <= 'Z' ? char(ch - 'A' + 'a') : ch;
-        });
-        if (name != "default.xbe") continue;
+        if (lower_name(utf8_path(it->path().filename())) != wanted) continue;
 
         std::error_code status_error;
         const bool regular = it->is_regular_file(status_error);
         if (status_error && status_error != std::errc::no_such_file_or_directory)
             return std::unexpected("cannot inspect " + utf8_path(it->path()) + ": " + status_error.message());
         if (!regular) continue;
-        if (!executable.empty()) return std::unexpected(utf8_path(folder) + " holds multiple files named default.xbe");
+        if (!executable.empty()) return std::unexpected(utf8_path(folder) + " holds multiple files named " + std::string(wanted));
         executable = it->path();
     }
     if (ec) return std::unexpected("cannot list " + utf8_path(folder) + ": " + ec.message());
+    return executable;
+}
+
+// Whether a file opens as the early programs do.
+bool has_alpha_prefix(const fs::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    uint8_t magic[4] = {};
+    return f.read(reinterpret_cast<char*>(magic), sizeof magic) && is_alpha_xbe(magic);
+}
+
+}  // namespace
+
+bool is_program_name(std::string_view name) { return std::ranges::contains(kProgramNames, std::string_view(lower_name(name))); }
+
+const XisoFile* find_disc_program(const Xiso& disc) {
+    const XisoFile* first = disc.find(kProgramNames[0]);
+    if (first) return first;
+    for (const std::string_view name : std::span(kProgramNames).subspan(1)) {
+        const XisoFile* f = disc.find(name);
+        if (!f || f->directory || f->size < 4) continue;
+        XisoFile start = *f;
+        start.size = 4;
+        if (const auto magic = disc.read(start); magic && is_alpha_xbe(*magic)) return f;
+    }
+    return nullptr;
+}
+
+std::expected<fs::path, std::string> find_extracted_xbe(const fs::path& folder) {
+    auto executable = find_program(folder, kProgramNames[0]);
+    if (!executable || !executable->empty()) return executable;
+    for (const std::string_view name : std::span(kProgramNames).subspan(1)) {
+        auto other = find_program(folder, name);
+        if (!other) return other;
+        if (!other->empty() && has_alpha_prefix(*other)) return other;
+    }
     return executable;
 }
 
@@ -61,7 +103,7 @@ namespace {
 bool has_non_xbe_prefix(const fs::path& path) {
     std::ifstream f(path, std::ios::binary);
     char magic[4] = {};
-    return f.read(magic, 4) && std::string_view(magic, 4) != "XBEH";
+    return f.read(magic, 4) && std::string_view(magic, 4) != "XBEH" && std::string_view(magic, 4) != std::string_view("XE\0\0", 4);
 }
 
 }  // namespace
@@ -96,7 +138,7 @@ std::expected<std::vector<uint8_t>, std::string> load_game_executable(const std:
     if (!has_non_xbe_prefix(p)) return read_xbe_file(p);
     auto iso = Xiso::open(utf8_path(p));
     if (!iso) return std::unexpected(path + ": " + iso.error());
-    const XisoFile* f = iso->find("default.xbe");
+    const XisoFile* f = find_disc_program(*iso);
     if (!f) return std::unexpected(path + ": the disc has no default.xbe");
     if (f->directory) return std::unexpected(path + ": default.xbe is a directory");
     if (f->size == 0) return std::unexpected(path + ": empty default.xbe");

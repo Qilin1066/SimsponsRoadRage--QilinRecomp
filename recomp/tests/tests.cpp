@@ -27,6 +27,7 @@
 #include <sys/wait.h>
 #endif
 
+#include "alpha_kernel.hpp"
 #include "cfg.hpp"
 #include "decoder.hpp"
 #include "guest.hpp"
@@ -426,6 +427,70 @@ Xiso::ReadFn reader(const std::vector<uint8_t>& img, uint64_t partition = 0) {
     };
 }
 
+// An executable of the alpha development kits (xbe.cpp, parse_alpha): .text, .rdata
+// with two kernel thunks, .data and .XBLD, a page each.
+constexpr size_t kAlphaSections = 0x98, kAlphaDigests = kAlphaSections + 4 * 0x20, kAlphaImports = kAlphaDigests + 4 * 20,
+                 kAlphaNames = kAlphaImports + 2 * 16, kAlphaCert = kAlphaNames + 16;
+std::vector<uint8_t> make_alpha_xbe(uint32_t timestamp = kRoadRageE3.timestamp) {
+    std::vector<uint8_t> d(0x5000, 0);
+    const auto put16 = [&](size_t at, uint32_t v) { d[at] = uint8_t(v), d[at + 1] = uint8_t(v >> 8); };
+    std::memcpy(&d[0], "XE", 2);
+    put32(d, 0x04, 0x3F0000), put32(d, 0x08, 0x400000), put32(d, 0x0C, 1), put32(d, 0x10, 4), put32(d, 0x1C, timestamp);
+    put16(0x52, 4), put16(0x54, 4), put16(0x56, 2), put16(0x58, 16), put16(0x5A, 0x100);
+    put32(d, 0x64, 0x10);
+    const char* const names[] = {".text", ".rdata", ".data", ".XBLD"};
+    for (uint32_t k = 0; k < 4; ++k) {
+        const size_t at = kAlphaSections + k * 0x20;
+        std::memcpy(&d[at], names[k], std::strlen(names[k]));
+        put32(d, at + 8, 0x400000 + k * 0x1000), put32(d, at + 12, 0x1000), put32(d, at + 16, 0x10000);
+    }
+    const uint32_t alpha_ordinals[] = {186, 197};  // NtCreateFile (the release's 190), and one the release hasn't
+    for (uint32_t k = 0; k < 2; ++k) {
+        const size_t at = kAlphaImports + k * 16;
+        put32(d, at, 1), put32(d, at + 4, 0x1000 + 4 * k), put32(d, at + 8, alpha_ordinals[k]);
+        put32(d, 0x2000 + 4 * k, 0x80000000u | alpha_ordinals[k]);
+    }
+    std::memcpy(&d[kAlphaCert], "XC", 2);
+    d[kAlphaCert + 0x58] = 'R', d[kAlphaCert + 0x5A] = 'R';
+    d[0x1010] = 0xC3;
+    std::memcpy(&d[0x4000], "XAPILIB\0\1\0\0\0\xC1\x0D\0\0", 16);
+    return d;
+}
+
+void test_alpha_xbe() {
+    const auto good = make_alpha_xbe();
+    CHECK(is_alpha_xbe(good) && !is_alpha_xbe(make_xbe()) && !is_alpha_xbe({}));
+    const auto x = Xbe::parse(good);
+    CHECK(x && x->kind == "alpha" && x->base == 0x3F0000 && x->entry == 0x400010 && x->timestamp == kRoadRageE3.timestamp);
+    if (!x) return;
+    CHECK(x->sections.size() == 4 && x->sections[0].code && !x->sections[1].code && x->section_at(0x400010) == &x->sections[0]);
+    CHECK(x->cert.title_name == "RR" && x->cert.title_id == 0);
+    CHECK(x->libraries.size() == 1 && x->libraries[0].name == "XAPILIB" && x->libraries[0].build == 3521);
+    // The kernel's exports by the release's numbers, in the image too.
+    CHECK(x->kernel_imports == std::vector<uint32_t>({190, kAlphaExports + 197}));
+    CHECK(x->kthunk == 0x401000 && x->u32(0x401000) == (0x80000000u | 190u));
+    CHECK(release_ordinal(2) == 2 && release_ordinal(307) == 312 && release_ordinal(1) == kAlphaExports + 1);
+    for (size_t k = 1; k < std::size(kAlphaOrdinals); ++k)
+        CHECK(kAlphaOrdinals[k - 1].alpha < kAlphaOrdinals[k].alpha && kAlphaOrdinals[k - 1].release < kAlphaOrdinals[k].release);
+
+    // A damaged or hostile file is refused, whatever length or address lies.
+    const auto refused = [&](size_t at, uint32_t value) {
+        auto d = good;
+        put32(d, at, value);
+        return !Xbe::parse(d);
+    };
+    CHECK(refused(0x0C, 0) && refused(0x0C, 0xFFFFFFFFu) && refused(0x0C, 6));   // the headers' pages
+    CHECK(refused(0x10, 0) && refused(0x10, 0xFFFFFFFFu) && refused(0x10, 2));   // the image's
+    CHECK(refused(0x04, 0xFFFFF000u) && refused(0x08, 0xFFFFF000u) && refused(0x08, 0x3F0000));
+    CHECK(refused(0x64, 0xFFFFFFF0u) && refused(0x64, 0x1000));                  // the entry point
+    CHECK(refused(0x54, 0xFFFF0004u) && refused(0x54, 0x00020003u) && refused(0x58, 0xFFFF0010u));  // the tables' lengths
+    CHECK(refused(kAlphaSections + 8, 0x401000) && refused(kAlphaSections + 8, 0x3F0000));          // a section on another
+    CHECK(refused(kAlphaSections + 12, 0xFFFFFFFFu) && refused(kAlphaSections + 0x60 + 12, 0x2000));
+    CHECK(refused(kAlphaImports + 4, 0xFFFFFFFCu) && refused(kAlphaImports + 4, 0x1002) && refused(kAlphaImports + 20, 0x1008));
+    CHECK(refused(kAlphaImports + 8, 0) && refused(kAlphaImports + 8, 187) && refused(0x2000, 0));  // an import and its thunk
+    for (size_t n = 0; n < good.size(); n += 0x3F1) CHECK(!Xbe::parse(std::span(good).first(n)));
+}
+
 // What Road Rage's disc holds beside default.xbe, as game_builds.hpp has it.
 const std::vector<std::string> kDiscParts = [] {
     std::vector<std::string> parts;
@@ -553,6 +618,53 @@ void test_identify() {
     const auto usa_hash = sha256_hex(hit_and_run_usa);
     profile.alternate_sha256 = usa_hash;
     CHECK(id_xbe(hit_and_run_usa, "", profile).ok);
+
+    // Road Rage's E3 2001 demo, whose certificate has no title ID: told by its
+    // build date and then its hash, and another program without one isn't it.
+    {
+        const auto demo = make_alpha_xbe();
+        CHECK(find_game_build("roadrage-e3") == &kRoadRageE3 && find_game_hash(kRoadRageE3.sha256) == &kRoadRageE3);
+        CHECK(&detect_build(demo) == &kRoadRageE3 && &detect_build(make_alpha_xbe(1)) == &kRoadRage);
+        CHECK(id_xbe(demo, "", kRoadRageE3).code == 3);
+        profile = kRoadRageE3;
+        const auto demo_hash = sha256_hex(demo);
+        profile.sha256 = demo_hash;
+        i = id_xbe(demo, "", profile);
+        CHECK(i.code == 0 && i.ok && i.game == "roadrage-e3" && i.id == "E3 2001");
+        CHECK(id_xbe(demo, "config", profile).code == 2);
+        i = id_xbe(make_alpha_xbe(1), "", profile);
+        CHECK(i.code == 3 && !i.ok && i.id == "no title ID");
+        i = id_xbe(demo, "");
+        CHECK(i.code == 3 && !i.ok && !i.message.empty());
+
+        // Its program goes by another name, in a folder and in an image.
+        const fs::path folder = (fs::temp_directory_path() / "roadrage-e3-").concat(std::to_string(std::random_device{}()));
+        fs::create_directories(folder);
+        const auto write = [&](const char* name, const std::vector<uint8_t>& bytes) {
+            std::ofstream(folder / name, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        };
+        CHECK(is_program_name("Simpsons.XBE") && is_program_name("default.xbe") && !is_program_name("simpsons.exe"));
+        write("simpsons.xbe", right);  // (a retail program by that name isn't it)
+        CHECK(find_extracted_xbe(folder) == fs::path());
+        write("simpsons.xbe", demo);
+        CHECK(find_extracted_xbe(folder) == folder / "simpsons.xbe");
+        write("default.xbe", right);
+        CHECK(find_extracted_xbe(folder) == folder / "default.xbe");
+        write("default.xbe", demo);  // renamed, as other tools want it
+        CHECK(&detect_build(*load_game_executable(utf8_path(folder))) == &kRoadRageE3);
+        std::error_code gone;
+        fs::remove_all(folder, gone);
+
+        auto img = make_disc_with(demo, {"art"});
+        CHECK(find_disc_program(*Xiso::open(reader(img), img.size()))->path == "default.xbe");
+        put_dir(img, 0, 33, {{0, {"simpsons.xbe", 0, 0, 40, uint32_t(demo.size()), 0x20}}});
+        const auto disc = Xiso::open(reader(img), img.size());
+        const XisoFile* program = disc ? find_disc_program(*disc) : nullptr;
+        CHECK(program && program->path == "simpsons.xbe");
+        img[40 * 2048] = 'Z';
+        const auto other = Xiso::open(reader(img), img.size());
+        CHECK(other && !find_disc_program(*other));
+    }
 
     // Another game, named from its certificate.
     i = id_xbe(with(0x4D530053u, b.timestamp, 1), "");
@@ -2455,6 +2567,23 @@ int main(int argc, char** argv) {
         // The x87's NaNs, on every host: the indefinite, and an operand's own, quietened.
         CHECK(rt::dbits(rem(1.0, 0.0, &codes_)) == rt::kX87Indefinite && rt::dbits(rem(INFINITY, 3.0, &codes_)) == rt::kX87Indefinite);
         CHECK(rt::dbits(rem(1.0, rt::dfrom(0x7FF0000000000005ull), &codes_)) == 0x7FF8000000000005ull);
+
+        // fprem1: the quotient to the nearest, as IEEE 754's remainder has it.
+        auto rem1 = [](double a, double b, uint32_t* codes) {
+            uint32_t sw = 0xFFFFu;
+            const double r = rt::fprem1(a, b, sw);
+            *codes = sw & 0x4700u;
+            CHECK((sw | 0x4700u) == 0xFFFFu);
+            return r;
+        };
+        CHECK(rem1(7.0, 2.0, &codes_) == -1.0 && codes_ == 0x0100u);              // q = 4, the even one of two as near
+        CHECK(rem1(5.0, 2.0, &codes_) == 1.0 && codes_ == 0x4000u);               // q = 2, the same
+        CHECK(rem1(-5.5, 3.0, &codes_) == 0.5 && codes_ == 0x4000u);              // |q| = 2
+        CHECK(rem1(1.0, 3.0, &codes_) == 1.0 && codes_ == 0u);                    // q = 0
+        CHECK(rem1(7.75, 1.0, &codes_) == -0.25 && codes_ == 0u);                 // q = 8: its low three bits are 0
+        for (const double a : {1e300, -1e19, 9.3e18, 0.3, -2.5, 1e-310})
+            for (const double b : {6.283185307179586, 3.0, -0.7, 1e-308}) CHECK(rem1(a, b, &codes_) == std::remainder(a, b) && !(codes_ & 0x0400u));
+        CHECK(rt::dbits(rem1(INFINITY, 3.0, &codes_)) == rt::kX87Indefinite && rem1(6.0, INFINITY, &codes_) == 6.0);
     }
 
     // ---------------------------------------------------------------- JSON
@@ -2524,6 +2653,7 @@ int main(int argc, char** argv) {
     test_deep_folder();
     test_input_hardening();
     test_mmx();
+    test_alpha_xbe();
     test_identify();
 
     if (failures) {

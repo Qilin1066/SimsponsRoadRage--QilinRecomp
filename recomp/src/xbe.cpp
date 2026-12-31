@@ -1,4 +1,5 @@
 #include "xbe.hpp"
+#include "alpha_kernel.hpp"
 #include "game_file.hpp"
 
 #include <algorithm>
@@ -31,6 +32,11 @@ constexpr uint32_t kDebugThunkKey = 0xEFB1F152;
 // dirtydisk_bitmap are the sister game's and harmless here.
 constexpr std::array<std::string_view, 10> kNonCode = {".rdata",    ".data",     ".data1",           "sig",    "BINKDATA", "DOLBY",
                                                        "$$XTIMAGE", "$$XSIMAGE", "dirtydisk_bitmap", ".XTLID"};
+
+// Those of an alpha kit's executable ("XE", below): no flags tell its
+// sections apart either. "data" and INIT are tables of the static
+// initializers and of the libraries' thunks, .XPP and D3D_RW their variables.
+constexpr std::array<std::string_view, 8> kAlphaNonCode = {".rdata", ".data", ".XBLD", ".tls", ".XPP", "D3D_RW", "data", "INIT"};
 
 // Internal: parse failures unwind to Xbe::parse, which turns them into an
 // std::unexpected. Keeps the many bounds checks below to one line each.
@@ -99,7 +105,12 @@ std::expected<Xbe, std::string> Xbe::load(const std::string& path) {
     return parse(*data);
 }
 
+bool is_alpha_xbe(std::span<const uint8_t> file) {
+    return file.size() >= 4 && file[0] == 'X' && file[1] == 'E' && !file[2] && !file[3];
+}
+
 std::expected<Xbe, std::string> Xbe::parse(std::span<const uint8_t> d) try {
+    if (is_alpha_xbe(d)) return parse_alpha(d);
     Xbe x;
     Reader r{d};
     if (d.size() < 0x178 || std::memcmp(d.data(), "XBEH", 4) != 0) bad("not an XBE (bad magic)");
@@ -244,6 +255,126 @@ std::expected<Xbe, std::string> Xbe::parse(std::span<const uint8_t> d) try {
     return x;
 } catch (const ParseError& e) {
     return std::unexpected(e.what);
+}
+
+// The executable of the alpha development kits (XDK 3521, May 2001), read from
+// the one copy at hand (docs/xbe-analysis.md, "The E3 2001 demo"): magic
+// "XE", one page of headers, then the image as it lies in memory. The fixed
+// header is followed by tables whose lengths it holds, one after another:
+//   0x98  the sections, 0x20 bytes each: name[8], address, size, 0x10000,
+//         and the first, second and last page it touches
+//         a SHA-1 digest a section (of its size and bytes, as a retail one)
+//         the kernel imports, 16 bytes each: 1, the thunk's offset in the image, ordinal, 0
+//         the names: the program's and the kernel's
+//         the certificate ("XC": the title and its publisher; no title ID)
+//         and its signature
+// Nothing in it is encrypted, and a section holds all its bytes (no BSS).
+// A file is untrusted: every length and address is checked before it's used.
+Xbe Xbe::parse_alpha(std::span<const uint8_t> d) {
+    constexpr uint32_t kPage = 0x1000, kFixed = 0x98, kSectionBytes = 0x20, kDigestBytes = 20, kImportBytes = 16;
+    Xbe x;
+    const Reader r{d};
+    if (d.size() < kFixed) bad("headers are smaller than the fixed alpha XBE header");
+    x.kind = "alpha";
+    x.base = r.u32(0x04);
+    const uint32_t image_base = r.u32(0x08), header_pages = r.u32(0x0C), image_pages = r.u32(0x10);
+    x.timestamp = r.u32(0x1C);
+    x.init_flags = r.u32(0x2C);
+    x.stack_commit = r.u32(0x40);
+    x.heap_reserve = r.u32(0x44);
+    x.heap_commit = r.u32(0x48);
+    x.tls_addr = r.u32(0x4C);
+    const uint32_t num_sections = r.u16(0x52), num_digests = r.u16(0x54), num_imports = r.u16(0x56);
+    const uint32_t names_bytes = r.u16(0x58), cert_bytes = r.u16(0x5A);
+
+    constexpr uint32_t kMaxPages = 64u * 1024 * 1024 / kPage;
+    if (!header_pages || header_pages > kMaxPages || !image_pages || image_pages > kMaxPages) bad("implausible page counts");
+    x.size_headers = header_pages * kPage;
+    if (x.size_headers > d.size()) bad("header size exceeds file size");
+    if (x.base % kPage || image_base % kPage) bad("misaligned image base");
+    if (image_base < x.base || image_base - x.base < x.size_headers) bad("the image overlaps the headers");
+    const uint64_t end = uint64_t(image_base) + uint64_t(image_pages) * kPage;
+    if (end >= 0x100000000ull) bad("declared image wraps the address space");
+    if (end - x.base > 64u * 1024 * 1024) bad("declared image larger than 64 MB");
+    x.size_image = uint32_t(end - x.base);
+
+    if (num_sections == 0 || num_sections > 256) bad("implausible section count");
+    if (num_digests != num_sections) bad("the section digests don't match the sections");
+    const size_t imports_off = kFixed + size_t(num_sections) * kSectionBytes + size_t(num_digests) * kDigestBytes;
+    const size_t names_off = imports_off + size_t(num_imports) * kImportBytes;
+    const size_t cert_off = names_off + names_bytes;
+    if (cert_off + cert_bytes > x.size_headers) bad("the header's tables exceed the headers");
+
+    // An address in the image is at the same distance past the headers in the file.
+    const uint64_t in_file = d.size() - x.size_headers;
+    for (uint32_t i = 0; i < num_sections; ++i) {
+        const size_t o = kFixed + size_t(i) * kSectionBytes;
+        XbeSection s;
+        s.name.assign(d.begin() + o, std::find(d.begin() + o, d.begin() + o + 8, uint8_t(0)));
+        s.va = r.u32(o + 8);
+        s.vsize = s.rsize = r.u32(o + 12);
+        if (s.name.empty()) bad("empty section name");
+        if (s.va < image_base) bad("section " + s.name + " lies below the image base");
+        if (uint64_t(s.va) + s.vsize > end) bad("section " + s.name + " exceeds the declared image");
+        if (uint64_t(s.va - image_base) + s.rsize > in_file) bad("section " + s.name + " extends past end of file");
+        s.raw = x.size_headers + (s.va - image_base);
+        for (const auto& previous : x.sections)
+            if (s.vsize && previous.vsize && s.va < previous.end() && previous.va < s.end()) bad("overlapping virtual sections");
+        s.code = !std::ranges::contains(kAlphaNonCode, std::string_view(s.name));
+        // The format has no permissions (each record holds the same 0x10000):
+        // the constants are told by their section's name, as the linker's.
+        s.flags = 2u | (s.code ? 4u : 0u) | (s.code || s.name == ".rdata" ? 0u : 1u);
+        x.sections.push_back(std::move(s));
+    }
+
+    const uint32_t entry = r.u32(0x64);
+    if (entry >= end - image_base) bad("the entry point is outside the image");
+    x.entry = image_base + entry;
+    if (!std::ranges::any_of(x.sections, [&](const XbeSection& s) { return s.code && x.entry >= s.va && x.entry < s.file_end(); }))
+        bad("the entry point isn't in a code section");
+
+    // The certificate: its title is all of it that is filled in.
+    if (cert_bytes >= 0x58 + 80 && d[cert_off] == 'X' && d[cert_off + 1] == 'C') x.cert.title_name = utf16le_to_utf8(d.subspan(cert_off + 0x58, 80), 40);
+
+    x.image_.assign(x.size_image, 0);
+    std::memcpy(x.image_.data(), d.data(), x.size_headers);
+    for (const auto& s : x.sections) std::memcpy(x.image_.data() + (s.va - x.base), d.data() + s.raw, s.rsize);
+    x.index_code_sections();
+
+    // The libraries, in a section of their own.
+    for (const auto& s : x.sections) {
+        if (s.name != ".XBLD") continue;
+        for (uint32_t a = s.va; s.end() - a >= 16; a += 16) {
+            const auto* p = x.image_.data() + (a - x.base);
+            if (!p[0]) break;
+            XbeLibrary l;
+            l.name.assign(p, std::find(p, p + 8, uint8_t(0)));
+            const Reader words{std::span<const uint8_t>(p + 8, 8)};
+            l.major = words.u16(0), l.minor = words.u16(2), l.build = words.u16(4), l.qfe = words.u16(6);
+            x.libraries.push_back(std::move(l));
+        }
+    }
+
+    // The thunks: one table, which the import records walk in order.
+    if (!num_imports || num_imports > 400) bad("implausible kernel import count");
+    for (uint32_t i = 0; i < num_imports; ++i) {
+        const size_t o = imports_off + size_t(i) * kImportBytes;
+        const uint32_t offset = r.u32(o + 4), ordinal = r.u32(o + 8);
+        if (offset >= end - image_base) bad("kernel thunk outside the image");
+        const uint32_t va = image_base + offset;
+        if (!i) {
+            if (va % 4) bad("misaligned kernel thunk table");
+            x.kthunk = va;
+        }
+        if (va != x.kthunk + 4 * i) bad("the kernel imports aren't one table");
+        const XbeSection* section = x.section_at(va);
+        if (!section || section->file_end() - va < 4) bad("kernel thunk table exceeds its file-backed area");
+        if (!ordinal || ordinal >= kAlphaOrdinalLimit || x.u32(va) != (0x80000000u | ordinal)) bad("a kernel thunk doesn't match its import");
+        const uint32_t released = release_ordinal(ordinal);
+        x.kernel_imports.push_back(released);
+        for (uint32_t k = 0; k < 4; ++k) x.image_[va - x.base + k] = uint8_t((0x80000000u | released) >> (8 * k));
+    }
+    return x;
 }
 
 void Xbe::index_code_sections() {

@@ -2008,10 +2008,11 @@ bool FnEmitter::emit_x87(const Insn& i, uint8_t need) {
             }
             line("} else { fpsw = (fpsw & ~0x200u) | 0x400u; }");
             return true;
-        case ZYDIS_MNEMONIC_FPREM: {  // st0 = st0 rem st1, the quotient truncated; C0 C3 C1 = its low bits, C2 clear (done)
+        case ZYDIS_MNEMONIC_FPREM:  // st0 = st0 rem st1, the quotient truncated; C0 C3 C1 = its low bits, C2 clear (done)
+        case ZYDIS_MNEMONIC_FPREM1: {  // the quotient rounded to the nearest
             mark_fx(FPSW);
             const std::string a = stw(0), b = st(1);
-            line(std::format("{0} = rt::fprem({0}, {1}, fpsw);", a, b));
+            line(std::format("{0} = rt::{2}({0}, {1}, fpsw);", a, b, M == ZYDIS_MNEMONIC_FPREM ? "fprem" : "fprem1"));
             return true;
         }
         case ZYDIS_MNEMONIC_FPATAN: case ZYDIS_MNEMONIC_FYL2X: {
