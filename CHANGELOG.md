@@ -23,6 +23,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - The game no longer writes the graphics driver's compiled shaders in the middle of play, but while the settings menu is open, or when you quit; the window closes at once.
 - Texture packs: PNG textures load faster. Screenshots and dumped textures are smaller files.
 - A guide for when something goes wrong: docs/troubleshooting.md.
+- Windows: the game no longer freezes for good where a graphics driver has something to ask the window while the screen changes or the game closes (#8).
+- Where a graphics driver has no answer for a moment while the screen changes its mode, the game tries again for up to ten seconds. It ended (#8).
+- Windows: when the game froze and Windows closed it, the launcher says so. It gave a number, 0xCFFFFFFF (#8).
+- Crash reports and F9 captures leave out your account's name in Windows' short folder names too (`C:\Users\ALICES~1`), and on Linux where the home folder is a link, as on Bazzite (#9).
+- Started from Recomp Launcher for the first time, the game shows how to open its settings menu, as it does everywhere else.
+- Hit & Run (USA, Japan): the launcher's saves backup, "Take in saves" and "Open the saves folder", and Recomp Launcher's copy of the saves, are the game's own saves. They looked in a folder the game didn't use. Saves made before are copied to the new folder at the next start, and stay where they were too.
+- Hit & Run (USA, Japan): Fullscreen and Volume can be set in Recomp Launcher.
+- Android: the game's controls work again as soon as it is touched or played, where another app's floating panel keeps the focus. They stayed dead until the panel was closed.
+- Android: a change of the phone's text weight, language form or mobile network no longer ends the game.
+- Android and iPad: when the system runs short of memory, the game gives some back.
+- When the graphics device is lost, the log says what the driver knows of the reason.
+- Graphics chips that can't count the visible pixels of a glare draw it whole or not at all. The game ended at the first one.
+- On wide pictures, a picture placed in a way the game's widescreen doesn't know is drawn as the game made it. The game ended.
 
 ## [0.9.0] - 2026-12-27
 
