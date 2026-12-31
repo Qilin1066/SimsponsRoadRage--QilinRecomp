@@ -60,6 +60,9 @@ public:
             spelt.resize(written);
             add(spelt);
         }
+        // (A profile moved to another drive, a junction left in its place.)
+        std::error_code ec;
+        if (const auto real = std::filesystem::canonical(path, ec); !ec) add(real);
 #else
         const char* home = std::getenv("HOME");
         if (!home || home[0] != '/') return;
