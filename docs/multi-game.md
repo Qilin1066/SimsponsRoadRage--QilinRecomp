@@ -74,7 +74,7 @@ cmake --build build --config Release --target roadrage_e3
 roadrage_e3 "<the demo's folder>"
 ```
 
-It has Road Rage's settings menu without what does nothing in it: the holiday costumes, the game's language and frame rates above 60.
+What the demo leaves out itself (most starting places, modes, saving) is in [xbe-analysis.md](xbe-analysis.md#the-e3-2001-demo) too. It has Road Rage's settings menu without what does nothing in it: the holiday costumes, the game's language and frame rates above 60.
 
 ## Desktop player kits
 
@@ -96,6 +96,7 @@ The counts cover functions selected by each build's current profile. A call-targ
 | Crash Tag Team Racing | 19,971 of 19,971 | 79 |
 | Dark Summit | 11,661 of 11,661 | 75 |
 | Scarface: The World Is Yours | 24,288 of 24,288 | 63 |
+| The Simpsons: Road Rage, E3 2001 demo | 9,957 of 9,957 | 45 |
 | The Simpsons: Hit & Run (PAL) | 19,010 of 19,010 | 78 |
 | The Simpsons: Hit & Run (USA, Japan) | 18,970 of 18,970 | 78 |
 

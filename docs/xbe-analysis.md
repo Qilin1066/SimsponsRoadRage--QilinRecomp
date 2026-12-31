@@ -105,6 +105,14 @@ The build shown at E3 in May 2001, read from the owner's extracted disc: `simpso
 
 **Pure3D's cameras** are the release's to the field, so the wider picture shapes and the draw distance work in the same way (`aspect.cpp`).
 
+**Memory.** An alpha development kit has 128 MB, and the program's flags don't ask for the retail console's 64 MB (`0x00000001`, without the limit's bit). It needs them: 64 MB is full before a race has loaded. Its runner gives it 128 MB (`run.cpp`, the runner's profile).
+
+**Where it is.** The main loop's object (`0x5769F8`) keeps the game's state as a bit at `+0x24` (`0x576A1C`, set at `0x402780`), the same bits as the release's at `0x206944`: 1 as it starts, 4 the front end, 8 its results, `0x3F0` in a race. The front end's pages are painted with a soft blue frame around the 4:3 screen, so a wider picture shows them at 4:3 (`frame_demo_pages`, `d3d.cpp`).
+
+**What the demo leaves out itself.** From the title it goes straight to the driver and the starting place: Road Rage for one player is all its menus lead to (Sunday Drive is behind a cheat code). Two starting places, Evergreen Terrace and Moe's: its own message says that only these "are available for play in the E3 Demo". It saves nothing: XAPI's functions for saved games are linked, and no code of the game calls them, so the high scores last until it is closed.
+
+**Functions known only by a table.** The C runtime lies unaligned inside `.text`. Its start-up and exit lists (`0x586120` to `0x5878A0`) and the x87 maths' dispatch tables (`0x5725C0`, `0x575BD0`) are read as tables of functions (`kRuntimeTables`), and eight methods behind another function's switch tables are named one by one.
+
 ## Other releases
 A PAL release of Road Rage exists; only the USA disc has been read. `recomp/src/build.hpp` describes Road Rage's releases (`kBuilds`): the USA build is pinned (its SHA-256, and every address in `game.hpp` is its own), PAL is unchecked, known by the certificate's title ID and game region (4, the rest of the world) and, once recorded, the header's timestamp. Its title ID is assumed to be the USA's, `45410013`. A build is picked by its SHA-256 first, then by its certificate (`select_build`). The other games `game_builds.hpp` lists keep their own pinned facts.
 

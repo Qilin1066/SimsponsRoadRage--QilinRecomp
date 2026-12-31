@@ -46,6 +46,7 @@ Another release of Road Rage is recognised by its certificate (title ID and game
 | Game | Xbox build | Progress |
 |---|---|---|
 | The Simpsons: Road Rage | USA, EA-019 | Playable into a race |
+| The Simpsons: Road Rage, E3 2001 demo | alpha development kit's build | Played a round: took a passenger on board, time up, high scores |
 | Crash Tag Team Racing | USA dump, VU-065 | Entered the 3D park and moved Crash on foot |
 | Dark Summit | USA, TQ-004 | Reached First Cut campaign gameplay on Windows |
 | Scarface: The World Is Yours | USA/Europe dump, VU-063 | Reached the opening mansion firefight and moved Tony |
