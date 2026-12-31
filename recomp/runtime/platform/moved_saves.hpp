@@ -13,11 +13,12 @@ namespace qilin::platform {
 // Once, at the game's first start with a folder of its own (also where there
 // is nothing in `from`, whose saves made later are the other game's): the saves in
 // `from` copied to `to`, with their history of earlier versions and their
-// dates, and the player's settings if `to` has none. `from` is left as it is:
-// the other game may use it. A save in both keeps the newer of the two; an
-// older one in `to` goes to its folder saves-before, never lost.
+// dates, and the player's settings if `to` has none (or a frontend's few). `from`
+// is left as it is: the other game may use it. A save in both keeps the later of
+// the two: the one whose history has the other in it, else the newer by its
+// date; an older one in `to` goes to its folder saves-before, never lost.
 //
-// False if a save couldn't be copied: `to` is then as it was, and the game
+// False if a save, or the note that it was done, couldn't be written: `to` is then as it was, and the game
 // goes on with `from`. *said: what was done or why not, for the log.
 bool bring_saves(const std::filesystem::path& from, const std::filesystem::path& to, std::string* said);
 

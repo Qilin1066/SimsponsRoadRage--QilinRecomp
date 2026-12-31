@@ -224,6 +224,10 @@ void default_game(Settings& s);
 
 // roadrage.ini in `folder`: read it, or write the defaults there if it's missing.
 Settings load_settings(const std::filesystem::path& folder);
+// Whether a settings file is a frontend's (Recomp Launcher's), written before the game ever ran: a few lines, no more.
+bool frontend_settings(const std::string& text);
+// A settings file whole, with `over`'s lines in the place of its own; empty if it is damaged.
+std::string joined_settings(const std::string& text, const std::string& over);
 // Write it back (through a temporary file, so a failure leaves the old one);
 // false if it can't be written.
 bool save_settings(const std::filesystem::path& folder, const Settings& s);

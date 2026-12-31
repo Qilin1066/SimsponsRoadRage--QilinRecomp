@@ -1007,6 +1007,17 @@ bool damaged_text(const std::string& text) {
 std::string named(const std::filesystem::path& path) { return qilin::utf8_path(path.filename()); }
 }  // namespace
 
+bool frontend_settings(const std::string& text) {
+    const std::string plain = normalized_text(text);
+    return !damaged_text(text) && plain.find('#') == std::string::npos && plain.find("[controls]") == std::string::npos;
+}
+
+std::string joined_settings(const std::string& text, const std::string& over) {
+    if (damaged_text(text)) return {};
+    std::vector<std::string> warnings;
+    return settings_text(parse_settings(normalized_text(text) + "\n" + normalized_text(over), warnings));  // (the later of two lines holds)
+}
+
 Settings load_settings(const std::filesystem::path& folder) {
     const std::filesystem::path path = settings_file(folder);
     std::string text;
@@ -1065,7 +1076,7 @@ Settings load_settings(const std::filesystem::path& folder) {
     // file before the game ever ran: a few lines, no comments, not all the
     // sections. The first start all the same: its players were never told how
     // to open the settings menu. Written in full, so the next one isn't.
-    if (!damaged && !s.dropped_lines && text.find('#') == std::string::npos && normalized_text(text).find("[controls]") == std::string::npos) {
+    if (!damaged && !s.dropped_lines && frontend_settings(text)) {
         if (const std::string whole = settings_text(s); atomic_write(path, whole)) {
             seen(path, whole);
             s.first_start = true;

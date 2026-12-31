@@ -761,12 +761,66 @@ int main() {
         CHECK(text(to / title / "B" / "save") == "B shared, newer" && text(to / title / "B" / "meta") == "B meta");
         CHECK(text(to / "saves-before" / title / "B" / "save") == "B own, older");
         CHECK(text(to / title / "C" / "save") == "C own, newer" && text(to / title / "D" / "save") == "D own");
-        CHECK(text(to / "roadrage.ini").starts_with("[display]") && text(to / "textures" / "load" / "x.png") == "picture");
+        CHECK(text(to / "roadrage.ini") == "[display]\nfullscreen = on\n" && text(to / "textures" / "load" / "x.png") == "picture");
         for (const char* save : {"A", "B", "C"}) CHECK(text(from / title / save / "save").find("shared") != std::string::npos);  // left there
         write(from / title / "E" / "save", "the other game's, later", now);
         write(from / title / "A" / "save", "the other game's, later", now);
         CHECK(bring_saves(from, to, &said) && text(to / title / "E" / "save") == "(none)" && text(to / title / "A" / "save") == "A shared");
         std::error_code ec;
+        const fs::path done = to / "saves-brought.txt";
+        // Played with an older version since, in the other folder: with the note gone the newer are brought again, once.
+        fs::remove(done);
+        write(from / title / "A" / "save", "A, played on", now + std::chrono::hours(1));
+        CHECK(bring_saves(from, to, &said) && text(to / title / "A" / "save") == "A, played on" && text(to / "saves-before" / title / "A" / "save") == "A shared");
+        CHECK(text(to / title / "C" / "save") == "C own, newer");
+        const auto aside = [&] {
+            int n = 0;
+            for (const auto& e : fs::recursive_directory_iterator(to / "saves-before")) n += e.is_regular_file();
+            return n;
+        };
+        // Cut off just before the note, and between the two renames of a save: finished at the next start, nothing put aside twice.
+        const int before = aside();
+        fs::remove(done);
+        CHECK(bring_saves(from, to, &said) && aside() == before);
+        fs::remove(done);
+        fs::remove_all(to / title / "A");
+        write(to / "saves-coming" / "save", "half", now);
+        CHECK(bring_saves(from, to, &said) && text(to / title / "A" / "save") == "A, played on" && aside() == before && !fs::exists(to / "saves-coming"));
+        // The note can't be written: not done, and the game goes on where it was. (At the next start the other game's
+        // newer saves went over this one's own.)
+        fs::remove(done);
+        write(done / "in the way", "x", now);
+        write(from / title / "D" / "save", "D shared, newer", now + std::chrono::hours(2));
+        CHECK(!bring_saves(from, to, &said) && text(to / title / "D" / "save") == "D own");
+        fs::remove_all(done);
+        // The dates say nothing: a cloud's copy of an old state, dated the day it came, and a clock that was set back.
+        const fs::path cloud = base / "cloud", old = fs::path("save-history") / title;
+        write(from / old / "A" / "save" / "2.bin", "A of last month", hours(700));
+        write(cloud / title / "A" / "save", "A of last month", now + std::chrono::hours(9));
+        write(cloud / title / "B" / "save", "B later, by a clock set back", hours(90));
+        write(cloud / title / "B" / "meta", "B meta", hours(90));
+        write(cloud / old / "B" / "save" / "1.bin", "B shared, newer", hours(91));
+        write(cloud / title / "C" / "save", "C shared, older", now + std::chrono::hours(9));
+        write(from / old / "C" / "save" / "1.bin", "C before", hours(21));
+        CHECK(bring_saves(from, cloud, &said));
+        CHECK(text(cloud / title / "A" / "save") == "A, played on" && text(cloud / "saves-before" / title / "A" / "save") == "A of last month");
+        CHECK(text(cloud / title / "B" / "save") == "B later, by a clock set back");
+        CHECK(text(cloud / old / "C" / "save" / "1.bin") == "C before");  // the same save: its history comes along
+        // A frontend's few settings, written before the first start, hold over the player's own of all the others.
+        const fs::path asked = base / "asked";
+        write(from / "roadrage.ini", "# mine\n[display]\nfullscreen = on\n[sound]\nvolume = 70\n", now);
+        write(asked / "roadrage.ini", "[sound]\nvolume = 40\n", now);
+        write(asked / "textures" / "load-coming" / "x.png", "half", now);
+        CHECK(bring_saves(from, asked, &said) && text(asked / "textures" / "load" / "x.png") == "picture" && !fs::exists(asked / "textures" / "load-coming"));
+        const Settings joined = load_settings(asked);
+        CHECK(joined.fullscreen && joined.volume == 40 && !joined.first_start);
+        // The two are one folder by a link of the player's: nothing is copied over itself.
+        const fs::path linked = base / "linked";
+        fs::create_directory_symlink(from, linked, ec);
+        if (!ec) {
+            CHECK(bring_saves(from, linked, &said) && saves_brought(linked) && text(from / title / "A" / "save") == "A, played on");
+            CHECK(!fs::exists(from / "saves-before") && text(from / old / "A" / "save" / "2.bin") == "A of last month");
+        }
         fs::remove_all(base, ec);
     }
     if (failures) {

@@ -75,6 +75,7 @@ Tick **Original** in the settings menu (F1). If the fault goes, one of the displ
 ## Saves
 
 - A box or notice says that a save couldn't be written: the drive is full, the folder can't be written to, or another program holds the file. The message names the reason. The save is kept in memory and tried again while the game runs, so put it right before you end the game.
+- Hit & Run (USA, Japan), after playing with version 0.9.0 or older again: those saves are in the old folder, `hit-and-run`. Delete `saves-brought.txt` in the `hit-and-run-usa` folder beside it, and start the game: the newer saves are copied over, and those they replace are kept in `saves-before`.
 
 ## Reporting a problem
 

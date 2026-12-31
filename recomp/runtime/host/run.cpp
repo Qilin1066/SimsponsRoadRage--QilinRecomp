@@ -229,7 +229,7 @@ std::filesystem::path folder_with_saves(const std::filesystem::path& own) {
         const std::filesystem::path shared = own.parent_path() / native_path(kHitAndRun.key);
         std::error_code ec;
         std::string said;
-        if (!std::filesystem::is_directory(shared / "partition1", ec)) {
+        if (std::filesystem::status(shared / "partition1", ec).type() == std::filesystem::file_type::not_found) {
             platform::bring_saves(shared, own, &said);  // (noted: the PAL game's own, made later, aren't this one's)
             return own;
         }
