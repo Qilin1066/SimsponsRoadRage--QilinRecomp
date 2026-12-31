@@ -488,6 +488,9 @@ target_link_libraries(qilin_menu_preview PRIVATE qilin_ui qilin_warnings)
 # in a hidden window, drawn and presented as a shown one, so a test run never
 # puts a window on the desktop or takes the focus.
 add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-data --frames 30 --open-menu --hidden)
+# The window's surface replaced, and the new one lost again at once, twice: the next is asked for, and the run goes on.
+add_test(NAME qilin_menu_preview_surfaces COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-surfaces --frames 30 --open-menu --hidden)
+set_tests_properties(qilin_menu_preview_surfaces PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_LOSE_SURFACES=2)
 # A list opened with the keyboard: the menu's drawing grows while frames are on
 # their way, which once lost the device.
 add_test(NAME qilin_menu_preview_list COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-list --frames 60 --open-menu --hidden

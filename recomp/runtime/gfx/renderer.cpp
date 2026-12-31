@@ -1420,6 +1420,14 @@ std::string lost_reason() {
     const VulkanRenderer* now = g_running.load();
     return now ? now->lost_reason() : std::string();
 }
+// QILIN_LOSE_SURFACES=N (the tests): the window gets a new surface once a picture was shown, and N are lost at once.
+int& surfaces_to_lose() {
+    static int left = [] {
+        const char* const e = std::getenv("QILIN_LOSE_SURFACES");
+        return e ? std::atoi(e) : 0;
+    }();
+    return left;
+}
 // QILIN_LOSE_DEVICE=N[,N...]: a lost device pretended at the game's Nth present
 // (its Swap), counted over the whole run. The open menu's pictures aren't
 // (present_again).
@@ -2886,7 +2894,7 @@ std::string VulkanRenderer::lost_reason() const {
     std::string text = " [" + device_name_ + ", " + std::to_string(config_.width * config_.scale_x) + "x" + std::to_string(config_.height * config_.scale_y);
     VkDeviceFaultCountsEXT counts{VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
     // (Only of a device lost in truth, says the validation; the tests pretend.)
-    const bool ask = device_fault_ && device_ && (!config_.validation || device_lost());
+    const bool ask = device_fault_ && device_ && vkGetDeviceFaultInfoEXT && (!config_.validation || device_lost());
     if (!ask || vkGetDeviceFaultInfoEXT(device_, &counts, nullptr) != VK_SUCCESS) return text + "]";
     counts.addressInfoCount = std::min(counts.addressInfoCount, 4u), counts.vendorInfoCount = std::min(counts.vendorInfoCount, 4u);
     counts.vendorBinarySize = 0;
@@ -3035,9 +3043,15 @@ bool VulkanRenderer::recreate_surface() {
     const auto now = std::chrono::steady_clock::now();
     if (now - surface_asked_ > std::chrono::seconds(1)) surface_gone_since_ = now;
     surface_asked_ = now;
-    if (!surface_ && now - surface_gone_since_ < std::chrono::seconds(10)) return false;
     VkBool32 presents = VK_FALSE;
-    if (surface_) vkGetPhysicalDeviceSurfaceSupportKHR(gpu_, queue_family_, surface_, &presents);
+    if (surface_ && (surfaces_to_lose() > 0 ? (--surfaces_to_lose(), VK_ERROR_SURFACE_LOST_KHR)
+                                            : vkGetPhysicalDeviceSurfaceSupportKHR(gpu_, queue_family_, surface_, &presents)) == VK_ERROR_SURFACE_LOST_KHR) {
+        // Gone again already (an app left as it comes back): another is asked for at the next picture. (It ended the game.)
+        qilin::log_error("qilin: Vulkan: the window's new surface was lost at once\n");
+        vkDestroySurfaceKHR(instance_, surface_, nullptr);
+        surface_ = VK_NULL_HANDLE;
+    }
+    if (!surface_ && now - surface_gone_since_ < std::chrono::seconds(10)) return false;
     if (!surface_ || !presents) {
         std::fflush(stdout);
         qilin::log_error("qilin: Vulkan: the window's surface was lost and can't be made again on %s%s%s\n", device_name_.c_str(),
@@ -3485,6 +3499,7 @@ void VulkanRenderer::show(Target& frame) {
     uint32_t w = 0, h = 0;
     if (config_.surface.size) config_.surface.size(&w, &h);
     if (w == 0 || h == 0) return show_watch_.idle(), submit();  // minimised: nothing to show
+    if (static bool told = false; surfaces_to_lose() > 0 && swapchain_ && !std::exchange(told, true)) surface_replaced();
     if (g_surface_replaced.exchange(false) && surface_) surface_lost_ = swap_stale_ = true;
     const bool resized = w != swap_asked_.width || h != swap_asked_.height;
     if (resized) suboptimal_remakes_ = 0;  // a new size: a new count

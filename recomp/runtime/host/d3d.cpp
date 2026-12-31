@@ -2617,6 +2617,7 @@ void app_away(bool away) {
     static bool gone = false, clocks = false;
     static host::clock::Clock::time_point since;
     if (away == std::exchange(gone, away)) return;
+    if (!away) gfx::surface_replaced();  // (GameActivity says so of every new one; asked of the old one it would show nothing)
     if (d.config.input) d.config.input->pause_rumble(away);
     if (away) {
         if (d.menu) d.menu->keep();
