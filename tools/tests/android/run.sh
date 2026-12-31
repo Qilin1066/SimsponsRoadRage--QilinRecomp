@@ -33,6 +33,7 @@ case $(uname -s) in MINGW*|MSYS*) separator=';' ;; *) separator=: ;; esac
 run() { "${JAVA_HOME:+$JAVA_HOME/bin/}java" -Dfile.encoding=UTF-8 ${KIT_LINK_OPTIONS:-} -cp "$work/classes$separator$android" "$package.$@"; }
 run GameTest "$root"
 run LostSourceTest
+run TroubleTest "$work/failure.log"
 run PlayFocusTest
 run SaveBackupTest "$work/saves"
 run DiscImageTest "$work/images"

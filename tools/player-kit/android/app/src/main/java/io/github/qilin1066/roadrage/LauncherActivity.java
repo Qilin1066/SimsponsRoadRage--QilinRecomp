@@ -308,7 +308,8 @@ public final class LauncherActivity extends Activity {
         stopping = false;
         WorkService.end();
         if (failed != null) android.util.Log.w("QilinLauncher", failure, failed);
-        String[] text = failed == null || stopped ? null : new String[] { failure, reason(failed) };
+        if (failed != null && !stopped) Trouble.note(Device.of(app).log(), failure, failed);
+        String[] text = failed == null || stopped ? null : new String[] { failure, Trouble.reason(failed) };
         if (failed == null && !stopped && done != null) outcome = done;
         if (stoppable && !shown && !stopped)
             WorkService.done(app, text != null ? text[0] : app.getString(R.string.app_name), text != null ? text[1] : done);
@@ -461,17 +462,6 @@ public final class LauncherActivity extends Activity {
         // (A copy or build that ends after the player has left the app: a dialog on the closed window ended the app.)
         if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this).setTitle(Say.it(this, title)).setMessage(Say.it(this, text)).setPositiveButton("OK", null).show();
-    }
-    // What went wrong, for the player: a full device said as that.
-    private static String reason(Exception e) {
-        for (Throwable t = e; t != null; t = t.getCause()) {
-            String text = String.valueOf(t.getMessage());
-            if (text.contains("ENOSPC") || text.contains("No space left") || text.contains("EDQUOT") || text.contains("quota exceeded"))
-                return "There isn't enough free space on this device. Free some, then try again.";
-        }
-        if (LostSource.is(e)) return LostSource.TEXT;
-        String text = e.getMessage();
-        return text == null || text.isEmpty() ? e.toString() : text;
     }
     private List<File> gameLogs() {
         List<File> logs = new ArrayList<>();
