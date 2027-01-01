@@ -1,13 +1,16 @@
 // A texture pack's DDS picture as RGBA8 (bytes R, G, B, A): DXT1, DXT3 and
-// DXT5 blocks (BC1 to BC3, by either header) and 32-bit pixels by their masks.
+// DXT5 blocks (BC1 to BC3, by either header), BC7's and 32-bit pixels by their masks.
 // The largest level only: the levels below are made as a PNG's are.
 #pragma once
+
+#include "../gfx/bc7.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <vector>
@@ -26,7 +29,7 @@ inline bool dds_pixels(std::span<const uint8_t> file, uint32_t& width, uint32_t&
     if (!w || !h || w > 16384 || h > 16384)
         return error = "the picture is " + std::to_string(w) + "x" + std::to_string(h) + " (each side must be 1 to 16384 pixels)", false;
     size_t at = 128;
-    int blocks = 0;  // BC1, 2, 3; 0: pixels
+    int blocks = 0;  // BC1, 2, 3, 7; 0: pixels
     std::array<uint32_t, 4> masks = {u32(92), u32(96), u32(100), (u32(80) & 1) ? u32(104) : 0};
     if (u32(80) & 4) {  // a four-character code
         const uint32_t kind = u32(84);
@@ -41,10 +44,11 @@ inline bool dds_pixels(std::span<const uint8_t> file, uint32_t& width, uint32_t&
                 case 71: case 72: blocks = 1; break;
                 case 74: case 75: blocks = 2; break;
                 case 77: case 78: blocks = 3; break;
-                default: return error = "its format (DXGI " + std::to_string(u32(128)) + ") can't be read: save it as DXT1, DXT5 (BC1, BC3) or a PNG", false;
+                case 98: case 99: blocks = 7; break;
+                default: return error = "its format (DXGI " + std::to_string(u32(128)) + ") can't be read: save it as DXT1, DXT5, BC7 or a PNG", false;
             }
         } else {
-            return error = "its format can't be read: save it as DXT1, DXT5 (BC1, BC3) or a PNG", false;
+            return error = "its format can't be read: save it as DXT1, DXT5, BC7 or a PNG", false;
         }
     } else if (u32(88) != 32) {
         return error = "its pixels have " + std::to_string(u32(88)) + " bits: save it with 32, or as DXT1 or DXT5", false;
@@ -64,6 +68,14 @@ inline bool dds_pixels(std::span<const uint8_t> file, uint32_t& width, uint32_t&
                 if (masks[size_t(i)]) out |= ((v & masks[size_t(i)]) >> std::countr_zero(masks[size_t(i)])) << (8 * i);
             rgba[k] = out;
         }
+    } else if (blocks == 7) {
+        for (size_t by = 0; by < down; ++by)
+            for (size_t bx = 0; bx < across; ++bx, at += 16) {
+                uint8_t px[16][4];
+                gfx::bc7::decode(&file[at], px);
+                for (size_t y = 0; y < 4 && by * 4 + y < h; ++y)
+                    for (size_t x = 0; x < 4 && bx * 4 + x < w; ++x) std::memcpy(&rgba[(by * 4 + y) * w + bx * 4 + x], px[y * 4 + x], 4);
+            }
     } else {
         for (size_t by = 0; by < down; ++by)
             for (size_t bx = 0; bx < across; ++bx, at += blocks == 1 ? 8 : 16) {
