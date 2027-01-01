@@ -58,6 +58,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - A message the game writes for the console's debugger goes into the log. It ended the game.
 - When one of the game's own checks fails, the message names the check and what the game said of it.
 - The first press of Enter, or of a controller's A, does what the menu's highlighted button says, in its questions too, and a key held since the game answers nothing. It did nothing where a mouse or the program itself had opened the question. The same goes for the launcher.
+- Launcher 48: moving the files folder, or unpacked discs, to another place no longer loses the rest of a file the drive couldn't read to its end. Such a file stays where it is, and the launcher names it.
 
 ## [0.9.0] - 2026-12-27
 
