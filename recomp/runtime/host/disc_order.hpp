@@ -66,6 +66,7 @@ public:
         const std::lock_guard hold(lock_);
         if (list_.empty() || seen_.size() >= kMost) return;
         std::string n = name(file, disc);
+        if (n.empty() || n.starts_with("..")) return;  // (a mod's file in the place of the disc's)
         if (seen_.insert(n).second) opened_.push_back(std::move(n));
     }
     // This run's files first, then those of earlier runs it didn't come to.

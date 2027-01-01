@@ -240,7 +240,12 @@ float hit_and_run_shape_widened(float aspect);
 // After Road Rage's look-up of today's holiday costume (game_hooks.cpp): the
 // settings' choice in its result's place.
 void holiday_costume_found(rt::Context& c);
+// Road Rage's cheats, hidden car and films as the settings have them, put
+// where the game keeps them; each time it asks the time (game_hooks.cpp).
+void road_rage_extras(rt::Context& c);
 bool is_road_rage_distance_hook(uint32_t address);
+// How wide a race's cameras see, in percent of the game's own; whether that is a change (then rewiden_cameras).
+bool set_field_of_view(uint32_t percent);
 void road_rage_distance_begin(rt::Context& c);
 void road_rage_distance_end(rt::Context& c);
 void hit_and_run_view_begin(rt::Context& c);
@@ -368,6 +373,7 @@ struct IoConfig {
     std::filesystem::path disc, data;
     bool warm_disc = false;  // read the disc's files through once in the background, so the system has them in memory
     uint64_t warm_limit = UINT64_MAX;  // at most so many bytes of them
+    std::filesystem::path mods = {};   // the folder of the mods (platform/mods.hpp); empty: none
 };
 void register_kernel_io(const IoConfig& cfg);
 // Nanoseconds the calling guest thread has spent reading the game's files since

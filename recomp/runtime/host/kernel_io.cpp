@@ -42,6 +42,8 @@
 #include <vector>
 
 #include "disc_order.hpp"
+#include "mods.hpp"
+#include "rcf_archive.hpp"
 #include "earlier_saves.hpp"
 #include "host.hpp"
 #include "file_io.hpp"
@@ -293,6 +295,12 @@ fs::path child(const fs::path& dir, const std::string& name) {
     return p;
 }
 
+// The disc names resolve found, and their files.
+std::map<std::string, fs::path>& known_disc_names() {
+    static std::map<std::string, fs::path> names;
+    return names;
+}
+
 struct Resolved {
     const Device* device = nullptr;
     fs::path host;          // empty for the device itself
@@ -316,6 +324,12 @@ void note_missing(const Resolved& r) {
 std::map<std::string, std::string>& disc_fallbacks() {
     static std::map<std::string, std::string> f;
     return f;
+}
+
+// The files that stand in for the disc's (platform/mods.hpp), read as the run begins.
+platform::ModFiles& mod_files() {
+    static platform::ModFiles m;
+    return m;
 }
 
 // A path component the host could read as something other than one name
@@ -388,7 +402,7 @@ std::optional<Resolved> resolve(std::string name, const std::string& root, uint3
         // a call to the system for every folder on the way (off Windows a
         // name in other capitals reads the whole folder, hundreds of files).
         static std::mutex names_mu;
-        static std::map<std::string, fs::path> disc_names;  // the device's root and the name, in lower case
+        auto& disc_names = known_disc_names();  // the device's root and the name, in lower case
         const std::string key = d.writable ? std::string() : lower(qilin::utf8_path(d.root)) + '|' + low;
         if (!d.writable) {
             const std::lock_guard lock(names_mu);
@@ -420,6 +434,8 @@ std::optional<Resolved> resolve(std::string name, const std::string& root, uint3
         if (!d.writable && !fs::exists(p, ec))
             if (const auto it = disc_fallbacks().find(lower(qilin::utf8_path(p.filename()))); it != disc_fallbacks().end())
                 p = child(p.parent_path(), it->second);
+        if (!d.writable)
+            if (const auto* mod = mod_files().find(DiscOrder::name(p, d.root)); mod && fs::exists(mod->path, ec)) p = mod->path;
         r.host = p;
         if (!d.writable && fs::exists(p, ec)) {
             const std::lock_guard lock(names_mu);
@@ -2554,6 +2570,70 @@ void finish_file_work_within(std::chrono::milliseconds limit) {
     while (!platform::file_writes().looks_idle() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
 }
 
+namespace {
+// The mods' files, and the archives with files of theirs inside, made once and
+// kept in the data folder's mods-built until the mods change.
+void open_mods(const IoConfig& cfg) {
+    mod_files().open(cfg.mods);
+    if (mod_files().all().empty()) return;
+    const auto on_disc = [&](const std::string& name) {
+        fs::path p = cfg.disc;
+        for (const fs::path& part : native_path(name)) p = child(p, qilin::utf8_path(part));
+        return p;
+    };
+    struct Archive {
+        std::vector<std::pair<std::string, fs::path>> files;
+        std::set<std::string> mods;
+        uint64_t stamp = 0xCBF29CE484222325ull;
+    };
+    std::map<std::string, Archive> archives;
+    std::map<std::string, std::pair<size_t, std::string>> said;  // a mod's files, and those the disc has none of
+    std::error_code ec;
+    const auto of_file = [&](uint64_t& s, const fs::path& p) {
+        const std::string text = strf("%s|%llu|%lld;", qilin::utf8_path(p).c_str(), (unsigned long long)fs::file_size(p, ec),
+                                      (long long)fs::last_write_time(p, ec).time_since_epoch().count());
+        for (const char ch : text) s = (s ^ uint8_t(ch)) * 0x100000001B3ull;
+    };
+    for (const auto& [name, file] : mod_files().all()) {
+        auto& [count, strange] = said[file.mod];
+        ++count;
+        if (const size_t inside = name.find(".rcf/"); inside != std::string::npos) {
+            Archive& a = archives[name.substr(0, inside + 4)];
+            a.files.emplace_back(name.substr(inside + 5), file.path), a.mods.insert(file.mod);
+            of_file(a.stamp, file.path);
+        } else if (!fs::exists(on_disc(name), ec)) {
+            strange += (strange.empty() ? "" : ", ") + name;
+        }
+    }
+    for (const auto& [mod, what] : said)
+        qilin::log_out("qilin_run: mod \"%s\": %zu files in place of the disc's%s%s\n", mod.c_str(), what.first, what.second.empty() ? "" : "; the disc has no ",
+                       what.second.c_str());
+    const fs::path built = cfg.mods.parent_path() / "mods-built";
+    std::set<fs::path> wanted;
+    for (auto& [name, a] : archives) {
+        const auto* whole = mod_files().find(name);
+        const fs::path from = whole ? whole->path : on_disc(name);
+        of_file(a.stamp, from);
+        const fs::path out = built / (strf("%016llx-", (unsigned long long)a.stamp) + qilin::utf8_path(native_path(name).filename()));
+        std::string strange, why;
+        bool made = fs::exists(out, ec);
+        if (!made) made = rcf::merge(from, a.files, out, strange, why);
+        if (!strange.empty()) qilin::log_out("qilin_run: mods: %s has no %s\n", name.c_str(), strange.c_str());
+        if (!made) {
+            qilin::log_error("qilin: mods: %s stays as it is: %s\n", name.c_str(), why.c_str());
+            continue;
+        }
+        wanted.insert(out.filename());
+        mod_files().put(name, {out, *a.mods.begin()});
+    }
+    // Those of mods changed or taken away since.
+    std::vector<fs::path> old;
+    for (fs::directory_iterator it(built, ec), end; !ec && it != end; it.increment(ec))
+        if (!wanted.contains(it->path().filename())) old.push_back(it->path());
+    for (const fs::path& p : old) fs::remove(p, ec);
+}
+}  // namespace
+
 void register_kernel_io(const IoConfig& cfg) {
     // (Kept only where the disc is read ahead: a test's run says nothing of a player's.)
     const fs::path order = cfg.warm_disc ? cfg.data / "disc-order.txt" : fs::path();
@@ -2565,6 +2645,8 @@ void register_kernel_io(const IoConfig& cfg) {
     save_notes().new_run();
     links().clear();
     handles().clear();
+    known_disc_names().clear();
+    open_mods(cfg);
     recover_cut_saves(cfg.data);
     put_earlier_save_back(cfg.data);
     devices().push_back({"\\device\\cdrom0", cfg.disc, false, -1, {}});

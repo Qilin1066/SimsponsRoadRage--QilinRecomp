@@ -902,7 +902,8 @@ int main(int argc, char** argv) {
     // a headless run (a test, virtual time) reads only what the game does.
     // No more of them than a third of the computer's memory.
     const int memory_mb = SDL_GetSystemRAM();
-    host::register_kernel_io({disc, data, !headless || std::getenv("QILIN_WARM_DISC"), memory_mb > 0 ? uint64_t(memory_mb) * (1u << 20) / 3 : UINT64_MAX});
+    host::register_kernel_io({disc, data, !headless || std::getenv("QILIN_WARM_DISC"), memory_mb > 0 ? uint64_t(memory_mb) * (1u << 20) / 3 : UINT64_MAX,
+                              shader_disk ? std::filesystem::path() : player_data / "mods"});
     qilin::log_out("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
     host::catch_quit_requests(!headless);
     if (!headless) host::watch_session_end();
