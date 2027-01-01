@@ -186,6 +186,7 @@ struct DirectSound {
     bool capture_started = false;
     uint8_t* mem = nullptr;  // guest RAM, for the mixer thread
     size_t mem_size = 0;
+    bool over = false;       // stopped for good (stop): `mem` may be gone, and nothing is mixed any more
     audio::Bins bins;
     std::unique_ptr<audio::I3dl2Reverb> reverb;
     audio::I3dl2Params i3dl2_listener;
@@ -213,9 +214,30 @@ struct DirectSound {
             wake.notify_all();
             mixer.join();
         }
+        const std::lock_guard lock(m);  // (a guest thread may be in a call)
+        over = true;
         if (wav && !wav->close()) qilin::log_error("qilin: %s: %s\n", dump_path.c_str(), wav->error().c_str());
         wav.reset();
         out = nullptr;
+    }
+    // After a stop, for another run in this process (register_dsound): the
+    // device, its buffers and the guest memory they play from were the last
+    // one's. Kept, they were mixed on from memory that had been freed.
+    void forget() {
+        if (!over) return;
+        object = refs = apu = 0;
+        buffers.clear();
+        spare_objects.clear();
+        spare_3d.clear();
+        object_pages.clear();
+        spatial_pages.clear();
+        spare_memory.clear();
+        mem = nullptr, mem_size = 0;
+        reverb.reset();
+        pending_i3dl2_listener.reset();
+        i3dl2_listener = {};
+        capture_started = false;
+        quit = over = false;
     }
     ~DirectSound() { stop(); }
 };
@@ -413,7 +435,7 @@ void mix_block(DirectSound& d, uint32_t n) {
 // the cost of 32 frames for every voice, on the game's own thread.
 void catch_up() {
     DirectSound& d = ds();
-    if (!d.object) return;
+    if (!d.object || d.over) return;
     uint64_t target = audio_now() & ~uint64_t(31);
     // The PC slept: the sound goes on from where it was. Mixing the hours it
     // was away held the lock, and with it the game, for minutes.
@@ -938,7 +960,7 @@ void direct_sound_create(rt::Context& c) {
         d.mem = c.mem, d.mem_size = c.mem_size;
         // With virtual time the mix is brought up to the clock only from the
         // game's own threads (pump_audio, the calls).
-        if (!host::clock::is_virtual() && !d.mixer.joinable()) {
+        if (!host::clock::is_virtual() && !d.over && !d.mixer.joinable()) {
             d.quit = false;
             d.mixer = needed_thread(mixer_thread);
         }
@@ -1742,8 +1764,12 @@ void pump_audio(rt::Context&) {
 void shutdown_dsound() { ds().stop(); }
 
 static void init_dsound(const std::string& dump_wav, platform::AudioOut* out) {
-    ds().dump_path = dump_wav;
-    ds().out = out;
+    {
+        Lock lock_(ds().m);
+        ds().forget();
+        ds().dump_path = dump_wav;
+        ds().out = out;
+    }
     add_idle_hook(pump_audio);
 }
 

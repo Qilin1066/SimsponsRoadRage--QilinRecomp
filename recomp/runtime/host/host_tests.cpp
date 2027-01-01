@@ -2214,6 +2214,46 @@ int main(int argc, char** argv) {
         std::filesystem::remove(wav_path);
     }
 
+    // Another run in the same process has a device of its own, which plays from
+    // its own guest's memory: it went on with the last one's, freed by then,
+    // and would fall wherever the new guest's isn't given the same place.
+    {
+        Guest last, guest;  // (both there, so at two places)
+        for (Guest* g : {&last, &guest}) {
+            g->ram = std::make_unique<uint8_t[]>(16 * 1024 * 1024);
+            g->c.mem = g->ram.get(); g->c.mem_size = 16 * 1024 * 1024;
+        }
+        const auto run = [&](Guest& g, uint8_t high, uint8_t low, const std::filesystem::path& wav) {
+            host::vm().init(g.ram.get(), 0x10000, 0x80000);
+            host::register_dsound(qilin::utf8_path(wav), nullptr);
+            const uint32_t desc = g.alloc(24), format = g.alloc(18), result = g.alloc(4), samples = g.alloc(4096);
+            for (uint32_t i = 0; i < 4096; ++i) g.ram[samples + i] = i & 32 ? high : low;
+            g.put32(format, 1 | (1u << 16));  // PCM, mono, 8-bit
+            g.put32(format + 4, 22050), g.put32(format + 8, 22050), g.put32(format + 12, 1 | (8u << 16));
+            g.put32(desc, 24), g.put32(desc + 12, format);
+            CHECK(g.call_xdk("DirectSoundCreate", {0, result, 0}) == 0);
+            const uint32_t device = g.u32(result);
+            CHECK(g.call_xdk("IDirectSound_CreateSoundBuffer", {device, desc, result, 0}) == 0);
+            const uint32_t sound = g.u32(result);
+            CHECK(g.call_xdk("IDirectSoundBuffer_SetBufferData", {sound, samples, 4096}) == 0);
+            CHECK(g.call_xdk("IDirectSoundBuffer_Play", {sound, 0, 0, 1}) == 0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            host::pump_audio(g.c);
+            host::shutdown_dsound();  // (with the device and its buffer still held)
+            host::pump_audio(g.c);  // nothing more is mixed
+            std::ifstream in(wav, std::ios::binary);
+            in.seekg(44);
+            int loudest = 0;
+            for (int16_t sample; in.read(reinterpret_cast<char*>(&sample), sizeof sample);) loudest = std::max(loudest, std::abs(int(sample)));
+            in.close();
+            std::error_code gone;
+            CHECK(std::filesystem::remove(wav, gone));  // (each run has its capture)
+            return loudest;
+        };
+        CHECK(run(last, 0x80, 0x80, scratch() / "last-run.wav") == 0);
+        CHECK(run(guest, 0xC0, 0x40, scratch() / "this-run.wav") > 1000);
+    }
+
     {
         host::clock::use_virtual();
         const auto t0 = host::clock::now();
