@@ -735,7 +735,14 @@ int main(int argc, char** argv) {
     if (!shader_disk && !claim_data_folder(player_data, headless)) return 5;
     // A run the player looks at (not a test's or the shaders' preparation).
     const bool played = !headless && !shader_disk && !d3d.max_frames;
-    if (played) host::begin_start(player_data);
+    if (played) {
+        host::begin_start(player_data);
+        if (const std::string report = host::take_crash_report(player_data); !report.empty()) {
+            qilin::log_out("qilin_run: the run before this one crashed or stopped: its report is %s in the data folder\n", report.c_str());
+            d3d.first_notice = "The game stopped by itself the last time. Its report, for the project's page: crash-report.txt in the data folder.";
+        }
+        host::keep_crash_report(player_data);
+    }
 #if defined(__linux__) && !defined(__ANDROID__)
     // Steam's game mode (gamescope) shows every window over the whole screen: a smaller one was drawn
     // small and enlarged, blurred.

@@ -705,7 +705,7 @@ std::string settings_text(const Settings& s) {
          "holiday_costume = " << kHolidayCostumes[size_t(s.holiday_costume)] << "\n"
          "# Road Rage's own cheats, on without their button codes, commas between: night,\n"
          "# more_cameras, from_above, side_by_side (two players), no_map, slow_motion,\n"
-         "# no_shadows, special_moves, collision_boxes, time_trial. Empty: none.\n"
+         "# flat_people, special_moves, collision_boxes, time_trial. Empty: none.\n"
          "cheats = " << cheats_text(s.cheats) << "\n"
          "# Road Rage: the hidden car player 1 drives, whoever is picked: none, limousine,\n"
          "# nuclear_bus or red_brick.\n"

@@ -5,6 +5,7 @@
 // A hint names the keys for the first seconds of a run.
 #pragma once
 
+#include "low_battery.hpp"
 #include "menu_shortcut.hpp"
 #include "menu_touch.hpp"
 #include "menu_preview_input.hpp"
@@ -114,6 +115,7 @@ public:
 private:
     friend struct MenuLayoutTest;
     qilin::MenuShortcut menu_shortcut_;
+    LowBattery low_battery_;
     qilin::MenuPreviewInput preview_input_;
     mutable std::mutex shortcut_mutex_;  // menu_shortcut_: the window's events, and the game's look at a controller
     bool shortcut(uint32_t id, bool start, bool down, bool allowed);

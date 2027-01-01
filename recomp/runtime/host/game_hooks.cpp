@@ -815,12 +815,12 @@ void holiday_costume_found(rt::Context& c) {
 
 // The state object's cheats and the controllers that typed a driver's
 // (road_rage_extras.hpp). The game's states are at 0x206918, the one it is in
-// at +0x2C, a bit each: 1, then 0x2000 (the legal screens), then 2, the films
-// at the start, then 4, the title. Its switch for a start without them
+// at +0x2C, a bit each: 0x8000 (the legal screens, 0x92FE0) and 0x2000 come
+// before 2, the films at the start; then 4, the title, and the rest of 0x13FC. Its switch for a start without them
 // (0x2067EE, which nothing on the disc turns on) has their screen go to the
 // title at its first look (0x91534); it is let go of once the title has been
 // up for a while, as the films' end (0x91090) and the front end's own films ask it too.
-constexpr uint32_t kCheats = 0x207B8C, kTypedBy = 0x207B90, kGameState = 0x206944, kNoFilms = 0x2067EE, kFilmsState = 2, kStartStates = 0x2003;
+constexpr uint32_t kCheats = 0x207B8C, kTypedBy = 0x207B90, kGameState = 0x206944, kNoFilms = 0x2067EE, kFilmsState = 2, kPlayStates = 0x13FC;
 
 void road_rage_extras(rt::Context& c) {
     static uint32_t our_cheats = 0;  // the bits that came from here
@@ -847,7 +847,7 @@ void road_rage_extras(rt::Context& c) {
     constexpr uint32_t kFilmsEnded = 60;
     if (looks_past_films > kFilmsEnded) return;
     const uint32_t state = rt::ld32(m, kGameState, 0);
-    if (state & ~kStartStates) {
+    if (state & kPlayStates) {
         if (++looks_past_films > kFilmsEnded) rt::st8(m, kNoFilms, 0, 0);
     } else if (state != kFilmsState) rt::st8(m, kNoFilms, settings->opening_films ? 0 : 1, 0);  // (not once they play: their screen is made by it)
 }

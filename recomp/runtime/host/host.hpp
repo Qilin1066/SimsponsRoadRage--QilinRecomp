@@ -165,6 +165,7 @@ struct D3dConfig {
     platform::Window* window = nullptr;  // where frames are shown; none with --headless
     platform::Input* input = nullptr;    // controllers, whose events the window's pump passes on
     platform::Settings* settings = nullptr;  // roadrage.ini (the settings menu changes and saves it)
+    std::string first_notice;  // shown once over the game's first picture
     std::string settings_folder;             // where it's kept
     std::string game_title = "The Simpsons: Road Rage";
     // Games which cache the console's display mode at boot keep that picture
@@ -203,6 +204,12 @@ void at_stop(void (*action)());
 // Windows, where the game was started without the launcher and nobody sees
 // stderr (stderr_seen); nothing elsewhere (crash.cpp).
 void show_stop_reason(const char* why);
+// A crash or another stop in the middle of a game leaves its report (what the
+// log says of it) in `folder`, from now on; not before, and not on Android and
+// iOS, whose apps tell of it themselves. The next start takes it: the name of
+// the report, its own file until the next one, or empty.
+void keep_crash_report(const std::filesystem::path& folder);
+std::string take_crash_report(const std::filesystem::path& folder);
 // Whether what's written to stderr can be read after the run: it goes to a
 // file or a pipe (the launcher's), or to a console the game shares with the
 // shell it was typed in. A console of the game's own closes with it.

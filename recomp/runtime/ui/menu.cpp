@@ -437,6 +437,11 @@ bool Menu::handle(const SDL_Event& e) {
         io.ClearInputMouse();
     }
     if (preview_event.consume) return true;
+    if (e.type == SDL_EVENT_JOYSTICK_BATTERY_UPDATED && input_) {
+        const int port = input_->port_of(uint32_t(e.jbattery.which));
+        if (port >= 0 && low_battery_.now(uint32_t(e.jbattery.which), e.jbattery.percent, e.jbattery.state == SDL_POWERSTATE_ON_BATTERY))
+            banner("Controller " + std::to_string(port + 1) + "'s battery is low (" + std::to_string(e.jbattery.percent) + "%).");
+    }
     if (mute_pressed(e)) {
         mute(!s_.muted);
         return true;
@@ -559,6 +564,11 @@ bool Menu::handle(const SDL_Event& e) {
             // menu open, Start alone closes it too.
             if (pad_shortcut) {
                 toggle();
+                return true;
+            }
+            if (screenshot_button(e.gbutton.button, SDL_GetGamepadTypeForID(e.gbutton.which),
+                                  s_.mute_button == "misc1" || std::ranges::find(s_.pad, platform::kExtraMisc) != s_.pad.end())) {
+                screenshot_wanted_ = true;
                 return true;
             }
             break;
@@ -1430,7 +1440,7 @@ void Menu::display_page() {
 #else
     if (ImGui::Button("Save a screenshot (F12)")) screenshot_wanted_ = true;
 #endif
-    if (screenshot_note_.empty()) dim_beside("(the picture without this menu)");
+    if (screenshot_note_.empty()) dim_beside("(the picture without this menu; a controller's Share button saves one too)");
     else dim(screenshot_note_.c_str());
 
     if (custom_hud_) {
@@ -1767,10 +1777,11 @@ void Menu::game_page() {
         if (ImGui::Checkbox("Show the films before the title screen", &s_.opening_films)) changed();
         if (ImGui::CollapsingHeader("Cheats")) {
             dim("(the game's own, without their button codes; some begin with the next race)");
+            dim("(with a cheat or a hidden car a mission you win doesn't count: the game's own rule)");
             static_assert(platform::kCheatNames.size() == 10);
             // In platform::kCheatNames' order.
             static const char* kCheats[] = {"Night",         "More cameras",   "Seen from above", "Two players side by side", "No map",
-                                            "Slow motion", "No shadows", "Special moves",   "Collision boxes",          "Time trial, no passengers"};
+                                            "Slow motion", "Flat people", "Special moves",   "Collision boxes",          "Time trial, no passengers"};
             for (uint32_t k = 0; k < IM_ARRAYSIZE(kCheats); ++k)
                 if (bool on = s_.cheats >> k & 1; ImGui::Checkbox(kCheats[k], &on)) s_.cheats ^= 1u << k, changed();
         }
@@ -1901,6 +1912,7 @@ void Menu::about_section() {
         text += "Window: " + std::to_string(w) + "x" + std::to_string(h) + (window_.fullscreen() ? ", full screen, " : ", ") +
                 std::to_string(int(window_.refresh_rate() + 0.5f)) + " Hz\nSettings not at their defaults:\n";
         for (const std::string& line : platform::changed_settings(s_)) text += "  " + line + "\n";
+        if (const auto on = std::ranges::count_if(mods_, [](const platform::Mod& m) { return m.on; })) text += "Mods in use: " + std::to_string(on) + "\n";
         about_note_ = SDL_SetClipboardText(text.c_str()) ? "Copied: paste it into your report." : "The system refused the copy.";
     }
     if (!about_note_.empty()) warn(about_note_);

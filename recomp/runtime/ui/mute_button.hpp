@@ -34,4 +34,10 @@ inline const MuteButton* mute_button(std::string_view name) {
     return nullptr;
 }
 
+// The Share or Capture button saves a screenshot, as it does on its console,
+// where nothing else was given to it (`taken`). A PS5's is its microphone's.
+inline bool screenshot_button(int sdl_button, SDL_GamepadType pad, bool taken) {
+    return sdl_button == SDL_GAMEPAD_BUTTON_MISC1 && !taken && pad != SDL_GAMEPAD_TYPE_PS5;
+}
+
 }  // namespace qilin::ui

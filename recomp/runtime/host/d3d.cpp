@@ -442,7 +442,9 @@ struct Device {
     std::chrono::steady_clock::time_point next_frame{};    // the next frame's time, pacing without vsync
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
-    bool loading = false;  // Hit & Run shows a loading screen, paced by its work (hit_and_run_loading)
+    bool loading = false;  // a loading screen, paced by its work (hit_and_run_loading, road_rage_loading)
+    uint32_t loading_frames = 0;  // Road Rage's so far, and since when
+    std::chrono::steady_clock::time_point loading_from{};
     bool menu_pause = false;  // the clocks and the sound stand still for the settings menu
     std::chrono::steady_clock::time_point loading_shown{};  // when one of its frames was last presented
     // The flat draws' extents in the frame buffer (x0, x1, y0, y1, the
@@ -2328,6 +2330,20 @@ bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
     return !is_road_rage_d3d() || !(road_rage_context(c) & in_game);
 }
 
+// Its loading pages. Most of a race's loading is asked for a piece a frame too,
+// so a page paced at 60 frames a second kept the disc waiting; what it took
+// goes to the log.
+bool road_rage_loading(rt::Context& c, Device& d) {
+    if (!is_road_rage_d3d()) return false;
+    const bool loading = (road_rage_context(c) & kRoadRageLoading) != 0;
+    if (loading) {
+        if (!d.loading_frames++) d.loading_from = std::chrono::steady_clock::now();
+    } else if (const uint32_t frames = std::exchange(d.loading_frames, 0)) {
+        qilin::log_out("qilin_run: loading took %.2f s (%u frames)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - d.loading_from).count(), frames);
+    }
+    return loading;
+}
+
 // The E3 2001 demo's front end, its title and its first pages are one
 // composition with a soft blue frame painted around the 4:3 screen: a wider
 // picture showed bits of scenery and bare sky past that frame. There the
@@ -2962,6 +2978,7 @@ uint32_t swap_display(rt::Context& c, uint32_t flags) {
         std::fprintf(stderr, "qilin: %s\n", note.c_str());
         if (d.menu) d.menu->banner(std::move(note));
     }
+    if (d.menu && !d.config.first_notice.empty()) d.menu->banner(std::exchange(d.config.first_notice, {}));
     if (d.menu) d.menu->tick();  // what's drawn over this frame (the hint, the frame rate counter)
     const auto present_from = std::chrono::steady_clock::now();
     next_fsr3_frame(d);
@@ -2969,7 +2986,8 @@ uint32_t swap_display(rt::Context& c, uint32_t flags) {
     show_movie_shape(d);
     // A loading screen's steps come faster than a display shows them: the
     // picture is shown sixty times a second at most, never waited for.
-    d.loading = d.frame_rate != platform::Settings::FrameRate::Original && hit_and_run_loading(c);
+    const bool road_rage_loads = road_rage_loading(c, d);
+    d.loading = d.frame_rate != platform::Settings::FrameRate::Original && (hit_and_run_loading(c) || road_rage_loads);
     const bool shown = !d.loading || present_from - d.loading_shown >= std::chrono::milliseconds(17);
     if (shown) d.loading_shown = present_from;
     d.renderer->present(!copy_swap, shown);

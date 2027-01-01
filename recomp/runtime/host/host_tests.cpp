@@ -365,6 +365,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);  // meant to fall: no box of Windows', and no wait for its report
 #endif
+        if (argc > 2) host::keep_crash_report(argv[2]);
         const volatile uintptr_t nowhere = 16;
         CHECK(nowhere == 16);
         *reinterpret_cast<volatile int*>(nowhere) = 1;
@@ -391,6 +392,23 @@ int main(int argc, char** argv) {
         std::string said;
         char part[256];
         while (f && std::fgets(part, sizeof part, f)) said += part;
+        // Its report is kept for the next start, which takes it once.
+        namespace fs = std::filesystem;
+        const fs::path folder = fs::temp_directory_path() / ("qilin-crash-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(folder);
+        CHECK(host::take_crash_report(folder).empty());
+#if defined(_WIN32)
+        (void)std::system((std::string("\"\"") + argv[0] + "\" --fall \"" + folder.string() + "\" >NUL 2>&1\"").c_str());
+#else
+        [[maybe_unused]] const int fell = std::system((std::string("'") + argv[0] + "' --fall '" + folder.string() + "' >/dev/null 2>&1").c_str());
+#endif
+        CHECK(host::take_crash_report(folder) == "crash-report.txt" && host::take_crash_report(folder).empty());
+        {
+            std::ifstream kept(folder / "crash-report.txt");
+            const std::string report((std::istreambuf_iterator<char>(kept)), {});
+            CHECK(report.find("crashed: ") != std::string::npos);
+        }
+        fs::remove_all(folder);
 #if defined(_WIN32)
         CHECK(f && _pclose(f) != 0);
         CHECK(said.find("exception C0000005 on the tests' own thread") != std::string::npos);
@@ -3438,8 +3456,10 @@ int main(int argc, char** argv) {
         settings.opening_films = true;
         (void)look();
         CHECK(g.c.mem[no_films] == 0);
-        g.put32(state, 0x2000);
         settings.opening_films = false;
+        g.put32(state, 0x8000);
+        for (int k = 0; k < 100; ++k) (void)look();
+        g.put32(state, 0x2000);
         (void)look();
         CHECK(g.c.mem[no_films] == 1);
         g.put32(state, 2);

@@ -28,6 +28,7 @@
 #include <thread>
 #include <vector>
 
+#include "../ui/mute_button.hpp"
 #include "audio_out.hpp"
 #include "cursor_timer.hpp"
 #include "earlier_saves.hpp"
@@ -370,6 +371,9 @@ int main() {
             CHECK(!gas.held(false, true) && gas.held(true, true) && gas.held(true, true) && gas.held(false, true) && !gas.held(true, true) && !gas.held(false, true));
             CHECK(gas.held(true, true) && gas.held(false, true) && !gas.held(false, false) && !gas.held(false, true));
         }
+        // A controller's Share button saves a screenshot, unless it has something else to do, or is a PS5's microphone button.
+        CHECK(qilin::ui::screenshot_button(SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_TYPE_XBOXONE, false) && !qilin::ui::screenshot_button(SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_TYPE_XBOXONE, true));
+        CHECK(!qilin::ui::screenshot_button(SDL_GAMEPAD_BUTTON_MISC1, SDL_GAMEPAD_TYPE_PS5, false) && !qilin::ui::screenshot_button(SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_TYPE_XBOXONE, false));
         // The mouse's buttons by name, in any case, beside the keys.
         CHECK(key_number("mouse right") == kMouseKeyBase + 2 && key_number("Space") == SDL_SCANCODE_SPACE && key_number("Mouse") == 0);
     }

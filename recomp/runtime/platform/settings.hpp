@@ -31,7 +31,7 @@ const char* control_name(Control c);   // as the file names it: "left_stick_up"
 const char* control_label(Control c);  // as the menu shows it: "Left stick up"
 // [console] cheats' words, by the bits of Settings::cheats.
 inline constexpr std::array<const char*, 10> kCheatNames = {"night", "more_cameras", "from_above", "side_by_side", "no_map",
-                                                            "slow_motion", "no_shadows", "special_moves", "collision_boxes", "time_trial"};
+                                                            "slow_motion", "flat_people", "special_moves", "collision_boxes", "time_trial"};
 // A controller's own buttons that the Xbox's hasn't (paddles, a touchpad's
 // click, the share or microphone button): no control has them by default, and
 // each can be given to one.

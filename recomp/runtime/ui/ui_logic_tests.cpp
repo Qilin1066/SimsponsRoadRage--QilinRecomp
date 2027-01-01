@@ -11,6 +11,7 @@
 
 #include "frame_times.hpp"
 #include "held_back.hpp"
+#include "low_battery.hpp"
 #include "menu_layout.hpp"
 #include "menu_shortcut.hpp"
 #include "menu_touch.hpp"
@@ -252,6 +253,11 @@ void touch_moved_parts() {
 // What the frame rate counter says holds the frames back.
 void what_holds_back() {
     using namespace qilin::ui;
+    {   // (And a controller's low battery is said once, and again after it was charged.)
+        LowBattery b;
+        CHECK(!b.now(1, 60, true) && !b.now(1, 20, true) && b.now(1, 15, true) && !b.now(1, 10, true) && b.now(2, 5, true));
+        CHECK(!b.now(1, 10, false) && b.now(1, 10, true) && !b.now(1, 22, true) && !b.now(1, 14, true) && !b.now(3, -1, true));
+    }
     const auto second = [](double ms, double card, double idle, double target) {
         HeldBackWatch w;
         for (double t = 0; t < 1100; t += ms) w.frame(ms, card, idle, target);
