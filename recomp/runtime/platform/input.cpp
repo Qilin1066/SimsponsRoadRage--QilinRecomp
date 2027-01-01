@@ -182,6 +182,7 @@ PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, const
     PadState k;
     int key_count = 0;
     const bool* key = focused ? SDL_GetKeyboardState(&key_count) : nullptr;
+    const SDL_MouseButtonFlags mouse = focused ? SDL_GetMouseState(nullptr, nullptr) : SDL_MouseButtonFlags(0);
     // Alt+Enter switches full screen (window.cpp): its Enter isn't also the
     // game's Start (which paused a race as the window changed), nor is
     // Alt+Tab's Tab its Back where the system lets the game see it.
@@ -195,6 +196,7 @@ PadState keyboard(const std::array<std::vector<int>, kControlCount>& keys, const
     const bool alt_held_enter = alt_enter.load(std::memory_order_relaxed);
     auto down = [&](Control c) {
         return std::ranges::any_of(keys[c], [&](int s) {
+            if (s >= kMouseKeyBase) return (mouse & SDL_BUTTON_MASK(s - kMouseKeyBase + 1)) != 0;
             if (s <= SDL_SCANCODE_UNKNOWN || s >= SDL_SCANCODE_COUNT) return false;
             const bool held = g_held[static_cast<size_t>(s)];
             if ((alt || alt_held_enter) && (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER) && !held) return false;
@@ -347,6 +349,7 @@ int Input::add_mappings(const std::filesystem::path& file) {
 
 Input::~Input() {
     stop_rumble();
+    set_tilt_steering(0);
     for (Port& p : ports_)
         if (p.pad) SDL_CloseGamepad(p.pad);
     if (started_) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
@@ -377,6 +380,7 @@ void Input::attach(uint32_t id) {
         // ports' controllers the game opens anew, at rest.
         if (n) p.left = p.right = 0;
         apply_rumble(n);
+        sense_tilt(p.pad);
         SDL_SetGamepadPlayerIndex(p.pad, int(n));  // the player light, where the controller has one
         const char* name = SDL_GetGamepadName(p.pad);
         qilin::log_out("qilin_run: controller %u: %s\n", n + 1, name ? name : "(unnamed)");
@@ -538,7 +542,7 @@ uint64_t Input::connection_id(uint32_t port) const {
     if (port >= kPorts) return 0;
     if (port == 0) return uint64_t(1) << 32;
     if (has_controller(port)) return ports_[port].pad ? ports_[port].id : (uint64_t(1) << 32) + port;  // (SDL's, or one read directly)
-    if (keyboard_port() == port) return (uint64_t(1) << 32) + kPorts + port;  // the keyboard alone
+    if (keyboard_port() == port || (port == 1 && second_keys())) return (uint64_t(1) << 32) + kPorts + port;  // the keyboard alone
     return 0;
 }
 
@@ -614,6 +618,9 @@ PadState Input::state(uint32_t port) const {
         stick_response(&s.thumbs[0], &s.thumbs[1], stick_sensitivity_);
         stick_response(&s.thumbs[2], &s.thumbs[3], stick_sensitivity_);
     }
+    if (trigger_deadzone_)
+        for (const PadAnalog t : {kPadLeftTrigger, kPadRightTrigger}) s.analog[t] = trigger_dead_zone(s.analog[t], trigger_deadzone_);
+    if (tilt_degrees_) s.thumbs[0] = stronger(s.thumbs[0], tilt(port));
     s = remap_pad(s, pad_, pad_held_[port].load(std::memory_order_relaxed));
     s.extras = 0;
     pad_held_[port].store(s.buttons, std::memory_order_relaxed);
@@ -632,11 +639,21 @@ PadState Input::state(uint32_t port) const {
             const std::lock_guard lock(quick_mutex_);
             quick = quick_keys_.look(held, SDL_GetTicks());
         }
-        const PadState k = keyboard(keys_, quick, focused_, alt_enter_);
+        PadState k = keyboard(second_keys() ? first_ : keys_, quick, focused_, alt_enter_);
+        if (const uint32_t ms = keyboard_steering_) {
+            const std::lock_guard lock(quick_mutex_);
+            k.thumbs[0] = steering_.turned(k.thumbs[0], ms, SDL_GetTicks());
+        }
         s.connected = true;
         s.buttons |= k.buttons;
         for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], k.analog[i]);
         for (int i = 0; i < 4; ++i) s.thumbs[i] = stronger(s.thumbs[i], k.thumbs[i]);
+    }
+    if (port == 1 && second_keys()) {
+        const PadState k = keyboard(second_, {}, focused_, alt_enter_);
+        s.connected = true;
+        s.buttons |= k.buttons;
+        for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], k.analog[i]);
     }
     if (port == 0 && focused_) {
         PadState t;
@@ -663,6 +680,11 @@ PadState Input::state(uint32_t port) const {
         s.buttons = uint16_t(s.buttons & ~wait);
         for (uint32_t i = 0; i < 8; ++i)
             if (wait & (0x10000u << i)) s.analog[i] = 0;
+    }
+    if (gas_latch_) {
+        uint8_t& gas = s.analog[gas_latch_ == 2 ? kPadRightTrigger : kPadA];
+        const std::lock_guard lock(quick_mutex_);
+        gas = latches_[port].held(gas > 60, racing_.load(std::memory_order_relaxed)) ? std::max<uint8_t>(gas, 255) : racing_.load(std::memory_order_relaxed) ? uint8_t(0) : gas;
     }
     return s;
 }
@@ -718,13 +740,20 @@ PadState remap_pad(const PadState& raw, const PadMap& map, uint16_t held) {
     return s;
 }
 
+int key_number(const std::string& name) {
+    static_assert(kMouseKeyBase == SDL_SCANCODE_COUNT);
+    for (size_t k = 0; k < kMouseKeys.size(); ++k)
+        if (SDL_strcasecmp(kMouseKeys[k], name.c_str()) == 0) return kMouseKeyBase + int(k);
+    return int(SDL_GetScancodeFromName(name.c_str()));
+}
+
 void Input::set_keys(const std::vector<std::string> (&names)[kControlCount]) {
     for (uint32_t c = 0; c < kControlCount; ++c) {
         keys_[c].clear();
         for (const std::string& n : names[c]) {
-            const SDL_Scancode s = SDL_GetScancodeFromName(n.c_str());
-            if (s != SDL_SCANCODE_UNKNOWN) {
-                keys_[c].push_back(int(s));
+            const int s = key_number(n);
+            if (s) {
+                keys_[c].push_back(s);
                 continue;
             }
             // Said once a name and control: the keys are set again with every
@@ -735,6 +764,7 @@ void Input::set_keys(const std::vector<std::string> (&names)[kControlCount]) {
                 qilin::log_out("qilin_run: no key is called \"%s\" (for %s): it does nothing\n", n.c_str(), control_label(Control(c)));
         }
     }
+    if (second_keys_) share_keys();
 }
 
 void Input::try_rumble() {
@@ -790,6 +820,114 @@ void stick_response(int16_t* x, int16_t* y, uint32_t percent) {
     const float scale = std::pow(length, 100.0f / float(std::clamp(percent, 50u, 200u))) / length;
     const auto axis = [&](float v) { return int16_t(std::lround(std::clamp(v * scale * 32767.0f, -32767.0f, 32767.0f))); };
     *x = axis(fx), *y = axis(fy);
+}
+
+int16_t SteadyTurn::turned(int16_t target, uint32_t full_ms, uint64_t now) {
+    const float passed = float(std::min<uint64_t>(now - std::exchange(at_, now), 100));  // (not asked for a while: as little as that)
+    const float step = 32767.0f * passed / float(std::max(full_ms, 1u));
+    if (target == 0) value_ = value_ > 0 ? std::max(0.0f, value_ - 2 * step) : std::min(0.0f, value_ + 2 * step);
+    else if ((value_ > 0) != (target > 0) && value_ != 0) value_ = 0;  // the other way: from the middle
+    else value_ = target > 0 ? std::min(float(target), value_ + step) : std::max(float(target), value_ - step);
+    return int16_t(value_);
+}
+
+int16_t tilt_steer(float side, float whole, uint32_t full_degrees) {
+    if (!full_degrees || !(whole > 1.0f) || !std::isfinite(side)) return 0;
+    const float degrees = std::asin(std::clamp(-side / whole, -1.0f, 1.0f)) * 57.29578f;
+    const float beyond = std::max(std::fabs(degrees) - 2.0f, 0.0f);
+    return int16_t(std::copysign(std::min(beyond / std::max(float(full_degrees) - 2.0f, 1.0f), 1.0f) * 32767.0f, degrees));
+}
+
+float phone_side(float top, bool right_up) { return right_up ? -top : top; }
+
+// The lean now, evened out over some 50 ms (a hand's shake and the rumble).
+int16_t Input::tilt(uint32_t port) const {
+    if (!racing_.load(std::memory_order_relaxed)) return 0;
+    float a[3] = {}, side = 0;
+    if (SDL_Gamepad* const pad = ports_[port].pad) {
+        if (!SDL_GamepadSensorEnabled(pad, SDL_SENSOR_ACCEL) || !SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, a, 3)) return 0;
+        side = a[0];
+    } else {
+        if (port || !lean_ || !SDL_GetSensorData(lean_, a, 3)) return 0;
+        const SDL_DisplayOrientation held = SDL_GetCurrentDisplayOrientation(SDL_GetPrimaryDisplay());
+        if (held != SDL_ORIENTATION_LANDSCAPE && held != SDL_ORIENTATION_LANDSCAPE_FLIPPED) return 0;
+        side = phone_side(a[1], held == SDL_ORIENTATION_LANDSCAPE);
+    }
+    const float whole = std::hypot(a[0], a[1], a[2]);
+    const std::lock_guard lock(quick_mutex_);
+    Lean& lean = leans_[port];
+    const uint64_t now = SDL_GetTicks();
+    const float share = lean.whole > 0 && now - lean.at < 500 ? 1.0f - std::exp(-float(now - lean.at) / 50.0f) : 1.0f;
+    lean = {lean.side + (side - lean.side) * share, lean.whole + (whole - lean.whole) * share, now};
+    return tilt_steer(lean.side, lean.whole, tilt_degrees_);
+}
+
+void Input::sense_tilt(SDL_Gamepad* pad) const {
+    const bool on = tilt_degrees_ != 0;
+    if (pad && SDL_GamepadHasSensor(pad, SDL_SENSOR_ACCEL) && SDL_GamepadSensorEnabled(pad, SDL_SENSOR_ACCEL) != on)
+        SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_ACCEL, on);
+}
+
+void Input::set_tilt_steering(uint32_t degrees) {
+    degrees = std::min(degrees, 80u);
+    if (std::exchange(tilt_degrees_, degrees) == degrees) return;
+    for (const Port& p : ports_) sense_tilt(p.pad);
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+    if (degrees && !lean_ && SDL_InitSubSystem(SDL_INIT_SENSOR)) {
+        int count = 0;
+        SDL_SensorID* const ids = SDL_GetSensors(&count);
+        for (int k = 0; ids && k < count && !lean_; ++k)
+            if (SDL_GetSensorTypeForID(ids[k]) == SDL_SENSOR_ACCEL) lean_ = SDL_OpenSensor(ids[k]);
+        SDL_free(ids);
+        if (!lean_) SDL_QuitSubSystem(SDL_INIT_SENSOR);
+    } else if (!degrees && lean_) {
+        SDL_CloseSensor(std::exchange(lean_, nullptr));
+        SDL_QuitSubSystem(SDL_INIT_SENSOR);
+    }
+#endif
+}
+
+// The second player's at one keyboard: what a laptop has as well, and the number pad.
+constexpr std::pair<Control, const char*> kSecondKeys[] = {
+    {kCtlUp, "Up"}, {kCtlDown, "Down"}, {kCtlLeft, "Left"}, {kCtlRight, "Right"}, {kCtlA, "Right Ctrl"}, {kCtlA, "Keypad 0"}, {kCtlB, "/"}, {kCtlB, "Keypad ."},
+    {kCtlX, "Right Shift"}, {kCtlX, "Keypad 1"}, {kCtlY, "."}, {kCtlY, "Keypad 2"}, {kCtlStart, "Keypad Enter"}, {kCtlStart, "'"}};
+
+void Input::share_keys() {
+    for (auto& keys : second_) keys.clear();
+    first_ = keys_;
+    for (const auto& [control, name] : kSecondKeys) {
+        const int key = key_number(name);
+        second_[control].push_back(key);
+        for (auto& keys : first_) std::erase(keys, key);
+    }
+}
+
+void Input::set_second_keys(bool on) {
+    if (std::exchange(second_keys_, on) != on) share_keys();
+}
+
+void Input::set_keyboard_steering(uint32_t ms) { keyboard_steering_ = std::min(ms, 1000u); }
+void Input::set_trigger_deadzone(uint32_t percent) { trigger_deadzone_ = std::min(percent, 50u); }
+
+uint8_t trigger_dead_zone(uint8_t v, uint32_t percent) {
+    const uint32_t still = std::min(percent, 50u) * 255 / 100;
+    return v <= still ? uint8_t(0) : uint8_t((uint32_t(v) - still) * 255 / (255 - still));
+}
+
+bool Input::make_first(uint32_t port) {
+    if (!port || port >= kPorts || !ports_[port].pad) return false;
+    std::swap(ports_[0], ports_[port]);
+    // What the game asks of each port's motors stays the port's.
+    std::swap(ports_[0].left, ports_[port].left), std::swap(ports_[0].right, ports_[port].right);
+    for (const uint32_t n : {0u, port}) {
+        pad_held_[n].store(0, std::memory_order_relaxed);
+        wait_release_[n].store(0xFFFFFFu, std::memory_order_relaxed);  // what is held now was pressed for the other port
+        if (ports_[n].pad) SDL_SetGamepadPlayerIndex(ports_[n].pad, int(n));
+        apply_rumble(n, true);
+    }
+    drop_quick();
+    qilin::log_out("qilin_run: controllers 1 and %u have changed places\n", port + 1);
+    return true;
 }
 
 void stick_dead_zone(int16_t* x, int16_t* y, uint32_t percent) {

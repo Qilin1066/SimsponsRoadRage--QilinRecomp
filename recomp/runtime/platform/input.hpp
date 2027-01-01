@@ -38,6 +38,7 @@
 
 union SDL_Event;
 struct SDL_Gamepad;
+struct SDL_Sensor;
 
 namespace qilin::platform {
 
@@ -57,6 +58,40 @@ enum PadButton : uint16_t {
     kPadLeftThumb = 0x40, kPadRightThumb = 0x80,
 };
 enum PadAnalog : uint8_t { kPadA, kPadB, kPadX, kPadY, kPadBlack, kPadWhite, kPadLeftTrigger, kPadRightTrigger };
+
+// A control one press holds and the next lets go.
+class Latch {
+public:
+    bool held(bool pressed, bool active) {
+        if (!active) on_ = false;
+        else if (pressed && !was_) on_ = !on_;
+        was_ = pressed;
+        return active ? on_ : pressed;
+    }
+
+private:
+    bool was_ = false, on_ = false;
+};
+
+// How far to a side a controller leaned that way steers: `side` is how much of
+// gravity (`whole`) its right side has, less than none as it goes down. Two
+// degrees either way are the hands' own.
+int16_t tilt_steer(float side, float whole, uint32_t full_degrees);
+// How much of gravity the right side of the screen has, for a phone's sensor
+// (`top`: along its own top) held with its right side up or its left.
+float phone_side(float top, bool right_up);
+
+// A stick pushed by a key: over `full_ms` to its end, back twice as fast, and
+// to the other side from the middle. A key is all or nothing, and steered a
+// car as far as it goes at each tap.
+class SteadyTurn {
+public:
+    int16_t turned(int16_t target, uint32_t full_ms, uint64_t now);
+
+private:
+    float value_ = 0;
+    uint64_t at_ = 0;
+};
 
 class Input {
 public:
@@ -103,6 +138,23 @@ public:
     void set_rumble_strength(uint32_t percent);
     void set_stick_deadzone(uint32_t percent);
     void set_stick_sensitivity(uint32_t percent);  // stick_response, 50-200
+    void set_trigger_deadzone(uint32_t percent);   // trigger_dead_zone, 0-50
+    // Steering by leaning the controller to a side, or the phone while none is
+    // connected: how many degrees steer all the way, 0: not at all. Only while
+    // `racing` (steering_wanted): in a menu it would move the choice.
+    void set_tilt_steering(uint32_t degrees);
+    void steering_wanted(bool racing) { racing_.store(racing, std::memory_order_relaxed); }
+    // The gas that stays down: a press of A (1) or the right trigger (2) holds it, the next lets it go; 0: off. While racing alone.
+    void set_gas_latch(uint32_t which) { gas_latch_ = which; }
+    // Two players at one keyboard: the arrows and the keys beside them are
+    // controller 2 (kSecondKeys), and no longer the first player's.
+    void set_second_keys(bool on);
+    bool second_keys() const { return second_keys_ && keyboard_port() == 0; }
+    void set_keyboard_steering(uint32_t ms);       // how long the left stick's keys take to push it fully; 0: at once
+    // The controller that plays port 1 from now on, and the one it had takes
+    // its port: for two players who sat down the wrong way round, or a
+    // pad that is no player's first in line. False if it plays already or has no port.
+    bool make_first(uint32_t port);
     // The port (from 0) the keyboard plays while port 1 has a controller.
     void set_keyboard_port(uint32_t port) { keyboard_port_ = port < kPorts ? port : 0; }
     uint32_t keyboard_port() const;  // the one it plays now
@@ -165,7 +217,19 @@ private:
     mutable std::array<std::atomic<uint32_t>, kPorts> wait_release_{};  // hold_until_released: the controls not let go since (PadButton's bits, PadAnalog's above them)
     void apply_rumble(uint32_t port, bool again = false);  // the motors to what's asked (now resting or not)
     bool focused_ = true;  // the window has the keyboard focus (true with no window)
-    uint32_t rumble_strength_ = 100, stick_deadzone_ = 0, stick_sensitivity_ = 100;
+    uint32_t rumble_strength_ = 100, stick_deadzone_ = 0, stick_sensitivity_ = 100, trigger_deadzone_ = 0, keyboard_steering_ = 0;
+    mutable SteadyTurn steering_;  // (under quick_mutex_)
+    uint32_t tilt_degrees_ = 0, gas_latch_ = 0;
+    mutable std::array<Latch, kPorts> latches_{};  // (under quick_mutex_)
+    std::atomic<bool> racing_{false};
+    ::SDL_Sensor* lean_ = nullptr;  // the phone's own
+    struct Lean {
+        float side = 0, whole = 0;  // (whole 0: none yet)
+        uint64_t at = 0;
+    };
+    mutable std::array<Lean, kPorts> leans_{};  // (under quick_mutex_)
+    int16_t tilt(uint32_t port) const;
+    void sense_tilt(::SDL_Gamepad* pad) const;
     uint32_t keyboard_port_ = 0;
     uint64_t try_until_ = 0;  // try_rumble's end, in SDL's milliseconds (0: none under way)
     ChordFilter chord_filter_;
@@ -180,6 +244,9 @@ private:
     std::vector<uint32_t> mapped_wheels_;  // steering wheels given a layout this run (wheel.hpp): each once
     bool map_wheel(uint32_t id);
     std::array<std::vector<int>, kControlCount> keys_;  // SDL scancodes
+    bool second_keys_ = false;
+    std::array<std::vector<int>, kControlCount> first_, second_;  // the keys of each with second_keys_
+    void share_keys();
     PadMap pad_ = default_pad_map();
     mutable std::mutex touch_mutex_;  // (on iPadOS the events' thread isn't the game's)
     PadState touch_;
@@ -195,6 +262,13 @@ private:
     void detach(uint32_t id);
     bool any_sdl_pad() const;  // a gamepad is open through SDL (Windows' XInput is read directly only when none is)
 };
+
+// The mouse's buttons as keys: their names in the settings file, by SDL's
+// number less 1, and the numbers they have here, past SDL's scancodes.
+inline constexpr std::array<const char*, 5> kMouseKeys = {"Mouse left", "Mouse middle", "Mouse right", "Mouse back", "Mouse forward"};
+inline constexpr int kMouseKeyBase = 512;
+// A key's number by its name (SDL's scancode, or a mouse button's), 0 for none of that name.
+int key_number(const std::string& name);
 
 // A key held as if on the keyboard (a test run's script presses the game's
 // keys this way): `name` is SDL's name for it ("Return", "Space", "W",
@@ -217,6 +291,8 @@ uint32_t pressed_controls(const PadState& s);
 // the centre it reads as the centre; beyond, the rest of its travel is
 // stretched over the whole range, so a stick pushed fully still reads fully.
 void stick_dead_zone(int16_t* x, int16_t* y, uint32_t percent);
+// A trigger's (0-255), the same way.
+uint8_t trigger_dead_zone(uint8_t v, uint32_t percent);
 
 // How fast a stick answers: 100 percent as it is, 200 much sooner (a push a
 // quarter of the way reads as half), 50 later (half reads as a quarter), for
