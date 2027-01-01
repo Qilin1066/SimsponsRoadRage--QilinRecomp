@@ -5,6 +5,7 @@
 #include "host.hpp"
 #include "car_steps.hpp"
 #include "frame_share.hpp"
+#include "road_rage_extras.hpp"
 #include "clock.hpp"
 #include "sched.hpp"
 #include "settings.hpp"
@@ -19,6 +20,7 @@
 #include <bit>
 #include <cmath>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace qilin::host::guest_fibers {
@@ -811,6 +813,45 @@ void holiday_costume_found(rt::Context& c) {
     }
 }
 
+// The state object's cheats and the controllers that typed a driver's
+// (road_rage_extras.hpp). The game's states are at 0x206918, the one it is in
+// at +0x2C, a bit each: 1, then 0x2000 (the legal screens), then 2, the films
+// at the start, then 4, the title. Its switch for a start without them
+// (0x2067EE, which nothing on the disc turns on) has their screen go to the
+// title at its first look (0x91534); it is let go of once the title has been
+// up for a while, as the films' end (0x91090) and the front end's own films ask it too.
+constexpr uint32_t kCheats = 0x207B8C, kTypedBy = 0x207B90, kGameState = 0x206944, kNoFilms = 0x2067EE, kFilmsState = 2, kStartStates = 0x2003;
+
+void road_rage_extras(rt::Context& c) {
+    static uint32_t our_cheats = 0;  // the bits that came from here
+    static uint32_t looks_past_films = 0;
+    static const uint8_t* memory = nullptr;
+    if (std::exchange(memory, c.mem) != c.mem) our_cheats = 0, looks_past_films = 0;  // (the tests' next game)
+    const auto* settings = d3d_config().settings;
+    if (!settings) return;
+    const rt::Mem m{c.mem, c.mem_size};
+    const size_t car = size_t(settings->hidden_car);
+    const uint32_t car_bit = car < extras::kHiddenCars.size() ? extras::kHiddenCars[car] : 0;
+    const uint32_t wanted = extras::cheat_bits(settings->cheats) | car_bit;
+    const uint32_t before = rt::ld32(m, kCheats, 0), were = our_cheats, now = extras::with_cheats(before, wanted, our_cheats);
+    if (now != before) rt::st32(m, kCheats, now, 0);
+    for (const uint32_t bit : extras::kHiddenCars) {
+        if (!bit) continue;
+        const uint32_t by = kTypedBy + 4 * uint32_t(std::countr_zero(bit));
+        if (our_cheats & bit) {
+            if (rt::ld32(m, by, 0) != 0) rt::st32(m, by, 0, 0);  // player 1's
+        } else if (were & bit) {
+            rt::st32(m, by, extras::kNobody, 0);
+        }
+    }
+    constexpr uint32_t kFilmsEnded = 60;
+    if (looks_past_films > kFilmsEnded) return;
+    const uint32_t state = rt::ld32(m, kGameState, 0);
+    if (state & ~kStartStates) {
+        if (++looks_past_films > kFilmsEnded) rt::st8(m, kNoFilms, 0, 0);
+    } else if (state != kFilmsState) rt::st8(m, kNoFilms, settings->opening_films ? 0 : 1, 0);  // (not once they play: their screen is made by it)
+}
+
 }  // namespace qilin::host
 
 namespace qilin::rt {
@@ -995,7 +1036,11 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == camera_spring) return host::camera_spring(c);
     if (host::is_road_rage_distance_hook(fn)) return host::road_rage_distance_begin(c);
     if (fn == set_fov) return host::projection_built(c);  // the cameras' SetFOV
-    if (fn == tick_count) return host::sched::refresh_tick_count();  // XAPI's GetTickCount, the game's frame clock
+    if (fn == tick_count) {
+        static const bool release = host::find_build_address("holiday costume") != 0;
+        if (release) host::road_rage_extras(c);
+        return host::sched::refresh_tick_count();
+    }  // XAPI's GetTickCount, the game's frame clock
     trap(fn, "a function marked before_entry that has no hook (host/game_hooks.cpp)");
 }
 

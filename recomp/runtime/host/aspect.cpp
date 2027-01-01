@@ -79,6 +79,13 @@ constexpr float k43 = 4.0f / 3.0f;
 constexpr uint32_t kGameAspects[] = {0x3FAAAAAB, 0x3FAAAA8F, 0x402AAAAB, 0x3F7851EC, 0x3F888889};
 
 float g_aspect = k43;     // the shape being drawn for
+// How wide a race's cameras see, of the game's own (Settings::field_of_view):
+// the tangent of half the angle by this much. Theirs are the two calls that
+// set the fov of a player's view: as a race begins (0x45DFF) and each frame
+// after (0x4796F, from the chase camera's spring).
+float g_zoom = 1;
+constexpr uint32_t kRaceViewReturns[] = {0x45E02, 0x47972};
+constexpr uint32_t kE3RaceViewReturn = 0x422FF4;  // (the demo sets it once, as the race is made)
 bool g_setting = false;   // rewiden_cameras is calling SetFOV
 // The aspects this file has given a camera (widened ones), each with the
 // game's own it was made from: kept over a change of shape, as the game may
@@ -89,6 +96,7 @@ std::map<uint32_t, uint32_t> g_given;
 struct Camera {
     uint32_t fov, aspect;          // the game's
     uint32_t set_fov, set_aspect;  // as widened
+    bool race = false;             // a player's view of a race (g_zoom)
 };
 std::map<uint32_t, Camera> g_cameras;
 
@@ -150,11 +158,13 @@ void restore_camera(rt::Context& c, std::vector<SavedCamera>& pending) {
 }
 
 // The game's (fov, aspect) at the current shape.
-std::pair<uint32_t, uint32_t> widened(uint32_t fov, uint32_t aspect) {
-    if (std::fabs(g_aspect - k43) <= 1e-4f) return {fov, aspect};
-    const double k = double(g_aspect) / double(k43);
-    const double f = 2.0 * std::atan(std::tan(0.5 * double(std::bit_cast<float>(fov))) * k);
-    return {std::bit_cast<uint32_t>(float(f)), std::bit_cast<uint32_t>(float(double(std::bit_cast<float>(aspect)) * k))};
+std::pair<uint32_t, uint32_t> widened(uint32_t fov, uint32_t aspect, bool race) {
+    const bool wide = std::fabs(g_aspect - k43) > 1e-4f;
+    const double zoom = race ? double(g_zoom) : 1.0;
+    if (!wide && zoom == 1.0) return {fov, aspect};
+    const double k = wide ? double(g_aspect) / double(k43) : 1.0;
+    const double f = 2.0 * std::atan(std::tan(0.5 * double(std::bit_cast<float>(fov))) * k * zoom);
+    return {std::bit_cast<uint32_t>(float(f)), wide ? std::bit_cast<uint32_t>(float(double(std::bit_cast<float>(aspect)) * k)) : aspect};
 }
 
 }  // namespace
@@ -183,10 +193,10 @@ bool night(const rt::Mem& m) { return g_release->cheats && (rt::ld32(m, g_releas
 // game's own, widened as the picture is.
 constexpr uint32_t kCameraInView = 0x60;
 void widen_point_test(const rt::Mem& m, uint32_t camera) {
-    if (std::fabs(g_aspect - k43) <= 1e-4f) return;
+    if (std::fabs(g_aspect - k43) <= 1e-4f && g_zoom == 1) return;
     const auto it = g_cameras.find(camera);
     if (it == g_cameras.end() || rt::ld32(m, camera + kCameraFov, 0) != it->second.set_fov) return;
-    const uint32_t factor = std::bit_cast<uint32_t>(1.5707964f / std::bit_cast<float>(it->second.fov) * (k43 / g_aspect));
+    const uint32_t factor = std::bit_cast<uint32_t>(1.5707964f / std::bit_cast<float>(it->second.fov) * (k43 / g_aspect) / (it->second.race ? g_zoom : 1.0f));
     if (rt::ld32(m, camera + kCameraInView, 0) == factor) return;
     rt::st32(m, camera + kCameraInView, factor, 0);
     rt::st32(m, camera + kCameraInView + 4, factor, 0);
@@ -371,11 +381,13 @@ void projection_built(rt::Context& c) {
                 break;
             }
     }
-    const auto [f, a] = widened(fov, own);
+    const uint32_t from = rt::ld32(m, c.esp, 0);
+    const bool race = g_release == &kE3Cameras ? from == kE3RaceViewReturn : g_release == &kReleaseCameras && std::ranges::contains(kRaceViewReturns, from);
+    const auto [f, a] = widened(fov, own, race);
     if (a != own) g_given[a] = own;
     rt::st32(m, c.esp + 4, f, 0);
     rt::st32(m, c.esp + 8, a, 0);
-    g_cameras[camera] = {fov, own, f, a};
+    g_cameras[camera] = {fov, own, f, a, race};
 }
 
 // Whether a camera was given this aspect here (widened, or at 4:3 the
@@ -385,6 +397,11 @@ bool camera_aspect(float aspect) {
     return std::ranges::any_of(g_cameras, [aspect](const auto& e) {
         return std::fabs(std::bit_cast<float>(e.second.set_aspect) - aspect) <= 1e-3f * aspect;
     });
+}
+
+bool set_field_of_view(uint32_t percent) {
+    const float zoom = float(std::clamp(percent, 50u, 200u)) / 100.0f;
+    return std::exchange(g_zoom, zoom) != zoom;
 }
 
 // After a change of shape: each camera widened before, still holding what it
@@ -399,7 +416,7 @@ void rewiden_cameras(rt::Context& c) {
             it = g_cameras.erase(it);
             continue;
         }
-        const auto [f, a] = widened(cam.fov, cam.aspect);
+        const auto [f, a] = widened(cam.fov, cam.aspect, cam.race);
         if (f != cam.set_fov || a != cam.set_aspect) {
             if (a != cam.aspect) g_given[a] = cam.aspect;
             const uint32_t ecx = c.ecx;

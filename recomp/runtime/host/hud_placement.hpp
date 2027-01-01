@@ -117,6 +117,17 @@ inline const Rect* board_under(const Rect& piece, std::span<const Rect> drawn, f
     return nullptr;
 }
 
+// A viewport of a piece's own: smaller than half the frame both ways (a race's map).
+inline bool inset_view(const Rect& v, float width, float height) {
+    return v[1] > v[0] && v[3] > v[2] && 2 * (v[1] - v[0]) < width && 2 * (v[3] - v[2]) < height;
+}
+// A piece of a race's HUD, not a colour or a picture across the frame (or across a player's half of it).
+inline bool race_piece(const Rect& r, float width, float height) {
+    if (!std::ranges::all_of(r, [](float v) { return std::isfinite(v); })) return false;
+    const bool across = r[1] - r[0] >= 0.9f * width, down = r[3] - r[2] >= 0.45f * height, half = r[1] - r[0] >= 0.45f * width && r[3] - r[2] >= 0.9f * height;
+    return !(across && down) && !half;
+}
+
 // How two players share the frame: one view above the other, or side by side.
 enum class Split { None, Rows, Columns };
 
