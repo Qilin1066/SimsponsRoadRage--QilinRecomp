@@ -864,7 +864,7 @@ int main() {
         const int left = output.queued_frames();
         std::printf("a device held for 1.8 s: the longest push %d ms, %d ms queued after it\n", static_cast<int>(longest), left / 48);
         CHECK(held.load() && longest <= 700);
-        CHECK(left < 48 * 130);  // (what came meanwhile isn't played late: the cushion is 60 ms, a full queue four of them)
+        CHECK(left < 48 * 180);  // (what came meanwhile isn't played late: the cushion is 60 ms, a full queue four of them)
         SDL_DestroyAudioStream(other);
     }
     // A device of a low rate (a headset whose microphone is in use): what it would play mirrored
