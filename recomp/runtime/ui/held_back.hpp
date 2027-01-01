@@ -49,4 +49,46 @@ private:
     HeldBack answer_ = HeldBack::Nothing;
 };
 
+// The automatic render resolution on a graphics card that can't keep up: one
+// step lower after three seconds in a row under the frame rate asked for (60 at
+// most: a faster display alone costs no resolution) with the card the limit.
+// Three seconds later it must have helped by 7% at least, or that step is taken
+// back and it's left alone: something else was the limit. It doesn't go up by
+// itself, so the picture doesn't change to and fro.
+class ResolutionEase {
+public:
+    // A frame of play; `lines`: the resolution in use, 1 and up. True: steps() is another now.
+    bool frame(double ms, double card_ms, double idle_ms, double target, uint32_t lines) {
+        ++second_.frames, second_.ms += ms, second_.card_ms += card_ms, second_.idle_ms += idle_ms;
+        if (second_.ms < 1000) return false;
+        const double took = second_.ms / second_.frames;
+        const bool card = held_back(second_, target > 0 && target < 60 ? target : 60) == HeldBack::Card;
+        second_ = {};
+        if (left_alone_) return false;
+        if (settling_) return --settling_, false;
+        sum_ += took, ++seconds_;
+        if (before_ > 0) {  // what the last step brought
+            if (seconds_ < 3) return false;
+            const bool helped = sum_ / 3 <= before_ * 0.93;
+            before_ = sum_ = 0, seconds_ = 0;
+            if (helped) return false;
+            left_alone_ = true, --steps_;
+            return true;
+        }
+        if (!card || lines <= 1) return sum_ = 0, seconds_ = 0, false;
+        if (seconds_ < 3) return false;
+        before_ = sum_ / 3, sum_ = 0, seconds_ = 0, settling_ = 1, ++steps_;
+        return true;
+    }
+    void interrupted() { second_ = {}, sum_ = 0, seconds_ = 0; }  // loading, a menu: the seconds begin again
+    void restart() { *this = {}; }                                // another window or setting
+    uint32_t steps() const { return steps_; }
+
+private:
+    FramesSeen second_;
+    double sum_ = 0, before_ = 0;
+    uint32_t seconds_ = 0, settling_ = 0, steps_ = 0;
+    bool left_alone_ = false;
+};
+
 }  // namespace qilin::ui

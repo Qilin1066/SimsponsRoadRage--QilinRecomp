@@ -434,6 +434,8 @@ struct Device {
     // the display (frame_pacing).
     platform::Settings::FrameRate frame_rate = platform::Settings::FrameRate::Original;
     uint32_t frame_rate_limit = 0;  // with FrameRate::Limit
+    ui::ResolutionEase ease;       // the automatic resolution lowered on a card that can't keep up
+    uint32_t eased_from = 0;       // the lines it began from (update_aspect)
     ui::HeldBackWatch held_back;  // what holds the frame rate back, for the counter (long_frames)
     double paced_ms = 0;          // the last frame's wait for its time (frame_pacing)
     bool saves_power = false;       // the phone saves its battery, as last looked at (Window::saves_power)
@@ -707,6 +709,7 @@ struct Device {
         bool guest_current = false;  // the GPU image has no unmirrored writes
     };
     std::map<uint32_t, TargetTexture> targets;
+    bool scale_wanted = false;          // another is due (ease)
     uint32_t scale_x = 0, scale_y = 0;  // the render resolution the targets' copies were last made at (update_aspect)
     // Depth surfaces other than the device's, as the renderer's depth
     // targets, by the guest address of their data.
@@ -2318,7 +2321,7 @@ bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& p
 // code tests 0x13F0 for "in the game" (0x69AB9). The race's map alone doesn't
 // tell: the game has a code that hides it, and the HUD went to the middle.
 // The E3 2001 demo has the same bits, up to 0x400.
-constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageFrontEnd = 0xC, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210;
+constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageFrontEnd = 0xC, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210, kRoadRageRace = 0x20;
 uint32_t road_rage_context(rt::Context& c) { return ld(c, early_device() ? road_rage_e3::kContext : kRoadRageContext); }
 bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
     if (d.race_now || d.race_before) return false;
@@ -2555,6 +2558,11 @@ void apply_settings(Device& d, const platform::Settings& s) {
         in->set_rumble_strength(s.rumble_strength);
         in->set_stick_deadzone(s.stick_deadzone);
         in->set_stick_sensitivity(s.stick_sensitivity);
+        in->set_trigger_deadzone(s.trigger_deadzone);
+        in->set_keyboard_steering(s.keyboard_steering);
+        in->set_tilt_steering(s.tilt_steering);
+        in->set_second_keys(s.second_keys);
+        in->set_gas_latch(uint32_t(s.gas_latch));
         in->set_keyboard_port(s.keyboard_player - 1);
     }
 }
@@ -2569,9 +2577,10 @@ void apply_settings(Device& d, const platform::Settings& s) {
 void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     const platform::Settings* s = d.config.settings;
     const bool rescaled = d.renderer->resolution_scale_x() != d.scale_x || d.renderer->resolution_scale_y() != d.scale_y;
-    if (!s || (!settings_changed && !rescaled && d.aspect && d.swaps % 64)) return;
+    if (!s || (!settings_changed && !rescaled && !d.scale_wanted && d.aspect && d.swaps % 64)) return;
     const float screen = d.config.window ? d.config.window->screen_aspect() : 0.0f;
     const float aspect = d.config.boot_aspect ? d.config.boot_aspect : game_aspect_ratio(platform::aspect_ratio(*s, screen));
+    if (set_field_of_view(s->field_of_view) && aspect == d.aspect) rewiden_cameras(c);
     if (aspect != d.aspect) {
         if (!d.config.boot_aspect) {
             set_game_aspect(mem(c), aspect, true);
@@ -2589,6 +2598,16 @@ void update_aspect(rt::Context& c, Device& d, bool settings_changed) {
     }
     uint32_t sx = 1, sy = 1;
     platform::resolution_scale(*s, aspect, shown, &sx, &sy);
+    const uint32_t from = !s->resolution && s->ease_resolution ? sy : 0;
+    if (from != std::exchange(d.eased_from, from)) d.ease.restart();
+    if (const uint32_t steps = std::min(d.ease.steps(), sy - 1); from && steps) {
+        platform::Settings lower = *s;
+        lower.resolution = sy - steps;
+        platform::resolution_scale(lower, aspect, shown, &sx, &sy);
+    }
+    if (std::exchange(d.scale_wanted, false))
+        qilin::log_out(d.ease.steps() && sy < d.scale_y ? "qilin_run: the graphics card was the limit for three seconds: the automatic resolution is now %ux%u\n"
+                                                        : "qilin_run: a lower resolution didn't help: back to %ux%u\n", 640 * sx, 480 * sy);
     const auto& current = d.renderer->config();
     // More than the graphics card's images or memory hold: refused, or less
     // in use. Not asked for again (each time stopped the render thread) until
@@ -2762,6 +2781,12 @@ void long_frames(Device& d, std::chrono::steady_clock::time_point present_from) 
             const double hz = double(d.config.window->refresh_rate());
             double target = d.frame_rate == Rate::Original ? double(kVblankHz) / std::max(d.interval, 1u) : d.frame_rate == Rate::Sixty ? 60.0 : d.picture.vsync || d.frame_rate == Rate::Display ? hz : 0.0;
             if (d.frame_rate == Rate::Limit && d.frame_rate_limit) target = target > 0 ? std::min(target, double(d.frame_rate_limit)) : double(d.frame_rate_limit);
+            const platform::Settings* const s = d.config.settings;
+            if (d.loading || !s || s->resolution || !s->ease_resolution || host::clock::is_virtual()) {
+                d.ease.interrupted();
+            } else if (d.ease.frame(total, costs.card_wait_ms, d.paced_ms, target, d.scale_y)) {
+                d.scale_wanted = true;
+            }
             if (d.loading) d.held_back.restart();
             else d.held_back.frame(total, costs.card_wait_ms, d.paced_ms, target);
         }
@@ -3003,6 +3028,7 @@ uint32_t swap_display(rt::Context& c, uint32_t flags) {
     d.packs.update();  // (texture packs: the settings' changes, and the replacements read since)
     d.pack_bytes = 0;
     mute_follows_focus(d);
+    if (d.config.input) d.config.input->steering_wanted(is_road_rage_d3d() && road_rage_context(c) == kRoadRageRace);
     if (d.config.input) d.config.input->keep_rumbling();  // (SDL ends a rumble after 65 s; the game's lasts until changed)
     // The settings menu, once the window has shown a frame (it draws with the window's images).
     if (!d.menu && d.config.window && d.config.settings) {
@@ -3057,6 +3083,7 @@ uint32_t swap_display(rt::Context& c, uint32_t flags) {
         d.last_shown = {};
         d.menu->restart_frame_times();
         d.held_back.restart();
+        d.ease.interrupted();
         d.frame_began = {};
     }
     scripted_settings(d);
@@ -6984,6 +7011,16 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     // the front end draws all its 2D across the whole frame. Its pieces
     // aren't joined into lines: each is squeezed alone, about the same middle.
     const platform::Settings* hs = d.config.settings;
+    // The race without its HUD (Settings::hide_hud): the map's viewport, and
+    // the flat pieces that aren't a fade across the picture. The pause, the
+    // results and every other page have theirs.
+    if (hs && hs->hide_hud && is_road_rage_d3d() && frame_buffer && road_rage_context(c) == kRoadRageRace) {
+        if (hud::inset_view(viewport, float(target_w), float(target_h))) return;
+        if (flat && !native_flat) {
+            flat_extent(c, d, passthrough, vsu.data(), v, first, &flat_x0, &flat_x1, &flat_y0, &flat_y1);
+            if (hud::race_piece({flat_x0, flat_x1, flat_y0, flat_y1}, float(target_w), float(target_h))) return;
+        }
+    }
     hud::Offset hud_offset = in_inset ? inset.offset : hud::Offset{};
     if (in_inset && !flat && !is_hit_and_run_d3d() && std::fabs(inset.k - 1) > 1e-3f) {
         // Seen by a camera, widened as every camera is (Krusty on the rating

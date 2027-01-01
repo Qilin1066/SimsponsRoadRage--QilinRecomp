@@ -203,6 +203,7 @@ int main() {
         s.sound_device = "USB interface";
         s.language = 4;
         s.holiday_costume = Settings::HolidayCostume::NewYear;
+        s.cheats = 0b1000100001, s.hidden_car = Settings::HiddenCar::RedBrick, s.opening_films = false, s.field_of_view = 125, s.trigger_deadzone = 30, s.keyboard_steering = 180, s.hide_hud = true, s.tilt_steering = 35, s.ease_resolution = false, s.second_keys = true, s.gas_latch = Settings::GasLatch::RightTrigger;
         std::vector<std::string> warnings;
         const Settings b = parse_settings(std::string("\xEF\xBB\xBF") + settings_text(s), warnings);  // read past an editor's byte-order mark
         CHECK(warnings.empty());
@@ -225,6 +226,14 @@ int main() {
         CHECK(!b.rumble && b.keys[kCtlA] == std::vector<std::string>({"Z", "Return"}) && b.keys[kCtlBlack].empty());
         CHECK(b.volume == 5 && b.channels == 6 && b.sound_device == "USB interface" && b.language == 4);
         CHECK(b.holiday_costume == Settings::HolidayCostume::NewYear);
+        CHECK(b.cheats == s.cheats && b.hidden_car == s.hidden_car && !b.opening_films && b.field_of_view == 125 && b.trigger_deadzone == 30 && b.keyboard_steering == 180 && b.hide_hud && b.tilt_steering == 35 && !b.ease_resolution && b.second_keys && b.gas_latch == s.gas_latch);
+        CHECK(settings_text(s).contains("cheats = night, slow_motion, time_trial\n"));
+        {  // By hand, in any case; a name there is none of leaves them off.
+            std::vector<std::string> notes;
+            CHECK(parse_settings("[console]\ncheats = No_Map,special_moves ,\nhidden_car = Nuclear_Bus\n", notes).cheats == 0b10010000 && notes.empty());
+            CHECK(parse_settings("[console]\ncheats = night, god_mode\n", notes).cheats == 0 && notes.size() == 1);
+            CHECK(parse_settings("[display]\nfield_of_view = 79\n[controls]\ntrigger_deadzone = 51\n", notes).field_of_view == 100 && notes.size() == 3);
+        }
         {  // The mute, the night mode and the buttons on the screen put elsewhere: off, and kept.
             const Settings usual = default_settings();
             CHECK(!usual.muted && usual.mute_key.empty() && usual.mute_button.empty() && !usual.night_mode && usual.touch_moved == TouchMoves{} && !usual.phone_rumble && !usual.touch_feel);
@@ -403,7 +412,8 @@ int main() {
         changed.frame_rate = Settings::FrameRate::Unlimited, changed.anisotropy = 8, changed.aspect_w = 16, changed.aspect_h = 9;
         changed.resolution = 2, changed.hud = Settings::Hud::Middle, changed.hud_placement = Settings::HudPlacement::Custom;
         changed.hud_inset_x = changed.hud_inset_y = 3;
-        changed.draw_distance = 4, changed.holiday_costume = Settings::HolidayCostume::Christmas, changed.volume = 1;
+        changed.draw_distance = 4, changed.field_of_view = 120, changed.cheats = 3, changed.hidden_car = Settings::HiddenCar::NuclearBus, changed.opening_films = false;
+        changed.trigger_deadzone = 9, changed.keyboard_steering = 50, changed.hide_hud = true, changed.tilt_steering = 20, changed.second_keys = true, changed.gas_latch = Settings::GasLatch::A, changed.holiday_costume = Settings::HolidayCostume::Christmas, changed.volume = 1;
         changed.mute_unfocused = true, changed.channels = 2, changed.sound_device = "Desk", changed.language = 3;
         changed.rumble = false, changed.rumble_strength = 5, changed.stick_deadzone = 20, changed.stick_sensitivity = 70, changed.keyboard_player = 2;
         changed.touch = Settings::Touch::Always, changed.touch_size = 70, changed.touch_opacity = 20, changed.touch_left_handed = true;

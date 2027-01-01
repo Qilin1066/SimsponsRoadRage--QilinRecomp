@@ -224,6 +224,30 @@ const char* on(bool b) { return b ? "on" : "off"; }
 constexpr std::string_view kColourAids[] = {"off", "protanopia", "deuteranopia", "tritanopia"};
 // holiday_costume's values, in Settings::HolidayCostume's order.
 constexpr std::string_view kHolidayCostumes[] = {"calendar", "halloween", "thanksgiving", "christmas", "new_year"};
+// hidden_car's values, in Settings::HiddenCar's order.
+constexpr std::string_view kHiddenCars[] = {"none", "limousine", "nuclear_bus", "red_brick"};
+
+// cheats': their names with commas between, as read and written.
+std::string cheats_text(uint32_t cheats) {
+    std::string out;
+    for (size_t k = 0; k < kCheatNames.size(); ++k)
+        if (cheats >> k & 1) out.append(out.empty() ? "" : ", ").append(kCheatNames[k]);
+    return out;
+}
+bool read_cheats(const std::string& text, uint32_t* out) {
+    uint32_t cheats = 0;
+    std::istringstream parts(text);
+    for (std::string part; std::getline(parts, part, ',');) {
+        part = trim(part);
+        if (part.empty() || part == "none") continue;
+        const auto at = std::ranges::find(kCheatNames, std::string_view(part));
+        if (at == kCheatNames.end()) return false;
+        cheats |= 1u << (at - kCheatNames.begin());
+    }
+    *out = cheats;
+    return true;
+}
+
 // touch_controls' values, in Settings::Touch's order.
 constexpr std::string_view kTouch[] = {"auto", "always", "off"};
 
@@ -308,6 +332,11 @@ void default_controls(Settings& s) {
     s.rumble_strength = d.rumble_strength;
     s.stick_deadzone = d.stick_deadzone;
     s.stick_sensitivity = d.stick_sensitivity;
+    s.trigger_deadzone = d.trigger_deadzone;
+    s.keyboard_steering = d.keyboard_steering;
+    s.tilt_steering = d.tilt_steering;
+    s.second_keys = d.second_keys;
+    s.gas_latch = d.gas_latch;
     s.keyboard_player = d.keyboard_player;
     s.touch = d.touch;
     s.touch_size = d.touch_size;
@@ -350,6 +379,7 @@ void default_display(Settings& s) {
     s.aspect_w = d.aspect_w;
     s.aspect_h = d.aspect_h;
     s.resolution = d.resolution;
+    s.ease_resolution = d.ease_resolution;
     s.hud = d.hud;
     s.hud_placement = d.hud_placement;
     s.hud_inset_x = d.hud_inset_x;
@@ -360,6 +390,11 @@ void default_game(Settings& s) {
     const Settings d;
     s.draw_distance = d.draw_distance;
     s.holiday_costume = d.holiday_costume;
+    s.cheats = d.cheats;
+    s.hidden_car = d.hidden_car;
+    s.opening_films = d.opening_films;
+    s.field_of_view = d.field_of_view;
+    s.hide_hud = d.hide_hud;
     s.auto_pause = d.auto_pause;
     s.pause_asleep = d.pause_asleep;
     s.volume = d.volume;
@@ -424,6 +459,8 @@ void set_original_display(Settings& s, bool original) {
         s.aspect_h = 3;
         s.resolution = 1;
         s.draw_distance = 1;
+        s.field_of_view = 100;
+        s.hide_hud = false;
         s.hud_placement = Settings::HudPlacement::Original;
         return;
     }
@@ -445,6 +482,8 @@ void set_original_display(Settings& s, bool original) {
     s.aspect_h = enhanced->aspect_h;
     s.resolution = enhanced->resolution;
     s.draw_distance = enhanced->draw_distance;
+    s.field_of_view = enhanced->field_of_view;
+    s.hide_hud = enhanced->hide_hud;
     s.hud_placement = enhanced->hud_placement;
 }
 
@@ -544,6 +583,9 @@ std::string settings_text(const Settings& s) {
     if (s.resolution) o << s.resolution;
     else o << "auto";
     o << "\n"
+         "# With auto: a step lower where the graphics card can't keep up with 60\n"
+         "# frames a second (on or off).\n"
+         "ease_resolution = " << (s.ease_resolution ? "on" : "off") << "\n"
          "# The HUD on pictures wider than 4:3, at its own shape: edges (each part at\n"
          "# the screen's edge it's nearest), middle (the 4:3 area, as on a 4:3 TV), or\n"
          "# stretched (as the game draws it).\n"
@@ -555,7 +597,11 @@ std::string settings_text(const Settings& s) {
          "hud_inset_x = " << s.hud_inset_x << "\n"
          "hud_inset_y = " << s.hud_inset_y << "\n"
          "# Simpsons world draw distance multiplier, 1-16 (1 is original).\n"
-         "draw_distance = " << s.draw_distance << "\n";
+         "draw_distance = " << s.draw_distance << "\n"
+         "# Road Rage: how wide the race's cameras see, 80-140 percent of the game's own.\n"
+         "field_of_view = " << s.field_of_view << "\n"
+         "# Road Rage: a race without its HUD, for screenshots and videos: on or off.\n"
+         "hide_hud = " << (s.hide_hud ? "on" : "off") << "\n";
     o << "# The graphics card that draws, by its name as the settings menu lists it; empty:\n"
          "# the best one. From the next start.\n"
          "graphics_card = " << write_string(s.graphics_card) << "\n";
@@ -571,6 +617,21 @@ std::string settings_text(const Settings& s) {
          "# How fast the sticks answer: 100 as they are, up to 200 sooner, down to 50\n"
          "# later (finer steering). Pushed fully they always read fully.\n"
          "stick_sensitivity = " << s.stick_sensitivity << "\n"
+         "# How much of a trigger's travel reads as not pressed, 0-50 percent (the rest\n"
+         "# stretched over the whole range): for one that no longer rests at nothing.\n"
+         "trigger_deadzone = " << s.trigger_deadzone << "\n"
+         "# Steering with keys: how many milliseconds the left stick's keys take to\n"
+         "# push it all the way, 0 (at once) to 500.\n"
+         "keyboard_steering = " << s.keyboard_steering << "\n"
+         "# Two players at one keyboard: the arrows, right Ctrl, right Shift, full stop,\n"
+         "# slash and the number pad are controller 2. on or off.\n"
+         "second_keys = " << (s.second_keys ? "on" : "off") << "\n"
+         "# Road Rage: steering by leaning the controller (one with motion sensors, or\n"
+         "# the phone): how many degrees steer all the way, 15 to 60; 0: off.\n"
+         "tilt_steering = " << s.tilt_steering << "\n"
+         "# Road Rage: a gas pedal that one press holds and the next lets go: off, a or\n"
+         "# right_trigger (whichever is the gas in the game's own control setup).\n"
+         "gas_latch = " << (s.gas_latch == Settings::GasLatch::A ? "a" : s.gas_latch == Settings::GasLatch::RightTrigger ? "right_trigger" : "off") << "\n"
          "# The player the keyboard is: 1 (with controller 1), or 2, 3 or 4 for as long\n"
          "# as controller 1 is connected.\n"
          "keyboard_player = " << s.keyboard_player << "\n"
@@ -641,7 +702,16 @@ std::string settings_text(const Settings& s) {
          "# Road Rage's holiday costume on the character select: calendar (each on its\n"
          "# own day, as on the console), or on any day halloween (Bart), thanksgiving\n"
          "# (Marge), christmas (Apu) or new_year (Krusty).\n"
-         "holiday_costume = " << kHolidayCostumes[size_t(s.holiday_costume)] << "\n";
+         "holiday_costume = " << kHolidayCostumes[size_t(s.holiday_costume)] << "\n"
+         "# Road Rage's own cheats, on without their button codes, commas between: night,\n"
+         "# more_cameras, from_above, side_by_side (two players), no_map, slow_motion,\n"
+         "# no_shadows, special_moves, collision_boxes, time_trial. Empty: none.\n"
+         "cheats = " << cheats_text(s.cheats) << "\n"
+         "# Road Rage: the hidden car player 1 drives, whoever is picked: none, limousine,\n"
+         "# nuclear_bus or red_brick.\n"
+         "hidden_car = " << kHiddenCars[size_t(s.hidden_car)] << "\n"
+         "# Road Rage: on: the films before the title screen; off: straight to it.\n"
+         "opening_films = " << on(s.opening_films) << "\n";
     kept("console");
     // Sections this version doesn't have, in the order the file had them.
     std::vector<std::string_view> others;
@@ -815,8 +885,12 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
             } else if (key == "hud_inset_x") ok = number(0, 25, &s.hud_inset_x);
             else if (key == "hud_inset_y") ok = number(0, 25, &s.hud_inset_y);
             else if (key == "draw_distance") ok = number(1, Settings::kMaxDrawDistance, &s.draw_distance);
+            else if (key == "hide_hud") ok = flag(&s.hide_hud);
+            else if (key == "field_of_view") ok = number(80, 140, &s.field_of_view);
             else if (key == "resolution") {
                 ok = lv == "auto" ? (s.resolution = 0, true) : number(1, 4, &s.resolution);
+            } else if (key == "ease_resolution") {
+                ok = flag(&s.ease_resolution);
                 expect = "auto or 1-4";
             } else ok = known = false;
         } else if (section == "controls") {
@@ -828,6 +902,18 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = number(0, 50, &s.stick_deadzone);
             } else if (key == "stick_sensitivity") {
                 ok = number(50, 200, &s.stick_sensitivity);
+            } else if (key == "gas_latch") {
+                ok = lv == "off" || lv == "a" || lv == "right_trigger";
+                if (ok) s.gas_latch = lv == "a" ? Settings::GasLatch::A : lv == "off" ? Settings::GasLatch::Off : Settings::GasLatch::RightTrigger;
+                expect = "off, a or right_trigger";
+            } else if (key == "second_keys") {
+                ok = flag(&s.second_keys);
+            } else if (key == "tilt_steering") {
+                ok = number(0, 60, &s.tilt_steering);
+            } else if (key == "keyboard_steering") {
+                ok = number(0, 500, &s.keyboard_steering);
+            } else if (key == "trigger_deadzone") {
+                ok = number(0, 50, &s.trigger_deadzone);
             } else if (key == "keyboard_player") {
                 ok = number(1, 4, &s.keyboard_player);
             } else if (key == "auto_pause") {
@@ -925,7 +1011,15 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = at != std::end(kHolidayCostumes);
                 if (ok) s.holiday_costume = Settings::HolidayCostume(at - std::begin(kHolidayCostumes));
                 expect = "calendar, halloween, thanksgiving, christmas or new_year";
-            }
+            } else if (key == "cheats") {
+                ok = read_cheats(lv, &s.cheats);
+                expect = "names from the comment above it, commas between,";
+            } else if (key == "hidden_car") {
+                const auto at = std::ranges::find(kHiddenCars, std::string_view(lv));
+                ok = at != std::end(kHiddenCars);
+                if (ok) s.hidden_car = Settings::HiddenCar(at - std::begin(kHiddenCars));
+                expect = "none, limousine, nuclear_bus or red_brick";
+            } else if (key == "opening_films") ok = flag(&s.opening_films);
             else ok = known = false;
         } else {
             ok = known = false;

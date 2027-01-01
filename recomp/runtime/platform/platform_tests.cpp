@@ -346,6 +346,32 @@ int main() {
         CHECK((zoned(0, -32767, 20) == std::array<int16_t, 2>{0, -32767}));
         CHECK((zoned(16384, 0, 20) == std::array<int16_t, 2>{12288, 0}));
         CHECK((zoned(1234, -4321, 0) == std::array<int16_t, 2>{1234, -4321}));
+        // A trigger's: at rest a little way in is at rest, and pressed fully is pressed fully.
+        CHECK(trigger_dead_zone(40, 20) == 0 && trigger_dead_zone(255, 20) == 255 && trigger_dead_zone(255, 50) == 255);
+        CHECK(trigger_dead_zone(153, 20) == 127 && trigger_dead_zone(40, 0) == 40);
+        // A key steers over a while, straightens twice as fast, and goes to the other side from the middle.
+        {
+            SteadyTurn turn;
+            (void)turn.turned(0, 200, 1000);
+            CHECK(std::abs(turn.turned(32767, 200, 1050) - 8191) <= 1 && std::abs(turn.turned(32767, 200, 1100) - 16383) <= 1);
+            CHECK(turn.turned(32767, 200, 1190) < 32767 && turn.turned(32767, 200, 1250) == 32767 && turn.turned(32767, 200, 9000) == 32767);
+            CHECK(std::abs(turn.turned(0, 200, 9050) - 16383) <= 1 && turn.turned(-32767, 200, 9060) == 0 && turn.turned(-32767, 200, 9110) < -8000);
+            CHECK(turn.turned(0, 200, 9300) == 0);
+        }
+        // Leaned to the right (its right side down, gravity's answer to the left) steers right; two degrees are still none.
+        CHECK(tilt_steer(0, 9.8f, 35) == 0 && tilt_steer(-0.3f, 9.8f, 35) == 0 && tilt_steer(-9.0f, 9.8f, 35) == 32767 && tilt_steer(9.0f, 9.8f, 35) == -32767);
+        CHECK(std::abs(tilt_steer(-9.8f * 0.31730f, 9.8f, 35) - 16383) < 40 && tilt_steer(-5, 0, 35) == 0 && tilt_steer(-5, 9.8f, 0) == 0);
+        // A phone on its side: the screen's right is its bottom with its right side up, else its top.
+        CHECK(phone_side(-3, true) == 3 && phone_side(-3, false) == -3);
+        // The gas that stays down: on at a press, off at the next, as pressed outside a race, and let go as it ends.
+        {
+            Latch gas;
+            CHECK(gas.held(true, false) && !gas.held(false, false));
+            CHECK(!gas.held(false, true) && gas.held(true, true) && gas.held(true, true) && gas.held(false, true) && !gas.held(true, true) && !gas.held(false, true));
+            CHECK(gas.held(true, true) && gas.held(false, true) && !gas.held(false, false) && !gas.held(false, true));
+        }
+        // The mouse's buttons by name, in any case, beside the keys.
+        CHECK(key_number("mouse right") == kMouseKeyBase + 2 && key_number("Space") == SDL_SCANCODE_SPACE && key_number("Mouse") == 0);
     }
 
     // The controllers' buttons moved (the settings menu's Controls): each
@@ -581,6 +607,39 @@ int main() {
     // A controller plugged in again takes up the rumble the game still holds
     // on port 1, which it never sees unplugged (the keyboard is there); one on
     // another port, which the game opens anew, starts at rest.
+    // (First a controller that senses its lean: steered by it in a race alone, and only where the setting has it.)
+    {
+        SDL_VirtualJoystickDesc sensing = desc;
+        const SDL_VirtualJoystickSensorDesc accel{SDL_SENSOR_ACCEL, 100.0f};
+        sensing.nsensors = 1, sensing.sensors = &accel;
+        const SDL_JoystickID pad = SDL_AttachVirtualJoystick(&sensing);
+        Input input;
+        CHECK(input.start() && input.connected_ports() == 1);
+        input.set_tilt_steering(35);
+        SDL_Joystick* const stick = SDL_OpenJoystick(pad);
+        const float right_down[3] = {-9.0f, 3.9f, 0};
+        const auto lean = [&] {
+            CHECK(stick && SDL_SendJoystickVirtualSensorData(stick, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), right_down, 3));
+            SDL_UpdateJoysticks();
+            return input.state(0).thumbs[0];
+        };
+        CHECK(lean() == 0);
+        input.steering_wanted(true);
+        CHECK(lean() == 32767);
+        input.set_tilt_steering(0);
+        CHECK(lean() == 0);
+        input.set_gas_latch(1);
+        const auto press = [&](bool down) {
+            CHECK(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_SOUTH, down));
+            SDL_UpdateJoysticks();
+            return input.state(0).analog[kPadA];
+        };
+        CHECK(press(true) == 255 && press(false) == 255 && press(true) == 0 && press(false) == 0 && press(true) == 255);
+        input.steering_wanted(false);
+        CHECK(press(false) == 0);
+        SDL_CloseJoystick(stick);
+        SDL_DetachVirtualJoystick(pad);
+    }
     {
         std::array<SDL_JoystickID, 2> pads{SDL_AttachVirtualJoystick(&desc), SDL_AttachVirtualJoystick(&desc)};
         Input input;
@@ -607,6 +666,18 @@ int main() {
         CHECK(!motors.left && !motors.right);
         input.rumble(1, 500, 600);
         CHECK(motors.left == 500 && motors.right == 600);
+        // Player 2's controller made player 1's: they change places, each port keeps its rumble, and there is none to change with at port 3.
+        {
+            const int of_first = input.port_of(uint32_t(pads[0])), of_second = input.port_of(uint32_t(pads[1]));
+            const uint64_t second_was = input.connection_id(1);
+            CHECK(!input.make_first(0) && !input.make_first(2) && !input.make_first(9) && input.make_first(1));
+            CHECK(input.port_of(uint32_t(pads[0])) == of_second && input.port_of(uint32_t(pads[1])) == of_first && input.connection_id(1) != second_was);
+            CHECK(input.make_first(1) && input.connection_id(1) == second_was);
+            motors = {};
+            input.rumble(1, 510, 610);
+            CHECK(motors.left == 510 && motors.right == 610);
+            input.rumble(1, 500, 600);
+        }
         replug(1);
         CHECK(!motors.left && !motors.right);
         for (SDL_JoystickID joystick : pads) CHECK(SDL_DetachVirtualJoystick(joystick));
@@ -622,6 +693,14 @@ int main() {
         input.set_keys(default_settings().keys);
         CHECK(hold_key("Space", true));
         CHECK(input.keyboard_port() == 0 && input.connected_ports() == 1 && input.state(0).analog[kPadA] == 255);
+        // Two at one keyboard: the arrows are controller 2's alone, and controller 1's again without it.
+        CHECK(hold_key("Left", true) && (input.state(0).buttons & kPadLeft) && !input.connection_id(1));
+        input.set_second_keys(true);
+        CHECK(input.connected_ports() == 3 && !(input.state(0).buttons & kPadLeft) && input.state(0).analog[kPadA] == 255);
+        CHECK((input.state(1).buttons & kPadLeft) && !input.state(1).analog[kPadA] && hold_key("Right Ctrl", true) && input.state(1).analog[kPadA] == 255);
+        for (const char* key : {"Right Ctrl", "Keypad 0", "/", "Keypad .", "Right Shift", ".", "Keypad Enter", "'"}) CHECK(hold_key(key, false));
+        input.set_second_keys(false);
+        CHECK(input.connected_ports() == 1 && (input.state(0).buttons & kPadLeft) && hold_key("Left", false));
         input.set_keyboard_port(1);
         CHECK(input.keyboard_port() == 1 && input.connected_ports() == 3);
         CHECK(input.has_controller(0) && !input.has_controller(1));

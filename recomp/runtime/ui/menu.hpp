@@ -21,6 +21,7 @@
 #include <functional>
 
 #include "earlier_saves.hpp"
+#include "mods.hpp"
 #include "input.hpp"
 #include "settings.hpp"
 #include "touch_controls.hpp"
@@ -124,6 +125,7 @@ private:
     std::vector<platform::EarlierSave> earlier_;  // as listed when the page was opened
     std::optional<platform::EarlierSave> restore_;
     bool earlier_listed_ = false;
+    std::vector<platform::Mod> mods_;  // listed with them
     void about_section();
     std::string pause_why_;  // why the menu opened by itself, on its top line
     std::string about_note_;

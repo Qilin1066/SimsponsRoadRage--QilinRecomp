@@ -45,6 +45,7 @@
 #include "car_steps.hpp"
 #include "clock.hpp"
 #include "crypto.hpp"
+#include "dds_read.hpp"
 #include "disc_order.hpp"
 #include "earlier_saves.hpp"
 #include "log.hpp"
@@ -64,7 +65,10 @@
 #include "input.hpp"
 #include "frame_share.hpp"
 #include "hud_placement.hpp"
+#include "mods.hpp"
 #include "multisample_scale.hpp"
+#include "rcf_archive.hpp"
+#include "road_rage_extras.hpp"
 #include "scene_motion.hpp"
 #include "test_crash.hpp"
 #include "texture_packs.hpp"
@@ -2426,7 +2430,63 @@ int main(int argc, char** argv) {
         CHECK(px.size() == 8 + 2 + 1);
         CHECK(px[8] == 0x00004040u && px[9] == 0x40400000u && px[10] == 0x20202020u);
 
+        // DDS: DXT1 with a clear texel, DXT5's alpha, 32-bit BGRX, and what can't be read says why.
+        {
+            const auto dds = [](uint32_t dw, uint32_t dh, const char* code, std::initializer_list<uint8_t> body) {
+                std::vector<uint8_t> f(128);
+                const auto put = [&](size_t at, uint32_t given) { std::memcpy(&f[at], &given, 4); };
+                std::memcpy(f.data(), "DDS ", 4), put(4, 124), put(12, dh), put(16, dw);
+                if (*code) put(80, 4), std::memcpy(&f[84], code, 4);
+                else put(80, 0x40), put(88, 32), put(92, 0xFF0000), put(96, 0xFF00), put(100, 0xFF);
+                f.insert(f.end(), body);
+                return f;
+            };
+            std::vector<uint32_t> rgba;
+            std::string why;
+            // c0 (0) <= c1 (red): texels 0, 1, 2, 3 of the first row take each of the four; 3 is clear.
+            CHECK(host::dds_pixels(dds(3, 1, "DXT1", {0, 0, 0x00, 0xF8, 0xE4, 0, 0, 0}), w, h, rgba, why) && w == 3 && h == 1);
+            CHECK(rgba == std::vector<uint32_t>({0xFF000000u, 0xFF0000FFu, 0xFF00007Fu}));
+            CHECK(host::dds_pixels(dds(4, 1, "DXT1", {0, 0, 0x00, 0xF8, 0xE4, 0, 0, 0}), w, h, rgba, why) && rgba[3] == 0);
+            // DXT5: alpha 255 and 0, texel 1 the second, texel 2 a seventh down; blue throughout.
+            CHECK(host::dds_pixels(dds(3, 1, "DXT5", {255, 0, 0x88, 0, 0, 0, 0, 0, 0x1F, 0, 0x1F, 0, 0, 0, 0, 0}), w, h, rgba, why));
+            CHECK(rgba == std::vector<uint32_t>({0xFFFF0000u, 0x00FF0000u, 0xDAFF0000u}));
+            {   // BC7 (DXGI 98), mode 6 with both its ends the same: one plain red; and one it can't read.
+                std::vector<uint8_t> f = dds(3, 2, "DX10", {98, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0});
+                const uint64_t low = 0x40 | uint64_t(0x3FFF) << 7 | uint64_t(0x3FFF) << 49 | uint64_t(1) << 63;
+                for (int k = 0; k < 8; ++k) f.push_back(uint8_t(low >> (8 * k)));
+                f.push_back(1), f.resize(f.size() + 7);
+                CHECK(host::dds_pixels(f, w, h, rgba, why) && rgba == std::vector<uint32_t>(6, 0xFF0101FFu));
+                f[128] = 95;
+                CHECK(!host::dds_pixels(f, w, h, rgba, why) && why.contains("BC7"));
+            }
+            CHECK(host::dds_pixels(dds(1, 1, "", {1, 2, 3, 0}), w, h, rgba, why) && rgba == std::vector<uint32_t>({0xFF010203u}));
+            CHECK(!host::dds_pixels(dds(8, 8, "DXT1", {0, 0, 0, 0, 0, 0, 0, 0}), w, h, rgba, why) && why == "it is cut short");
+            CHECK(!host::dds_pixels(dds(4, 4, "ATI2", {}), w, h, rgba, why) && why.contains("DXT5"));
+            CHECK(!host::dds_pixels(std::vector<uint8_t>(200), w, h, rgba, why) && why.contains("isn't a DDS"));
+            CHECK(host::pack_hash("64x32_0123456789abcdef.dds", w, h, hash) && w == 64);
+        }
+
+        // A race without its HUD: the map's viewport and the pieces go; a fade, a player's half and the whole view stay.
+        CHECK(host::hud::inset_view({45, 170, 315, 440}, 640, 480) && !host::hud::inset_view({0, 640, 0, 240}, 640, 480) && !host::hud::inset_view({0, 320, 0, 480}, 640, 480));
+        CHECK(host::hud::race_piece({500, 620, 20, 60}, 640, 480) && host::hud::race_piece({0, 640, 400, 440}, 640, 480));
+        CHECK(!host::hud::race_piece({-1, 641, -1, 481}, 640, 480) && !host::hud::race_piece({0, 320, 0, 480}, 640, 480) && !host::hud::race_piece({0, 640, 0, 240}, 640, 480));
         const std::filesystem::path dir = scratch() / "qilin_texture_packs_test";
+        // A picture 6x3: every level down to one pixel too. (It had the largest alone, and glittered.)
+        {
+            std::filesystem::create_directories(dir);
+            const std::string odd = host::pack_name(4, 4, 5);
+            host::TexturePacks packs;
+            packs.configure({}, dir);
+            (void)packs.update();
+            packs.dump(odd, 6, 3, std::vector<uint32_t>(18, 0xFF336699u));
+            packs.wait_idle();
+            packs.configure(dir, {});
+            CHECK(packs.update() && !packs.replacement(odd, true));
+            packs.wait_idle();
+            (void)packs.update();
+            const host::PackImage* p = packs.replacement(odd, true);
+            CHECK(p && p->width == 6 && p->levels == 3 && p->pixels == std::vector<uint32_t>(18 + 3 + 1, 0xFF336699u));
+        }
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         const std::string name = host::pack_name(4, 2, key);
@@ -3116,6 +3176,23 @@ int main(int argc, char** argv) {
             CHECK(wider.second != first.second && pair(0x8700, std::bit_cast<uint32_t>(1.2217f), first.second) == wider);
         }
         host::set_game_aspect(m, 4.0f / 3.0f, false);
+        // The field of view: the race's own cameras only, at 4:3 and wide, and taken back whole.
+        const auto fov_given = [&](uint32_t camera, uint32_t from, float fov, uint32_t aspect) {
+            g.put32(0xE0000, from);
+            (void)given(camera, fov, aspect);
+            return std::tan(std::bit_cast<float>(g.u32(g.c.esp + 4)) / 2) / std::tan(fov / 2);
+        };
+        CHECK(!host::set_field_of_view(100) && host::set_field_of_view(130) && !host::set_field_of_view(130));
+        for (const uint32_t from : {0x45E02u, 0x47972u}) CHECK(std::fabs(fov_given(0x8800, from, 1.2217f, 0x3FAAAAAB) - 1.3f) < 1e-4f);
+        CHECK(std::fabs(fov_given(0x8900, 0x12345, 1.2217f, 0x3FAAAAAB) - 1.0f) < 1e-6f);
+        host::set_game_aspect(m, 16.0f / 9.0f, false);
+        CHECK(std::fabs(fov_given(0x8800, 0x47972, 1.2217f, 0x3FAAAAAB) - 1.3f * 4.0f / 3.0f) < 1e-4f);
+        CHECK(std::fabs(std::bit_cast<float>(g.u32(g.c.esp + 8)) - 16.0f / 9.0f) < 1e-5f);
+        const uint32_t read_back = g.u32(g.c.esp + 8);  // the next frame: the spring's fov, and the camera's aspect read back
+        CHECK(std::fabs(fov_given(0x8800, 0x47972, 1.3f, read_back) - 1.3f * 4.0f / 3.0f) < 1e-4f && g.u32(g.c.esp + 8) == read_back);
+        CHECK(host::set_field_of_view(100));
+        host::set_game_aspect(m, 4.0f / 3.0f, false);
+        g.put32(0xE0000, 0);
     }
 
     // What tells 2D from a view on a wide picture answers for every matrix,
@@ -3236,6 +3313,148 @@ int main(int argc, char** argv) {
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
         host::road_rage_distance_end(g.c);
         CHECK(std::bit_cast<float>(g.u32(far_clip)) == 1000.0f);
+    }
+
+    // Mods: a folder's files in the place of the disc's, whatever the case, the first by name before the next;
+    // one switched off, the program and hidden files don't count; the disc's are back without them.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = scratch() / "qilin_host_tests_mods";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        const auto put = [&](const fs::path& name, const char* text) {
+            fs::create_directories((root / name).parent_path());
+            std::ofstream(root / name, std::ios::binary) << text;
+        };
+        put("disc/Sound/Music.rcf", "disc"), put("disc/Sound/Talk.rcf", "disc"), put("disc/default.xbe", "disc"), put("disc/fe.rcf", "disc");
+        put("mods/b second/sound/MUSIC.rcf", "second!"), put("mods/b second/SOUND/talk.rcf", "second!");
+        put("mods/A first/sound/music.rcf", "first"), put("mods/A first/default.xbe", "first"), put("mods/A first/.git/fe.rcf", "first");
+        put("mods/A first/sound/new.rcf", "first");
+        put("mods/off/fe.rcf", "off"), put("mods/off/off.txt", "");
+        const auto read = [&](const char* name) -> std::string {
+            Guest g;
+            const uint32_t handle = g.alloc(4), iosb = g.alloc(8), buf = g.alloc(64);
+            const std::string full = std::string("\\Device\\CdRom0\\") + name;
+            if (g.call("NtOpenFile", {handle, 0x80100000, g.attributes(full.c_str()), iosb, 1, 0x60})) return "none";
+            CHECK(g.call("NtReadFile", {g.u32(handle), 0, 0, 0, iosb, buf, 64, 0}) == 0);
+            const std::string text(reinterpret_cast<const char*>(g.ram.get() + buf), g.u32(iosb + 4));
+            CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+            return text;
+        };
+        host::register_kernel_io({.disc = root / "disc", .data = root / "hdd", .mods = root / "mods"});
+        CHECK(read("SOUND\\music.RCF") == "first" && read("sound\\Talk.rcf") == "second!" && read("sound\\new.rcf") == "first");
+        CHECK(read("default.xbe") == "disc" && read("fe.rcf") == "disc");
+        auto mods = platform::mods_in(root / "mods");
+        CHECK(mods.size() == 3 && mods[0].name == "A first" && mods[0].on && mods[2].name == "off" && !mods[2].on);
+        CHECK(platform::switch_mod(mods[0], false) && platform::switch_mod(mods[2], true));
+        host::register_kernel_io({.disc = root / "disc", .data = root / "hdd", .mods = root / "mods"});
+        CHECK(read("sound\\music.rcf") == "second!" && read("fe.rcf") == "off" && read("sound\\new.rcf") == "none");
+        host::register_kernel_io({root / "disc", root / "hdd"});
+        CHECK(read("sound\\music.rcf") == "disc" && read("fe.rcf") == "disc");
+    }
+
+    // A mod's file inside one of the game's archives: at a copy's end, the directory pointing there; the others unmoved.
+    {
+        namespace fs = std::filesystem;
+        const fs::path root = scratch() / "qilin_host_tests_rcf";
+        std::error_code ec;
+        fs::remove_all(root, ec);
+        fs::create_directories(root / "disc"), fs::create_directories(root / "mods/Mine/fe.rcf/gui");
+        // (Names of the disc's and their hashes there.)
+        CHECK(host::rcf::name_hash("ADLIBN.TTF") == 0xAD6AB204 && host::rcf::name_hash("101.1.png") == 0xA6927BF0 && host::rcf::name_hash("apu.p3d") == 0xD0F11AF9);
+        std::string archive(0x1000, '\0');
+        const auto word = [&](size_t at, uint32_t given) { std::memcpy(&archive[at], &given, 4); };
+        std::memcpy(archive.data(), "RADCORE CEMENT LIBRARY", 22);
+        word(32, 0x01000201), word(36, 2048), word(44, 0x30), word(0x30, 2), word(0x34, 0x100);
+        const std::string names[2] = {"gui\\One.png", "gui\\Two.png"};
+        size_t at = 0x108;
+        word(0x100, 2);
+        for (uint32_t k = 0; k < 2; ++k) {
+            word(0x40 + 12 * k, host::rcf::name_hash(names[k])), word(0x44 + 12 * k, 0x800 + 0x10 * k), word(0x48 + 12 * k, 3);
+            word(at, uint32_t(names[k].size() + 1)), std::memcpy(&archive[at + 4], names[k].data(), names[k].size()), at += 8 + names[k].size() + 1;
+            std::memcpy(&archive[0x800 + 0x10 * k], k ? "two" : "one", 3);
+        }
+        std::ofstream(root / "disc/FE.rcf", std::ios::binary) << archive;
+        std::ofstream(root / "mods/Mine/fe.rcf/gui/two.PNG", std::ios::binary) << "another";
+        std::ofstream(root / "mods/Mine/fe.rcf/three.png", std::ios::binary) << "none there";
+        const auto built = [&] {
+            std::vector<fs::path> files;
+            for (fs::directory_iterator it(root / "mods-built", ec), end; !ec && it != end; it.increment(ec)) files.push_back(it->path());
+            return files;
+        };
+        const auto size_read = [&] {  // the archive's, as the game opens it
+            Guest g;
+            const uint32_t handle = g.alloc(4), iosb = g.alloc(8), buf = g.alloc(0x2000);
+            CHECK(g.call("NtOpenFile", {handle, 0x80100000, g.attributes("\\Device\\CdRom0\\fe.rcf"), iosb, 1, 0x60}) == 0);
+            CHECK(g.call("NtReadFile", {g.u32(handle), 0, 0, 0, iosb, buf, 0x2000, 0}) == 0);
+            const uint32_t n = g.u32(iosb + 4);
+            if (n == 0x1800) {
+                CHECK(g.u32(buf + 0x50) == 0x1000 && g.u32(buf + 0x54) == 7 && g.u32(buf + 0x44) == 0x800 && g.u32(buf + 0x48) == 3);
+                CHECK(std::memcmp(g.ram.get() + buf + 0x1000, "another", 8) == 0 && std::memcmp(g.ram.get() + buf + 0x800, "one", 3) == 0);
+            }
+            CHECK(g.call("NtClose", {g.u32(handle)}) == 0);
+            return n;
+        };
+        host::register_kernel_io({.disc = root / "disc", .data = root / "hdd", .mods = root / "mods"});
+        CHECK(size_read() == 0x1800 && built().size() == 1);
+        const auto first = built();
+        host::register_kernel_io({.disc = root / "disc", .data = root / "hdd", .mods = root / "mods"});  // (kept)
+        CHECK(size_read() == 0x1800 && built() == first);
+        fs::remove(root / "mods/Mine/fe.rcf/gui/two.PNG", ec);
+        host::register_kernel_io({.disc = root / "disc", .data = root / "hdd", .mods = root / "mods"});
+        CHECK(size_read() == 0x1000 && built().empty());  // nothing of it replaced: the disc's own
+        host::register_kernel_io({root / "disc", root / "hdd"});
+    }
+
+    // Road Rage's cheats, hidden car and films, from the settings.
+    {
+        Guest g;
+        g.ram = std::make_unique<uint8_t[]>(0x300000);
+        g.c.mem = g.ram.get();
+        g.c.mem_size = 0x300000;
+        platform::Settings settings;
+        host::D3dConfig cfg;
+        cfg.settings = &settings;
+        host::register_hit_and_run_d3d(cfg);
+        constexpr uint32_t cheats = 0x207B8C, limousine_by = 0x207B90 + 4 * 5, state = 0x206944, no_films = 0x2067EE;
+        static_assert(platform::kCheatNames.size() == host::extras::kCheats.size());
+        for (size_t k = 0; k < platform::kCheatNames.size(); ++k) CHECK(host::extras::kCheats[k].name == platform::kCheatNames[k]);
+        g.put32(limousine_by, 0xFFFFFFFF);
+        const auto look = [&] { host::road_rage_extras(g.c); return g.u32(cheats); };
+        CHECK(look() == 0 && g.c.mem[no_films] == 0);
+        settings.opening_films = false;
+        g.put32(cheats, 0x200);  // slow motion, typed in
+        settings.cheats = 0b100001;  // night, slow motion
+        settings.hidden_car = platform::Settings::HiddenCar::Limousine;
+        CHECK(look() == 0x228 && g.u32(limousine_by) == 0 && g.c.mem[no_films] == 1);
+        g.put32(cheats, 0), g.put32(limousine_by, 0xFFFFFFFF);  // the front end anew
+        CHECK(look() == 0x228 && g.u32(limousine_by) == 0);
+        settings.cheats = 1, settings.hidden_car = platform::Settings::HiddenCar::None;
+        CHECK(look() == 8 && g.u32(limousine_by) == 0xFFFFFFFF);
+        g.put32(cheats, 0x208);  // typed in beside ours, and the player's
+        settings.cheats = 0;
+        CHECK(look() == 0x200);
+        // The films: decided before they begin, as late as the legal screens, and the front end's own are shown.
+        settings.opening_films = true;
+        (void)look();
+        CHECK(g.c.mem[no_films] == 0);
+        g.put32(state, 0x2000);
+        settings.opening_films = false;
+        (void)look();
+        CHECK(g.c.mem[no_films] == 1);
+        g.put32(state, 2);
+        settings.opening_films = true;
+        (void)look();
+        CHECK(g.c.mem[no_films] == 1);
+        g.put32(state, 4);
+        settings.opening_films = false;
+        (void)look();
+        CHECK(g.c.mem[no_films] == 1);  // (the films' end asks it still)
+        for (int k = 0; k < 60; ++k) (void)look();
+        CHECK(g.c.mem[no_films] == 0);
+        g.put32(state, 1);
+        (void)look();
+        CHECK(g.c.mem[no_films] == 0);
     }
 
     // The holiday costume: the game's own answer by the calendar, else the settings'.

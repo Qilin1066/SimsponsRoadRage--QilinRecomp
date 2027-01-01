@@ -29,6 +29,9 @@ enum Control : uint32_t {
 };
 const char* control_name(Control c);   // as the file names it: "left_stick_up"
 const char* control_label(Control c);  // as the menu shows it: "Left stick up"
+// [console] cheats' words, by the bits of Settings::cheats.
+inline constexpr std::array<const char*, 10> kCheatNames = {"night", "more_cameras", "from_above", "side_by_side", "no_map",
+                                                            "slow_motion", "no_shadows", "special_moves", "collision_boxes", "time_trial"};
 // A controller's own buttons that the Xbox's hasn't (paddles, a touchpad's
 // click, the share or microphone button): no control has them by default, and
 // each can be given to one.
@@ -130,6 +133,7 @@ struct Settings {
     // The render resolution, in multiples of the game's 480 lines (1-4; its
     // width follows the picture's shape); 0 is "auto", the window's size.
     uint32_t resolution = 0;
+    bool ease_resolution = true;  // auto: lower while the graphics card can't keep up (ui/held_back.hpp, ResolutionEase)
     // The HUD where the picture is wider than 4:3 (the game stretches it with
     // its frame): at the screen's edges, in the middle 4:3, or stretched.
     enum class Hud : uint8_t { Edges, Middle, Stretched } hud = Hud::Edges;
@@ -148,6 +152,13 @@ struct Settings {
     // How fast the sticks answer, 50-200 percent (100: as they are); a full
     // push stays a full push (input.hpp, stick_response).
     uint32_t stick_sensitivity = 100;
+    // How far a trigger moves before the game hears of it, 0-50 percent, the
+    // rest stretched over the whole range: for one that no longer rests at 0.
+    uint32_t trigger_deadzone = 0;
+    enum class GasLatch : uint8_t { Off, A, RightTrigger } gas_latch = GasLatch::Off;  // one press holds it
+    uint32_t tilt_steering = 0;      // degrees a controller leans to steer all the way; 0: off
+    bool second_keys = false;        // two players at one keyboard (Input::set_second_keys)
+    uint32_t keyboard_steering = 0;  // ms the left stick's keys take to push it fully
     // The player the keyboard is, 1-4: 1 with the controller there, or
     // another (while controller 1 is connected), so two can share one
     // controller and the keyboard.
@@ -189,6 +200,16 @@ struct Settings {
     // Road Rage's costume for a holiday, which the game offers on that day
     // only: by the calendar, or one of them every day (host/game_hooks.cpp).
     enum class HolidayCostume : uint8_t { Calendar, Halloween, Thanksgiving, Christmas, NewYear } holiday_costume = HolidayCostume::Calendar;
+    // Road Rage's own cheats, on without their button codes: bit k is
+    // kCheatNames[k] (host/road_rage_extras.hpp).
+    uint32_t cheats = 0;
+    // The hidden car player 1 drives, whoever is picked (the same file's order).
+    enum class HiddenCar : uint8_t { None, Limousine, NuclearBus, RedBrick } hidden_car = HiddenCar::None;
+    // Road Rage: the films before the title screen, as on the console, or straight to it.
+    bool opening_films = true;
+    // Road Rage: how wide the race's cameras see, in percent of the game's own.
+    bool hide_hud = false;  // Road Rage: a race without its HUD
+    uint32_t field_of_view = 100;
     // Lines this version doesn't know (a setting a newer version wrote, or a
     // section of its own), by their section's name: written back as they
     // were, in their section, so saving here doesn't drop them.

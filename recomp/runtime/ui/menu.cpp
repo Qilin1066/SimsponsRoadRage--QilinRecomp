@@ -471,6 +471,19 @@ bool Menu::handle(const SDL_Event& e) {
             default: break;
         }
     }
+    // A mouse button does as a key for a control (not for the mute, which a click would press as well).
+    if (capture_ >= 0 && !capture_pad_ && capture_ != kMuteCapture && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && SDL_GetTicks() < capture_until_ &&
+        e.button.button >= 1 && e.button.button <= platform::kMouseKeys.size()) {
+        const std::string key = platform::kMouseKeys[e.button.button - 1];
+        note_.clear();
+        for (uint32_t c = 0; c < platform::kControlCount; ++c)
+            if (std::erase_if(s_.keys[c], [&](const std::string& k) { return SDL_strcasecmp(k.c_str(), key.c_str()) == 0; }) && int(c) != capture_)
+                note_ = key_label(key) + " moved here from " + platform::control_label(platform::Control(c)) + ".";
+        s_.keys[capture_].push_back(key);
+        capture_ = -1;
+        changed();
+        return true;
+    }
     // Setting a control's key: the next key pressed (Escape gives up).
     if (capture_ >= 0 && e.type == SDL_EVENT_KEY_DOWN) {
         if (SDL_GetTicks() >= capture_until_) {
@@ -1264,6 +1277,7 @@ void Menu::aspect_combo() {
             if (ImGui::Selectable(names[k].c_str(), s_.resolution == k)) s_.resolution = k, changed();
         end_list();
     }
+    if (!s_.resolution && ImGui::Checkbox("Lower it where the graphics card is too slow for 60 frames a second", &s_.ease_resolution)) changed();
     // (Auto names the size in use itself.)
     if (const gfx::Renderer::Refusals refused = renderer_.refusals(); s_.resolution && refused.scale_x) {
         uint32_t sx = 1, sy = 1;
@@ -1490,7 +1504,13 @@ void Menu::controls_page() {
         const int port = input_ ? input_->port_of(ids[i]) : -1;
         // Which of the game's controllers each is, for two players sharing.
         if (port >= 0) ImGui::BulletText("Controller %d: %s", port + 1, name ? name : "a controller");
-        else ImGui::BulletText("%s%s", name ? name : "A controller", input_ ? " (not used: the game takes four)" : "");
+        if (port > 0) {
+            ImGui::PushID(port);
+            beside(button_width("Make it controller 1"));
+            if (small_button("Make it controller 1")) input_->make_first(uint32_t(port));
+            ImGui::PopID();
+        }
+        if (port < 0) ImGui::BulletText("%s%s", name ? name : "A controller", input_ ? " (not used: the game takes four)" : "");
     }
     SDL_free(ids);
     // (One read through Windows' XInput, which SDL didn't list, was left out:
@@ -1508,6 +1528,8 @@ void Menu::controls_page() {
         int player = int(s_.keyboard_player) - 1;
         if (list("The keyboard is", &player, kPlayers, 4)) s_.keyboard_player = uint32_t(player) + 1, changed();
         if (player > 0) dim("(while controller 1 is connected; without one, the keyboard is player 1)");
+        if (ImGui::Checkbox("Two players at the keyboard", &s_.second_keys)) changed();
+        if (s_.second_keys) dim("Player 2: the arrows; A is right Ctrl, B the slash, X right Shift, Y the full stop (or the number pad's 0, full stop, 1 and 2), Start the number pad's Enter.");
     }
     if (ImGui::Checkbox("Rumble", &s_.rumble)) changed();
     if (s_.rumble) {
@@ -1525,6 +1547,28 @@ void Menu::controls_page() {
     int answer = int(s_.stick_sensitivity);
     if (ImGui::SliderInt("Stick sensitivity", &answer, 50, 200, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.stick_sensitivity = uint32_t(answer), changed();
     dim_beside("(lower: finer near the centre)");
+    int still = int(s_.trigger_deadzone);
+    if (ImGui::SliderInt("Trigger dead zone", &still, 0, 50, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.trigger_deadzone = uint32_t(still), changed();
+    dim_beside("(for a trigger that no longer rests at nothing)");
+    if (game_title_ == "The Simpsons: Road Rage" || e3_demo_) {
+        // In Settings::GasLatch's order.
+        static const char* const kGas[] = {"Off", "A", "Right trigger"};
+        int gas = int(s_.gas_latch);
+        if (list("Gas that stays down", &gas, kGas, 3)) s_.gas_latch = platform::Settings::GasLatch(gas), changed();
+        dim_beside("(one press holds it, the next lets go; in a race)");
+        bool lean = s_.tilt_steering != 0;
+        if (ImGui::Checkbox("Steer by tilting", &lean)) s_.tilt_steering = lean ? 35 : 0, changed();
+        dim_beside(touch_device_ ? "(this device, or a controller that senses it; in a race)" : "(a controller that senses it, such as a DualSense or a Switch Pro Controller; in a race)");
+        if (lean) {
+            int degrees = int(s_.tilt_steering);
+            if (ImGui::SliderInt("Tilt for a full turn (degrees)", &degrees, 15, 60, "%d", ImGuiSliderFlags_AlwaysClamp)) s_.tilt_steering = uint32_t(degrees), changed();
+        }
+    }
+#if !defined(QILIN_MENU_HANDHELD)
+    int turn = int(s_.keyboard_steering);
+    if (ImGui::SliderInt("Gentle steering with keys", &turn, 0, 500, "%d ms", ImGuiSliderFlags_AlwaysClamp)) s_.keyboard_steering = uint32_t(turn), changed();
+    dim_beside("(how long a key takes to steer all the way)");
+#endif
     controller_view();
     ImGui::SeparatorText("Keys and buttons");
     ImGui::TextWrapped("Controllers use the Xbox controller's layout (Black and White are the shoulder buttons). "
@@ -1581,7 +1625,11 @@ void Menu::controls_page() {
             }
             if (!list.empty()) beside(button_width("Add"));
             if (capture_ == int(c) && !capture_pad_) {
+#if defined(QILIN_MENU_HANDHELD)
                 warn("Press a key (Esc: cancel)");
+#else
+                warn("Press a key or a mouse button (Esc: cancel)");
+#endif
             } else if (small_button("Add")) {
                 capture_ = int(c);
                 capture_pad_ = false;
@@ -1692,6 +1740,15 @@ void Menu::game_page() {
             s_.draw_distance = uint32_t(distance);
             changed();
         }
+        if (game_title_ == "The Simpsons: Road Rage" || e3_demo_) {
+            int view = int(s_.field_of_view);
+            if (ImGui::SliderInt("Field of view", &view, 80, 140, "%d%%", ImGuiSliderFlags_AlwaysClamp)) s_.field_of_view = uint32_t(view), changed();
+            dim_beside("(in a race; 100%: the game's own)");
+        }
+        if (game_title_ != "The Simpsons: Hit & Run") {
+            if (ImGui::Checkbox("Hide the HUD in a race", &s_.hide_hud)) changed();
+            dim_beside("(for screenshots and videos)");
+        }
         ImGui::EndDisabled();
         if (comparing) dim("(the console's, while the display page compares with the original picture)");
     }
@@ -1702,7 +1759,23 @@ void Menu::game_page() {
         if (list("Holiday costume", &costume, kCostumes, IM_ARRAYSIZE(kCostumes)))
             s_.holiday_costume = platform::Settings::HolidayCostume(costume), changed();
         dim("(from the next time you open the character select)");
+        // In Settings::HiddenCar's order.
+        static const char* kCars[] = {"The driver's own", "Mr Burns' limousine", "The nuclear bus", "The red brick car"};
+        int car = int(s_.hidden_car);
+        if (list("Player 1's car", &car, kCars, IM_ARRAYSIZE(kCars))) s_.hidden_car = platform::Settings::HiddenCar(car), changed();
+        dim("(a hidden car takes the place of the driver you pick)");
+        if (ImGui::Checkbox("Show the films before the title screen", &s_.opening_films)) changed();
+        if (ImGui::CollapsingHeader("Cheats")) {
+            dim("(the game's own, without their button codes; some begin with the next race)");
+            static_assert(platform::kCheatNames.size() == 10);
+            // In platform::kCheatNames' order.
+            static const char* kCheats[] = {"Night",         "More cameras",   "Seen from above", "Two players side by side", "No map",
+                                            "Slow motion", "No shadows", "Special moves",   "Collision boxes",          "Time trial, no passengers"};
+            for (uint32_t k = 0; k < IM_ARRAYSIZE(kCheats); ++k)
+                if (bool on = s_.cheats >> k & 1; ImGui::Checkbox(kCheats[k], &on)) s_.cheats ^= 1u << k, changed();
+        }
     }
+    if (e3_demo_) dim("Sunday Drive: as you choose the driver, hold both triggers and press Y.");
     ImGui::SeparatorText("Pause");
     if (ImGui::Checkbox(touch_device_ ? "Pause when another app is in front" : "Pause when I leave the window", &s_.auto_pause)) changed();
     dim_beside("(or controller 1 is unplugged: this menu opens)");
@@ -1773,7 +1846,13 @@ void Menu::game_page() {
 
 // An earlier state of a save, put back at the next start (platform/earlier_saves.hpp).
 void Menu::saves_section() {
-    if (!earlier_listed_) earlier_ = platform::earlier_saves(folder_), restore_ = platform::restore_asked(folder_), earlier_listed_ = true;
+    if (!earlier_listed_) earlier_ = platform::earlier_saves(folder_), restore_ = platform::restore_asked(folder_), mods_ = platform::mods_in(platform::mods_folder(folder_)), earlier_listed_ = true;
+    if (!mods_.empty()) {
+        ImGui::SeparatorText("Mods");
+        for (platform::Mod& mod : mods_)
+            if (bool on = mod.on; ::ImGui::Checkbox(mod.name.c_str(), &on) && platform::switch_mod(mod, on)) mod.on = on;
+        dim("(the folders in the data folder's mods; from the next start)");
+    }
     if (earlier_.empty() && !restore_) return;
     ImGui::SeparatorText("Saves");
     const auto label = [&](const platform::EarlierSave& at) { return (at.name.empty() ? at.folder : at.name) + ", as it was until " + at.when; };

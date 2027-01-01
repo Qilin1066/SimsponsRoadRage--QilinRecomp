@@ -6,6 +6,23 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - Road Rage's E3 2001 demo, the half-finished game shown that May, is a game of its own in the list: choose the folder of its disc (its program is `simpsons.xbe`). It plays from the title to the high scores, on wide screens too.
+- Road Rage's own cheats are switches in the settings menu (Game page): night, more cameras, seen from above, two players side by side, no map, slow motion, no shadows, special moves, collision boxes and the time trial. The button codes work as before.
+- Road Rage: player 1 can drive a hidden car, chosen on the Game page: Mr Burns' limousine, the nuclear bus or the red brick car.
+- Road Rage: the films before the title screen can be left out (Game page). "View Movies" shows them as ever.
+- Road Rage: the field of view of a race can be set from 80% to 140% of the game's own (Game page).
+- Mods: a folder in the data folder's `mods`, laid out as the disc is, has its files read in place of the disc's, and a folder in it named as one of the game's `.rcf` archives replaces single songs, sounds and pictures inside that archive. The Game page lists them, each with a switch.
+- On a graphics card that can't keep up with 60 frames a second, the automatic render resolution goes down a step by itself, and back up if that brought nothing (Display page; it can be switched off).
+- Texture packs can have DDS pictures (DXT1, DXT3, DXT5, BC7 and 32-bit) beside PNGs, pictures of any size no longer glitter in the distance, and the log says when pictures are there whose names no texture has.
+- Road Rage: a race without its HUD, for screenshots and videos (Game page).
+- The mouse's buttons can be set as controls.
+- A dead zone for the triggers (Controls page), for a controller whose trigger no longer rests at nothing.
+- Gentler steering with the keyboard (Controls page): a key can turn the wheel over up to half a second instead of all at once.
+- Road Rage: steering by tilting the controller, one with motion sensors such as a DualSense or a Switch Pro Controller, or the phone itself (Controls page).
+- Road Rage: a gas pedal that stays down, for hands that tire: one press of A or the right trigger holds it, the next lets it go (Controls page).
+- Two players at one keyboard (Controls page): the arrows and the keys beside them, or the number pad, are controller 2.
+- With several controllers, any of them can be made controller 1 from the Controls page.
+- Road Rage's E3 2001 demo: its Game page says how to open Sunday Drive, which the demo hides.
+- A window surface lost in the moment the graphics card is chosen no longer ends the start of the game.
 - The launcher says where the unpacked disc and the compiled files go as you choose your disc, and lets you pick another folder there.
 - Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb, and leave to open the controller, which the `steam-devices` rules give).
 - Setting the game up in Recomp Launcher, or with `--setup`, says before the disc is unpacked, not minutes later, that Vulkan 1.3 or room on the drive is missing. A folder with too long a path is named as the reason when a build fails.

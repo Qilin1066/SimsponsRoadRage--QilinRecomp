@@ -262,6 +262,33 @@ void what_holds_back() {
     CHECK(second(25, 12, 0, 60) == HeldBack::Card);
     CHECK(second(25, 1, 0, 60) == HeldBack::Processor);
     CHECK(second(33.4, 0, 20, 60) == HeldBack::Nothing);  // the game's own pace
+    // The automatic resolution: lower after three slow seconds of the card's, lower still while it helps and isn't enough.
+    {
+        ResolutionEase ease;
+        uint32_t changes = 0;
+        const auto play = [&](int seconds, double ms, double card, double target, uint32_t lines) {
+            for (int k = 0; k < seconds * 1000 / int(ms) + 2 * seconds; ++k) changes += ease.frame(ms, card, 0, target, lines);
+        };
+        play(5, 16, 12, 60, 4);
+        play(5, 10, 8, 144, 4);  // (a fast display's own rate missed is no reason)
+        play(5, 25, 1, 60, 4);   // (nor the processor)
+        play(5, 25, 12, 60, 1);  // (nor lower than the original)
+        CHECK(!changes);
+        play(2, 25, 12, 60, 4), ease.interrupted(), play(2, 25, 12, 60, 4);
+        CHECK(!changes);
+        play(2, 25, 12, 60, 4);
+        CHECK(changes == 1 && ease.steps() == 1);
+        play(5, 20, 12, 60, 3);
+        CHECK(changes == 1);
+        play(4, 20, 12, 60, 3);
+        CHECK(ease.steps() == 2);
+        play(6, 20, 12, 60, 2);  // no help: that step back, and no other
+        CHECK(ease.steps() == 1 && changes == 3);
+        play(20, 30, 20, 60, 3);
+        CHECK(ease.steps() == 1 && changes == 3);
+        ease.restart();
+        CHECK(!ease.steps());
+    }
     CHECK(second(5, 3, 0, 0) == HeldBack::Card && second(5, 0, 0, 0) == HeldBack::Processor);
 }
 

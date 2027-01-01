@@ -42,3 +42,8 @@
 {"Right Command", {"Befehl rechts", "Commande droite", "Comando derecha", "Comando destro"}},
 {"Left Option", {"Option links", "Option gauche", "Opción izquierda", "Opzione sinistro"}},
 {"Right Option", {"Option rechts", "Option droite", "Opción derecha", "Opzione destro"}},
+{"Mouse left", {"Maus links", "Souris gauche", "Ratón izquierdo", "Mouse sinistro"}},
+{"Mouse middle", {"Maus Mitte", "Souris milieu", "Ratón central", "Mouse centrale"}},
+{"Mouse right", {"Maus rechts", "Souris droite", "Ratón derecho", "Mouse destro"}},
+{"Mouse back", {"Maus zurück", "Souris précédent", "Ratón atrás", "Mouse indietro"}},
+{"Mouse forward", {"Maus vor", "Souris suivant", "Ratón adelante", "Mouse avanti"}},
