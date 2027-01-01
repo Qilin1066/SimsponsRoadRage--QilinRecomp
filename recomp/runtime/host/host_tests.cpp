@@ -358,6 +358,9 @@ int real_time_tests() {
 int main(int argc, char** argv) {
     host::test::tell_crashes();
     if (argc > 1 && std::string_view(argv[1]) == "--fall") {  // (this program again: see below)
+#if defined(_WIN32)
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);  // meant to fall: no box of Windows', and no wait for its report
+#endif
         const volatile uintptr_t nowhere = 16;
         CHECK(nowhere == 16);
         *reinterpret_cast<volatile int*>(nowhere) = 1;
@@ -373,7 +376,7 @@ int main(int argc, char** argv) {
         g.call("DbgBreakPoint", {});
         std::_Exit(0);
     }
-#if !defined(__SANITIZE_ADDRESS__)  // (which reports falls itself)
+#if !defined(QILIN_TEST_ASAN)  // (which reports falls itself)
     // A fall of this program names the check it had come to (test_crash.hpp).
     {
 #if defined(_WIN32)
@@ -2256,6 +2259,7 @@ int main(int argc, char** argv) {
         };
         CHECK(run(last, 0x80, 0x80, scratch() / "last-run.wav") == 0);
         CHECK(run(guest, 0xC0, 0x40, scratch() / "this-run.wav") > 1000);
+        CHECK(run(last, 0x80, 0x80, scratch() / "next-run.wav") == 0);  // (nothing of the one before's)
     }
 
     {

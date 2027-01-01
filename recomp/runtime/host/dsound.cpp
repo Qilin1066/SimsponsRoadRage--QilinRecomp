@@ -222,7 +222,9 @@ struct DirectSound {
     }
     // After a stop, for another run in this process (register_dsound): the
     // device, its buffers and the guest memory they play from were the last
-    // one's. Kept, they were mixed on from memory that had been freed.
+    // one's. Kept, they were mixed on from memory that had been freed. So was
+    // what night mode held of its sound. The player's settings stay, and
+    // DirectSoundCreate sets the rest (`mixed`, the limiter, the pause).
     void forget() {
         if (!over) return;
         object = refs = apu = 0;
@@ -236,6 +238,8 @@ struct DirectSound {
         reverb.reset();
         pending_i3dl2_listener.reset();
         i3dl2_listener = {};
+        night = {};
+        gain = {};
         capture_started = false;
         quit = over = false;
     }
