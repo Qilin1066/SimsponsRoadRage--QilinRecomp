@@ -222,7 +222,7 @@ void test_code(const std::filesystem::path& folder, const std::vector<std::files
     const std::set<std::string_view> unseen = {
         "file://", "file:///", "%d ms", "screenshots", "pages", "page", "keys", "key", "SMAA", "FSR 1", "FSR 3",
         "Deutsch", "Franxc3xa7ais", "Espaxc3xb1ol", "Italiano", "\nSystem: ", "\nGraphics: ", "Window: ", ", full screen, ",
-        " Hz\nSettings not at their defaults:\n",
+        " Hz\nSettings not at their defaults:\n", "  mods = ",
         "LT", "RT", "BACK", "START", "The Simpsons: Road Rage", "The Simpsons: Hit & Run", "(E3 2001 demo)", " QilinRecomp ",
         };
     std::string all = texts_of(folder);

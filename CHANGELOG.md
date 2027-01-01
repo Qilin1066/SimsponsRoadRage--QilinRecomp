@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - Road Rage's E3 2001 demo, the half-finished game shown that May, is a game of its own in the list: choose the folder of its disc (its program is `simpsons.xbe`). It plays from the title to the high scores, on wide screens too.
+- Road Rage's loading pages are much shorter: the way into a race takes about 1 second where it took 5 (with the frame rate set to "the game's own" it stays as on the console).
 - Road Rage's own cheats are switches in the settings menu (Game page): night, more cameras, seen from above, two players side by side, no map, slow motion, flat people, special moves, collision boxes and the time trial. The button codes work as before. With a cheat on, a mission you win doesn't count, by the game's own rule; the menu says so.
 - Road Rage: player 1 can drive a hidden car, chosen on the Game page: Mr Burns' limousine, the nuclear bus or the red brick car.
 - Road Rage: the films before the title screen can be left out (Game page). "View Movies" shows them as ever.

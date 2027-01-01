@@ -567,7 +567,7 @@ bool Menu::handle(const SDL_Event& e) {
                 return true;
             }
             if (screenshot_button(e.gbutton.button, SDL_GetGamepadTypeForID(e.gbutton.which),
-                                  s_.mute_button == "misc1" || std::ranges::find(s_.pad, platform::kExtraMisc) != s_.pad.end())) {
+                                  mute_button(s_.mute_button) == mute_button(SDL_GAMEPAD_BUTTON_MISC1) || std::ranges::find(s_.pad, platform::kExtraMisc) != s_.pad.end())) {
                 screenshot_wanted_ = true;
                 return true;
             }
@@ -1912,7 +1912,7 @@ void Menu::about_section() {
         text += "Window: " + std::to_string(w) + "x" + std::to_string(h) + (window_.fullscreen() ? ", full screen, " : ", ") +
                 std::to_string(int(window_.refresh_rate() + 0.5f)) + " Hz\nSettings not at their defaults:\n";
         for (const std::string& line : platform::changed_settings(s_)) text += "  " + line + "\n";
-        if (const auto on = std::ranges::count_if(mods_, [](const platform::Mod& m) { return m.on; })) text += "Mods in use: " + std::to_string(on) + "\n";
+        if (const auto on = std::ranges::count_if(mods_, [](const platform::Mod& m) { return m.on; })) text += "  mods = " + std::to_string(on) + "\n";
         about_note_ = SDL_SetClipboardText(text.c_str()) ? "Copied: paste it into your report." : "The system refused the copy.";
     }
     if (!about_note_.empty()) warn(about_note_);

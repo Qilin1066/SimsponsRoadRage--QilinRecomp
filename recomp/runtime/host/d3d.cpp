@@ -443,6 +443,7 @@ struct Device {
     std::chrono::steady_clock::time_point last_refresh{};  // when the last early acquire returned (the display's refresh)
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
     bool loading = false;  // a loading screen, paced by its work (hit_and_run_loading, road_rage_loading)
+    uint32_t draws = 0;           // since the last Swap
     uint32_t loading_frames = 0;  // Road Rage's so far, and since when
     std::chrono::steady_clock::time_point loading_from{};
     bool menu_pause = false;  // the clocks and the sound stand still for the settings menu
@@ -2332,10 +2333,12 @@ bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
 
 // Its loading pages. Most of a race's loading is asked for a piece a frame too,
 // so a page paced at 60 frames a second kept the disc waiting; what it took
-// goes to the log.
+// goes to the log. The state goes on through the race's opening view, which is
+// paced as the race is: told by its draws, over 300 where the page has 4.
 bool road_rage_loading(rt::Context& c, Device& d) {
     if (!is_road_rage_d3d()) return false;
-    const bool loading = (road_rage_context(c) & kRoadRageLoading) != 0;
+    const uint32_t draws = std::exchange(d.draws, 0);
+    const bool loading = (road_rage_context(c) & kRoadRageLoading) != 0 && draws < 20;
     if (loading) {
         if (!d.loading_frames++) d.loading_from = std::chrono::steady_clock::now();
     } else if (const uint32_t frames = std::exchange(d.loading_frames, 0)) {
@@ -6756,6 +6759,7 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
     if (!early_device()) st(c, device_storage() + kDevFlags, ld(c, device_storage() + kDevFlags) | 0x800u);
     if (!v.count) return;
     d.frame_drew = true;
+    ++d.draws;
     // An attribute the vertices don't have reads the GPU's register for it.
     // SetVertexShader with an FVF sets the colour ones its vertices lack: the diffuse and
     // back diffuse (v3, v7) white, the specular and back specular (v4, v8)
