@@ -495,6 +495,9 @@ add_test(NAME qilin_menu_preview COMMAND qilin_menu_preview --data-dir ${CMAKE_B
 # The window's surface replaced, and the new one lost again at once, twice: the next is asked for, and the run goes on.
 add_test(NAME qilin_menu_preview_surfaces COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-surfaces --frames 30 --open-menu --hidden)
 set_tests_properties(qilin_menu_preview_surfaces PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QILIN_LOSE_SURFACES=2)
+# The surface lost before a graphics card was chosen: made again. (It ended the start.)
+add_test(NAME qilin_menu_preview_first_surfaces COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-first-surfaces --frames 30 --open-menu --hidden)
+set_tests_properties(qilin_menu_preview_first_surfaces PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 ENVIRONMENT QILIN_LOSE_FIRST_SURFACES=3)
 # Full screen there and back at every third frame, with the menu open and shut, on a thread of its own as in the game;
 # the validation layer listens where it is installed.
 add_test(NAME qilin_menu_preview_switch COMMAND qilin_menu_preview --data-dir ${CMAKE_BINARY_DIR}/preview-switch --frames 240 --open-menu --hidden --threaded

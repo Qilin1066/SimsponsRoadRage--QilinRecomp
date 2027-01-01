@@ -1428,6 +1428,14 @@ int& surfaces_to_lose() {
     }();
     return left;
 }
+// QILIN_LOSE_FIRST_SURFACES=N (the tests): the window's first N surfaces are lost before a graphics card is chosen.
+int& first_surfaces_to_lose() {
+    static int left = [] {
+        const char* const e = std::getenv("QILIN_LOSE_FIRST_SURFACES");
+        return e ? std::atoi(e) : 0;
+    }();
+    return left;
+}
 // QILIN_SURFACE_ELSEWHERE=1 (the tests): after a picture was shown the window's new surface is on another device's screen, once.
 bool& surface_elsewhere() {
     static bool left = [] {
@@ -1549,6 +1557,37 @@ bool VulkanRenderer::create_instance(std::string* error) {
 // A discrete GPU beats an integrated one, which beats a software renderer
 // (best_device). Not one of `refused`, whose drivers wouldn't start (init).
 bool VulkanRenderer::pick_device(std::span<const VkPhysicalDevice> refused, std::string* error) {
+    // The window's surface can be lost this early as well (the screen changes
+    // its mode as the game starts): no card could then show the window, and
+    // the start ended. Another is asked for, for ten seconds at most.
+    if (surface_) {
+        uint32_t cards = 0;
+        vkEnumeratePhysicalDevices(instance_, &cards, nullptr);
+        std::vector<VkPhysicalDevice> all(cards);
+        vkEnumeratePhysicalDevices(instance_, &cards, all.data());
+        all.resize(cards);
+        const auto lost = [&] {
+            if (first_surfaces_to_lose() > 0) return --first_surfaces_to_lose(), true;
+            return std::ranges::any_of(all, [&](VkPhysicalDevice device) {
+                VkBool32 presents = VK_FALSE;
+                return vkGetPhysicalDeviceSurfaceSupportKHR(device, 0, surface_, &presents) == VK_ERROR_SURFACE_LOST_KHR;
+            });
+        };
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (bool told = false; !surface_ || lost();) {
+            if (!std::exchange(told, true)) qilin::log_error("qilin: Vulkan: the window's surface was lost before the first picture; making it again\n");
+            if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
+            surface_ = VK_NULL_HANDLE;
+            if (std::chrono::steady_clock::now() > until) {
+                if (error->empty()) *error = "the window's surface was lost again and again";
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            g_surface_replaced.store(false);
+            surface_ = VkSurfaceKHR(config_.surface.create(instance_, error));
+        }
+        error->clear();
+    }
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(instance_, &n, nullptr);
     std::vector<VkPhysicalDevice> devices(n);
