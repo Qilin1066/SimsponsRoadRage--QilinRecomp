@@ -58,7 +58,7 @@ inline bool read_directory(std::FILE* f, Directory& d) {
     if (!read(0, magic, 32) || std::memcmp(magic, "RADCORE CEMENT LIBRARY", 23) || !read(36, head, 16) || head[0] > 0x10000 || head[2] > 0x1000000) return false;
     d.align = head[0];
     if (!read(head[2], dir, 16) || dir[0] > 100000 || dir[1] > 0x1000000) return false;
-    std::vector<uint32_t> words(size_t(dir[0]) * 3);
+    std::vector<uint32_t> words(size_t{dir[0]} * 3);
     if (!words.empty() && !read(head[2] + 16, words.data(), words.size() * 4)) return false;
     d.entries.clear(), d.names.clear();
     for (uint32_t k = 0; k < dir[0]; ++k) d.entries.push_back({words[3 * k], words[3 * k + 1], words[3 * k + 2], head[2] + 16 + 12 * k});
