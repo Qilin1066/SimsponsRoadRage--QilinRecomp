@@ -83,9 +83,18 @@ void check(bool ok, const std::string& what, int line) {
 }
 #define CHECK(x) check((x), #x, __LINE__)
 
+// (A program that ran a moment ago, or a file a virus scanner reads, can't be written for an instant: the helper's "new
+// version" was the old one then, and the build's identity the same.)
 void put(const fs::path& path, std::string_view text, bool append = false) {
-    std::ofstream f(path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
-    f << text;
+    for (int tries = 0; tries < 50; ++tries) {
+        std::ofstream f(path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+        if (f.is_open()) {
+            if (f << text << std::flush) return;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    std::printf("can't write %s\n", path.filename().string().c_str());
 }
 
 int count_lines(const fs::path& path, std::string_view what) {
