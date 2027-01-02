@@ -465,8 +465,8 @@ struct Device {
     hud::Split split() const { return split_now != hud::Split::None ? split_now : split_before; }
     // Flat draws as wide as the frame (0.9 of it) that don't reach both its
     // edges, this frame's and the last's: a picture drawn in one (the race's
-    // GAME OVER bar with its sign and plug), left as drawn, as the pieces
-    // drawn on it are.
+    // GAME OVER bar with its sign and plug), which the pieces drawn on it
+    // stay with.
     std::vector<std::array<float, 4>> wide_now, wide_before;
     // A flat draw in a viewport of its own (the race's map) this frame, and
     // the last: without one, the frame is the front end's (flat placement).
@@ -7211,13 +7211,20 @@ void issue_draw(rt::Context& c, Device& d, const char* fn, uint32_t prim, Vertic
             d.wide_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
         // A piece drawn on one of those stays with it: GAME OVER's light, on
         // its own, was squeezed to the middle off the stretched bar.
-        bool on_wide = false;
+        bool on_wide = false, hangs = false;
         for (const auto* list : {&d.wide_before, &d.wide_now})
             for (const auto& b : *list)
-                on_wide |= flat_x0 >= b[0] - 1 && flat_x1 <= b[1] + 1 && flat_y0 >= b[2] - 1 && flat_y1 <= b[3] + 1;
+                if (flat_x0 >= b[0] - 1 && flat_x1 <= b[1] + 1 && flat_y0 >= b[2] - 1 && flat_y1 <= b[3] + 1)
+                    on_wide = true, hangs |= hud::hangs_from_right(b, view);
+        // GAME OVER's sign comes in on an arm from the right side: it keeps its
+        // shape about that side (its round road sign was an oval at 21:9).
+        hangs &= whole_width && squeeze_hud && (!front_end || d.race_hud_before);
         if (zoomed && squeeze_hud) {
             vsu[gfx::nv2a::kVsPixels * 4 + 1] = (4.0f / 3.0f) / d.aspect;
             vsu[gfx::nv2a::kVsPixels * 4 + 2] = (view[0] + view[1]) * 0.5f;
+        } else if (hangs) {
+            vsu[gfx::nv2a::kVsPixels * 4 + 1] = (4.0f / 3.0f) / d.aspect;
+            vsu[gfx::nv2a::kVsPixels * 4 + 2] = view[1];
         } else if (whole_width && !on_wide && flat_x1 - flat_x0 < 0.9f * w) {
             d.flat_now.push_back({flat_x0, flat_x1, flat_y0, flat_y1});
             const float slid = front_end ? 0.0f : hud::slide_of({flat_x0, flat_x1, flat_y0, flat_y1}, d.flat_before, float(target_h));

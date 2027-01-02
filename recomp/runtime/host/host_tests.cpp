@@ -3990,6 +3990,10 @@ int main(int argc, char** argv) {
                 }
                 // GO's light, past the frame above and below; a fade isn't.
                 CHECK(host::hud::zoomed_past({50, 628, -337, 737}, 480) && !host::hud::zoomed_past({-1, 641, -1, 481}, 480));
+                // GAME OVER's sign hangs from the right side, coming in too; a
+                // fade, and a wide board that ends inside the picture, don't.
+                CHECK(host::hud::hangs_from_right({41, 643, 321, 426}, whole) && host::hud::hangs_from_right({600, 1202, 321, 426}, whole) &&
+                      !host::hud::hangs_from_right({1, 641, 1, 481}, whole) && !host::hud::hangs_from_right({20, 620, 100, 200}, whole));
                 // Custom placement: one passing a corner leaves the corner's pieces alone.
                 host::hud::Placement alone, passed;
                 const Rect corner = {45, 170, 315, 440};

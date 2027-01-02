@@ -203,6 +203,13 @@ inline bool passes(const Rect& line, const Rect& piece, std::span<const Rect> la
 // the frame, which no bar, fade or backdrop is.
 inline bool zoomed_past(const Rect& r, float height) { return r[3] - r[2] > 1.25f * height; }
 
+// A picture nearly as wide as its view that goes on past the view's right side
+// and starts inside it: GAME OVER's sign on its arm, in place or coming in.
+inline bool hangs_from_right(const Rect& r, const Rect& view) {
+    const float w = view[1] - view[0];
+    return r[1] - r[0] >= 0.9f * w && r[1] > view[1] && r[0] > view[0] + 0.02f * w;
+}
+
 // How far a piece from `lo` to `hi` in its view goes with the side it is
 // nearest: all the way (1) in the outer quarters, not at all (0) in the middle
 // third, and evenly from the one to the other between them. The trip's
