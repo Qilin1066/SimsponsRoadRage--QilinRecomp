@@ -268,6 +268,7 @@ void what_holds_back() {
     CHECK(second(25, 12, 0, 60) == HeldBack::Card);
     CHECK(second(25, 1, 0, 60) == HeldBack::Processor);
     CHECK(second(33.4, 0, 20, 60) == HeldBack::Nothing);  // the game's own pace
+    CHECK(drawn_text(4, 3, false) == "drawn at 2560x1440" && drawn_text(2, 2, true) == "lowered by itself to 1280x960");
     // The automatic resolution: lower after three slow seconds of the card's, lower still while it helps and isn't enough.
     {
         ResolutionEase ease;

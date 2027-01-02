@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace qilin::platform {
@@ -15,6 +16,7 @@ namespace qilin::platform {
 struct ListedPad {
     std::string name;
     std::string event;  // its device's name in /dev/input: "event7"
+    uint16_t vendor = 0, product = 0;
 };
 
 // A block a device, its name before its handlers, and those before the keys
@@ -29,6 +31,11 @@ inline std::vector<ListedPad> listed_pads(std::string_view text) {
         at = end + 1;
         if (line.starts_with("I:")) {
             now = {};
+            const auto id = [&](std::string_view word) {
+                const size_t from = line.find(word);
+                return from == std::string_view::npos ? uint16_t(0) : uint16_t(std::strtoul(std::string(line.substr(from + word.size(), 4)).c_str(), nullptr, 16));
+            };
+            now.vendor = id("Vendor="), now.product = id("Product=");
         } else if (line.starts_with("N: Name=\"")) {
             now.name = line.substr(9, line.rfind('"') - 9);
         } else if (line.starts_with("H: Handlers=")) {
@@ -48,6 +55,17 @@ inline std::vector<ListedPad> listed_pads(std::string_view text) {
         }
     }
     return out;
+}
+
+// The names of those this account may not read (`refused`, by the event device). One SDL has all the same, by its maker's
+// number and its own (`seen`: read as a raw USB device), is left out.
+template <typename Refused>
+std::vector<std::string> unreadable_pads(const std::vector<ListedPad>& listed, const std::vector<std::pair<uint16_t, uint16_t>>& seen, Refused&& refused) {
+    std::vector<std::string> names;
+    for (const ListedPad& pad : listed)
+        if (std::ranges::find(seen, std::pair(pad.vendor, pad.product)) == seen.end() && std::ranges::find(names, pad.name) == names.end() && refused(pad.event))
+            names.push_back(pad.name);
+    return names;
 }
 
 }  // namespace qilin::platform

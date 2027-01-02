@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "disc_order.hpp"
+#include "found_files.hpp"
 #include "mods.hpp"
 #include "rcf_archive.hpp"
 #include "earlier_saves.hpp"
@@ -2574,13 +2575,20 @@ namespace {
 // The mods' files, and the archives with files of theirs inside, made once and
 // kept in the data folder's mods-built until the mods change.
 void open_mods(const IoConfig& cfg) {
-    mod_files().open(cfg.mods);
-    if (mod_files().all().empty()) return;
     const auto on_disc = [&](const std::string& name) {
         fs::path p = cfg.disc;
         for (const fs::path& part : native_path(name)) p = child(p, qilin::utf8_path(part));
         return p;
     };
+    platform::found_files().new_mods();
+    for (const std::string& name : platform::archives_in(cfg.mods))
+        qilin::log_error("qilin: mods: %s is an archive, which isn't read: unpack it into a folder of its own there\n", name.c_str());
+    mod_files().open(cfg.mods, [&](const std::string& name) {
+        const size_t inside = name.find(".rcf/");
+        std::error_code none;
+        return fs::is_regular_file(on_disc(inside == std::string::npos ? name : name.substr(0, inside + 4)), none);
+    });
+    if (mod_files().all().empty()) return;
     struct Archive {
         std::vector<std::pair<std::string, fs::path>> files;
         std::set<std::string> mods;
@@ -2588,6 +2596,7 @@ void open_mods(const IoConfig& cfg) {
     };
     std::map<std::string, Archive> archives;
     std::map<std::string, std::pair<size_t, std::string>> said;  // a mod's files, and those the disc has none of
+    std::map<std::string, size_t> unknown;
     std::error_code ec;
     const auto of_file = [&](uint64_t& s, const fs::path& p) {
         const std::string text = strf("%s|%llu|%lld;", qilin::utf8_path(p).c_str(), (unsigned long long)fs::file_size(p, ec),
@@ -2602,9 +2611,10 @@ void open_mods(const IoConfig& cfg) {
             a.files.emplace_back(name.substr(inside + 5), file.path), a.mods.insert(file.mod);
             of_file(a.stamp, file.path);
         } else if (!fs::exists(on_disc(name), ec)) {
-            strange += (strange.empty() ? "" : ", ") + name;
+            strange += (strange.empty() ? "" : ", ") + name, ++unknown[file.mod];
         }
     }
+    for (const auto& [mod, what] : said) platform::found_files().mod(mod, what.first, unknown[mod]);
     for (const auto& [mod, what] : said)
         qilin::log_out("qilin_run: mod \"%s\": %zu files in place of the disc's%s%s\n", mod.c_str(), what.first, what.second.empty() ? "" : "; the disc has no ",
                        what.second.c_str());

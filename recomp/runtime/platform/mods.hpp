@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -63,15 +64,33 @@ inline bool switch_mod(const Mod& mod, bool on) {
     return bool(std::ofstream(off) << "This mod is switched off (the game's settings menu, or delete this file).\n" << std::flush);
 }
 
+// A mod unpacked into a folder in its folder ("mods/My music/My music v2/sound/...", as most archives are made) had no file the
+// disc knows. Where that is so, and the names without their first folder are the disc's, they count without it.
+template <typename OnDisc>
+void leave_out_wrapper(std::vector<std::pair<std::string, std::filesystem::path>>* files, OnDisc&& on_disc) {
+    const auto without = [](const std::string& name) { const size_t at = name.find('/'); return at == std::string::npos ? std::string() : name.substr(at + 1); };
+    bool inner = false;
+    for (const auto& [name, path] : *files) {
+        if (on_disc(name)) return;
+        const std::string rest = without(name);
+        inner = inner || (!rest.empty() && on_disc(rest));
+    }
+    if (!inner) return;
+    for (auto& [name, path] : *files)
+        if (std::string rest = without(name); !rest.empty()) name = std::move(rest);
+}
+
 // The files of the mods that are on, by the disc's names: lower case, '/' between.
 class ModFiles {
 public:
-    void open(const std::filesystem::path& folder) {
+    // `on_disc`: whether the disc has a file of a name (one inside an archive of the disc's: the archive).
+    void open(const std::filesystem::path& folder, const std::function<bool(const std::string&)>& on_disc = {}) {
         namespace fs = std::filesystem;
         files_.clear();
         if (folder.empty()) return;
         for (const Mod& mod : mods_in(folder)) {
             if (!mod.on) continue;
+            std::vector<std::pair<std::string, fs::path>> found;
             std::error_code ec;
             for (fs::recursive_directory_iterator it(mod.folder, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
                 std::error_code none;
@@ -83,10 +102,12 @@ public:
                 if (!it->is_regular_file(none)) continue;
                 std::string name = mod_lower(utf8_path(it->path().lexically_relative(mod.folder)));
                 std::ranges::replace(name, '\\', '/');
-                // (The program itself was compiled from the disc's: another one wouldn't be run.)
-                if (name == "default.xbe") continue;
-                files_.try_emplace(std::move(name), File{it->path(), mod.name});
+                found.emplace_back(std::move(name), it->path());
             }
+            if (on_disc) leave_out_wrapper(&found, on_disc);
+            for (auto& [name, path] : found)
+                // (The program itself was compiled from the disc's: another one wouldn't be run.)
+                if (name != "default.xbe") files_.try_emplace(std::move(name), File{path, mod.name});
         }
     }
     struct File {

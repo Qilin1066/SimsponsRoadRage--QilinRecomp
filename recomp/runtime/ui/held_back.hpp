@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace qilin::ui {
 
@@ -30,6 +31,12 @@ constexpr const char* held_back_text(HeldBack h) {
     return h == HeldBack::Card        ? "The graphics card is the limit: a lower render resolution helps"
            : h == HeldBack::Processor ? "The processor is the limit: a lower resolution won't help"
                                       : "";
+}
+
+// What the 3D picture is drawn at, in the game's 640x480; `lowered`: fewer lines than the window asked for (ResolutionEase).
+inline std::string drawn_text(uint32_t x, uint32_t y, bool lowered) {
+    if (lowered) return "lowered by itself to " + std::to_string(640 * x) + "x" + std::to_string(480 * y);
+    return "drawn at " + std::to_string(640 * x) + "x" + std::to_string(480 * y);
 }
 
 // Frame by frame, the answer of the last whole second.

@@ -66,6 +66,8 @@
 #include "frame_share.hpp"
 #include "hud_placement.hpp"
 #include "mods.hpp"
+#include "found_files.hpp"
+#include "road_rage_pages.hpp"
 #include "multisample_scale.hpp"
 #include "rcf_archive.hpp"
 #include "road_rage_extras.hpp"
@@ -2534,8 +2536,12 @@ int main(int argc, char** argv) {
             packs.configure(dir / "load", dir / "dump2");
             CHECK(packs.update() && packs.dumping() && packs.has(name) && packs.ready(name) && packs.generation() == 3);
             // Reload: what was read is dropped, the folder read again.
+            std::ofstream(dir / "load" / "pack.7z") << "packed";
+            std::ofstream(dir / "load" / "grass.png") << "no name of a texture's";
             packs.reload();
             CHECK(packs.update() && packs.has(name) && !packs.ready(name) && packs.generation() == 4);
+            const auto found = platform::found_files().textures();
+            CHECK(found.read && found.used == 1 && found.misnamed == 1 && found.archives == std::vector<std::string>{"pack.7z"});
             // A file that isn't a PNG: said in the log, the game's own texture stays.
             std::filesystem::remove(dir / "load" / "sub" / name, ec);
             if (std::FILE* f = qilin::open_file(dir / "load" / name, "wb")) {
@@ -3367,8 +3373,23 @@ int main(int argc, char** argv) {
         CHECK(platform::switch_mod(mods[0], false) && platform::switch_mod(mods[2], true));
         host::register_kernel_io({.disc = root / "disc", .data = root / "hdd", .mods = root / "mods"});
         CHECK(read("sound\\music.rcf") == "second!" && read("fe.rcf") == "off" && read("sound\\new.rcf") == "none");
+        // A mod in a folder of its own inside (as archives are packed) is found; one that replaces nothing, and an archive, are told.
+        CHECK(platform::switch_mod(mods[2], false) && platform::switch_mod(mods[1], false));
+        put("mods/packed/My pack v2/fe.rcf", "inner"), put("mods/packed/read me.txt", "hello"), put("mods/strange/other/thing.bin", "x"), put("mods/New.ZIP", "");
+        host::register_kernel_io({.disc = root / "disc", .data = root / "hdd", .mods = root / "mods"});
+        CHECK(read("fe.rcf") == "inner" && read("sound\\music.rcf") == "disc");
+        CHECK(!platform::found_files().mod_does_nothing("packed") && platform::found_files().mod_does_nothing("strange") && !platform::found_files().mod_does_nothing("off"));
+        CHECK(platform::archives_in(root / "mods") == std::vector<std::string>{"New.ZIP"});
         host::register_kernel_io({root / "disc", root / "hdd"});
         CHECK(read("sound\\music.rcf") == "disc" && read("fe.rcf") == "disc");
+    }
+
+    // Road Rage's loading pages: into a race, out of it and before it is run again; not its opening view, nor play.
+    {
+        host::road_rage::LoadingPage page;
+        CHECK(page(0x10, 4) && page(0x200, 4) && page(0x800, 4) && !page(0x10, 300) && !page(0x20, 4) && !page(0x4, 4) && !page(0x1000, 4));
+        // Out of a race: the page alone, not what the results show later, and again after the next race.
+        CHECK(!page(0x40, 700) && page(8, 4) && page(8, 4) && !page(8, 71) && !page(8, 4) && !page(4, 5) && page(8, 4));
     }
 
     // A mod's file inside one of the game's archives: at a copy's end, the directory pointing there; the others unmoved.

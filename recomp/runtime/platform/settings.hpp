@@ -109,6 +109,7 @@ struct Settings {
     }
     static constexpr uint32_t kLeastFrameRate = 30, kMostFrameRate = 500;
     uint32_t frame_rate_limit = 120;
+    bool battery_sixty = false;        // a computer on its battery: 60 pictures a second at most
     bool match_refresh = false;        // full screen at a multiple of 60 Hz where the desktop's isn't, for the frame rates 60 and original
     // With vsync, one frame at most waiting for the display (fewer swapchain
     // images): the least lag, a little less slack for a GPU near its limit.
@@ -130,8 +131,9 @@ struct Settings {
     // The picture's shape, width:height: 4:3 the original, wider ones show more
     // at the sides (up to 4:1); 0:0 is "auto", the screen's own shape.
     uint32_t aspect_w = 0, aspect_h = 0;
-    // The render resolution, in multiples of the game's 480 lines (1-4; its
-    // width follows the picture's shape); 0 is "auto", the window's size.
+    // The render resolution, in multiples of the game's 480 lines (1-6; its
+    // width follows the picture's shape); 0 is "auto", the window's size, up to 4.
+    static constexpr uint32_t kMostResolution = 6;
     uint32_t resolution = 0;
     bool ease_resolution = true;  // auto: lower while the graphics card can't keep up (ui/held_back.hpp, ResolutionEase)
     // The HUD where the picture is wider than 4:3 (the game stretches it with
@@ -157,6 +159,7 @@ struct Settings {
     uint32_t trigger_deadzone = 0;
     enum class GasLatch : uint8_t { Off, A, RightTrigger } gas_latch = GasLatch::Off;  // one press holds it
     uint32_t tilt_steering = 0;      // degrees a controller leans to steer all the way; 0: off
+    bool face_letters = false;       // a Nintendo controller's A, B, X and Y by their letters (Input::set_face_letters)
     bool second_keys = false;        // two players at one keyboard (Input::set_second_keys)
     uint32_t keyboard_steering = 0;  // ms the left stick's keys take to push it fully
     // The player the keyboard is, 1-4: 1 with the controller there, or

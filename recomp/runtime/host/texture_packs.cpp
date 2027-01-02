@@ -23,6 +23,7 @@
 #include <utility>
 
 #include "../platform/file_store.hpp"
+#include "../platform/found_files.hpp"
 #include "path.hpp"
 #include "log.hpp"
 
@@ -372,6 +373,7 @@ bool TexturePacks::update() {
             // stable relative-path order independent of directory enumeration.
             std::error_code ec;
             size_t misnamed = 0;  // pictures no texture is named as
+            std::vector<std::string> archives;
             std::string first_misnamed;
             if (reread && !load_.empty() && std::filesystem::is_directory(load_, ec)) {
                 for (auto it = std::filesystem::recursive_directory_iterator(load_, std::filesystem::directory_options::skip_permission_denied, ec);
@@ -381,6 +383,7 @@ bool TexturePacks::update() {
                     uint32_t w = 0, h = 0;
                     uint64_t hash = 0;
                     const std::string file = qilin::utf8_path(it->path().filename());
+                    if (platform::is_archive(file)) archives.push_back(file);
                     if (!pack_hash(file, w, h, hash)) {
                         if (std::string kind = qilin::utf8_path(it->path().extension()); kind == ".png" || kind == ".PNG" || kind == ".dds" || kind == ".DDS")
                             if (!misnamed++) first_misnamed = file;
@@ -401,7 +404,10 @@ bool TexturePacks::update() {
                 if (misnamed)
                     qilin::log_error("qilin: texture packs: %zu pictures there aren't named as a texture (<width>x<height>_<16 digits>) and aren't used, %s first\n",
                                      misnamed, first_misnamed.c_str());
+                if (!archives.empty())
+                    qilin::log_error("qilin: texture packs: %s is an archive, which isn't read: unpack it there\n", archives.front().c_str());
             }
+            if (reread) platform::found_files().textures({.read = !load_.empty(), .used = index_.size(), .misnamed = misnamed, .archives = std::move(archives)});
             if (!dump_.empty()) {
                 ec.clear();
                 std::filesystem::create_directories(dump_, ec);

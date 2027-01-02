@@ -6,26 +6,36 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - This update builds the whole game once more, as at the first start; your saves and settings stay as they are.
 - Road Rage's E3 2001 demo, the half-finished game shown that May, is a game of its own in the list: choose the folder of its disc (its program is `simpsons.xbe`). It plays from the title to the high scores, on wide screens too.
-- Road Rage's loading pages are much shorter: the way into a race takes about 1 second where it took 5 (with the frame rate set to "the game's own" it stays as on the console).
+- Road Rage's loading pages are much shorter: the way into a race takes about 1 second where it took 5, the way out of it 1.4 where it took 9, and another try of a mission loads faster too (with the frame rate set to "the game's own" it stays as on the console).
 - Road Rage's own cheats are switches in the settings menu (Game page): night, more cameras, seen from above, two players side by side, no map, slow motion, flat people, special moves, collision boxes and the time trial. The button codes work as before. With a cheat on, a mission you win doesn't count, by the game's own rule; the menu says so.
 - Road Rage: player 1 can drive a hidden car, chosen on the Game page: Mr Burns' limousine, the nuclear bus or the red brick car.
 - Road Rage: the films before the title screen can be left out (Game page). "View Movies" shows them as ever.
 - Road Rage: the field of view of a race can be set from 80% to 140% of the game's own (Game page).
 - Mods: a folder in the data folder's `mods`, laid out as the disc is, has its files read in place of the disc's, and a folder in it named as one of the game's `.rcf` archives replaces single songs, sounds and pictures inside that archive. The Game page lists them, each with a switch.
 - On a graphics card that can't keep up with 60 frames a second, the automatic render resolution goes down a step by itself, and back up if that brought nothing (Display page; it can be switched off).
+- Render resolutions of 5x and 6x the original (up to 2880 lines), for large screens and the smoothest edges.
+- Window size (Display page): the picture at a whole multiple of the original's size.
+- On a laptop: 60 frames a second at most while it runs on its battery (Display page; off until you turn it on).
+- The menu says how many pictures of a texture pack were found, and when a pack or a mod is still in its archive, or a mod has no file the disc knows.
+- A mod unpacked with a folder around it works too.
+- Buttons in the menu open the folders of the mods, the textures and the screenshots.
+- "Copy details for a report" also has the system's version, the processor's threads, the memory, the size drawn at and the kind of controllers.
 - Texture packs can have DDS pictures (DXT1, DXT3, DXT5, BC7 and 32-bit) beside PNGs, pictures of any size no longer glitter in the distance, and the log says when pictures are there whose names no texture has.
 - Road Rage: a race without its HUD, for screenshots and videos (Game page).
 - The mouse's buttons can be set as controls.
 - A dead zone for the triggers (Controls page), for a controller whose trigger no longer rests at nothing.
-- Gentler steering with the keyboard (Controls page): a key can turn the wheel over up to half a second instead of all at once.
+- Gentler steering with the keyboard, its arrows too (Controls page): a key can turn the wheel over up to half a second instead of all at once.
 - Road Rage: steering by tilting the controller, one with motion sensors such as a DualSense or a Switch Pro Controller, or the phone itself (Controls page).
 - Road Rage: a gas pedal that stays down, for hands that tire: one press of A or the right trigger holds it, the next lets it go (Controls page).
 - Two players at one keyboard (Controls page): the arrows and the keys beside them, or the number pad, are controller 2.
 - A controller's Share or Capture button saves a screenshot, where no control and no mute is on it.
 - After a crash the next start says so, and the report is kept in the data folder (`crash-report.txt`), also where the game was started without the launcher.
 - A wireless controller whose battery is nearly empty says so on the screen, once.
-- With several controllers, any of them can be made controller 1 from the Controls page.
-- Road Rage's E3 2001 demo: its Game page says how to open Sunday Drive, which the demo hides.
+- With several controllers, any of them can be made controller 1 from the Controls page, a fifth one too.
+- With several controllers, each can be shaken from the Controls page, to tell which is which.
+- A controller whose buttons aren't known is named on the Controls page, with a button that lets it play.
+- Nintendo controllers: A, B, X and Y can count by their letters instead of by their places (Controls page).
+- Linux: a controller your account may not read is named on the Controls page also while another one is connected.
 - A window surface lost in the moment the graphics card is chosen no longer ends the start of the game.
 - The launcher says where the unpacked disc and the compiled files go as you choose your disc, and lets you pick another folder there.
 - Linux and Steam Deck: the downloads read Nintendo's Switch 2 controllers by USB cable (they need the system's libusb, and leave to open the controller, which the `steam-devices` rules give).
@@ -48,6 +58,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Night mode (Game page): quiet sounds louder and loud ones quieter.
 - Try the controllers (Controls page): each controller's sticks, triggers, buttons and battery. The menu leaves the controllers alone meanwhile, so that every button can be tried; hold B for a second to close it.
 - Quick choices (Display page): Light, Balanced or Best, and Least delay.
+- The frame rate counter (F3) says at what size the picture is drawn, and when the automatic resolution went lower.
 - The frame rate counter (F3) says what holds the picture rate back when it falls behind: the graphics card or the processor.
 - Phones and tablets: move the buttons on the screen to where your thumbs are.
 - Android: the phone's own motor can play the game's rumble while no controller is connected, and can be felt at each press. Both are off until you turn them on.

@@ -331,6 +331,26 @@ int main() {
         s.resolution = 0;  // auto: the nearest whole multiple of 480 lines to what is shown
         resolution_scale(s, 4.0f / 3.0f, 1440, &x, &y);
         CHECK(y == 3 && x >= 3);
+        // A 4K screen's lines at most by itself; 5x and 6x for who asks.
+        resolution_scale(s, 16.0f / 9.0f, 2160, &x, &y);
+        CHECK(y == 4 && x == 5);
+        std::vector<std::string> notes;
+        resolution_scale(parse_settings("[display]\nresolution = 6\n", notes), 16.0f / 9.0f, 1080, &x, &y);
+        CHECK(notes.empty() && y == 6 && x == 8);
+        CHECK(parse_settings("[display]\nresolution = 7\n", notes).resolution == 0 && notes.size() == 1 && notes[0].contains("auto or 1-6"));
+        notes.clear();
+        CHECK(!parse_settings("[display]\nease_resolution = 3\n", notes).resolution && notes.size() == 1 && notes[0].contains("on or off"));
+        // (As written and read again, and back to the defaults.)
+        Settings kept = default_settings();
+        CHECK(!kept.battery_sixty && !kept.face_letters);
+        kept.battery_sixty = kept.face_letters = true, kept.resolution = 5;
+        notes.clear();
+        Settings again = parse_settings(settings_text(kept), notes);
+        CHECK(notes.empty() && again.battery_sixty && again.face_letters && again.resolution == 5);
+        default_display(again);
+        CHECK(!again.battery_sixty && !again.resolution && again.face_letters);
+        default_controls(again);
+        CHECK(!again.face_letters);
     }
     // The keys the program keeps for itself can't be given to the game.
     CHECK(key_reserved("Escape") && key_reserved("F1") && key_reserved("F3") && key_reserved("F9") && key_reserved("F11") &&

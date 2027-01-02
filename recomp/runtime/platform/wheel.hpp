@@ -55,4 +55,32 @@ inline std::string wheel_mapping(const std::string& guid, const std::string& nam
     return line;
 }
 
+// The same for a joystick or controller SDL doesn't know, asked for by the
+// player ("Use it" in the settings menu): the order most such controllers'
+// buttons have, and every button given a place, so that the menu can put each
+// where it belongs. Axes that rest at an end are triggers, the others the sticks.
+inline std::string joystick_mapping(const std::string& guid, const std::string& name, int axes, int buttons, int hats, std::span<const int16_t> rest) {
+    std::string line = guid + ",";
+    for (const char ch : name.empty() ? std::string("Controller") : name) line += ch == ',' || ch == '\n' || ch == '\r' ? ' ' : ch;
+    line += ",";
+    static constexpr const char* kSticks[] = {"leftx", "lefty", "rightx", "righty"};
+    static constexpr const char* kTriggers[] = {"lefttrigger", "righttrigger"};
+    int sticks = 0, triggers = 0;
+    for (int axis = 0; axis < axes; ++axis) {
+        const int at = axis < int(rest.size()) ? int(rest[size_t(axis)]) : 0;
+        if (axis > 1 && (at > 16384 || at < -16384)) {
+            if (triggers < 2) line += std::string(kTriggers[triggers++]) + ":" + (at > 0 ? "~a" : "a") + std::to_string(axis) + ",";
+        } else if (sticks < 4) {
+            line += std::string(kSticks[sticks++]) + ":a" + std::to_string(axis) + ",";
+        }
+    }
+    // (Buttons 6 and 7 are the triggers where no axis is.)
+    const char* const kButtons[] = {"a", "b", "x", "y", "leftshoulder", "rightshoulder", triggers ? "back" : "lefttrigger", triggers ? "start" : "righttrigger",
+                                    triggers ? "leftstick" : "back", triggers ? "rightstick" : "start", triggers ? "paddle1" : "leftstick",
+                                    triggers ? "paddle2" : "rightstick", triggers ? "paddle3" : "paddle1", triggers ? "paddle4" : "paddle2"};
+    for (int b = 0; b < buttons && b < int(std::size(kButtons)); ++b) line += std::string(kButtons[b]) + ":b" + std::to_string(b) + ",";
+    if (hats > 0) line += "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,";
+    return line;
+}
+
 }  // namespace qilin::platform

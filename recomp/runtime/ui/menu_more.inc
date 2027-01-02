@@ -87,8 +87,8 @@ void Menu::controller_view() {
         v.triggers = {float(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER)) / 32767.0f, float(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) / 32767.0f};
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
             if (SDL_GetGamepadButton(g, SDL_GamepadButton(b)))
-                if (const int control = pad_control(b); control >= 0) v.pressed += (v.pressed.empty() ? "" : ", ") + qilin::text::say(pad_label(platform::Control(control)));
-        v.b = SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_EAST);
+                if (const int control = pad_control(ids[i], b, s_.face_letters); control >= 0) v.pressed += (v.pressed.empty() ? "" : ", ") + qilin::text::say(pad_label(platform::Control(control)));
+        v.b = SDL_GetGamepadButton(g, s_.face_letters && platform::letters_swapped(g) ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST);
         const SDL_PowerState power = SDL_GetGamepadPowerInfo(g, &v.battery);
         v.charging = power == SDL_POWERSTATE_CHARGING;
         if (power != SDL_POWERSTATE_ON_BATTERY && power != SDL_POWERSTATE_CHARGING && power != SDL_POWERSTATE_CHARGED) v.battery = -1;

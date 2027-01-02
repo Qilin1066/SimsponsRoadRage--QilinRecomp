@@ -69,7 +69,7 @@ In F1, tick **Original** to compare the original picture with your current displ
 
 - **Widescreen and ultrawide** — 4:3, 16:10, 16:9, 21:9 and 32:9, or the screen's own shape; every camera sees more at the sides rather than stretching.
 - **HUD placement** — on screens wider than 4:3 the HUD sits at the screen's edges, in the middle 4:3 or stretched as the game draws it; or moved in from the screen's edges, each corner of it together, by insets you choose (Custom, 0–25%).
-- **Higher render resolution** — 1× to 4× the original 480 lines, or matched to the window's size.
+- **Higher render resolution** — 1× to 6× the original 480 lines, or matched to the window's size.
 - **SMAA, AMD FSR 1 and FSR 3** — SMAA anti-aliasing, FSR 1 upscaling with adjustable sharpness, and FSR 3's temporal anti-aliasing and upscaling of the 3D scene (the HUD drawn whole after it), with frame generation.
 - **Anisotropic filtering** — 2× to 16× on the 3D world's textures, with the HUD, text and map left as the console filters them.
 - **CRT look** — optional scanlines and phosphor stripes, besides sharp whole-multiple scaling, fit or fill.
@@ -110,7 +110,7 @@ In F1, tick **Original** to compare the original picture with your current displ
 | DirectSound (3936) | ✅ native over the mixer, with 3D positioning ([`docs/audio.md`](docs/audio.md)) |
 | Controller library | ✅ native, checked against XDK 4034 |
 | Bink movie player | ✅ lifted, as GBTGhoulies does |
-| Settings menu and settings file | ✅ widescreen (Hor+ on every camera, the HUD placed by the HUD setting), frame rate, SMAA and FSR, sound device, the game's language; render resolution (1x–4x) and anisotropic filtering (the 3D world's textures only) checked on this game; texture packs and dumps (`textures/` in the data folder) |
+| Settings menu and settings file | ✅ widescreen (Hor+ on every camera, the HUD placed by the HUD setting), frame rate, SMAA and FSR, sound device, the game's language; render resolution (1x–6x) and anisotropic filtering (the 3D world's textures only) checked on this game; texture packs and dumps (`textures/` in the data folder) |
 | F9 captures | ✅ the next 12 frames, their draws and the render targets they sample, in `captures/` in the data folder |
 | Downloads for Windows, Linux (x86-64, ARM64) and macOS, with the shared launcher | ✅ built and checked by CI on every push; the Windows one built the game from a disc on the development PC and that build ran into a race headless; none yet run by a player |
 

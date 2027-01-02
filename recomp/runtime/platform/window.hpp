@@ -53,6 +53,7 @@ public:
     void set_waiting(bool waiting) { waiting_ = waiting; }
     // The phone or tablet saves its battery (power_saving.hpp; looked at every five seconds). Any thread.
     bool saves_power() const { return saves_power_; }
+    bool on_battery() const { return on_battery_; }  // a computer's (looked at as often; any thread)
     void hide();  // the end: gone from the screen at once, while saving goes on. The window's thread.
     // It is too hot to go on as it is (looked at as often). Any thread.
     bool hot() const { return hot_; }
@@ -86,6 +87,9 @@ public:
     // The screens by name, the one the window is on in *current (-1: not
     // known); none where the window can't be moved (iPadOS, Android).
     std::vector<std::string> screens(int* current) const;
+    // The largest picture the window can have on its screen with its borders, in the window's own units; false: not known.
+    bool room(int* width, int* height) const;
+    void request_size(int width, int height) { size_requested_ = uint64_t(uint32_t(height)) << 32 | uint32_t(width); }  // applied by pump()
     void request_screen(int index);  // by screens' order, applied by pump(); full screen stays full screen there
     // Full screen at a refresh that is a whole multiple of 60 Hz, where the
     // desktop's isn't and the screen has one at its size. Applied by pump().
@@ -155,7 +159,9 @@ private:
     uint32_t place_display_ = 0;  // (SDL_DisplayID) the screen a maximised or full-screen window's place was brought to
     bool place_kept_ = false;
     void note_place();
-    std::atomic<bool> waiting_{false}, saves_power_{false}, hot_{false};
+    std::atomic<bool> waiting_{false}, saves_power_{false}, hot_{false}, on_battery_{false};
+    std::atomic<uint64_t> size_requested_{0};  // width, and height in the upper half
+    void apply_size(int width, int height);    // the window's thread
     std::atomic<bool> fullscreen_{false};
     std::atomic<FullscreenChange> fullscreen_requested_{FullscreenChange::None};
     std::atomic<FullscreenChange> fullscreen_accepted_{FullscreenChange::None};

@@ -1,5 +1,6 @@
 #include "input.hpp"
 
+#include "face_letters.hpp"
 #include "file_store.hpp"
 #include "log.hpp"
 #include "wheel.hpp"
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <optional>
 #include <set>
 #include <string_view>
 
@@ -256,26 +258,26 @@ bool Input::start() {
         if (SDL_IsGamepad(sticks[k]) || map_wheel(uint32_t(sticks[k]))) attach(uint32_t(sticks[k]));
         else say_unknown(uint32_t(sticks[k]));
     }
-    SDL_free(sticks);
 #if defined(__linux__) && !defined(__ANDROID__)
     // A controller the account may not read (no udev rules for it) is one
     // SDL never lists: "no controllers" with one plugged in, and no reason.
-    if (count == 0) {
+    // (Player 2's was passed over without a word while player 1's was there.)
+    {
+        std::vector<std::pair<uint16_t, uint16_t>> seen;
+        for (int k = 0; k < count; ++k) seen.emplace_back(SDL_GetJoystickVendorForID(sticks[k]), SDL_GetJoystickProductForID(sticks[k]));
         std::string list;
         if (std::FILE* const f = std::fopen("/proc/bus/input/devices", "r")) {  // (no size to read it by)
             char part[4096];
             for (size_t got; (got = std::fread(part, 1, sizeof part, f)) > 0;) list.append(part, got);
             std::fclose(f);
         }
-        std::vector<std::string>& refused = refused_pads_;
-        for (const ListedPad& pad : listed_pads(list))
-            if (access(("/dev/input/" + pad.event).c_str(), R_OK) != 0 && errno == EACCES && std::ranges::find(refused, pad.name) == refused.end())
-                refused.push_back(pad.name);
-        for (const std::string& name : refused)
+        refused_pads_ = unreadable_pads(listed_pads(list), seen, [](const std::string& event) { return access(("/dev/input/" + event).c_str(), R_OK) != 0 && errno == EACCES; });
+        for (const std::string& name : refused_pads_)
             qilin::log_out("qilin_run: %s is connected, but this account may not read it, so it isn't used; the steam-devices package (or your "
                         "distribution's udev rules for controllers) allows it\n", name.c_str());
     }
 #endif
+    SDL_free(sticks);
     return true;
 }
 
@@ -285,8 +287,66 @@ void Input::say_unknown(uint32_t id) {
     if (std::ranges::find(unknown_, id) != unknown_.end()) return;
     unknown_.push_back(id);
     const char* name = SDL_GetJoystickNameForID(SDL_JoystickID(id));
-    qilin::log_out("qilin_run: %s isn't known to SDL as a gamepad (no mapping), so it isn't used; a gamecontrollerdb.txt with its mapping, "
-                "in the data folder, makes it one\n", name ? name : "a joystick");
+    qilin::log_out("qilin_run: %s isn't known to SDL as a gamepad (no mapping), so it isn't used; the settings menu's Controls page can take it, "
+                "or a gamecontrollerdb.txt with its mapping in the data folder\n", name ? name : "a joystick");
+}
+
+std::vector<Input::UnknownPad> Input::unknown_pads() const {
+    std::vector<UnknownPad> found;
+    for (const uint32_t id : unknown_) {
+        if (SDL_IsGamepad(SDL_JoystickID(id))) continue;  // (taken since)
+        const char* const name = SDL_GetJoystickNameForID(SDL_JoystickID(id));
+        found.push_back({id, name ? name : ""});
+    }
+    return found;
+}
+
+namespace {
+// What a layout is made from: the joystick's axes, where each rests, its buttons and hats.
+struct Joystick {
+    std::string guid, name;
+    int axes = 0, buttons = 0, hats = 0;
+    std::vector<int16_t> rest;
+};
+std::optional<Joystick> read_joystick(SDL_JoystickID which) {
+    SDL_Joystick* const j = SDL_OpenJoystick(which);
+    if (!j) return std::nullopt;
+    Joystick s;
+    s.axes = std::max(SDL_GetNumJoystickAxes(j), 0), s.buttons = std::max(SDL_GetNumJoystickButtons(j), 0), s.hats = std::max(SDL_GetNumJoystickHats(j), 0);
+    s.rest.resize(size_t(s.axes));
+    for (int a = 0; a < s.axes; ++a) {
+        Sint16 v = 0;
+        s.rest[size_t(a)] = SDL_GetJoystickAxisInitialState(j, a, &v) ? v : SDL_GetJoystickAxis(j, a);
+    }
+    if (const char* const given = SDL_GetJoystickName(j)) s.name = given;
+    SDL_CloseJoystick(j);
+    char guid[33]{};
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(which), guid, sizeof guid);
+    s.guid = guid;
+    return s;
+}
+}  // namespace
+
+bool Input::use_unknown(uint32_t id, const std::filesystem::path& file) {
+    const SDL_JoystickID which = SDL_JoystickID(id);
+    const std::optional<Joystick> j = started_ ? read_joystick(which) : std::nullopt;
+    if (!j) return false;
+    const std::string line = joystick_mapping(j->guid, j->name, j->axes, j->buttons, j->hats, j->rest);
+    if (SDL_AddGamepadMapping(line.c_str()) < 0 || !SDL_IsGamepad(which)) {
+        qilin::log_out("qilin_run: \"%s\" can't be given a layout: %s\n", j->name.c_str(), SDL_GetError());
+        return false;
+    }
+    qilin::log_out("qilin_run: \"%s\" has the usual layout now (%d axes, %d buttons)\n", j->name.c_str(), j->axes, j->buttons);
+    std::erase(unknown_, id);
+    attach(id);
+    // Beside what the player's file has. One that can't be read is left alone.
+    std::string text;
+    std::error_code ec;
+    if (std::filesystem::exists(file, ec) && !read_file(file, text)) return true;
+    text = normalized_text(text);
+    if (!text.empty() && !text.ends_with('\n')) text += '\n';
+    if (!atomic_write(file, text + line + "platform:" + SDL_GetPlatform() + ",\n")) qilin::log_out("qilin_run: gamecontrollerdb.txt can't be written: the layout is for this run alone\n");
+    return true;
 }
 
 // A steering wheel, which SDL lists only as a joystick: its layout made from
@@ -296,29 +356,19 @@ bool Input::map_wheel(uint32_t id) {
     const SDL_JoystickID which = SDL_JoystickID(id);
     if (SDL_GetJoystickTypeForID(which) != SDL_JOYSTICK_TYPE_WHEEL || std::ranges::find(mapped_wheels_, id) != mapped_wheels_.end()) return false;
     mapped_wheels_.push_back(id);
-    SDL_Joystick* const j = SDL_OpenJoystick(which);
+    const std::optional<Joystick> j = read_joystick(which);
     if (!j) {
         qilin::log_out("qilin_run: can't open a steering wheel: %s\n", SDL_GetError());
         return false;
     }
-    const int axes = std::max(SDL_GetNumJoystickAxes(j), 0), buttons = std::max(SDL_GetNumJoystickButtons(j), 0), hats = std::max(SDL_GetNumJoystickHats(j), 0);
-    std::vector<int16_t> rest(size_t(axes), int16_t(0));
-    for (int a = 0; a < axes; ++a) {
-        Sint16 v = 0;
-        rest[size_t(a)] = SDL_GetJoystickAxisInitialState(j, a, &v) ? v : SDL_GetJoystickAxis(j, a);
-    }
-    const char* const given = SDL_GetJoystickName(j);
-    const std::string name = given ? given : "";
-    SDL_CloseJoystick(j);
-    char guid[33]{};
-    SDL_GUIDToString(SDL_GetJoystickGUIDForID(which), guid, sizeof guid);
-    const std::string line = wheel_mapping(guid, name, axes, buttons, hats, rest);
+    const std::string& name = j->name;
+    const std::string line = wheel_mapping(j->guid, name, j->axes, j->buttons, j->hats, j->rest);
     if (SDL_AddGamepadMapping(line.c_str()) < 0) {
         qilin::log_out("qilin_run: the steering wheel \"%s\" can't be given a layout: %s\n", name.c_str(), SDL_GetError());
         return false;
     }
     qilin::log_out("qilin_run: \"%s\" is a steering wheel (%d axes, %d buttons): it steers as the left stick, its pedals are the triggers\n",
-                name.c_str(), axes, buttons);
+                name.c_str(), j->axes, j->buttons);
     return SDL_IsGamepad(which);
 }
 
@@ -445,15 +495,16 @@ void Input::quick_press(const SDL_Event& e) {
         // (Enter with Alt is the window's.)
         if (e.key.repeat || ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT))) return;
         const std::lock_guard lock(quick_mutex_);
-        quick_keys_.press(size_t(e.key.scancode));
+        quick_keys_.press(size_t(e.key.scancode)), quick_second_.press(size_t(e.key.scancode));
         return;
     }
     size_t input = kPadInputCount;
     int port = -1;
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         port = port_of(uint32_t(e.gbutton.which));
+        const bool letters = port >= 0 && letters_of(ports_[size_t(port)].pad);
         for (const auto& [c, b] : kSdlButtons)
-            if (b == SDL_GamepadButton(e.gbutton.button)) input = c;
+            if (b == (letters ? by_letter(SDL_GamepadButton(e.gbutton.button)) : SDL_GamepadButton(e.gbutton.button))) input = c;
         for (const auto& [c, b] : kExtras)
             if (b == SDL_GamepadButton(e.gbutton.button)) input = c;
     } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && e.gaxis.value >= 16384) {
@@ -470,7 +521,7 @@ void Input::quick_press(const SDL_Event& e) {
 // What the menu took, or another program: no press of the game's.
 void Input::drop_quick() {
     const std::lock_guard lock(quick_mutex_);
-    quick_keys_.drop();
+    quick_keys_.drop(), quick_second_.drop();
     for (auto& quick : quick_pads_) quick.drop();
 }
 
@@ -565,6 +616,8 @@ int Input::port_of(uint32_t id) const {
     return -1;
 }
 
+bool Input::letters_of(SDL_Gamepad* pad) const { return face_letters_ && letters_swapped(pad); }
+
 PadState Input::state(uint32_t port) const {
     PadState s;
     if (port >= kPorts) return s;
@@ -584,7 +637,9 @@ PadState Input::state(uint32_t port) const {
         // layout is the Xbox's on every controller; on Xbox pads they're A B X Y.
         // The original controller's face buttons are pressure-sensitive; SDL's
         // aren't, so a press is fully pressed.
-        auto digital = [&](PadAnalog a, SDL_GamepadButton b) { s.analog[a] = button(b) ? 255 : 0; };
+        // (Or by letter, where the player wants it so and the controller has Nintendo's.)
+        const bool letters = letters_of(g);
+        auto digital = [&](PadAnalog a, SDL_GamepadButton b) { s.analog[a] = button(letters ? by_letter(b) : b) ? 255 : 0; };
         digital(kPadA, SDL_GAMEPAD_BUTTON_SOUTH);
         digital(kPadB, SDL_GAMEPAD_BUTTON_EAST);
         digital(kPadX, SDL_GAMEPAD_BUTTON_WEST);
@@ -630,30 +685,29 @@ PadState Input::state(uint32_t port) const {
         s.connected = connected;
     }
     if (port == 0) s.connected = true;  // (never unplugged: connection_id)
-    if (port == keyboard_port()) {
-        std::bitset<512> held, quick;
+    const auto quick_look = [this](QuickPresses<512>& keys) {
+        std::bitset<512> held;
         int count = 0;
         if (const bool* const key = SDL_GetKeyboardState(&count))
             for (int n = 0; n < std::min(count, int(held.size())); ++n) held[size_t(n)] = key[n];
-        {
-            const std::lock_guard lock(quick_mutex_);
-            quick = quick_keys_.look(held, SDL_GetTicks());
-        }
-        PadState k = keyboard(second_keys() ? first_ : keys_, quick, focused_, alt_enter_);
-        if (const uint32_t ms = keyboard_steering_) {
-            const std::lock_guard lock(quick_mutex_);
-            k.thumbs[0] = steering_.turned(k.thumbs[0], ms, SDL_GetTicks());
-        }
+        const std::lock_guard lock(quick_mutex_);
+        return keys.look(held, SDL_GetTicks());
+    };
+    if (port == keyboard_port()) {
+        PadState k = keyboard(second_keys() ? first_ : keys_, quick_look(quick_keys_), focused_, alt_enter_);
+        steer_gently(&k, &steering_);
         s.connected = true;
         s.buttons |= k.buttons;
         for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], k.analog[i]);
         for (int i = 0; i < 4; ++i) s.thumbs[i] = stronger(s.thumbs[i], k.thumbs[i]);
     }
     if (port == 1 && second_keys()) {
-        const PadState k = keyboard(second_, {}, focused_, alt_enter_);
+        PadState k = keyboard(second_, quick_look(quick_second_), focused_, alt_enter_);
+        steer_gently(&k, &second_steering_);
         s.connected = true;
         s.buttons |= k.buttons;
         for (int i = 0; i < 8; ++i) s.analog[i] = std::max(s.analog[i], k.analog[i]);
+        for (int i = 0; i < 4; ++i) s.thumbs[i] = stronger(s.thumbs[i], k.thumbs[i]);
     }
     if (port == 0 && focused_) {
         PadState t;
@@ -768,7 +822,13 @@ void Input::set_keys(const std::vector<std::string> (&names)[kControlCount]) {
 }
 
 void Input::try_rumble() {
-    try_until_ = SDL_GetTicks() + 400;
+    try_port_ = -1, try_until_ = SDL_GetTicks() + 400;
+    for (uint32_t n = 0; n < kPorts; ++n) apply_rumble(n);
+}
+
+void Input::try_rumble(uint32_t port) {
+    if (port >= kPorts) return;
+    try_port_ = int(port), try_until_ = SDL_GetTicks() + 400;
     for (uint32_t n = 0; n < kPorts; ++n) apply_rumble(n);
 }
 
@@ -906,6 +966,19 @@ void Input::set_second_keys(bool on) {
     if (std::exchange(second_keys_, on) != on) share_keys();
 }
 
+// In a race the D-pad's keys (the arrows) steer as the stick's do: a D-pad has
+// no half way, so they kept throwing the car from side to side.
+void Input::steer_gently(PadState* keys, SteadyTurn* turn) const {
+    const uint32_t ms = keyboard_steering_;
+    if (!ms) return;
+    if (racing_.load(std::memory_order_relaxed)) {
+        if (const int way = ((keys->buttons & kPadRight) ? 1 : 0) - ((keys->buttons & kPadLeft) ? 1 : 0); way && !keys->thumbs[0]) keys->thumbs[0] = int16_t(way * 32767);
+        keys->buttons = uint16_t(keys->buttons & ~(kPadLeft | kPadRight));
+    }
+    const std::lock_guard lock(quick_mutex_);
+    keys->thumbs[0] = turn->turned(keys->thumbs[0], ms, SDL_GetTicks());
+}
+
 void Input::set_keyboard_steering(uint32_t ms) { keyboard_steering_ = std::min(ms, 1000u); }
 void Input::set_trigger_deadzone(uint32_t percent) { trigger_deadzone_ = std::min(percent, 50u); }
 
@@ -927,6 +1000,34 @@ bool Input::make_first(uint32_t port) {
     }
     drop_quick();
     qilin::log_out("qilin_run: controllers 1 and %u have changed places\n", port + 1);
+    return true;
+}
+
+bool Input::make_first_id(uint32_t id) {
+    if (const int port = port_of(id); port >= 0) return make_first(uint32_t(port));
+    if (std::ranges::find(unused_, id) == unused_.end()) return false;
+    SDL_Gamepad* const pad = SDL_OpenGamepad(SDL_JoystickID(id));
+    if (!pad) {
+        qilin::log_out("qilin_run: can't open a controller: %s\n", SDL_GetError());
+        return false;
+    }
+    Port& p = ports_[0];
+    if (p.pad) {
+        SDL_RumbleGamepad(p.pad, 0, 0, 0);
+        SDL_SetGamepadPlayerIndex(p.pad, -1);
+        SDL_CloseGamepad(p.pad);
+        unused_.push_back(p.id);
+    }
+    std::erase(unused_, id);
+    p.pad = pad, p.id = id, p.sent_left = p.sent_right = 0, p.sent_at = 0;
+    pad_held_[0].store(0, std::memory_order_relaxed);
+    wait_release_[0].store(0xFFFFFFu, std::memory_order_relaxed);
+    SDL_SetGamepadPlayerIndex(pad, 0);
+    apply_rumble(0, true);
+    sense_tilt(pad);
+    drop_quick();
+    const char* const name = SDL_GetGamepadName(pad);
+    qilin::log_out("qilin_run: controller 1 is now %s; the one before it waits\n", name ? name : "(unnamed)");
     return true;
 }
 
@@ -961,7 +1062,7 @@ void Input::rumble(uint32_t port, uint16_t left, uint16_t right) {
 
 void Input::apply_rumble(uint32_t port, bool again) {
     Port& slot = ports_[port];
-    const bool trying = try_until_ != 0;  // (its own speed, under the menu too)
+    const bool trying = try_until_ != 0 && (try_port_ < 0 || try_port_ == int(port));  // (its own speed, under the menu too)
     const bool rest = !rumble_on_ || !focused_ || (rumble_paused_ != 0 && !trying);
     const auto scale = [&](uint16_t speed) { return rest ? uint16_t(0) : uint16_t(uint32_t(speed) * rumble_strength_ / 100); };
     constexpr uint16_t kTried = 0xC000;  // a hard knock's, about

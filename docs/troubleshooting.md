@@ -67,7 +67,7 @@ Tick **Original** in the settings menu (F1). If the fault goes, one of the displ
 
 - **Try the controllers** on the Controls page shows what each one sends: its sticks, triggers, buttons and battery.
 - "no controllers connected": the keyboard plays until one is there. A controller plugged in later is picked up.
-- "… isn't known to SDL as a gamepad": put a `gamecontrollerdb.txt` with its mapping into the data folder.
+- "… isn't known to SDL as a gamepad": settings menu, **Controls**, **Use it** beside its name, then put right the buttons that aren't where they belong. Or put a `gamecontrollerdb.txt` with its mapping into the data folder.
 - "… is connected, but this account may not read it" (Linux): install the distribution's `steam-devices` package (the udev rules for controllers), then connect the controller again.
 - Something moves alone: raise the **Stick dead zone**.
 - On a phone or tablet, buttons in the wrong place: **Move the buttons** on the Controls page.

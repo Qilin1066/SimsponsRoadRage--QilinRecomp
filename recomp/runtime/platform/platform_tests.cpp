@@ -34,9 +34,11 @@
 #include "earlier_saves.hpp"
 #include "file_store.hpp"
 #include "file_worker.hpp"
+#include "found_files.hpp"
 #include "input.hpp"
 #include "linux_pads.hpp"
 #include "pause_rest.hpp"
+#include "power_saving.hpp"
 #include "quick_presses.hpp"
 #include "wheel.hpp"
 #include "window_place.hpp"
@@ -463,7 +465,13 @@ int main() {
             "H: Handlers=sysrq kbd event3 \n"
             "B: KEY=1000000000007 ff9f207ac14057ff febeffdfffefffff fffffffffffffffe\n";
         const auto pads = listed_pads(list);
-        CHECK(pads.size() == 1 && pads[0].name == "Microsoft X-Box 360 pad" && pads[0].event == "event21");
+        CHECK(pads.size() == 1 && pads[0].name == "Microsoft X-Box 360 pad" && pads[0].event == "event21" && pads[0].vendor == 0x045e && pads[0].product == 0x028e);
+        // One the account may not read, with another controller there; not the one SDL has.
+        std::vector<ListedPad> two = pads;
+        two.push_back({"Wireless Controller", "event9", 0x054c, 0x0ce6}), two.push_back({"Wireless Controller", "event11", 0x054c, 0x0ce6});
+        const auto all = [](const std::string&) { return true; };
+        CHECK(unreadable_pads(two, {{uint16_t(0x045e), uint16_t(0x028e)}}, all) == std::vector<std::string>{"Wireless Controller"});
+        CHECK(unreadable_pads(two, {}, all).size() == 2 && unreadable_pads(two, {}, [](const std::string& e) { return e == "event21"; }).size() == 1);
     }
 
     // Rumble: set, stopped when the setting goes off, by the settings menu,
@@ -703,6 +711,30 @@ int main() {
         CHECK(input.connected_ports() == 3 && !(input.state(0).buttons & kPadLeft) && input.state(0).analog[kPadA] == 255);
         CHECK((input.state(1).buttons & kPadLeft) && !input.state(1).analog[kPadA] && hold_key("Right Ctrl", true) && input.state(1).analog[kPadA] == 255);
         for (const char* key : {"Right Ctrl", "Keypad 0", "/", "Keypad .", "Right Shift", ".", "Keypad Enter", "'"}) CHECK(hold_key(key, false));
+        // Gentle steering: in a race the arrows turn the stick, both players'; in a menu they stay the D-pad.
+        input.set_keyboard_steering(200);
+        CHECK(!input.state(1).thumbs[0] && (input.state(1).buttons & kPadLeft));
+        input.steering_wanted(true);
+        (void)input.state(1);
+        SDL_Delay(50);
+        const PadState gentle = input.state(1);
+        CHECK(!(gentle.buttons & kPadLeft) && gentle.thumbs[0] < 0 && gentle.thumbs[0] > -32767);
+        input.set_second_keys(false);
+        (void)input.state(0);
+        SDL_Delay(50);
+        CHECK(!(input.state(0).buttons & kPadLeft) && input.state(0).thumbs[0] < 0);
+        input.steering_wanted(false), input.set_keyboard_steering(0), input.set_second_keys(true);
+        // A tap shorter than the time between two of the game's looks is theirs too, once.
+        {
+            SDL_Event tap{};
+            tap.type = SDL_EVENT_KEY_DOWN, tap.key.scancode = SDL_SCANCODE_DOWN;
+            (void)input.state(1);
+            SDL_Delay(30);
+            input.on_event(tap);
+            CHECK((input.state(1).buttons & kPadDown) && !(input.state(0).buttons & kPadDown));
+            SDL_Delay(30);
+            CHECK(!(input.state(1).buttons & kPadDown));
+        }
         input.set_second_keys(false);
         CHECK(input.connected_ports() == 1 && (input.state(0).buttons & kPadLeft) && hold_key("Left", false));
         input.set_keyboard_port(1);
@@ -735,6 +767,13 @@ int main() {
         SDL_Delay(450);
         input.keep_rumbling();
         CHECK(!motors.left && !motors.right);
+        input.try_rumble(1);  // (another's)
+        CHECK(!motors.left);
+        input.try_rumble(0);
+        CHECK(motors.left == 0x6000 && motors.right == 0x6000);
+        SDL_Delay(450);
+        input.keep_rumbling();
+        CHECK(!motors.left && !motors.right);
         input.pause_rumble(false);
         CHECK(motors.left == 150 && motors.right == 200);
 
@@ -743,6 +782,76 @@ int main() {
         CHECK(input.keyboard_port() == 0 && input.connected_ports() == 1);
         CHECK(input.state(0).analog[kPadA] == 255 && !input.state(1).connected);
         CHECK(hold_key("Space", false));
+    }
+    // A fifth controller made controller 1: the one that was waits, and takes the port the next one unplugged leaves.
+    {
+        std::array<SDL_JoystickID, 5> pads{};
+        for (SDL_JoystickID& pad : pads) pad = SDL_AttachVirtualJoystick(&desc);
+        Input input;
+        CHECK(input.start() && input.connected_ports() == 15);
+        uint32_t waiting = 0, was_first = 0;
+        for (const SDL_JoystickID pad : pads) {
+            if (input.port_of(uint32_t(pad)) < 0) waiting = uint32_t(pad);
+            if (input.port_of(uint32_t(pad)) == 0) was_first = uint32_t(pad);
+        }
+        CHECK(waiting && was_first && !input.make_first_id(0xFFFF) && !input.make_first_id(was_first) && input.make_first_id(waiting));
+        CHECK(input.port_of(waiting) == 0 && input.port_of(was_first) == -1 && input.connected_ports() == 15);
+        CHECK(SDL_DetachVirtualJoystick(SDL_JoystickID(waiting)));
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) input.on_event(e);
+        CHECK(input.port_of(was_first) == 0);
+        for (const SDL_JoystickID pad : pads)
+            if (uint32_t(pad) != waiting) CHECK(SDL_DetachVirtualJoystick(pad));
+    }
+    // A controller with Nintendo's letters: by where its buttons are, or by what is on them.
+    {
+        const SDL_JoystickID pad = SDL_AttachVirtualJoystick(&desc);
+        Input input;
+        CHECK(input.start());
+        SDL_Joystick* const stick = SDL_OpenJoystick(pad);
+        char guid[33]{};
+        SDL_GUIDToString(SDL_GetJoystickGUIDForID(pad), guid, sizeof guid);
+        const auto with = [&](const char* face) { return SDL_SetGamepadMapping(pad, (std::string(guid) + ",Letters," + face + "a:b0,b:b1,x:b2,y:b3,start:b6,").c_str()); };
+        const auto read = [&](int button) {
+            CHECK(SDL_SetJoystickVirtualButton(stick, button, true));
+            SDL_UpdateJoysticks();
+            const PadState held = input.state(0);
+            CHECK(SDL_SetJoystickVirtualButton(stick, button, false));
+            SDL_UpdateJoysticks();
+            return held.analog[kPadA] ? 'A' : held.analog[kPadB] ? 'B' : held.analog[kPadX] ? 'X' : held.analog[kPadY] ? 'Y' : '-';
+        };
+        CHECK(stick && with("face:bayx,") && read(0) == 'A' && read(1) == 'B' && read(2) == 'X' && read(3) == 'Y');
+        input.set_face_letters(true);
+        CHECK(read(0) == 'B' && read(1) == 'A' && read(2) == 'Y' && read(3) == 'X');
+        CHECK(with("face:abxy,") && read(0) == 'A' && read(1) == 'B' && read(2) == 'X' && read(3) == 'Y');
+        CHECK(SDL_SetGamepadMapping(pad, nullptr));
+        SDL_CloseJoystick(stick);
+        CHECK(SDL_DetachVirtualJoystick(pad));
+    }
+    // A joystick SDL has no layout for: named, and given the usual one, kept beside what the player's file has.
+    {
+        std::string m = joystick_mapping("0123", "Pad, USB", 6, 12, 1, std::vector<int16_t>{0, 0, -32768, 0, 0, -32768});
+        CHECK(m.starts_with("0123,Pad  USB,leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,a:b0,") && m.contains("back:b6,start:b7,") && m.ends_with("dpleft:h0.8,"));
+        m = joystick_mapping("0", "", 4, 12, 0, std::vector<int16_t>(4));
+        CHECK(m.contains("Controller") && m.contains("righty:a3,") && m.contains("lefttrigger:b6,righttrigger:b7,back:b8,start:b9,") && !m.contains("dpup"));
+        SDL_VirtualJoystickDesc plain = desc;
+        plain.type = SDL_JOYSTICK_TYPE_UNKNOWN, plain.naxes = 4, plain.nbuttons = 12, plain.name = "Twin USB Joystick", plain.vendor_id = 0x1234, plain.product_id = 0x4321;
+        const SDL_JoystickID joystick = SDL_AttachVirtualJoystick(&plain);
+        const auto file = std::filesystem::temp_directory_path() / (std::to_string(std::random_device{}()) + "-qilin-gamecontrollerdb-unknown.txt");
+        Input input;
+        CHECK(input.start() && !input.has_controller(0) && input.unknown_pads().size() == 1 && input.unknown_pads()[0].name == "Twin USB Joystick");
+        CHECK(atomic_write(file, "# the player's own") && !input.use_unknown(0xFFFF, file) && input.use_unknown(uint32_t(joystick), file));
+        CHECK(input.unknown_pads().empty() && input.port_of(uint32_t(joystick)) == 0);
+        SDL_Joystick* const stick = SDL_OpenJoystick(joystick);
+        CHECK(stick && SDL_SetJoystickVirtualButton(stick, 9, true));
+        SDL_UpdateJoysticks();
+        CHECK(input.state(0).buttons == kPadStart);
+        SDL_CloseJoystick(stick);
+        std::string text;
+        CHECK(read_file(file, text) && text.starts_with("# the player's own\n") && text.contains("Twin USB Joystick") && text.ends_with(std::string("platform:") + SDL_GetPlatform() + ",\n"));
+        CHECK(SDL_DetachVirtualJoystick(joystick));
+        std::error_code gone;
+        std::filesystem::remove(file, gone);
     }
     // The controller on the screen: player 1's, beside a real one and
     // whatever that one's buttons are set to; let go after the menu as the
@@ -1031,6 +1140,17 @@ int main() {
         CHECK(S::saving_rate(R::Original, 0) == R::Original && S::saving_rate(R::Display, 0) == R::Sixty && S::saving_rate(R::Unlimited, 0) == R::Sixty);
         CHECK(S::picture_rate(R::Sixty, 0, false) == 60 && S::picture_rate(R::Display, 0, true) == 0 && S::picture_rate(R::Original, 0, true) == 120);
         CHECK(S::saving_rate(R::Limit, 40) == R::Limit && S::saving_rate(R::Limit, 90) == R::Sixty && S::picture_rate(R::Limit, 90, false) == 90);
+    }
+    CHECK(spares_power(true, false, false) && spares_power(false, true, true) && !spares_power(false, true, false) && !spares_power(false, false, true));
+    // The window at whole multiples of the game's lines, as many as there is room for, and where it goes.
+    {
+        const auto sizes = whole_sizes(16.0f / 9.0f, 1.0f, 2560, 1400);
+        CHECK(sizes.size() == 2 && sizes[0] == std::pair(853, 480) && sizes[1] == std::pair(1707, 960));
+        CHECK(whole_sizes(4.0f / 3.0f, 2.0f, 1000, 500).size() == 2 && whole_sizes(4.0f / 3.0f, 2.0f, 1000, 500)[1] == std::pair(640, 480));
+        CHECK(whole_sizes(0.0f, 1.0f, 2000, 2000).empty() && whole_sizes(1.0f, 1.0f, 300, 300).empty());
+        CHECK(resized({100, 100, 640, 480}, 1280, 960, {0, 30, 1920, 1010}) == (PlaceRect{0, 30, 1280, 960}));
+        CHECK(resized({1200, 500, 640, 480}, 1280, 960, {0, 30, 1920, 1010}) == (PlaceRect{640, 80, 1280, 960}));
+        CHECK(resized({400, 300, 1280, 960}, 640, 480, {0, 30, 1920, 1010}) == (PlaceRect{720, 540, 640, 480}));
     }
     // When the screen may go off while the game waits (pause_rest.hpp).
     {

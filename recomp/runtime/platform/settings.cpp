@@ -336,6 +336,7 @@ void default_controls(Settings& s) {
     s.keyboard_steering = d.keyboard_steering;
     s.tilt_steering = d.tilt_steering;
     s.second_keys = d.second_keys;
+    s.face_letters = d.face_letters;
     s.gas_latch = d.gas_latch;
     s.keyboard_player = d.keyboard_player;
     s.touch = d.touch;
@@ -370,6 +371,7 @@ void default_display(Settings& s) {
     s.frame_rate = d.frame_rate;
     s.frame_rate_limit = d.frame_rate_limit;
     s.match_refresh = d.match_refresh;
+    s.battery_sixty = d.battery_sixty;
     s.menu_size = d.menu_size;
     s.low_latency = d.low_latency;
     s.performance_overlay = d.performance_overlay;
@@ -415,7 +417,7 @@ float aspect_ratio(const Settings& s, float screen) {
 }
 
 void resolution_scale(const Settings& s, float aspect, uint32_t shown_lines, uint32_t* x, uint32_t* y) {
-    const uint32_t down = s.resolution ? std::clamp(s.resolution, 1u, 4u)
+    const uint32_t down = s.resolution ? std::clamp(s.resolution, 1u, Settings::kMostResolution)
                                        : uint32_t(std::clamp<uint64_t>((uint64_t(shown_lines) + 240) / 480, 1, 4));
     // Across: as many as the picture is wider than 4:3, so its pixels stay
     // about square on screen (the game's 640 columns are stretched to it).
@@ -554,6 +556,9 @@ std::string settings_text(const Settings& s) {
          "# on: full screen at a multiple of 60 Hz where the desktop's rate isn't one\n"
          "# (a 144 Hz screen at 120), for the frame rates original and 60 with vsync.\n"
          "match_refresh = " << on(s.match_refresh) << "\n"
+         "# A computer on its battery: on: 60 frames a second at most meanwhile, for a\n"
+         "# charge that lasts longer.\n"
+         "battery_sixty = " << on(s.battery_sixty) << "\n"
          "# on: with vsync, at most one frame waiting for the screen (the least lag).\n"
          "low_latency = " << on(s.low_latency) << "\n"
          "# on: the frame rate counter, top left (F3 switches it).\n"
@@ -578,7 +583,7 @@ std::string settings_text(const Settings& s) {
     else o << "auto";
     o << "\n"
          "# The render resolution: auto (the window's size), or 1 (640x480, the\n"
-         "# original) to 4 (1920 lines), its width following the picture's shape.\n"
+         "# original) to 6 (2880 lines), its width following the picture's shape.\n"
          "resolution = ";
     if (s.resolution) o << s.resolution;
     else o << "auto";
@@ -623,6 +628,9 @@ std::string settings_text(const Settings& s) {
          "# Steering with keys: how many milliseconds the left stick's keys take to\n"
          "# push it all the way, 0 (at once) to 500.\n"
          "keyboard_steering = " << s.keyboard_steering << "\n"
+         "# A controller with Nintendo's letters: its A, B, X and Y are the game's by what is\n"
+         "# printed on them (on), or by where they are on the Xbox controller (off).\n"
+         "face_letters = " << on(s.face_letters) << "\n"
          "# Two players at one keyboard: the arrows, right Ctrl, right Shift, full stop,\n"
          "# slash and the number pad are controller 2. on or off.\n"
          "second_keys = " << (s.second_keys ? "on" : "off") << "\n"
@@ -847,6 +855,7 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 else ok = false;
             } else if (key == "frame_rate_limit") ok = number(Settings::kLeastFrameRate, Settings::kMostFrameRate, &s.frame_rate_limit);
             else if (key == "match_refresh") ok = flag(&s.match_refresh);
+            else if (key == "battery_sixty") ok = flag(&s.battery_sixty);
             else if (key == "menu_size") ok = number(75, 200, &s.menu_size);
             else if (key == "menu_language") {
                 const auto at = std::ranges::find(kMenuLanguages, std::string_view(lv), [](const char* name) { return std::string_view(name); });
@@ -888,10 +897,10 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
             else if (key == "hide_hud") ok = flag(&s.hide_hud);
             else if (key == "field_of_view") ok = number(80, 140, &s.field_of_view);
             else if (key == "resolution") {
-                ok = lv == "auto" ? (s.resolution = 0, true) : number(1, 4, &s.resolution);
+                ok = lv == "auto" ? (s.resolution = 0, true) : number(1, Settings::kMostResolution, &s.resolution);
+                expect = "auto or 1-6";
             } else if (key == "ease_resolution") {
                 ok = flag(&s.ease_resolution);
-                expect = "auto or 1-4";
             } else ok = known = false;
         } else if (section == "controls") {
             if (key == "rumble") {
@@ -906,6 +915,8 @@ Settings parse_settings(const std::string& text, std::vector<std::string>& warni
                 ok = lv == "off" || lv == "a" || lv == "right_trigger";
                 if (ok) s.gas_latch = lv == "a" ? Settings::GasLatch::A : lv == "off" ? Settings::GasLatch::Off : Settings::GasLatch::RightTrigger;
                 expect = "off, a or right_trigger";
+            } else if (key == "face_letters") {
+                ok = flag(&s.face_letters);
             } else if (key == "second_keys") {
                 ok = flag(&s.second_keys);
             } else if (key == "tilt_steering") {

@@ -17,6 +17,8 @@
 #include <span>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace qilin::platform {
 
@@ -53,6 +55,27 @@ inline int64_t shared_area(const PlaceRect& a, const PlaceRect& b) {
     const int64_t w = int64_t(std::min(a.x + a.w, b.x + b.w)) - std::max(a.x, b.x);
     const int64_t h = int64_t(std::min(a.y + a.h, b.y + b.h)) - std::max(a.y, b.y);
     return w > 0 && h > 0 ? w * h : 0;
+}
+
+// The window `was` at another size, around the same middle, moved as far as it takes to be inside `area`.
+inline PlaceRect resized(const PlaceRect& was, int w, int h, const PlaceRect& area) {
+    PlaceRect to{was.x + (was.w - w) / 2, was.y + (was.h - h) / 2, w, h};
+    to.x = std::max(std::min(to.x, area.x + area.w - w), area.x);
+    to.y = std::max(std::min(to.y, area.y + area.h - h), area.y);
+    return to;
+}
+
+// The sizes a window can have with the picture at whole multiples of the game's 480 lines, `aspect` wide, in the
+// window's units (`density` pixels each) and no larger than the room there is.
+inline std::vector<std::pair<int, int>> whole_sizes(float aspect, float density, int room_w, int room_h) {
+    std::vector<std::pair<int, int>> sizes;
+    if (!(aspect > 0.1f) || !(density > 0.1f)) return sizes;
+    for (int k = 1; k <= 9; ++k) {
+        const int h = int(float(480 * k) / density + 0.5f), w = int(float(480 * k) * aspect / density + 0.5f);
+        if (w > room_w || h > room_h) break;
+        sizes.emplace_back(w, h);
+    }
+    return sizes;
 }
 
 // `r` in the middle of `area`, made smaller (keeping its shape) if it doesn't fit.

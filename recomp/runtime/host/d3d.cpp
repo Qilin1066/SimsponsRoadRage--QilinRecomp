@@ -75,6 +75,8 @@
 #include "profiler.hpp"
 #include "dark_summit_build.hpp"
 #include "road_rage_e3_build.hpp"
+#include "road_rage_pages.hpp"
+#include "../platform/power_saving.hpp"
 #include "hit_and_run_build.hpp"
 #include "hit_and_run_usa_build.hpp"
 #include "scarface_build.hpp"
@@ -444,6 +446,7 @@ struct Device {
     std::chrono::steady_clock::time_point last_shown{};    // the last Swap's present (the frame rate counter)
     bool loading = false;  // a loading screen, paced by its work (hit_and_run_loading, road_rage_loading)
     uint32_t draws = 0;           // since the last Swap
+    road_rage::LoadingPage loading_page;
     uint32_t loading_frames = 0;  // Road Rage's so far, and since when
     std::chrono::steady_clock::time_point loading_from{};
     bool menu_pause = false;  // the clocks and the sound stand still for the settings menu
@@ -2318,13 +2321,9 @@ bool road_rage_corner(const Device& d, const hud::Rect& view, const hud::Rect& p
     return hud::corner_placement_in(view, piece, layout, squeeze, s.hud_inset_x, s.hud_inset_y, out, &d.steady_edges[steady], d.vblanks, map);
 }
 
-// Road Rage's own word for where it is, a bit of its main loop's object
-// (0x206918, +0x2C): 4 the front end and 8 its results, 0x10 and 0x200 loading
-// into and out of a race, 0x20 the race, 0x40 paused, 0x1000 Mission Over. Its
-// code tests 0x13F0 for "in the game" (0x69AB9). The race's map alone doesn't
-// tell: the game has a code that hides it, and the HUD went to the middle.
-// The E3 2001 demo has the same bits, up to 0x400.
-constexpr uint32_t kRoadRageContext = 0x206944, kRoadRageFrontEnd = 0xC, kRoadRageInGame = 0x13F0, kRoadRageLoading = 0x210, kRoadRageRace = 0x20;
+// Where Road Rage is (road_rage_pages.hpp). The race's map alone doesn't tell:
+// the game has a code that hides it, and the HUD went to the middle.
+constexpr uint32_t kRoadRageContext = road_rage::kContext, kRoadRageFrontEnd = road_rage::kFrontEnd, kRoadRageInGame = road_rage::kInGame, kRoadRageRace = road_rage::kRace, kRoadRageLoading = road_rage::kLoading;
 uint32_t road_rage_context(rt::Context& c) { return ld(c, early_device() ? road_rage_e3::kContext : kRoadRageContext); }
 bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
     if (d.race_now || d.race_before) return false;
@@ -2333,12 +2332,11 @@ bool road_rage_front_end(rt::Context& c, const Device& d, uint32_t in_game) {
 
 // Its loading pages. Most of a race's loading is asked for a piece a frame too,
 // so a page paced at 60 frames a second kept the disc waiting; what it took
-// goes to the log. The state goes on through the race's opening view, which is
-// paced as the race is: told by its draws, over 300 where the page has 4.
+// goes to the log.
 bool road_rage_loading(rt::Context& c, Device& d) {
     if (!is_road_rage_d3d()) return false;
     const uint32_t draws = std::exchange(d.draws, 0);
-    const bool loading = (road_rage_context(c) & kRoadRageLoading) != 0 && draws < 20;
+    const bool loading = d.loading_page(road_rage_context(c), draws);
     if (loading) {
         if (!d.loading_frames++) d.loading_from = std::chrono::steady_clock::now();
     } else if (const uint32_t frames = std::exchange(d.loading_frames, 0)) {
@@ -2581,6 +2579,7 @@ void apply_settings(Device& d, const platform::Settings& s) {
         in->set_keyboard_steering(s.keyboard_steering);
         in->set_tilt_steering(s.tilt_steering);
         in->set_second_keys(s.second_keys);
+        in->set_face_letters(s.face_letters);
         in->set_gas_latch(uint32_t(s.gas_latch));
         in->set_keyboard_port(s.keyboard_player - 1);
     }
@@ -3031,6 +3030,7 @@ uint32_t swap_display(rt::Context& c, uint32_t flags) {
             std::vector<std::string> details;
             if (const auto held = d.held_back.answer(); held != ui::HeldBack::Nothing) details.push_back(ui::held_back_text(held));
             details.push_back(hz > 0 ? strf("target: %s  (display %.0f Hz)", rate, double(hz)) : strf("target: %s", rate));
+            details.push_back(ui::drawn_text(d.renderer->resolution_scale_x(), d.renderer->resolution_scale_y(), d.eased_from && d.renderer->resolution_scale_y() < d.eased_from));
             details.push_back(strf("vsync %s%s", d.picture.vsync ? "on" : "off", d.picture.vsync && d.picture.low_latency ? ", low latency" : ""));
             d.menu->frame_shown(std::chrono::duration<double, std::milli>(now - d.last_shown).count(), std::move(details));
         }
@@ -3062,7 +3062,7 @@ uint32_t swap_display(rt::Context& c, uint32_t flags) {
         if (m->ok()) d.menu = std::move(m);
     }
     if (const uint64_t slept = host::times_slept(); std::exchange(d.slept_seen, slept) != slept && d.menu) d.menu->computer_slept();
-    if (const bool saves = d.config.window && (d.config.window->saves_power() || d.config.window->hot()); d.config.settings && std::exchange(d.saves_power, saves) != saves)
+    if (const bool saves = d.config.window && platform::spares_power(d.config.window->saves_power() || d.config.window->hot(), d.config.window->on_battery(), d.config.settings && d.config.settings->battery_sixty); d.config.settings && std::exchange(d.saves_power, saves) != saves)
         apply_settings(d, *d.config.settings);
     // The menu open: the game stands still under it. Its frame is shown again
     // with the menu over it until it closes; the time it was open is taken off

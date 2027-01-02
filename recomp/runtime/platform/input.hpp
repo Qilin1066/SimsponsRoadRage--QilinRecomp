@@ -155,6 +155,19 @@ public:
     // its port: for two players who sat down the wrong way round, or a
     // pad that is no player's first in line. False if it plays already or has no port.
     bool make_first(uint32_t port);
+    // The same for SDL's gamepad `id`, one that waits for a port too (past the fourth): the one that played port 1 waits in its place.
+    bool make_first_id(uint32_t id);
+    // The A, B, X and Y of a controller with Nintendo's letters by what is printed on them, not by where they are (face_letters.hpp).
+    void set_face_letters(bool on) { face_letters_ = on; }
+    bool letters_of(::SDL_Gamepad* pad) const;
+    // Joysticks SDL has no layout for, connected now, and one of them given the usual one (joystick_mapping), kept in the
+    // player's gamecontrollerdb.txt (`file`) for the next start. False: SDL took no layout for it.
+    struct UnknownPad {
+        uint32_t id = 0;
+        std::string name;
+    };
+    std::vector<UnknownPad> unknown_pads() const;
+    bool use_unknown(uint32_t id, const std::filesystem::path& file);
     // The port (from 0) the keyboard plays while port 1 has a controller.
     void set_keyboard_port(uint32_t port) { keyboard_port_ = port < kPorts ? port : 0; }
     uint32_t keyboard_port() const;  // the one it plays now
@@ -162,6 +175,8 @@ public:
     // paused or not: how strong that is, felt from the settings menu.
     // keep_rumbling ends it.
     void try_rumble();
+    // One's alone: which of several it is, felt in the hand.
+    void try_rumble(uint32_t port);
     // Linux: controllers connected as it started that this account may not
     // read, by name (SDL lists none of them): for the menu, too.
     const std::vector<std::string>& refused_pads() const { return refused_pads_; }
@@ -218,7 +233,9 @@ private:
     void apply_rumble(uint32_t port, bool again = false);  // the motors to what's asked (now resting or not)
     bool focused_ = true;  // the window has the keyboard focus (true with no window)
     uint32_t rumble_strength_ = 100, stick_deadzone_ = 0, stick_sensitivity_ = 100, trigger_deadzone_ = 0, keyboard_steering_ = 0;
-    mutable SteadyTurn steering_;  // (under quick_mutex_)
+    bool face_letters_ = false;
+    mutable SteadyTurn steering_, second_steering_;  // (under quick_mutex_)
+    void steer_gently(PadState* keys, SteadyTurn* turn) const;
     uint32_t tilt_degrees_ = 0, gas_latch_ = 0;
     mutable std::array<Latch, kPorts> latches_{};  // (under quick_mutex_)
     std::atomic<bool> racing_{false};
@@ -231,13 +248,14 @@ private:
     int16_t tilt(uint32_t port) const;
     void sense_tilt(::SDL_Gamepad* pad) const;
     uint32_t keyboard_port_ = 0;
+    int try_port_ = -1;       // the one tried, or every one
     uint64_t try_until_ = 0;  // try_rumble's end, in SDL's milliseconds (0: none under way)
     ChordFilter chord_filter_;
     // Presses too short for the game to see (quick_presses.hpp): the
     // controllers' by control, the keyboard's by scancode.
     mutable std::mutex quick_mutex_;
     mutable std::array<QuickPresses<kPadInputCount>, kPorts> quick_pads_{};
-    mutable QuickPresses<512> quick_keys_;
+    mutable QuickPresses<512> quick_keys_, quick_second_;  // (the second: for the other player at the keyboard, who looks at other times)
     void quick_press(const SDL_Event& e);
     void drop_quick();
     void add_quick(uint32_t port, PadState& s) const;

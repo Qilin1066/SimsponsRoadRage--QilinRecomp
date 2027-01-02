@@ -22,6 +22,8 @@ bool Window::fullscreen_keys(const SDL_Event&) { return false; }
 std::vector<std::string> Window::screens(int* current) const { return *current = 0, std::vector<std::string>{"Dell Inc. AW3423DWF (DisplayPort)", "LG TV"}; }
 void Window::request_screen(int) {}
 bool Window::fullscreen() const { return false; }
+bool Window::room(int* width, int* height) const { return *width = 2560, *height = 1400, true; }
+float Window::screen_aspect() const { return 16.0f / 9.0f; }
 void Window::request_fullscreen(bool) {}
 bool Window::take_fullscreen_switch(bool*) { return false; }
 }  // namespace qilin::platform
@@ -228,6 +230,29 @@ struct MenuLayoutTest {
         expect(menu.wants_frame() && !menu.wants_frame(), "a menu at rest is drawn once, then not again at once");
         menu.used_at_ = SDL_GetTicks();
         expect(menu.wants_frame() && menu.wants_frame(), "a menu in use is drawn each time");
+        // A joystick without a layout, and what a report says of the computer.
+        {
+            SDL_VirtualJoystickDesc plain = desc;
+            plain.type = SDL_JOYSTICK_TYPE_UNKNOWN, plain.vendor_id = 0x1234, plain.product_id = 0x4321;
+            const SDL_JoystickID joystick = SDL_AttachVirtualJoystick(&plain);
+            platform::Input with;
+            (void)with.start();
+            expect(with.unknown_pads().size() == 1, "the joystick isn't told");
+            menu.input_ = &with;
+            page("Controls, an unknown joystick", {});
+            menu.input_ = &input;
+            SDL_DetachVirtualJoystick(joystick);
+        }
+        const std::string report = menu.report();
+        expect(report.contains("Processor: ") && report.contains(" GB of memory\n") && report.contains("Drawn at: 1280x960\n") && !report.contains("Saved Games"), "the report's details");
+        expect(windows_name(10, 22631) == "Windows 11 (build 22631)" && windows_name(10, 19045) == "Windows 10 (build 19045)", "a Windows' name");
+        expect(release_name("NAME=x\nPRETTY_NAME=\"SteamOS 3\"\nID=steamos\n") == "SteamOS 3" && release_name("NAME=x").empty(), "a Linux's name");
+        expect(controller_line(1, SDL_GAMEPAD_TYPE_PS5, 0x54c, 0xce6) == "Controller 2: ps5 (054c:0ce6)", "a controller's line");
+        {
+            const auto* const places = qilin::text::button_words(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, 0x57e);
+            const auto* const letters = qilin::text::button_words(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, 0x57e, true);
+            expect(places->faces[0][0] == 'B' && letters->faces[0][0] == 'A' && letters->faces[3][0] == 'Y', "a Switch controller's letters");
+        }
         // The buttons on the screen moved with the mouse, over the game.
         menu.arranging_ = true;
         page("Controls, being moved", {}, &Menu::draw_arranging);
@@ -247,7 +272,10 @@ struct MenuLayoutTest {
         menu.capture_ = -1, menu.capture_pad_ = false, menu.note_.clear();
         page("Display", tab(1));
         platform::choose_quality(settings, platform::Quality::Light);
+        platform::found_files().textures({.read = true, .used = 214, .misnamed = 0, .archives = {"Springfield in high resolution v1.0.zip"}});
         page("Display, light", {});
+        platform::found_files().textures({.read = true, .used = 0, .misnamed = 3, .archives = {}});
+        page("Display, no picture's name right", {});
         page("Display, back to the defaults", press_on(1, "This page back to the defaults"));
         asked("the display");
         settings.fsr = true, settings.fsr3 = platform::Settings::Fsr3::Balanced, settings.fsr3_fg = true;
@@ -266,6 +294,8 @@ struct MenuLayoutTest {
         page("Game", tab(2));
         menu.earlier_ = {{"SAVE0", "Barbie", 1, "2026-12-24 18:03"}, {"SAVE1", "", 2, "2026-12-23 21:15"}}, menu.earlier_listed_ = true;
         menu.restore_ = menu.earlier_[0];
+        menu.mods_ = {{"A mod with quite a long name of its own, version 2.1", "mods/a", true}}, menu.packed_mods_ = {"Springfield in high resolution v1.0.zip"};
+        platform::found_files().mod(menu.mods_[0].name, 3, 3);
         menu.about_note_ = "This can't be kept for the next start: the data folder can't be written to.";
         settings.sound_device = "Speakers (Realtek High Definition Audio)", settings.balance = -40;
         page("Game, with saves", {});

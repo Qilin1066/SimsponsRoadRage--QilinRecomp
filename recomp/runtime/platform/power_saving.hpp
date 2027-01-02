@@ -4,6 +4,8 @@
 // enough.
 #pragma once
 
+#include <SDL3/SDL_power.h>
+
 #if defined(__ANDROID__)
 #include <SDL3/SDL_system.h>
 #include <android/thermal.h>
@@ -56,5 +58,17 @@ inline int thermal_status() {
 // Hot from severe on, and no longer once it is back under moderate: a device
 // at the edge doesn't change every few seconds.
 constexpr bool hot_after(bool hot, int status) { return hot ? status >= 2 : status >= 3; }
+
+// A computer on its battery, as the system tells it (false where it has none, or doesn't say).
+inline bool on_battery() {
+#if defined(__ANDROID__) || defined(QILIN_IOS)
+    return false;
+#else
+    return SDL_GetPowerInfo(nullptr, nullptr) == SDL_POWERSTATE_ON_BATTERY;
+#endif
+}
+
+// Whether the picture rate is held at 60: a device that spares itself, or a computer on its battery whose player asked for that.
+constexpr bool spares_power(bool device, bool battery, bool asked) { return device || (battery && asked); }
 
 }  // namespace qilin::platform

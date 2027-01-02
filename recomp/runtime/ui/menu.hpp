@@ -128,7 +128,16 @@ private:
     std::optional<platform::EarlierSave> restore_;
     bool earlier_listed_ = false;
     std::vector<platform::Mod> mods_;  // listed with them
+    std::vector<std::string> packed_mods_;
+    std::string folder_note_;  // why a folder_button did nothing
+    bool letters_ = false;     // the controller's A, B, X and Y count by their letters, as tick last saw it
     void about_section();
+    std::string report() const;  // what "Copy details for a report" copies
+#if !defined(QILIN_MENU_HANDHELD)
+    void folder_button(const char* label, const char* folder);  // one in the data folder, made if it isn't there
+    void window_sizes();
+#endif
+    void unknown_pads();
     std::string pause_why_;  // why the menu opened by itself, on its top line
     std::string about_note_;
     bool told_unread_ = false;
