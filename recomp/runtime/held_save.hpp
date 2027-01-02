@@ -33,6 +33,9 @@
 namespace qilin::saves {
 
 inline unsigned held_wait_ms = 2000;  // (shorter in the tests)
+// The name the player gave the save `path` is a file of, UTF-8 ("": none). Without it the notes
+// have the file's, which on the Xbox can be the same for every save.
+inline std::string (*given_name)(const std::filesystem::path& path) = nullptr;
 
 #if defined(_WIN32)
 // `path` as Windows opens it at any length: past about 250 characters only in its own form, which begins
@@ -134,6 +137,13 @@ public:
         tell(failed_, path);
         why_ = why;
     }
+    // Something else the game leaves unsaid of a save it has just looked at, whole as it is shown.
+    void say_of_save(std::string text) {
+        const std::lock_guard lock(mutex_);
+        if (said_.find(text) == std::string::npos) said_ += (said_.empty() ? "" : "\n") + text;
+    }
+    // The same of the save `path` is a file of: its name, then `text`.
+    void say_of(const std::filesystem::path& path, const std::string& text) { say_of_save(name(path) + text); }
     // What to tell the player, once each time ("": nothing), every save it is about by its name.
     std::string take_note() {
         const std::lock_guard lock(mutex_);
@@ -159,6 +169,7 @@ public:
         const std::string reason = " couldn't be saved (" + why_ + ").\n"
                                    "Make room on the drive, or see that the game's data folder can be written, and save again.";
         say(failed_, reason.c_str(), reason.c_str());
+        if (!said_.empty()) note += (note.empty() ? "" : "\n") + std::exchange(said_, {});
         return note;
     }
 
@@ -167,7 +178,10 @@ private:
         const std::u8string s = path.generic_u8string();
         return std::string(reinterpret_cast<const char*>(s.data()), s.size());
     }
-    static std::string name(const std::filesystem::path& path) { return text(path.filename()); }
+    static std::string name(const std::filesystem::path& path) {
+        const std::string given = given_name ? given_name(path) : std::string();
+        return given.empty() ? text(path.filename()) : "\"" + given + "\"";
+    }
     static void tell(std::vector<std::string>& saves, const std::filesystem::path& path) {
         std::string save = name(path);
         if (std::find(saves.begin(), saves.end(), save) == saves.end()) saves.push_back(std::move(save));
@@ -193,6 +207,7 @@ private:
     std::vector<std::string> held_, refused_, unwritten_;  // the names to tell (take_note)
     std::vector<std::string> failed_;  // names, as those
     std::string why_;                   // the last one's reason
+    std::string said_;                  // (say_of_save)
 };
 // (Never destroyed: a read may still be under way as the program ends.)
 inline UnreadSaves& unread_saves() {

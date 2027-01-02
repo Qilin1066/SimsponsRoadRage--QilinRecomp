@@ -967,6 +967,7 @@ void recover_cut_save(const fs::path& root, const fs::path& history, const fs::p
             return save_notes().keep(folder);
         }
         qilin::log_error("qilin: %s was cut off when the last run ended; its last whole state is back\n", name.c_str());
+        saves::unread_saves().say_of(save, " was cut off as the game ended the last time. Its last whole state is back.");
     }
     save_notes().forget(folder);
 }
@@ -997,6 +998,7 @@ void put_earlier_save_back(const fs::path& data) {
     platform::cancel_restore(data);  // (once: a copy that can't be put back isn't tried at every start)
     if (!files) {
         qilin::log_error("qilin: the earlier save asked for wasn't put back: %s\n", why.c_str());
+        saves::unread_saves().say_of_save("The earlier save couldn't be put back. The save is as it was.");
         return;
     }
     const fs::path root = data / "partition1", history = data / "save-history" / "partition1";
@@ -1018,6 +1020,7 @@ void put_earlier_save_back(const fs::path& data) {
     }
     if (ok) {
         qilin::log_out("qilin: the save %s is back as it was until %s (%zu files)\n", asked->folder.c_str(), asked->when.c_str(), files->size());
+        saves::unread_saves().say_of_save((asked->name.empty() ? asked->folder : asked->name) + " is back as it was until " + asked->when + ".");
         return;
     }
     for (const Was& was : written) {
@@ -1026,6 +1029,7 @@ void put_earlier_save_back(const fs::path& data) {
         else fs::remove(was.file, ec);
     }
     qilin::log_error("qilin: the earlier save asked for couldn't be put back; the save is as it was\n");
+    saves::unread_saves().say_of_save("The earlier save couldn't be put back. The save is as it was.");
 }
 
 // kSuccess, or the status the change is refused with.
@@ -2645,6 +2649,7 @@ void open_mods(const IoConfig& cfg) {
 }  // namespace
 
 void register_kernel_io(const IoConfig& cfg) {
+    saves::given_name = [](const fs::path& path) { return platform::given_name(path.parent_path() / "SaveMeta.xbx"); };
     // (Kept only where the disc is read ahead: a test's run says nothing of a player's.)
     const fs::path order = cfg.warm_disc ? cfg.data / "disc-order.txt" : fs::path();
     disc_order().begin(order);

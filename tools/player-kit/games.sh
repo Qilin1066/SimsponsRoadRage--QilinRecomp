@@ -58,6 +58,8 @@ write_xbox_disc_input() {
     printf 'input=either\ninput_extensions=iso,xiso,001\ninput_inside=default.xbe;simpsons.xbe\ninput_noun=disc\nextract_disc_images=1\n'
     printf 'input_hint=Choose your Xbox ISO or XISO, the extracted default.xbe, or the folder containing default.xbe and the disc files. Disc images are extracted locally on first use.\n'
     printf 'identify={qilin} identify {input} --json --build {game:build} --allow-disc-image\n'
+    # (--list-saves and its like, save_box.hpp: the launcher's More page takes the saves out and in.)
+    printf 'saves_commands=1\n'
 }
 
 # The download's games (launcher 16's "several games in one download",

@@ -48,6 +48,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Linux: the game is compiled for one C library version (2.35) instead of your system's own. It keeps starting after Bazzite, Silverblue or SteamOS go back to an earlier image, and inside a Flatpak's or Steam's container.
 - Linux on ARM: the game is compiled for every 64-bit ARM processor, no longer for what the compiler takes yours to be. On some, such as the Snapdragon 8 Gen 2, that could end a game with "illegal instruction".
 - A save cut off by a crash or a power cut is put back in more cases: with a part of it missing in the middle, and where the history had no copy yet. An older save is never put over one the game made since.
+- Your saves as one file: the launcher's More page (and `--export-saves`) packs all of them into a .zip, to keep or to take to another computer, and takes such a file in again. The saves it replaces are kept first.
+- Every start backs the saves up where something changed, the last 30 times. The launcher's More page, or `--restore-saves`, goes back to one of them.
+- Road Rage takes saves copied from an Xbox. It said "damaged".
+- Road Rage: where a save really is damaged, the game now says that earlier states are kept, and where to find them.
+- The boxes that come before the game's window opens, or as it stops (the data folder in use, a full drive, a graphics driver that failed), are in German, French, Spanish and Italian too.
+- Notices about a save name it as you named it in the game. They said "A.SAV" for every one.
+- The game says so when it puts back a save that was cut off by a crash or a power cut, and when an earlier save you chose is in place, or couldn't be.
+- "21:9 ultrawide" is 21:9 exactly. It was a hair wider.
 - A short lack of memory while the compiled shaders are saved no longer ends the game.
 - NVIDIA cards: a crash that could follow when the graphics card stopped and was started again is mended.
 - FSR 3 and its frame generation: the first pictures after turning them on show the game alone, nothing left over from what the graphics card's memory held before.

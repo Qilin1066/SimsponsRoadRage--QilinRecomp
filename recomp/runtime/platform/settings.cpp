@@ -292,6 +292,8 @@ bool read_aspect(const std::string& v, uint32_t* w, uint32_t* h) {
     // 4:3 to 4:1, as the file's comment says: a narrower or wider shape was
     // read without a word, then drawn at 4:3 or 4:1 while the menu showed it.
     if (uint64_t(a) * 3 < uint64_t(b) * 4 || uint64_t(a) > uint64_t(b) * 4) return false;
+    // What the menu's "21:9 ultrawide" wrote until it was 21:9 itself.
+    if (a == 64 && b == 27) a = 21, b = 9;
     return *w = a, *h = b, true;
 }
 
@@ -576,7 +578,7 @@ std::string settings_text(const Settings& s) {
          "texture_packs = " << on(s.texture_packs) << "\n"
          "dump_textures = " << on(s.dump_textures) << "\n"
          "# The picture's shape, width:height: auto (the screen's own), 4:3 (the\n"
-         "# original), 16:10, 16:9, 64:27 (21:9), 32:9, or any other from 4:3 to 4:1.\n"
+         "# original), 16:10, 16:9, 21:9, 32:9, or any other from 4:3 to 4:1.\n"
          "# Wider than 4:3, the game's cameras see more at the sides.\n"
          "aspect = ";
     if (s.aspect_w && s.aspect_h) o << s.aspect_w << ":" << s.aspect_h;
@@ -1086,6 +1088,11 @@ std::filesystem::path default_data_folder() {
 }
 
 std::filesystem::path settings_file(const std::filesystem::path& folder) { return folder / "roadrage.ini"; }
+uint32_t menu_language_in(const std::filesystem::path& folder) {
+    std::string text;
+    std::vector<std::string> warnings;
+    return read_file(settings_file(folder), text) ? parse_settings(text, warnings).menu_language : 0;
+}
 
 namespace {
 // The text of each settings file as last read or written here: what is

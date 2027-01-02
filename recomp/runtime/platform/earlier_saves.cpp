@@ -80,26 +80,6 @@ const Copy* copy_at(const std::vector<Copy>& copies, int64_t before, bool* lost)
     return &*at;
 }
 
-// "Name=..." of a save's SaveMeta.xbx, UTF-16.
-std::string given_name(const fs::path& meta) {
-    std::string bytes;
-    if (!read_file(meta, bytes)) return {};
-    std::u16string text;
-    for (size_t i = 0; i + 1 < bytes.size(); i += 2) text += char16_t(uint8_t(bytes[i]) | uint16_t(uint8_t(bytes[i + 1])) << 8);
-    const size_t at = text.find(u"Name=");
-    if (at == std::u16string::npos) return {};
-    const size_t end = text.find_first_of(u"\r\n\0", at, 3);
-    text = text.substr(at + 5, end == std::u16string::npos ? end : end - at - 5);
-    std::string name;
-    for (const char16_t c : text) {
-        if (c < 0x20) continue;
-        if (c < 0x80) name += char(c);
-        else if (c < 0x800) name += char(0xC0 | c >> 6), name += char(0x80 | (c & 0x3F));
-        else if (c < 0xD800 || c > 0xDFFF) name += char(0xE0 | c >> 12), name += char(0x80 | (c >> 6 & 0x3F)), name += char(0x80 | (c & 0x3F));
-    }
-    return name;
-}
-
 std::string local_time(int64_t seconds) {
     const std::time_t t = std::time_t(seconds);
     std::tm at{};
@@ -120,6 +100,26 @@ bool save_folder(const std::string& folder) {
 }
 
 }  // namespace
+
+// "Name=..." of a save's SaveMeta.xbx, UTF-16.
+std::string given_name(const fs::path& meta) {
+    std::string bytes;
+    if (!read_file(meta, bytes)) return {};
+    std::u16string text;
+    for (size_t i = 0; i + 1 < bytes.size(); i += 2) text += char16_t(uint8_t(bytes[i]) | uint16_t(uint8_t(bytes[i + 1])) << 8);
+    const size_t at = text.find(u"Name=");
+    if (at == std::u16string::npos) return {};
+    const size_t end = text.find_first_of(u"\r\n\0", at, 3);
+    text = text.substr(at + 5, end == std::u16string::npos ? end : end - at - 5);
+    std::string name;
+    for (const char16_t c : text) {
+        if (c < 0x20) continue;
+        if (c < 0x80) name += char(c);
+        else if (c < 0x800) name += char(0xC0 | c >> 6), name += char(0x80 | (c & 0x3F));
+        else if (c < 0xD800 || c > 0xDFFF) name += char(0xE0 | c >> 12), name += char(0x80 | (c >> 6 & 0x3F)), name += char(0x80 | (c & 0x3F));
+    }
+    return name;
+}
 
 std::vector<EarlierSave> earlier_saves(const fs::path& folder_of_data) {
     std::vector<EarlierSave> found;

@@ -7,6 +7,8 @@
 #include "frame_share.hpp"
 #include "road_rage_extras.hpp"
 #include "clock.hpp"
+#include "console_save.hpp"
+#include "held_save.hpp"
 #include "sched.hpp"
 #include "settings.hpp"
 #include "crash_tag_team_racing_build.hpp"
@@ -126,6 +128,33 @@ void traffic_followed(rt::Context& c) {
     if (step >= car_steps::kShortestConsoleStep || !traffic_car) return;
     const float after = f32(m, traffic_car + kTrafficSpeed), kept = car_steps::following(traffic_speed, after, step);
     if (kept != after) set_f32(m, traffic_car + kTrafficSpeed, kept);
+}
+
+// A save's signature is worked out anew as it is loaded (0x93A80, thiscall,
+// where to put it, ret 4; the save's bytes lie at +0x2169), and the one read
+// from the file, which the caller (up to 0x94C36) has put 20 bytes past that
+// place, must be the same. A save from an Xbox has the console's own
+// (console_save.hpp): it gets this runtime's there, and the game signs it so
+// for good when it next saves. The player is told of it, and of a damaged one
+// what the game leaves out: that there are earlier states to go back to.
+constexpr uint32_t kLoadedSignatureReturn = 0x94C24, kSaveData = 0x2169;
+void save_signature(rt::Context& c) {
+    const rt::Mem m{c.mem, c.mem_size};
+    if (rt::ld32(m, c.esp, 0) != kLoadedSignatureReturn) return;
+    const uint32_t read_at = rt::ld32(m, c.esp + 4, 0) + uint32_t(console_save::kSignature);
+    console_save::Signature read{}, own{};
+    std::array<uint8_t, console_save::kData> data{};
+    for (uint32_t k = 0; k < read.size(); ++k) read[k] = rt::ld8(m, read_at + k, 0);
+    for (uint32_t k = 0; k < data.size(); ++k) data[k] = rt::ld8(m, c.ecx + kSaveData + k, 0);
+    switch (console_save::judge(read, data, &own)) {
+    case console_save::Kind::Own: return;
+    case console_save::Kind::Console:
+        for (uint32_t k = 0; k < own.size(); ++k) rt::st8(m, read_at + k, own[k], 0);
+        return saves::unread_saves().say_of_save("This save comes from an Xbox. The game takes it; save again to make it this computer's own.");
+    case console_save::Kind::Damaged:
+        return saves::unread_saves().say_of_save("This save is damaged, so the game can't load it.\n"
+                                                 "Earlier states of your saves are kept: settings menu, \"At the next start\".");
+    }
 }
 
 // What a car knocks over it keeps in a list of 25 (its object manager, +0x30)
@@ -1014,6 +1043,8 @@ void before_entry(Context& c, uint32_t fn) {
     if (fn == suspension) return host::wheel_suspension(c);
     if (fn == wheel_update) return host::wheel_update(c);
     if (fn == cheat_spin) return host::cheat_spin(c);
+    static const uint32_t save_signature = host::find_build_address("save signature");
+    if (fn == save_signature) return host::save_signature(c);
     static const uint32_t skid_mark = host::find_build_address("skid mark");
     if (fn == skid_mark) return host::skid_mark(c);
     static const uint32_t driver_bob = host::find_build_address("driver bob");

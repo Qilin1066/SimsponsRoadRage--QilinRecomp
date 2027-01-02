@@ -231,6 +231,15 @@ struct Settings {
 inline float fsr3_ratio(Settings::Fsr3 f) {
     return f == Settings::Fsr3::Quality ? 1.5f : f == Settings::Fsr3::Balanced ? 1.7f : f == Settings::Fsr3::Performance ? 2.0f : 1.0f;
 }
+// The shapes the menu offers, each what its name says. (21:9 was 64:27, a hair wider.)
+struct PictureShape {
+    uint32_t w, h;  // 0, 0: the screen's
+    const char* name;
+};
+inline constexpr PictureShape kPictureShapes[] = {
+    {0, 0, "Auto (the screen's shape)"}, {4, 3, "4:3 (the original)"}, {16, 10, "16:10"},
+    {16, 9, "16:9 (the console's widescreen)"}, {21, 9, "21:9 ultrawide"}, {32, 9, "32:9 super ultrawide"},
+};
 // The shape asked for: width over height, or `screen` (the screen's own) for auto.
 float aspect_ratio(const Settings& s, float screen);
 // The render resolution's scale across and down, for a picture `aspect` wide
@@ -248,6 +257,8 @@ void default_game(Settings& s);
 
 // roadrage.ini in `folder`: read it, or write the defaults there if it's missing.
 Settings load_settings(const std::filesystem::path& folder);
+// Its menu_language alone, for what is said before the settings are loaded (nothing is written).
+uint32_t menu_language_in(const std::filesystem::path& folder);
 // Whether a settings file is a frontend's (Recomp Launcher's), written before the game ever ran: a few lines, no more.
 bool frontend_settings(const std::string& text);
 // A settings file whole, with `over`'s lines in the place of its own; empty if it is damaged.

@@ -24,6 +24,8 @@ struct EarlierSave {
     std::string when;     // that, "2026-12-22 14:25" in the player's time
     bool operator==(const EarlierSave& o) const { return folder == o.folder && before == o.before; }
 };
+// The name a save was given in the game, from its SaveMeta.xbx, UTF-8 ("": none there).
+std::string given_name(const std::filesystem::path& meta);
 // Newest first within each save.
 std::vector<EarlierSave> earlier_saves(const std::filesystem::path& data);
 

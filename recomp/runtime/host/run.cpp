@@ -48,10 +48,12 @@
 #include "settings.hpp"
 #include "sha256.hpp"
 #include "short_memory.hpp"
+#include "save_box.hpp"
 #include "start_up.hpp"
 #include "window.hpp"
 #include "xbe.hpp"
 #include "log.hpp"
+#include "menu_language.hpp"
 
 #if defined(__ANDROID__)
 #include <SDL3/SDL_main.h>
@@ -231,9 +233,10 @@ uint32_t tls_size(const rt::Mem& m, uint32_t dir) {
 
 // Said in the log, and in a box where there's a screen: the player started
 // the game from an icon and sees no log.
+// (The log has it in English, the box in the player's language: main has chosen it.)
 void tell_player(const std::string& text, bool headless) {
     qilin::log_error("qilin_run: %s\n", text.c_str());
-    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(kRunnerName).c_str(), text.c_str(), nullptr);
+    if (!headless) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, std::string(kRunnerName).c_str(), qilin::text::say(text).c_str(), nullptr);
 }
 
 // The data folder this run uses, with the saves in it: Hit & Run's USA release
@@ -327,6 +330,7 @@ int main(int argc, char** argv) {
     const char* game_dir = nullptr;
     const char* data_dir = nullptr;
     const char* shader_disk = nullptr;
+    host::save_box::Command saves_command;
     bool any_build = false, mute = false, headless = false, fullscreen = false;
     host::D3dConfig d3d;
     std::string dump_audio;
@@ -349,8 +353,9 @@ int main(int argc, char** argv) {
             continue;
         }
         constexpr std::array valued = {"--ram-mb", "--game-dir", "--data-dir", "--prepare-shaders", "--dump-audio", "--audio-channels",
-                                      "--press", "--press-port", "--dump-frames", "--dump-every", "--frames", "--gpu"};
-        constexpr std::array switches = {"--mute", "--headless", "--virtual-time", "--fullscreen", "--any-build"};
+                                      "--press", "--press-port", "--dump-frames", "--dump-every", "--frames", "--gpu",
+                                      "--export-saves", "--import-saves", "--restore-saves"};
+        constexpr std::array switches = {"--mute", "--headless", "--virtual-time", "--fullscreen", "--any-build", "--list-saves"};
         if (a.starts_with('-') && !std::ranges::contains(valued, a) && !std::ranges::contains(switches, a)) {
             qilin::log_error("qilin_run: unknown option %s\n", argv[k]); return 2;
         }
@@ -436,6 +441,11 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--any-build") {
             any_build = true;
+        } else if (a == "--list-saves" || a == "--export-saves" || a == "--import-saves" || a == "--restore-saves") {
+            using What = host::save_box::Command::What;
+            if (saves_command.what != What::None) { qilin::log_error("qilin_run: one of the saves' options at a time\n"); return 2; }
+            saves_command.what = a == "--list-saves" ? What::List : a == "--export-saves" ? What::Export : a == "--import-saves" ? What::Import : What::Restore;
+            if (saves_command.what != What::List) saves_command.value = argv[++k];
         } else if (!path) {
             path = argv[k];
         } else {
@@ -449,10 +459,14 @@ int main(int argc, char** argv) {
         qilin::log_error("qilin_run: --dump-every goes with --dump-frames DIR\n");
         return 2;
     }
+    host::save_box::set_title(kRunnerBuild.title_id, kRunnerBuild.key == std::string_view("roadrage") ? "road-rage" : std::string_view(kRunnerBuild.key));
+    if (saves_command.what != host::save_box::Command::What::None)
+        return host::save_box::run(saves_command, qilin::long_folder(data_dir ? native_path(data_dir) : folder_with_saves(runner_data_folder())));
     if (!path) {
         qilin::log_error("usage: qilin_run [--ram-mb N] [--game-dir DIR] [--data-dir DIR] [--dump-audio FILE.wav] [--mute] [--audio-channels 2|6]\n"
                      "                 [--headless] [--fullscreen] [--dump-frames DIR [--dump-every N]] [--frames N] [--press SCRIPT]\n"
                      "                 [--press-port N SCRIPT] [--prepare-shaders DIR] [--virtual-time] [--gpu N] [--any-build] [--] <game>\n"
+                     "       qilin_run --list-saves | --export-saves FILE | --import-saves FILE | --restore-saves N  [--data-dir DIR]\n"
                      "  <game>           an extracted disc's folder, or its default.xbe\n"
                      "  --ram-mb N       guest RAM in MB (%u by default, as the console the game was made for)\n"
                      "  --game-dir DIR   the extracted disc (default: default.xbe's directory)\n"
@@ -471,7 +485,11 @@ int main(int argc, char** argv) {
                      "  --virtual-time   time moves as the game runs, not by the host's clock: a run goes the same way\n"
                      "                   every time, however fast the host (for --press scripts; no sound device)\n"
                      "  --gpu N          the Vulkan device to draw with, by index (default: the best)\n"
-                     "  --any-build      allow other XBEs in the Road Rage developer runner\n",
+                     "  --any-build      allow other XBEs in the Road Rage developer runner\n"
+                     "  --list-saves     the saves, and the backups made of them\n"
+                     "  --export-saves FILE.zip  all of them in one file, to keep or to take to another computer\n"
+                     "  --import-saves FILE.zip  put in place the saves of such a file, or of a folder; the ones there are backed up first\n"
+                     "  --restore-saves N  the same from backup N of --list-saves\n",
                      kRunnerRamMb, qilin::utf8_path(runner_data_folder()).c_str());
         return 2;
     }
@@ -732,6 +750,8 @@ int main(int argc, char** argv) {
     host::virtual_memory().init(c.mem, mm.ram_size, rt::kVirtualLimit, true);
 
     host::register_kernel();
+    // What may have to be said before the menu is there, or as the game stops, in the player's language.
+    if (!headless) qilin::text::choose_language(platform::menu_language_in(player_data));
     if (!shader_disk && !claim_data_folder(player_data, headless)) return 5;
     // A run the player looks at (not a test's or the shaders' preparation).
     const bool played = !headless && !shader_disk && !d3d.max_frames;
@@ -912,6 +932,9 @@ int main(int argc, char** argv) {
     host::register_kernel_io({disc, data, !headless || std::getenv("QILIN_WARM_DISC"), memory_mb > 0 ? uint64_t(memory_mb) * (1u << 20) / 3 : UINT64_MAX,
                               shader_disk ? std::filesystem::path() : player_data / "mods"});
     qilin::log_out("qilin_run: disc %s, hard disk %s\n", qilin::utf8_path(disc).c_str(), qilin::utf8_path(data).c_str());
+    if (!shader_disk)
+        if (const std::string why = host::save_box::back_up_at_start(data); !why.empty())
+            qilin::log_error("qilin_run: no backup of the saves was made at this start: %s\n", why.c_str());
     host::catch_quit_requests(!headless);
     if (!headless) host::watch_session_end();
 

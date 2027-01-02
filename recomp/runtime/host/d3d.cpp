@@ -1215,7 +1215,13 @@ void deliver_frame(Device& d) {
     }
     static const std::string trace_dump = qilin::environment_utf8("QILIN_TRACE_DUMP");  // a folder, in UTF-8
     static const char* trace_dir = trace_dump.empty() ? nullptr : trace_dump.c_str();
-    const bool dump = (!d.config.dump_dir.empty() && n % d.config.dump_every == 0) ||
+    // QILIN_DUMP_ALL=A-B: with --dump-every, every frame from A to B as well (a close look within a long run).
+    static const std::pair<uint32_t, uint32_t> all = [] {
+        unsigned from = 1, to = 0;
+        const char* e = std::getenv("QILIN_DUMP_ALL");
+        return e && std::sscanf(e, "%u-%u", &from, &to) == 2 ? std::pair<uint32_t, uint32_t>(from, to) : std::pair<uint32_t, uint32_t>(1, 0);
+    }();
+    const bool dump = (!d.config.dump_dir.empty() && (n % d.config.dump_every == 0 || (n >= all.first && n <= all.second))) ||
                       (trace_dir && trace_draws(d) && std::exchange(g_trace_matched, false));
     const bool capture = gfx::capture::active();
     const auto capture_from = dump || capture ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};

@@ -33,6 +33,7 @@
 #include "build_line.hpp"
 #include "host.hpp"
 #include "log.hpp"
+#include "menu_text.hpp"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -420,10 +421,11 @@ DWORD WINAPI stop_box(void* why) {
         MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), int(w.size()));
         return w;
     };
-    std::string text = static_cast<const char*>(why);
-    text += "\n\nThis version: ";
+    // In the player's language, as the log has it in English.
+    std::string text = qilin::text::say(static_cast<const char*>(why));
+    text += "\n\n" + qilin::text::say("This version:") + " ";
     text += g_build_line;
-    MessageBoxW(nullptr, wide(text).c_str(), L"The game has stopped", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    MessageBoxW(nullptr, wide(text).c_str(), wide(qilin::text::say("The game has stopped")).c_str(), MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
     return 0;
 }
 }  // namespace

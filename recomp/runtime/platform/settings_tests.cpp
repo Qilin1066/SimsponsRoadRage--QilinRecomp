@@ -316,6 +316,10 @@ int main() {
             std::vector<std::string> aspect_warnings;
             const Settings narrow = parse_settings("[display]\naspect = 1:1\n", aspect_warnings);
             const Settings wide = parse_settings("[display]\naspect = 5:1\n", aspect_warnings);
+            // Each shape the menu offers is the one its name says, and what "21:9 ultrawide" wrote before is that one now.
+            for (const PictureShape& k : kPictureShapes) CHECK(!k.w || std::string_view(k.name).starts_with(std::to_string(k.w) + ":" + std::to_string(k.h)));
+            const Settings ultrawide = parse_settings("[display]\naspect = 64:27\n", aspect_warnings);
+            CHECK(ultrawide.aspect_w == 21 && ultrawide.aspect_h == 9);
             CHECK(aspect_warnings.size() == 2 && narrow.aspect_w == default_settings().aspect_w && wide.aspect_h == default_settings().aspect_h);
             const Settings edge = parse_settings("[display]\naspect = 4:1\n", aspect_warnings);
             const Settings original = parse_settings("[display]\naspect = 4:3\n", aspect_warnings);
@@ -553,6 +557,7 @@ int main() {
         const fs::path base = fs::temp_directory_path() / ("qilin-roadrage-settings-unread-" + std::to_string(std::random_device{}()));
         std::error_code ec;
         const fs::path fresh = base / "fresh";
+        CHECK(menu_language_in(fresh) == 0 && !std::filesystem::exists(settings_file(fresh)));  // (asked before the file is there)
         const Settings first = load_settings(fresh);
         CHECK(first.first_start && first.volume == default_settings().volume && fs::is_regular_file(settings_file(fresh), ec));
         const Settings next = load_settings(fresh);
@@ -567,6 +572,7 @@ int main() {
             const Settings after = load_settings(offered);
             CHECK(!after.first_start && after.fullscreen && after.volume == 40);
         }
+        CHECK(atomic_write(settings_file(offered), "[display]\nmenu_language = french\n") && menu_language_in(offered) == 3);
         const fs::path blocked = base / "blocked";
         fs::create_directories(settings_file(blocked), ec);
         Settings unread = load_settings(blocked);

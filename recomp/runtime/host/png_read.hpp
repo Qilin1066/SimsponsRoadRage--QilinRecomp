@@ -16,4 +16,8 @@ inline constexpr size_t kPngPadding = 32;
 // `rgba` then holds nothing of use. `room`: the pixels it is to have room for (a texture's smaller levels after them). Throws std::bad_alloc without memory.
 bool png_pixels(std::span<const uint8_t> file, uint32_t width, uint32_t height, std::vector<uint32_t>& rgba, size_t room = 0);
 
+// Raw deflate (RFC 1951, a .zip's method 8), with kPngPadding bytes after it in memory, into exactly `size` bytes.
+// False: damaged, or another size.
+bool inflate_raw(std::span<const uint8_t> in, std::vector<uint8_t>& out, size_t size);
+
 }  // namespace qilin::host

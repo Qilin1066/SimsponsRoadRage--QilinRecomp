@@ -202,7 +202,9 @@ inline Conventions conventions() {
     // the object, ret 4), once a frame: what sinks below it is caught.
     // And before a camera's spring is stepped (0x48DB0, cdecl), for the chase
     // camera's once a cars' update.
-    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10, 0xD6AB0, 0x2BAD0, 0x2AAB0, 0x363F0, 0x2B4E0, 0x48DB0};
+    // And before a loaded save's signature is worked out (0x93A80, thiscall,
+    // ret 4), to compare with the one in it: a save from an Xbox is taken.
+    c.before_entry = {0xD39D0, 0x960B2, 0xD3C10, 0xD3D10, 0xD3DD0, 0x23930, 0x23B40, 0x208C0, 0x343E0, 0x6BFD0, 0x1DB40, 0x1DE10, 0xD6AB0, 0x2BAD0, 0x2AAB0, 0x363F0, 0x2B4E0, 0x48DB0, 0x93A80};
     return c;
 }
 
@@ -273,6 +275,7 @@ inline const std::vector<RuntimeAddress> kRuntimeAddresses = {
     {"GetTickCount", 0x960B2},          // game_hooks.cpp: before_entry, XAPI's, the game's frame clock
     {"wheel suspension", 0x23930},      // game_hooks.cpp: before_entry
     {"wheel update", 0x23B40},          // game_hooks.cpp: before_entry
+    {"save signature", 0x93A80},        // game_hooks.cpp: before_entry
     {"cheat spin", 0x208C0},            // game_hooks.cpp: before_entry
     {"traffic follow", 0x343E0},        // game_hooks.cpp: before_entry, after_return
     {"skid mark", 0x6BFD0},             // game_hooks.cpp: before_entry

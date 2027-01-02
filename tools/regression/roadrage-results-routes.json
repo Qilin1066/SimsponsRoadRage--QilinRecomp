@@ -30,7 +30,7 @@
       "frames": 4600,
       "timeout": 120,
       "settings": {
-        "roadrage.ini": "[display]\naspect = 43:18\nhud = edges\nhud_placement = custom\nhud_inset_x = 3\nhud_inset_y = 3\n"
+        "roadrage.ini": "[display]\naspect = 21:9\nhud = edges\nhud_placement = custom\nhud_inset_x = 3\nhud_inset_y = 3\n"
       },
       "debug_poke": "1500:207B8C=80",
       "press_port_2": "2520:right,2590:a,4060:a+lr/32,4095:a/835",

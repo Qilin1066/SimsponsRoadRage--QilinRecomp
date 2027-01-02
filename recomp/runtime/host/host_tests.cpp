@@ -884,6 +884,7 @@ int main(int argc, char** argv) {
             return std::string(std::istreambuf_iterator<char>(in), {});
         };
         CHECK(bytes_of(save) == "old" && bytes_of(history / "1.bin") == "new" && bytes_of(history / "2.bin") == "old");
+        CHECK(qilin::saves::unread_saves().take_note().contains(" is back as it was until 20"));  // (told on the screen)
         CHECK(!platform::restore_asked(root));
         host::register_kernel_io({root, root});
         CHECK(bytes_of(save) == "old");
@@ -1599,6 +1600,16 @@ int main(int argc, char** argv) {
             CHECK(!qilin::saves::unread_saves().take_note().empty());
             qilin::saves::unread_saves().failed("saves/full.dat", "the disk is full");  // (the reason, on screen)
             CHECK(qilin::saves::unread_saves().take_note().starts_with("full.dat couldn't be saved (the disk is full)."));
+            {  // An Xbox save's file is "A.SAV" whichever save it is: it is told by the name the player gave it.
+                const std::filesystem::path of = scratch() / "qilin_host_tests_named";
+                std::filesystem::create_directories(of);
+                std::ofstream(of / "SaveMeta.xbx", std::ios::binary) << std::string("\xFF\xFEN\0a\0m\0e\0=\0B\0a\0r\0t\0\r\0\n\0", 24);
+                qilin::saves::unread_saves().failed(of / "A.SAV", "the disk is full");
+                qilin::saves::unread_saves().failed(of / "SaveMeta.xbx", "the disk is full");
+                CHECK(qilin::saves::unread_saves().take_note().starts_with("\"Bart\" couldn't be saved (the disk is full)."));
+                std::error_code gone;
+                std::filesystem::remove_all(of, gone);
+            }
             CHECK(qilin::saves::unread_saves().take_note().empty());
             CHECK(g.call("NtOpenFile", {handle, 0x00010000, held_name, iosb, 7, 0x40}) == 0);  // DELETE
             const uint32_t to_delete = g.u32(handle), set = g.alloc(4);
@@ -1782,8 +1793,10 @@ int main(int argc, char** argv) {
         host::finish_file_work();
         CHECK(!fs::exists(note) && bytes_of(save) == "second save");
         write("thi");
+        (void)qilin::saves::unread_saves().take_note();  // (the checks' before this)
         start();
         CHECK(bytes_of(save) == "second save" && bytes_of(history / "cut-off.bin") == "thi" && !fs::exists(note));
+        CHECK(qilin::saves::unread_saves().take_note() == "cut.dat was cut off as the game ended the last time. Its last whole state is back.");
         // As long as before, but never written: zeros.
         write("third save.");
         host::register_kernel_io({root, root / "elsewhere"});  // (the handle dropped; this folder not looked at)

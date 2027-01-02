@@ -284,6 +284,20 @@ void test_messages() {
        "The saves from before are kept. Close that program and save again.",
        "a.dat and b.dat lassen sich nicht speichern: Ein anderes Programm (etwa Virenscanner, Cloud-Ordner oder Sicherung) benutzt sie.\n"
        "Die vorigen Spielstände bleiben. Schließe das Programm und speichere noch einmal.");
+    // The boxes before the game's window, and as the game stops: a folder's path with dots, a driver's word and its hint.
+    is("The Simpsons: Road Rage is already running with the data folder C:\\Games v1.2\\rr. Close it first: two copies would write over each other's saves and settings.",
+       "The Simpsons: Road Rage l\xC3\xA4uft schon mit dem Datenordner C:\\Games v1.2\\rr. Schlie\xC3\x9F" "e es zuerst: Zwei Kopien w\xC3\xBCrden sich gegenseitig die Spielst\xC3\xA4nde und Einstellungen \xC3\xBC" "berschreiben.");
+    is("Nothing can be saved: the data folder D:\\rr is on a disk with no free space. Free some, or progress in this session is lost.",
+       "Nichts kann gespeichert werden: Der Datenordner D:\\rr liegt auf einem vollen Laufwerk. Schaffe Platz, sonst geht der Fortschritt dieser Sitzung verloren.");
+    is("The graphics driver failed: Vulkan: vkCreateDevice failed: VK_ERROR_INITIALIZATION_FAILED (-3); update the graphics driver",
+       "Der Grafiktreiber hat versagt: Vulkan: vkCreateDevice failed: VK_ERROR_INITIALIZATION_FAILED (-3); aktualisiere den Grafiktreiber");
+    is("The game stopped at 00012345: no such call", "Das Spiel hat bei 00012345 angehalten: no such call");
+    is("This save is damaged, so the game can't load it.\nEarlier states of your saves are kept: settings menu, \"At the next start\".",
+       "Dieser Spielstand ist besch\xC3\xA4" "digt, das Spiel kann ihn nicht laden.\nFr\xC3\xBChere St\xC3\xA4nde sind aufgehoben: Einstellungsmen\xC3\xBC, \"Beim n\xC3\xA4" "chsten Start\".");
+    is("This save comes from an Xbox. The game takes it; save again to make it this computer's own.",
+       "Dieser Spielstand kommt von einer Xbox. Das Spiel nimmt ihn an; speichere noch einmal, dann geh\xC3\xB6rt er zu diesem Computer.");
+    is("\"Maggie\" was cut off as the game ended the last time. Its last whole state is back.", "\"Maggie\" wurde beim letzten Ende des Spiels abgeschnitten. Der letzte ganze Stand ist wieder da.");
+    is("Maggie is back as it was until 2026-12-22 14:25.", "Maggie ist wieder wie bis 2026-12-22 14:25.");
     is("Paused: the computer slept.", "Angehalten: Der Computer war im Ruhezustand.");
 }
 
